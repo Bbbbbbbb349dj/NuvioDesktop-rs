@@ -114,36 +114,6 @@ impl Data {
         self.auto_play(&MetaDetails::default(), "").is_some()
     }
 
-    /// Playing or marking a title again brings back its Next Up card.
-    pub(crate) fn clear_next_up_dismissal(&self, id: &str) -> Result<()> {
-        let mut prefs = self.continue_preferences()?;
-        if prefs.remove_dismissed_for_content(id) {
-            self.store_dismissals(&prefs)?;
-        }
-        Ok(())
-    }
-
-    /// Writes only the dismissals, so that settings this app does not know stay as they are.
-    pub(super) fn store_dismissals(&self, prefs: &ContinueWatchingPreferences) -> Result<()> {
-        let key = profile_setting_key(preferences::STORAGE_KEY, self.profile);
-        let mut raw = self
-            .db
-            .get_setting(&key)
-            .map_err(err)?
-            .as_deref()
-            .map(serde_json::from_str::<serde_json::Map<String, serde_json::Value>>)
-            .transpose()
-            .map_err(err)?
-            .unwrap_or_default();
-        raw.insert(
-            "dismissedNextUpKeys".into(),
-            serde_json::json!(prefs.dismissed_next_up_keys),
-        );
-        self.db
-            .set_setting(&key, &serde_json::Value::Object(raw).to_string())
-            .map_err(err)
-    }
-
     /// The rows of the source that keeps this profile's progress. What they miss is looked up, and
     /// `Event::Changed` says when to read them again. `refresh` asks again for series that had no
     /// next episode.

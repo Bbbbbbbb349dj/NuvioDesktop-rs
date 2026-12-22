@@ -147,10 +147,7 @@ impl Player {
                 let meta = data
                     .media_server_details(&reference.connection_id, &reference.item_id)
                     .await?;
-                let saved = data
-                    .db
-                    .is_in_library(data.profile, &meta.kind, &meta.id)
-                    .map_err(|e| e.to_string())?;
+                let saved = data.is_saved(&meta.kind, &meta.id)?;
                 let detail = data.details_state(&meta)?;
                 Ok((meta, saved, detail))
             },

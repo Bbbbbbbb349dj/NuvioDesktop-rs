@@ -81,9 +81,15 @@ impl Player {
         let Some(data) = self.app().data.clone() else {
             return;
         };
+        let guest = self.cloud().is_none();
         let opening = Arc::downgrade(&data.db);
         let mut events = data.tracking_events();
-        rt().spawn(async move { data.tracking().start().await });
+        rt().spawn(async move {
+            if guest {
+                data.tracking().history_read();
+            }
+            data.tracking().start().await
+        });
         cx.spawn(async move |this, cx| {
             while let Some(event) = events.recv().await {
                 cx.background_executor().timer(SETTLE).await;
@@ -118,9 +124,17 @@ impl Player {
                 Event::Accounts | Event::Ratings => {}
             }
         }
+        if changed.library
+            && let Some(data) = self.desktop.as_ref().and_then(|a| a.data.as_ref())
+        {
+            data.show_saved_posters();
+        }
         let open = self.synced(opening, changed, cx);
         if open && news.contains(&Event::Accounts) {
             self.read_trackers(cx);
+        }
+        if open && (news.contains(&Event::Accounts) || news.contains(&Event::Ratings)) {
+            self.read_title_again(cx);
         }
         open
     }
@@ -199,31 +213,36 @@ impl Player {
                 |v, rows, _| v.app().history.rows = rows,
                 cx,
             ),
-            Page::Details(title) if titles => {
-                let shown = title.clone();
-                self.read_for_page(
-                    move |page| matches!(page, Page::Details(open) if Arc::ptr_eq(open, &shown)),
-                    move |data| {
-                        let saved = data
-                            .db
-                            .is_in_library(data.profile, &title.kind, &title.id)
-                            .map_err(|e| e.to_string())?;
-                        Ok((saved, data.details_state(&title)?))
-                    },
-                    |v, (saved, state), _| {
-                        let a = v.app();
-                        a.saved = saved;
-                        a.details = state;
-                    },
-                    cx,
-                );
-            }
+            Page::Details(_) if titles => self.read_title_again(cx),
             Page::Setting(page) if news.settings || news.home || news.collections => {
                 settings::reread(self, &page, cx)
             }
             _ => {}
         }
         cx.notify();
+    }
+
+    /// Shows what the library, the history and the ratings say now about the title on screen.
+    pub(super) fn read_title_again(&mut self, cx: &mut Context<Self>) {
+        let Page::Details(title) = &self.app().page else {
+            return;
+        };
+        let (title, shown) = (title.clone(), title.clone());
+        self.read_for_page(
+            move |page| matches!(page, Page::Details(open) if Arc::ptr_eq(open, &shown)),
+            move |data| {
+                let saved = data.is_saved(&title.kind, &title.id)?;
+                let state = data.details_state(&title)?;
+                data.tracking().settle_series(&title);
+                Ok((saved, state))
+            },
+            |v, (saved, state), _| {
+                let a = v.app();
+                a.saved = saved;
+                a.details = state;
+            },
+            cx,
+        );
     }
 
     /// Reads something again for the open page and shows it there, unless the page was left. What

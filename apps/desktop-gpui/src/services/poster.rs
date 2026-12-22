@@ -138,37 +138,11 @@ impl Data {
             .is_ok_and(|posters| posters.0.contains(&watched_poster_key(kind, id)))
     }
 
-    /// Adds the title to the library or takes it out, against what the menu showed. Returns
-    /// whether it is there now.
-    pub(crate) fn set_poster_saved(&self, item: &MetaPreview, saved: bool) -> Result<()> {
-        if saved {
-            self.db
-                .upsert_library_item(self.profile, &LibraryItem::from_preview(item, now()))
-        } else {
-            self.db
-                .remove_library_item(self.profile, &item.kind, &item.id)
-                .map(|_| ())
-        }
-        .map_err(err)?;
-        self.set_poster_membership(&item.kind, &item.id, saved);
-        Ok(())
-    }
-
     /// `togglePosterWatched`: a film by itself, a series with all its released episodes.
     pub(crate) async fn toggle_poster_watched(&self, item: &MetaPreview) -> Result<()> {
-        if is_series_like(&item.kind, true) {
-            let meta = self.meta(&item.kind, &item.id).await?;
-            return self.toggle_title_watched(&meta, None).map(|_| ());
-        }
-        let meta = MetaDetails {
-            id: item.id.clone(),
-            kind: item.kind.clone(),
-            name: item.name.clone(),
-            poster: item.poster.clone(),
-            release_info: item.release_info.clone(),
-            ..Default::default()
-        };
-        self.toggle_title_watched(&meta, None).map(|_| ())
+        self.tracking().toggle_poster(item).await?;
+        self.show_watched_posters(&self.shown_history()?);
+        Ok(())
     }
 }
 #[cfg(test)]

@@ -42,6 +42,7 @@ mod intro_lookup;
 mod jelly;
 mod language;
 mod library;
+mod library_lists;
 mod links;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod localized_stream_details_fixture;
@@ -67,6 +68,7 @@ mod poster_style;
 mod resume_launch;
 mod profile_picker;
 mod profile_switcher;
+mod rating_sheet;
 mod ratings;
 mod scrollbar;
 mod series;
@@ -386,6 +388,8 @@ pub struct Desktop {
     addons: Vec<ManagedAddon>,
     addon_remove: Option<addons::Removal>,
     pub(crate) library_events: services::library_events::Session,
+    library_lists: library_lists::Ui,
+    rating: Option<rating_sheet::Sheet>,
     searches: Vec<String>,
     saved: bool,
     season: Option<i32>,
@@ -499,6 +503,8 @@ impl Desktop {
             addons: vec![],
             addon_remove: None,
             library_events: Default::default(),
+            library_lists: Default::default(),
+            rating: None,
             searches: vec![],
             saved: false,
             season: None,
@@ -857,6 +863,14 @@ impl Player {
         if key == "escape" && self.app().native_settings.discard_plugin_confirmation() {
             cx.stop_propagation();
             cx.notify();
+            return;
+        }
+        if key == "escape" && self.close_rating(window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if key == "escape" && self.close_library_lists(window, cx) {
+            cx.stop_propagation();
             return;
         }
         if key == "escape" && self.close_tracker_dialog(window, cx) {

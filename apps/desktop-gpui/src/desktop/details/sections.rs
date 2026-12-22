@@ -98,7 +98,7 @@ pub(super) fn all(m: &Arc<MetaDetails>, a: &Desktop, width: f32, pad: f32, cx: &
         Key::Trailers => detail_trailer::any(m),
         Key::Details => !facts(m, cx).is_empty(),
         Key::Collection => !numbered(m) && m.collection_name.is_some() && !m.collection_items.is_empty(),
-        Key::MoreLikeThis => !m.more_like_this.is_empty(),
+        Key::MoreLikeThis => !related(m, a).0.is_empty(),
         _ => false,
     };
     let mut page = div().w_full().flex().flex_col().gap(px(20.));
@@ -214,7 +214,8 @@ fn one(key: Key, m: &Arc<MetaDetails>, a: &Desktop, place: Place, header: bool, 
         }
         Key::MoreLikeThis => {
             let title = tr(cx, "details_more_like_this", "More Like This").to_owned();
-            let source = m.more_like_this_source.map(|source| match source {
+            let (titles, source) = related(m, a);
+            let source = source.map(|source| match source {
                 MoreLikeThisSource::Tmdb => {
                     tr(cx, "detail_more_like_this_powered_by_tmdb", "Powered by TMDB")
                 }
@@ -226,9 +227,16 @@ fn one(key: Key, m: &Arc<MetaDetails>, a: &Desktop, place: Place, header: bool, 
                 }
             });
             let title = header.then_some(title);
-            rail(posters(1), title, &m.more_like_this, source, a, cx)
+            rail(posters(1), title, titles, source, a, cx)
         }
         _ => div(),
+    }
+}
+
+fn related<'a>(m: &'a MetaDetails, a: &'a Desktop) -> (&'a [MetaPreview], Option<MoreLikeThisSource>) {
+    match &a.details_ui.related {
+        Some((titles, source)) => (titles, *source),
+        None => (&m.more_like_this, m.more_like_this_source),
     }
 }
 

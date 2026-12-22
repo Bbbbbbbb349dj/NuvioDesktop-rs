@@ -1205,25 +1205,12 @@ impl Player {
         cx.notify();
     }
     pub(super) fn remove_saved_title(&mut self, item: Arc<LibraryItem>, cx: &mut Context<Self>) {
-        let Some(d) = self.app().data.clone() else { return };
         if self.app().loading {
             return;
         }
-        self.job(
-            async move {
-                d.db.remove_library_item(d.profile, &item.kind, &item.id)
-                    .map_err(|e| e.to_string())?;
-                d.library()
-            },
-            cx,
-            |v, items, cx| {
-                v.app().lib = items;
-                v.app().library_display.menu = None;
-                v.back_screen(cx);
-                v.app().notice = Some("Removed from Saved.".into());
-                cx.notify()
-            },
-        );
+        self.app().library_display.menu = None;
+        self.back_screen(cx);
+        self.toggle_library(item.as_ref().clone(), true, cx);
     }
     fn change_library_display(
         &mut self,

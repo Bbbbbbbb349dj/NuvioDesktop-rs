@@ -111,10 +111,7 @@ impl Player {
             valid(&d)?;
             d.visit_title();
             let read = || -> Result<_> {
-                let saved =
-                    d.db.is_in_library(d.profile, &m.kind, &m.id)
-                        .map_err(|e| e.to_string())?;
-                Ok((saved, d.details_state(&m)?))
+                Ok((d.is_saved(&m.kind, &m.id)?, d.details_state(&m)?))
             };
             let (saved, state) = read().map_err(Failure::Stale)?;
             Ok((m, saved, state))
@@ -209,24 +206,8 @@ impl Player {
     }
 
     pub(in crate::desktop) fn toggle_saved(&mut self, m: Arc<MetaDetails>, cx: &mut Context<Self>) {
-        let Some(d) = self.app().data.clone() else { return };
-        self.job(
-            async move {
-                let saved = d.toggle_save(&m)?;
-                Ok((d, m, saved))
-            },
-            cx,
-            |v, (d, m, saved), _| {
-                let a = v.app();
-                a.saved = saved;
-                if let Some(event) = a
-                    .library_events
-                    .prepare_for_explicit_save(&d, &m.kind, &m.id, saved)
-                {
-                    drop(rt().spawn(event.deliver()));
-                }
-            },
-        )
+        let saved = self.app().saved;
+        self.toggle_library(LibraryItem::from_details(&m, services::now()), saved, cx);
     }
 }
 

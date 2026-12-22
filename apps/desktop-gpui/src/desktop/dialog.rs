@@ -2,12 +2,13 @@
 use super::*;
 use gpui::{
     AnyElement, Div, ElementId, FocusHandle, FontWeight, Role, SharedString, Stateful, div,
-    linear_color_stop, linear_gradient, px, rgb, rgba,
+    linear_color_stop, linear_gradient, px, rgb, rgba, svg,
 };
 
 pub(super) const SURFACE: u32 = 0x151515;
 pub(super) const TEXT: u32 = 0xf5f7f8;
 pub(super) const TEXT_SECONDARY: u32 = 0xb8bec5;
+pub(super) const MUTED: u32 = 0x969ca3;
 
 /// The title and its text: titleLarge, and bodyMedium that scrolls past 360 dp.
 pub(super) struct Question {
@@ -33,6 +34,7 @@ enum Look {
 pub(super) struct Button {
     label: SharedString,
     look: Look,
+    enabled: bool,
     run: Press,
 }
 impl Button {
@@ -44,8 +46,14 @@ impl Button {
         Self {
             label: label.into(),
             look,
+            enabled: true,
             run: Box::new(run),
         }
+    }
+    /// A disabled one is there, and does nothing.
+    pub(super) fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
     pub(super) fn plain(
         label: impl Into<SharedString>,
@@ -65,6 +73,69 @@ impl Button {
     ) -> Self {
         Self::new(label, Look::Danger, run)
     }
+}
+
+/// A `DialogOption`: something that can be chosen, with a check once it is.
+pub(super) struct Choice {
+    pub(super) id: String,
+    pub(super) label: String,
+    pub(super) chosen: bool,
+    pub(super) enabled: bool,
+    pub(super) one_of_many: bool,
+}
+pub(super) fn choice(
+    choice: Choice,
+    run: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
+    let colors = shell::colors(a);
+    let accent = colors.secondary.to_rgb_u32();
+    let ring = rgb(colors.focus_ring.to_rgb_u32());
+    let ink = if choice.enabled {
+        rgb(TEXT)
+    } else {
+        rgba(MUTED << 8 | 97)
+    };
+    div()
+        .id(ElementId::Name(choice.id.into()))
+        .role(if choice.one_of_many {
+            Role::RadioButton
+        } else {
+            Role::CheckBox
+        })
+        .aria_label(choice.label.clone())
+        .aria_selected(choice.chosen)
+        .flex_none()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .px(px(12.))
+        .py(px(10.))
+        .rounded(px(12.))
+        .border_2()
+        .border_color(rgba(0))
+        .bg(if choice.chosen {
+            rgba(accent << 8 | 38)
+        } else {
+            rgba(0xf5f7f80f)
+        })
+        .text_size(px(15.))
+        .line_height(px(22.))
+        .text_color(ink)
+        .when(choice.chosen, |row| row.font_weight(FontWeight::SEMIBOLD))
+        .when(choice.enabled, |row| {
+            row.tab_index(0)
+                .focus_visible(move |style| style.border_color(ring))
+                .cursor_pointer()
+                .on_click(cx.listener(move |v, _, _, cx| run(v, cx)))
+        })
+        .child(div().flex_1().min_w_0().child(choice.label))
+        .when(choice.chosen, |row| {
+            let check = svg().path("material:check").size(px(20.));
+            row.child(check.text_color(rgb(accent)))
+        })
 }
 
 /// A `DialogSurface`: a title, a text, what can be chosen, and the buttons.
@@ -103,17 +174,10 @@ where
     panel(ask, focus, dismiss, a, window, cx)
 }
 
-pub(super) fn panel(
-    panel: Panel,
-    focus: &FocusHandle,
-    dismiss: impl Fn(&mut Player, &mut Window, &mut Context<Player>) + 'static,
-    a: &Desktop,
-    window: &Window,
-    cx: &Context<Player>,
-) -> Stateful<Div> {
+/// The `DialogButtons` of `id`, for a row or a column.
+pub(super) fn buttons(id: &str, buttons: Vec<Button>, a: &Desktop, cx: &Context<Player>) -> Div {
     let colors = shell::colors(a);
     let ring = rgb(colors.focus_ring.to_rgb_u32());
-    let width = (f32::from(window.viewport_size().width) - 48.).min(460.);
     let button = |(i, button): (usize, Button)| {
         let (fill, ink) = match button.look {
             Look::Plain => (rgba(0xf5f7f814), rgb(TEXT)),
@@ -123,12 +187,11 @@ pub(super) fn panel(
             ),
             Look::Danger => (rgb(0x93000a), rgb(0xffdad6)),
         };
-        let run = button.run;
+        let (run, enabled) = (button.run, button.enabled);
         div()
-            .id(ElementId::Name(format!("{}-button-{i}", panel.id).into()))
+            .id(ElementId::Name(format!("{id}-button-{i}").into()))
             .role(Role::Button)
             .aria_label(button.label.clone())
-            .tab_index(0)
             .flex_1()
             .min_w_0()
             .min_h(px(48.))
@@ -139,23 +202,45 @@ pub(super) fn panel(
             .rounded(px(16.))
             .border_2()
             .border_color(rgba(0))
-            .focus_visible(move |style| style.border_color(ring))
-            .cursor_pointer()
             .bg(fill)
             .text_color(ink)
             .text_size(px(14.))
             .line_height(px(18.))
             .font_weight(FontWeight::SEMIBOLD)
-            .on_click(cx.listener(move |v, _, window, cx| run(v, window, cx)))
+            .when(!enabled, |button| button.opacity(0.6))
+            .when(enabled, |button| {
+                button
+                    .tab_index(0)
+                    .focus_visible(move |style| style.border_color(ring))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |v, _, window, cx| run(v, window, cx)))
+            })
             .child(div().min_w_0().truncate().child(button.label))
     };
-    let buttons = panel.buttons.into_iter().enumerate().map(button);
+    div().children(buttons.into_iter().enumerate().map(button))
+}
+
+pub(super) fn panel(
+    panel: Panel,
+    focus: &FocusHandle,
+    dismiss: impl Fn(&mut Player, &mut Window, &mut Context<Player>) + 'static,
+    a: &Desktop,
+    window: &Window,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
+    let width = (f32::from(window.viewport_size().width) - 48.).min(460.);
     // Two labels fit side by side in the full width; a narrow window stacks them, the
     // confirming one on top.
-    let buttons = if width < 340. {
-        div().flex().flex_col().children(buttons.rev())
+    let narrow = width < 340.;
+    let mut answers = panel.buttons;
+    if narrow {
+        answers.reverse();
+    }
+    let buttons = buttons(panel.id, answers, a, cx);
+    let buttons = if narrow {
+        buttons.flex().flex_col()
     } else {
-        div().flex().children(buttons)
+        buttons.flex()
     };
     let text = div()
         .id("dialog-message")

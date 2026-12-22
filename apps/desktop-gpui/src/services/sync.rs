@@ -308,10 +308,11 @@ impl Session {
     async fn activity(&mut self) -> Step {
         self.still_open()?;
         let link = &self.link;
-        let (library, progress, watched) = tokio::join!(
+        let (library, progress, watched, ()) = tokio::join!(
             self.library.sync(link),
             self.progress.sync(link),
             self.watched.sync(link),
+            link.data.tracking().refresh_sources(),
         );
         let mut result = note(Ok(()), "library", library)?;
         result = note(result, "progress", progress)?;
@@ -383,7 +384,7 @@ impl Session {
         };
         if pulled.library {
             // The saved marks on posters come from this read.
-            let _ = self.link.data.library();
+            self.link.data.show_saved_posters();
         }
         if pulled.watched {
             self.watched.show(&self.link);
@@ -391,9 +392,16 @@ impl Session {
         if pulled != Pulled::default() {
             let _ = self.events.send(pulled);
         }
+        let tracking = self.link.data.tracking();
+        if rows::history_read(&self.link, &self.progress, &self.watched).unwrap_or_default() {
+            tracking.history_read();
+        }
+        if pulled.library || pulled.progress || pulled.watched {
+            tracking.account_changed();
+        }
         // The account keeps no titles or artwork with the progress. The tracking services find them.
         if self.progress.ready && (pulled.progress || !std::mem::replace(&mut self.named, true)) {
-            self.link.data.tracking().progress_pulled();
+            tracking.progress_pulled();
         }
     }
 }

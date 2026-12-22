@@ -9,7 +9,11 @@
 extern crate self as tauri;
 
 mod host;
-pub use host::{AppHandle, Emitter, Host, Manager, State, async_runtime};
+pub use host::{AppHandle, Emitter, Event, Host, Listener, Manager, State, async_runtime};
+mod library;
+pub use library::{Library, Lists, Saved, Section};
+mod title;
+pub use title::{EpisodeScope, EpisodeWatched, TitleWatched};
 pub use nuvio_gpui_tracking_macros::command;
 mod profile;
 pub use profile::{
@@ -23,10 +27,12 @@ macro_rules! fallback {
 }
 fallback! {
     library_membership "../../../desktop/src-tauri/src/library_membership.rs",
+    library_status "../../../desktop/src-tauri/src/library_status.rs",
     mdblist "../../../desktop/src-tauri/src/mdblist.rs",
     mdblist_library "../../../desktop/src-tauri/src/mdblist_library.rs",
     mdblist_ratings "../../../desktop/src-tauri/src/mdblist_ratings.rs",
     mdblist_tracking "../../../desktop/src-tauri/src/mdblist_tracking.rs",
+    related "../../../desktop/src-tauri/src/related.rs",
     shuffle "../../../desktop/src-tauri/src/shuffle.rs",
     simkl "../../../desktop/src-tauri/src/simkl.rs",
     simkl_library "../../../desktop/src-tauri/src/simkl_library.rs",

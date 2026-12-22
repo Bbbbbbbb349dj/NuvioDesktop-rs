@@ -1,5 +1,6 @@
 //! Trakt, Simkl and MDBList for the open profile. The rules are the release's own
 //! (`nuvio-gpui-tracking`); this file gives them the profile's data and carries back what changed.
+pub(crate) mod library;
 mod playback;
 pub(crate) use playback::{Look, Watching};
 

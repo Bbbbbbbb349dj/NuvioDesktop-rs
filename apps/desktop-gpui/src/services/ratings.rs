@@ -1,60 +1,9 @@
-//! Other services' ratings of a title through MDBList (`MdbListMetadataService`), and the details
-//! that complete the featured titles (`HomeHeroMetaRepository`).
+//! What other services know of a title: their ratings through MDBList (`MdbListMetadataService`),
+//! similar titles, and the details that complete the featured titles (`HomeHeroMetaRepository`).
 use super::{Data, MetaDetails, MetaPreview};
-use nuvio_core::meta::MetaExternalRating;
-use nuvio_net::{HttpClient, NetConfig};
-use nuvio_trackers::mdblist::{
-    api::MdbListApiClient,
-    auth::{MdbListAuthPersistence, MdbListAuthRepository, MdbListAuthStore},
-    http::{MdbListConfiguration, MdbListHttpClient, MdbListNetworkEngine},
-    ratings::{
-        ENRICH_TIMEOUT, MdbListRatingsClient, MdbListRatingsRepository, MdbListSettings, external_ratings,
-        should_fetch_for_meta,
-    },
-};
-use std::{
-    sync::{Arc, OnceLock},
-    time::Duration,
-};
-
-type Repository = Arc<MdbListRatingsRepository<MdbListNetworkEngine>>;
-
-/// Ratings are asked for with the profile's own key. A connected account needs the tracker that
-/// keeps its session alive, so it is neither read nor written here.
-struct NoAccount;
-impl MdbListAuthPersistence for NoAccount {
-    fn read(&self, _: i32) -> Option<String> {
-        None
-    }
-    fn write(&self, _: i32, _: Option<&str>) -> Result<(), String> {
-        Ok(())
-    }
-    fn clear(&self) {}
-}
-
-/// Answers are kept for the session, each under the key it was asked with.
-fn repository() -> Option<Repository> {
-    static REPOSITORY: OnceLock<Option<Repository>> = OnceLock::new();
-    REPOSITORY
-        .get_or_init(|| {
-            let configuration = MdbListConfiguration::new("", env!("CARGO_PKG_VERSION"));
-            let network = HttpClient::api(NetConfig::default()).ok()?;
-            let engine = MdbListNetworkEngine::new(configuration.clone(), network);
-            let now = || Arc::new(super::now) as Arc<dyn Fn() -> i64 + Send + Sync>;
-            let http = Arc::new(MdbListHttpClient::new(
-                engine,
-                now(),
-                Arc::new(|ms| Box::pin(tokio::time::sleep(Duration::from_millis(ms.max(0) as u64)))),
-            ));
-            let store = Arc::new(MdbListAuthStore::new(Arc::new(NoAccount), 0));
-            let auth = MdbListAuthRepository::new(http.clone(), configuration, store.clone(), now());
-            let api = MdbListApiClient::new(http.clone(), Arc::new(auth), store.clone());
-            Some(Arc::new(MdbListRatingsRepository::new(
-                MdbListRatingsClient::new(http, Arc::new(api), store),
-            )))
-        })
-        .clone()
-}
+use nuvio_core::meta::{MetaExternalRating, MoreLikeThisSource};
+use nuvio_trackers::mdblist::ratings::{MdbListSettings, should_fetch_for_meta};
+use std::sync::Arc;
 
 /// What the profile's settings say about the ratings on Home's banner.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,20 +33,34 @@ pub(crate) struct TitleRatings {
 
 impl Data {
     pub(crate) async fn title_ratings(&self, m: &MetaDetails) -> TitleRatings {
-        let settings = MdbListSettings::load(|key| self.preference(key).ok().flatten());
-        if !settings.is_active() {
+        let tracking = self.tracking();
+        if !tracking.ratings_settings().is_active() {
             return TitleRatings::default();
         }
         TitleRatings {
             active: true,
-            ratings: ratings(&m.id, &m.kind, &m.id, m.imdb_id.as_deref(), &settings).await,
+            ratings: tracking
+                .ratings(&m.id, &m.kind, &m.id, m.imdb_id.as_deref())
+                .await,
         }
+    }
+
+    /// `meta_related`: the similar titles of the service chosen for them.
+    pub(crate) async fn related_titles(
+        &self,
+        title: MetaDetails,
+    ) -> (Vec<MetaPreview>, Option<MoreLikeThisSource>) {
+        let (mut titles, source) = self.tracking().related(title).await;
+        if let Ok(settings) = self.native_home_settings() {
+            super::home::release_filter(&mut titles, &settings);
+        }
+        (titles, source)
     }
 
     pub(crate) fn banner_ratings(&self) -> super::Result<BannerRatings> {
         let screen = self.preference(nuvio_core::meta_screen::STORAGE_KEY)?;
         Ok(BannerRatings {
-            services: MdbListSettings::load(|key| self.preference(key).ok().flatten()),
+            services: self.tracking().ratings_settings(),
             overall: nuvio_core::meta_screen::MetaScreenSettings::decode(screen.as_deref())
                 .show_overall_ratings,
         })
@@ -106,11 +69,11 @@ impl Data {
     /// `loadItem`: the details of one featured title and its ratings, if the banner shows them.
     pub(crate) async fn banner_meta(&self, item: &MetaPreview, settings: &BannerRatings) -> BannerMeta {
         let wanted = settings.shown();
-        let services = &settings.services;
-        if wanted && should_fetch_for_meta(&item.id, &item.id, None, services) {
+        let tracking = self.tracking();
+        if wanted && should_fetch_for_meta(&item.id, &item.id, None, &settings.services) {
             let (details, ratings) = tokio::join!(
                 self.meta(&item.kind, &item.id),
-                ratings(&item.id, &item.kind, &item.id, None, services)
+                tracking.ratings(&item.id, &item.kind, &item.id, None)
             );
             return BannerMeta {
                 details: details.ok().map(Arc::new),
@@ -119,30 +82,16 @@ impl Data {
         }
         let details = self.meta(&item.kind, &item.id).await.ok();
         let ratings = match &details {
-            Some(m) if wanted => ratings(&m.id, &m.kind, &item.id, m.imdb_id.as_deref(), services).await,
+            Some(m) if wanted => {
+                let imdb = m.imdb_id.as_deref();
+                tracking.ratings(&m.id, &m.kind, &item.id, imdb).await
+            }
             _ => Vec::new(),
         };
         BannerMeta {
             details: details.map(Arc::new),
             ratings,
         }
-    }
-}
-
-async fn ratings(
-    id: &str,
-    kind: &str,
-    asked: &str,
-    imdb: Option<&str>,
-    settings: &MdbListSettings,
-) -> Vec<MetaExternalRating> {
-    let Some(repository) = repository() else {
-        return Vec::new();
-    };
-    let answer = external_ratings(&repository, id, kind, asked, imdb, settings);
-    match tokio::time::timeout(ENRICH_TIMEOUT, answer).await {
-        Ok(Ok(ratings)) => ratings,
-        _ => Vec::new(),
     }
 }
 

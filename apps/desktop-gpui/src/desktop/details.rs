@@ -36,6 +36,8 @@ pub(super) struct Ui {
     tabs: HashMap<i32, MetaScreenSectionKey>,
     waiting: Cell<Option<Instant>>,
     ratings: Option<services::ratings::TitleRatings>,
+    /// The similar titles of the service chosen for them, in place of the title's own.
+    related: Option<(Vec<MetaPreview>, Option<nuvio_core::meta::MoreLikeThisSource>)>,
     later: Option<gpui::Task<()>>,
 }
 impl Ui {
@@ -75,13 +77,26 @@ impl Player {
         };
         let title = m.clone();
         let shown = title.clone();
+        let (settled, history) = (title.clone(), data.clone());
+        rt().spawn_blocking(move || history.tracking().settle_series(&settled));
         a.details_ui.later = Some(cx.spawn(async move |this, cx| {
+            let related = rt().spawn({
+                let (data, title) = (data.clone(), title.as_ref().clone());
+                async move { data.related_titles(title).await }
+            });
             let ratings = rt().spawn(async move { data.title_ratings(&title).await });
             cx.background_executor().timer(LATER).await;
             let here = |v: &mut Player| matches!(&v.app().page, Page::Details(m) if Arc::ptr_eq(m, &shown));
             let _ = this.update(cx, |v, cx| {
                 if here(v) {
                     v.start_comments(cx);
+                }
+            });
+            let related = related.await.ok();
+            let _ = this.update(cx, |v, cx| {
+                if here(v) {
+                    v.app().details_ui.related = related;
+                    cx.notify();
                 }
             });
             let ratings = ratings.await.ok();
@@ -109,7 +124,7 @@ fn lines(text: &str, width: f32, size: f32, cx: &gpui::App) -> usize {
 }
 
 /// `DesktopHeroMetaRow`.
-fn meta_row(m: &MetaDetails, a: &Desktop, cx: &Context<Player>) -> Div {
+fn meta_row(m: &Arc<MetaDetails>, a: &Desktop, cx: &Context<Player>) -> Div {
     let given = |value: Option<&String>| value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
     let settings = a.data.as_ref().map(|d| &d.meta_screen);
     let year = given(m.release_info.as_ref())
@@ -163,27 +178,20 @@ fn meta_row(m: &MetaDetails, a: &Desktop, cx: &Context<Player>) -> Div {
                 .is_ok_and(|value| value.is_finite() && value > 0.)
         })
         .filter(|_| settings.is_none_or(|s| s.show_overall_ratings) && !elsewhere);
-    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-    let captured = imdb.as_ref().map(|raw| format!("IMDb {raw}"));
     let imdb = imdb.map(|raw| {
         ratings::imdb(raw)
             .text_size(px(14. * SCALE))
             .line_height(px(20. * SCALE))
             .font_weight(FontWeight::BOLD)
     });
-    let row = div()
+    div()
         .flex()
         .items_center()
         .gap(px(16.))
         .children(words)
         .children(age)
-        .children(imdb);
-    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-    let row = match captured {
-        Some(captured) => rating_paint_probe(row, captured),
-        None => row,
-    };
-    row
+        .children(imdb)
+        .children(rating_sheet::chip(m, a, cx))
 }
 
 /// `ExpandableDescription`: four lines, and all of it after a click.
@@ -292,7 +300,7 @@ fn hero(
     let ui = &a.details_ui;
     let (stretch, _) = ui.stretch.now();
     let inner = (width.min(760.) - pad - 32.).max(100.);
-    let mut info = div()
+    let info = div()
         .w_full()
         .max_w(px(760.))
         .pl(px(pad))
@@ -304,24 +312,6 @@ fn hero(
         .text_color(rgb(TEXT))
         .child(title(m, a))
         .child(meta_row(m, a, cx).mt(px(20.)));
-    if let Some(value) = a
-        .details
-        .personal_rating
-        .as_ref()
-        .and_then(|rating| rating.value_at(m, nuvio_core::release_date::now_epoch_ms()))
-    {
-        let label = format!("Your MDBList rating: {value}/10 (cached)");
-        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-        let captured = label.clone();
-        let line = div()
-            .pt(px(6.))
-            .text_size(px(14. * SCALE))
-            .text_color(rgb(MUTED))
-            .child(label);
-        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-        let line = rating_paint_probe(line, captured);
-        info = info.child(line);
-    }
     let ratings = ui.ratings.as_ref().filter(|ratings| ratings.active);
     let ratings = ratings.map(|found| &found.ratings).filter(|all| !all.is_empty());
     let genres = m.genres.iter().take(4).cloned().collect::<Vec<_>>().join(" • ");
@@ -420,27 +410,5 @@ pub(super) fn overlay(pad: f32, cx: &Context<Player>) -> Div {
             .focus_visible(|s| s.border_2().border_color(rgb(TEXT)))
             .child(gpui::svg().path("nav-back").size(px(24.)).text_color(rgb(TEXT)))
             .on_click(cx.listener(|v, _, _, cx| v.back_screen(cx))),
-    )
-}
-
-#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-thread_local! {
-    pub(super) static PAINTED_RATINGS: std::cell::RefCell<Vec<String>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-fn rating_paint_probe(line: Div, text: String) -> Div {
-    line.relative().child(
-        gpui::canvas(
-            |_, _, _| (),
-            move |bounds, _, _, _| {
-                if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
-                    PAINTED_RATINGS.with_borrow_mut(|lines| lines.push(text.clone()));
-                }
-            },
-        )
-        .absolute()
-        .inset_0(),
     )
 }

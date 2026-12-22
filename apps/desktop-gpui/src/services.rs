@@ -38,7 +38,6 @@ use futures::{StreamExt, stream};
 use nuvio_addons::{AddonClient, AddonRepository, CatalogRequest};
 use nuvio_core::{
     addons::{AddonCatalog, AddonManifest, ManagedAddon},
-    library::LibraryItem,
     meta::{MetaDetails, MetaPreview},
     paths::{HostOs, app_dir},
     streams::StreamItem,
@@ -348,7 +347,12 @@ impl Data {
             appearance: Appearance::load(&db, profile)?,
             theme: settings::ThemeProfile::load(&db, profile)?,
             poster_membership: Arc::new(std::sync::RwLock::new(
-                db.load_library_membership(profile).unwrap_or_default(),
+                // Until the services are open, the titles of Nuvio's own library.
+                db.load_library_membership(profile)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|key| key.replacen(':', "|", 1).to_lowercase())
+                    .collect(),
             )),
             poster_watched: Default::default(),
             card_depth: poster::CardDepth::load(&db, profile),
@@ -513,45 +517,6 @@ impl Data {
         self.standalone_metadata(kind, id)
             .await
             .ok_or_else(|| "No enabled source returned details for this title.".into())
-    }
-    pub fn library(&self) -> Result<Vec<LibraryItem>> {
-        let items = self.db.load_library(self.profile).map_err(err)?;
-        if let Ok(mut membership) = self.poster_membership.write() {
-            *membership = items.iter().map(LibraryItem::key).collect();
-        }
-        Ok(items)
-    }
-
-    pub(crate) fn poster_in_library(&self, key: &str) -> bool {
-        self.poster_membership
-            .read()
-            .is_ok_and(|membership| membership.contains(key))
-    }
-
-    pub(crate) fn set_poster_membership(&self, kind: &str, id: &str, saved: bool) {
-        if let Ok(mut keys) = self.poster_membership.write() {
-            let key = format!("{kind}:{id}");
-            if saved {
-                keys.insert(key);
-            } else {
-                keys.remove(&key);
-            }
-        }
-    }
-    pub fn toggle_save(&self, m: &MetaDetails) -> Result<bool> {
-        if self.db.is_in_library(self.profile, &m.kind, &m.id).map_err(err)? {
-            self.db
-                .remove_library_item(self.profile, &m.kind, &m.id)
-                .map_err(err)?;
-            self.set_poster_membership(&m.kind, &m.id, false);
-            Ok(false)
-        } else {
-            self.db
-                .upsert_library_item(self.profile, &LibraryItem::from_details(m, now()))
-                .map_err(err)?;
-            self.set_poster_membership(&m.kind, &m.id, true);
-            Ok(true)
-        }
     }
     pub fn progress(&self) -> Result<WatchProgressState> {
         self.db

@@ -250,7 +250,7 @@ pub(super) fn row(m: &Arc<MetaDetails>, a: &Desktop, cx: &Context<Player>) -> Di
         cx,
         move |v, cx| v.set_title_watched(seen.clone(), None, cx),
     ));
-    hidden.push(round(
+    let library = round(
         Round {
             id: "toggle-library",
             label: if a.saved {
@@ -265,7 +265,16 @@ pub(super) fn row(m: &Arc<MetaDetails>, a: &Desktop, cx: &Context<Player>) -> Di
         a,
         cx,
         move |v, cx| v.toggle_saved(saved.clone(), cx),
-    ));
+    );
+    // Held, it shows every list the title can be in.
+    let title = m.clone();
+    let lists = move |v: &mut Player, _: gpui::Bounds<gpui::Pixels>, cx: &mut Context<Player>| {
+        let item = LibraryItem::from_details(&title, services::now());
+        v.choose_lists(item, cx);
+    };
+    let bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>> = Default::default();
+    let library = library.child(zoom_menu::measure(bounds.clone()));
+    hidden.push(zoom_menu::opens(library, bounds, lists, cx));
     let count = hidden.len() as f32;
     let room = count * SIZE + (count - 1.) * GAP;
     let label = tr(cx, "details_actions_menu_label", "More actions");

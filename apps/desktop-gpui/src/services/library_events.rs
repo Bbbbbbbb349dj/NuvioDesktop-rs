@@ -208,6 +208,8 @@ impl Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::tracking::library::Change;
+    use nuvio_core::library::LibraryItem;
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -312,10 +314,12 @@ mod tests {
             requests
         });
         for expected in [true, false] {
-            let saved = data.toggle_save(&m).unwrap();
-            assert_eq!(saved, expected);
+            let item = Box::new(LibraryItem::from_details(&m, 0));
+            let change = if expected { Change::Save(item) } else { Change::Remove(item) };
+            let changed = data.change_library(change, &[]).await.ok().unwrap();
+            assert_eq!(changed.saved, Some(expected));
             session
-                .prepare_for_explicit_save(&data, "movie", ID, saved)
+                .prepare_for_explicit_save(&data, "movie", ID, expected)
                 .unwrap()
                 .deliver()
                 .await;

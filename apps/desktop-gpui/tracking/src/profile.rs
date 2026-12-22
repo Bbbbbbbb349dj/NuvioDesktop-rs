@@ -15,7 +15,10 @@ use nuvio_trackers::{
     tracking_media::{TrackingMediaReference, TrackingScrobbleAction, TrackingScrobbleEvent},
     watched::WatchedItem,
 };
-use std::sync::Arc;
+use std::sync::{
+    Arc, Mutex, PoisonError,
+    atomic::{AtomicBool, Ordering},
+};
 
 pub use crate::api::REMOVAL_CONFIRMATION_REQUIRED;
 pub use nuvio_trackers::mdblist::library::MdbListLibraryListOption;
@@ -35,11 +38,18 @@ pub struct ContinueWatching {
 
 /// The tracking services of one open profile. They stop when it is dropped.
 pub struct Profile {
-    app: AppHandle,
-    api: Arc<ApiState>,
+    pub(crate) app: AppHandle,
+    pub(crate) api: Arc<ApiState>,
+    background: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// Nuvio's own history is all here. A profile of an account has to read it first.
+    history_read: AtomicBool,
 }
 impl Drop for Profile {
     fn drop(&mut self) {
+        let background = self.background.get_mut();
+        for task in background.unwrap_or_else(PoisonError::into_inner) {
+            task.abort();
+        }
         crate::trakt::clear_local_state(&self.app);
         self.app.state::<Shell>().open(None);
     }
@@ -65,7 +75,12 @@ impl Profile {
             host,
         ));
         app.state::<Shell>().open(Some(api.clone()));
-        Self { app, api }
+        Self {
+            app,
+            api,
+            background: Mutex::default(),
+            history_read: AtomicBool::new(false),
+        }
     }
 
     pub fn app(&self) -> AppHandle {
@@ -78,10 +93,22 @@ impl Profile {
     /// Goes on with a sign-in that was waiting for its code when the app closed, and reads the
     /// service that keeps this profile's progress (`WatchProgressSourceCoordinator.ensureStarted`).
     pub async fn start(&self) {
+        self.start_background();
         crate::trakt::on_profile_changed(&self.app, &self.api);
         crate::simkl::simkl_auth_state(self.app(), self.api());
         crate::mdblist::mdblist_auth_state(self.app(), self.api());
         self.follow_source().await;
+    }
+    /// The minute's look at Trakt, and Nuvio's own lists following what is watched.
+    fn start_background(&self) {
+        let started = crate::async_runtime::kept(|| {
+            crate::trakt_progress::start_poller(&self.app);
+            crate::library_status::start(&self.app);
+        });
+        let mut background = self.background.lock().unwrap_or_else(PoisonError::into_inner);
+        for task in std::mem::replace(&mut *background, started) {
+            task.abort();
+        }
     }
     /// Reads the source in use once per change of source.
     pub async fn follow_source(&self) {
@@ -117,6 +144,17 @@ impl Profile {
         crate::watched::unmark(&self.app, &self.api, self.api.profile(), items);
     }
 
+    /// The progress and the history of the account were read, or the profile has none.
+    pub fn history_read(&self) {
+        self.history_read.store(true, Ordering::Relaxed);
+    }
+    pub(crate) fn has_read_history(&self) -> bool {
+        self.history_read.load(Ordering::Relaxed)
+    }
+    /// The account brought other titles, progress or marks.
+    pub fn account_changed(&self) {
+        self.app.tell("cloud-sync");
+    }
     /// Progress that came from the account: its rows have no titles or artwork yet.
     pub fn progress_pulled(&self) {
         crate::watch_progress::on_provider_changed(&self.app, &self.api);

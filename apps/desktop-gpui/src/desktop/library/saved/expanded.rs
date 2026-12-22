@@ -58,7 +58,7 @@ impl SavedOwner {
 
     fn read(&self, data: &Data) -> Result<Vec<LibraryItem>> {
         self.check_binding(data)?;
-        let mut rows = data.db.load_library(data.profile).map_err(|e| e.to_string())?;
+        let mut rows = data.library()?;
         rows.retain(|item| self.matches(item));
         rows.sort_by(|a, b| self.sort.compare(a, b));
         Ok(rows)
@@ -66,14 +66,9 @@ impl SavedOwner {
 
     pub(in crate::desktop) fn check_card(&self, data: &Data, kind: &str, id: &str) -> Result<()> {
         self.check_binding(data)?;
-        // A single profile-local payload is sufficient for membership plus exact category.
         // This runs in the existing Details job, never in the render/input thread.
-        if data
-            .db
-            .load_library_item(data.profile, kind, id)
-            .map_err(|e| e.to_string())?
-            .is_some_and(|item| item.kind == kind && item.id == id && self.matches(&item))
-        {
+        let mut saved = data.library()?.into_iter();
+        if saved.any(|item| item.kind == kind && item.id == id && self.matches(&item)) {
             Ok(())
         } else {
             Err("This title is no longer in this Saved section.".into())

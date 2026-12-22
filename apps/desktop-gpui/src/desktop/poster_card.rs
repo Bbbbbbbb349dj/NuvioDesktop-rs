@@ -253,7 +253,7 @@ pub(super) fn card(
     let watched = a.data.as_ref().is_some_and(|d| d.poster_watched(&m.kind, &m.id));
     let saved = !matches!(a.page, Page::Section(Section::Library))
         && a.data.as_ref().is_some_and(|d| {
-            d.poster.show_library_badge && d.poster_in_library(&format!("{}:{}", m.kind, m.id))
+            d.poster.show_library_badge && d.poster_in_library(&m.kind, &m.id)
         });
     let accent = (palette.secondary.to_rgb_u32(), palette.on_secondary.to_rgb_u32());
     let logo = m.logo.clone().filter(|url| !url.trim().is_empty());

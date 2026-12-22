@@ -36,6 +36,7 @@ pub struct ApiState {
     database: Arc<Database>,
     client: AddonClient,
     pub(crate) tmdb: Arc<TmdbMetadataService>,
+    pub(crate) related: crate::related::Cache,
     /// The details read for shuffled episodes, newest last.
     details: Mutex<Vec<(String, MetaDetails)>>,
     pub(crate) host: Arc<dyn Host>,
@@ -57,6 +58,7 @@ impl ApiState {
             database,
             client,
             tmdb,
+            related: Default::default(),
             details: Mutex::default(),
             host,
         }
@@ -153,19 +155,42 @@ impl Shell {
 }
 
 type States = Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>;
+type Listeners = Mutex<Vec<(String, Arc<dyn Fn(Event) + Send + Sync>)>>;
 
 /// One open profile's shared state. Opening another profile makes a new one.
 #[derive(Clone)]
 pub struct AppHandle {
     states: Arc<States>,
+    listeners: Arc<Listeners>,
     host: Arc<dyn Host>,
 }
 impl AppHandle {
     pub(crate) fn new(host: Arc<dyn Host>) -> Self {
         Self {
             states: Arc::default(),
+            listeners: Arc::default(),
             host,
         }
+    }
+    /// Lets the included modules know of something that happened outside them.
+    pub(crate) fn tell(&self, event: &str) {
+        let listeners = self.listeners.lock().unwrap_or_else(PoisonError::into_inner);
+        let heard = listeners.iter().filter(|(name, _)| name == event);
+        for listener in heard.map(|(_, listener)| listener.clone()).collect::<Vec<_>>() {
+            listener(Event);
+        }
+    }
+}
+
+/// An event the included modules listen to. None of them reads its payload.
+pub struct Event;
+pub trait Listener {
+    fn listen_any(&self, event: &str, listener: impl Fn(Event) + Send + Sync + 'static);
+}
+impl Listener for AppHandle {
+    fn listen_any(&self, event: &str, listener: impl Fn(Event) + Send + Sync + 'static) {
+        let mut listeners = self.listeners.lock().unwrap_or_else(PoisonError::into_inner);
+        listeners.push((event.to_owned(), Arc::new(listener)));
     }
 }
 
@@ -197,6 +222,7 @@ pub trait Emitter {
 }
 impl Emitter for AppHandle {
     fn emit<T: Serialize + Clone>(&self, event: &str, payload: T) -> Result<(), serde_json::Error> {
+        self.tell(event);
         self.host.event(event, serde_json::to_value(payload)?);
         Ok(())
     }
@@ -204,9 +230,19 @@ impl Emitter for AppHandle {
 
 /// Background tasks, on the native app's own runtime.
 pub mod async_runtime {
-    use std::sync::OnceLock;
+    use std::{cell::RefCell, sync::OnceLock};
+    use tokio::task::AbortHandle;
 
     static RUNTIME: OnceLock<tokio::runtime::Handle> = OnceLock::new();
+    thread_local!(static KEPT: RefCell<Option<Vec<AbortHandle>>> = const { RefCell::new(None) });
+
+    /// Runs `start` and returns what ends the tasks it began, which would go on for as long as the
+    /// app does in the fallback.
+    pub(crate) fn kept(start: impl FnOnce()) -> Vec<AbortHandle> {
+        KEPT.set(Some(Vec::new()));
+        start();
+        KEPT.take().unwrap_or_default()
+    }
 
     pub(crate) fn set(handle: tokio::runtime::Handle) {
         let _ = RUNTIME.set(handle);
@@ -262,6 +298,12 @@ pub mod async_runtime {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        JoinHandle(runtime().spawn(work))
+        let task = runtime().spawn(work);
+        KEPT.with_borrow_mut(|kept| {
+            if let Some(kept) = kept {
+                kept.push(task.abort_handle());
+            }
+        });
+        JoinHandle(task)
     }
 }

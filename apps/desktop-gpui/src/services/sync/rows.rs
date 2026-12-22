@@ -5,7 +5,7 @@ use nuvio_core::{library::is_server_item_id, watched::WatchedDeleteKey};
 use nuvio_trackers::{
     WatchProgressEntry, WatchProgressState, WatchedState,
     state::{DELTA_PAGE_SIZE, entry_to_record},
-    tracking::WatchProgressSource,
+    tracking::{LibrarySourceMode, WatchProgressSource},
     watched::{WATCHED_DELTA_PAGE_SIZE, WATCHED_PAGE_SIZE, WatchedItem, watched_item_key},
 };
 use std::collections::BTreeMap;
@@ -21,6 +21,11 @@ impl Library {
         if self.ready { Ok(()) } else { self.sync(link).await }
     }
     pub async fn sync(&mut self, link: &Link) -> Step {
+        // A library that a service keeps is read there (`pull_library`).
+        if link.data.tracking().library_source() != LibrarySourceMode::Local {
+            self.ready = true;
+            return self.send(link).await;
+        }
         let work = link
             .accounts
             .sync_library_for(&link.data.db, link.data.profile, &link.user);
@@ -41,6 +46,15 @@ impl Library {
 /// tracking service.
 fn kept_in_account(link: &Link) -> Step<bool> {
     Ok(link.data.watch_progress_source()? == WatchProgressSource::NuvioSync)
+}
+
+/// Whether the account's own progress and history are here as a whole.
+pub(super) fn history_read(link: &Link, progress: &Progress, watched: &Watched) -> Step<bool> {
+    Ok(progress.ready
+        && watched.ready
+        && kept_in_account(link)?
+        && link.data.progress()?.delta_initialized
+        && stored_marks(link)?.delta_initialized)
 }
 
 /// `WatchProgressRepository`.

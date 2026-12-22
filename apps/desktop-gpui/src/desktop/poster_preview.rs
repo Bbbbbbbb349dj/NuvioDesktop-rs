@@ -133,7 +133,7 @@ impl Player {
         })
         .detach();
     }
-    fn poster_read_badges(&mut self, token: u64, cx: &mut Context<Self>) {
+    pub(super) fn poster_read_badges(&mut self, token: u64, cx: &mut Context<Self>) {
         let a = self.app();
         let Some(d) = a.data.clone() else { return };
         let Some((m, _)) = &a.preview.selection else {
@@ -141,18 +141,7 @@ impl Player {
         };
         let (kind, id) = (m.kind.clone(), m.id.clone());
         let job = rt().spawn_blocking(move || -> Result<(bool, bool)> {
-            let saved =
-                d.db.is_in_library(d.profile, &kind, &id)
-                    .map_err(|_| "Library unavailable.")?;
-            let state = nuvio_trackers::WatchedState::decode(
-                d.db.watched_payload(d.profile)
-                    .map_err(|_| "History unavailable.")?
-                    .as_deref(),
-            );
-            Ok((
-                saved,
-                state.is_watched(&id, &kind, None, None) || state.is_fully_watched_series(&id, &kind),
-            ))
+            Ok((d.is_saved(&kind, &id)?, d.poster_watched(&kind, &id)))
         });
         cx.spawn(async move |weak, cx| {
             if let Ok(Ok((saved, watched))) = job.await {
@@ -207,37 +196,17 @@ impl Player {
             return;
         }
         let token = h.sequence;
+        if matches!(act, Action::Save) {
+            h.confirm_remove = false;
+            self.toggle_library(LibraryItem::from_preview(&m, services::now()), saved, cx);
+            return;
+        }
         h.busy = true;
         cx.notify();
         let job = rt().spawn(async move {
-            match act {
-                Action::Save => {
-                    // Only mutate the state the user just saw; never invert a change from another window.
-                    if d.db
-                        .is_in_library(d.profile, &m.kind, &m.id)
-                        .map_err(|_| "Library unavailable.")?
-                        != saved
-                    {
-                        return Err("Library changed; reopen the preview.");
-                    }
-                    if saved {
-                        d.db.remove_library_item(d.profile, &m.kind, &m.id)
-                            .map_err(|_| "Could not remove from Library.")?;
-                    } else {
-                        d.db.upsert_library_item(d.profile, &LibraryItem::from_preview(&m, services::now()))
-                            .map_err(|_| "Could not save to Library.")?;
-                    }
-                    d.set_poster_membership(&m.kind, &m.id, !saved);
-                }
-                Action::Watched => {
-                    let meta = d
-                        .meta(&m.kind, &m.id)
-                        .await
-                        .map_err(|_| "Could not load this title.")?;
-                    d.toggle_title_watched(&meta, None)
-                        .map_err(|_| "Could not change watched status.")?;
-                }
-            }
+            d.toggle_poster_watched(&m)
+                .await
+                .map_err(|_| "Could not change watched status.")?;
             Ok::<(), &'static str>(())
         });
         cx.spawn(async move |weak, cx| {

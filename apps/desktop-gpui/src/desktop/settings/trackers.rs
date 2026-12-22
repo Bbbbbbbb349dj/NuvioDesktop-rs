@@ -237,7 +237,7 @@ fn fill(cx: &gpui::App, key: &str, with: &[&str]) -> String {
     pattern(cx, key, say(cx, key), &with)
 }
 /// The services answer with the name of a text or with a sentence.
-fn message(raw: &str, cx: &gpui::App) -> String {
+pub(in crate::desktop) fn message(raw: &str, cx: &gpui::App) -> String {
     let raw = raw.trim_matches(['\u{2}', '\u{3}']);
     match say(cx, raw) {
         "" => raw.to_owned(),

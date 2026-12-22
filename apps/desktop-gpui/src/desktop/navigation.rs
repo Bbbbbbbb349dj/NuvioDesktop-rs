@@ -253,10 +253,7 @@ impl Player {
                 self.restore_title(kept, cx);
                 self.job(
                     async move {
-                        let saved = data
-                            .db
-                            .is_in_library(data.profile, &title.kind, &title.id)
-                            .map_err(|e| e.to_string())?;
+                        let saved = data.is_saved(&title.kind, &title.id)?;
                         Ok((saved, data.details_state(&title)?))
                     },
                     cx,

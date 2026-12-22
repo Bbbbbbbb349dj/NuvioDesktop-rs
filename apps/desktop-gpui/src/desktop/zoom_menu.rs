@@ -44,11 +44,14 @@ impl Row {
             run: Rc::new(run),
         }
     }
+    pub(super) fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
     /// An action that takes the title away: its picture burns instead of going back.
     pub(super) fn burning(mut self) -> Self {
-        self.danger = true;
         self.burns = true;
-        self
+        self.danger()
     }
 }
 

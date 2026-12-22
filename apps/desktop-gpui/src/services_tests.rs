@@ -1,5 +1,5 @@
 use super::*;
-use nuvio_core::PlayerPlaybackSnapshot;
+use nuvio_core::{PlayerPlaybackSnapshot, library::LibraryItem};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::thread;
@@ -85,7 +85,9 @@ async fn real_http_catalog_to_player_identity_to_sqlite_resume() {
     let card = &rows[0].items[0];
     let m = d.meta(&card.kind, &card.id).await.unwrap();
     assert_eq!(m.name, "Fixture movie");
-    assert!(d.toggle_save(&m).unwrap());
+    let saved = tracking::library::Change::Save(Box::new(LibraryItem::from_details(&m, 0)));
+    let saved = d.change_library(saved, &[]).await.ok().unwrap();
+    assert_eq!((saved.saved, saved.status), (Some(true), Some("plantowatch")));
     assert_eq!(d.library().unwrap()[0].id, m.id);
     let (streams, failed) = d.streams(&Arc::new(m.clone()), &m.id).await.unwrap();
     assert_eq!(failed, 0);

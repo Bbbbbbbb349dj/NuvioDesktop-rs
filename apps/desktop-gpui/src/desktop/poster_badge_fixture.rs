@@ -234,7 +234,7 @@ fn real_desktop_poster_settings_change_landscape_art_and_saved_badges_after_relo
     assert!(!marked("library-badge:tt0000555"));
     assert!(marked("clearlogo:tt0000555"));
     assert!(!sibling.poster.always_show_landscape_clearlogo && sibling.poster.show_library_badge);
-    assert!(!sibling.poster_in_library("movie:tt0000555"));
+    assert!(!sibling.poster_in_library("movie", "tt0000555"));
     assert!(
         data.db
             .get_setting("poster_card_style")
