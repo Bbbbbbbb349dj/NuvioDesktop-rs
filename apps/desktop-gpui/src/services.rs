@@ -284,6 +284,16 @@ pub struct Rail {
     pub more: bool,
     pub skip: u32,
 }
+impl Rail {
+    /// Adds the next page, without the titles already here.
+    pub(crate) fn append(&mut self, page: Rail) {
+        let mut seen: std::collections::HashSet<_> = self.items.iter().map(MetaPreview::stable_key).collect();
+        self.items
+            .extend(page.items.into_iter().filter(|m| seen.insert(m.stable_key())));
+        self.more = page.more && page.skip > self.skip;
+        self.skip = page.skip;
+    }
+}
 pub struct Browse {
     pub rails: Vec<Rail>,
     pub failed: usize,

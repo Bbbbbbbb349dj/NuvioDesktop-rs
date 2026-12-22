@@ -7,17 +7,24 @@ use nuvio_core::{
     meta::{MetaPreview, MetaTrailer},
     poster::PosterCardStyle,
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, hash::Hasher, sync::Arc};
 use tokio::sync::mpsc::Sender;
 const COLLECTION_SOURCE_LIMIT: usize = 6;
 const COLLECTION_ITEMS_PER_SOURCE: usize = 8;
-const REQUEST_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+const REQUESTS_AT_ONCE: usize = 4;
+/// A Home row holds this many titles, from at most this many pages.
+pub(crate) const ROW_ITEMS: usize = 64;
+const ROW_PAGES: u8 = 4;
 
+/// One catalog of Home, as a row, as a source of the featured titles or both.
 #[derive(Clone)]
-pub(super) struct Definition {
-    pub(super) catalog: Catalog,
-    pub(super) shelf: bool,
-    pub(super) hero: bool,
+pub(crate) struct Definition {
+    /// Changes with everything that changes what the catalog answers, so that a loaded row is
+    /// reused exactly while it is still the same.
+    pub(crate) id: Arc<str>,
+    pub(crate) catalog: Catalog,
+    pub(crate) shelf: bool,
+    pub(crate) hero: bool,
 }
 pub(crate) struct HomeSpec {
     pub has_catalog_sources: bool,
@@ -26,34 +33,65 @@ pub(crate) struct HomeSpec {
     pub catalog_order: Vec<String>,
     pub collection_error: bool,
     pub trailers: bool,
-    definitions: Vec<Definition>,
+    pub definitions: Vec<Definition>,
+}
+/// The part of a catalog that has loaded so far.
+#[derive(Clone)]
+pub(crate) struct Loaded {
+    pub(crate) rail: Arc<Rail>,
+    pages: u8,
+}
+impl Loaded {
+    fn unfinished(&self) -> bool {
+        self.rail.more
+            && !self.rail.items.is_empty()
+            && self.rail.items.len() < ROW_ITEMS
+            && self.pages < ROW_PAGES
+    }
+}
+pub(crate) struct Request {
+    pub(crate) definition: Definition,
+    /// What an earlier load left; only the rest of it is asked for.
+    pub(crate) loaded: Option<Loaded>,
 }
 pub(crate) enum HomeEvent {
-    Rail {
-        position: usize,
-        visible: bool,
-        hero: bool,
-        rail: Box<Rail>,
-    },
-    Failed,
-    Fallback(Vec<MetaPreview>),
+    Loaded(Arc<str>, Loaded),
+    Failed(Arc<str>),
+    /// Every catalog has answered. What follows only makes the rows longer.
+    Settled,
+}
+fn definition_id(catalog: &Catalog) -> Arc<str> {
+    let mut hash = std::hash::DefaultHasher::new();
+    let manifest = &catalog.manifest;
+    for part in [
+        manifest.transport_url.as_str(),
+        &manifest.version,
+        &serde_json::to_string(&catalog.entry).unwrap_or_default(),
+    ] {
+        hash.write(part.as_bytes());
+        hash.write_u8(0xff);
+    }
+    format!("{}|{:x}", settings::catalog_key(catalog), hash.finish()).into()
 }
 fn configured(catalogs: Vec<Catalog>, s: &HomeCatalogSettings, hero: &[String]) -> Vec<Definition> {
-    let get = |c: &Catalog| {
-        let key = settings::catalog_key(c);
-        s.items.iter().find(|p| p.key == key)
-    };
-    let eligible = catalogs.into_iter().filter(|c| c.entry.shows_on_home());
-    eligible
+    let mut seen = HashSet::new();
+    catalogs
         .into_iter()
+        .filter(|c| c.entry.shows_on_home())
         .filter_map(|catalog| {
-            let shelf = get(&catalog).is_none_or(|p| p.enabled);
-            let hero = s.hero_enabled && hero.contains(&settings::catalog_key(&catalog));
-            (shelf || hero).then_some(Definition { catalog, shelf, hero })
+            let key = settings::catalog_key(&catalog);
+            let shelf = s.items.iter().find(|p| p.key == key).is_none_or(|p| p.enabled);
+            let hero = s.hero_enabled && hero.contains(&key);
+            (seen.insert(key) && (shelf || hero)).then(|| Definition {
+                id: definition_id(&catalog),
+                catalog,
+                shelf,
+                hero,
+            })
         })
         .collect()
 }
-pub(super) fn release_filter(rows: &mut Vec<MetaPreview>, s: &HomeCatalogSettings) {
+pub(crate) fn release_filter(rows: &mut Vec<MetaPreview>, s: &HomeCatalogSettings) {
     if !s.hide_unreleased_content {
         return;
     }
@@ -164,82 +202,120 @@ impl Data {
         })
     }
 
-    pub(crate) async fn home_feed(self, spec: HomeSpec, tx: Sender<HomeEvent>) {
-        use HomeEvent::*;
-        let settings = spec.settings;
-        let fetcher = self.clone();
-        let mut prioritized: Vec<_> = spec.definitions.into_iter().enumerate().collect();
-        prioritized.sort_by_key(|(_, definition)| !definition.hero);
-        let requests = prioritized.into_iter().map(move |(position, def)| {
-            let d = fetcher.clone();
-            async move {
-                let r = tokio::time::timeout(REQUEST_BUDGET, d.page(def.catalog, "", None, 0)).await;
-                (position, def.shelf, def.hero, r.ok().and_then(Result::ok))
-            }
+    /// Loads the first page of every catalog, four at a time, then the rest of the rows shown.
+    pub(crate) async fn home_feed(self, requests: Vec<Request>, tx: Sender<HomeEvent>) {
+        let first = requests.iter().filter(|r| r.loaded.is_none()).map(|r| {
+            let (d, catalog, id) = (
+                self.clone(),
+                r.definition.catalog.clone(),
+                r.definition.id.clone(),
+            );
+            async move { (id, d.page(catalog, "", None, 0).await) }
         });
-        let mut active = stream::iter(requests).buffer_unordered(4);
-        let mut has_hero = false;
-        while let Some((position, visible, hero, outcome)) = active.next().await {
-            let event = if let Some(mut rail) = outcome {
-                release_filter(&mut rail.items, &settings);
-                has_hero |= hero && !rail.items.is_empty();
-                Rail {
-                    position,
-                    visible,
-                    hero,
-                    rail: Box::new(rail),
+        let mut rows: Vec<_> = requests
+            .iter()
+            .map(|r| (r.definition.id.clone(), r.definition.shelf, r.loaded.clone()))
+            .collect();
+        let mut answers = stream::iter(first.collect::<Vec<_>>()).buffer_unordered(REQUESTS_AT_ONCE);
+        while let Some((id, answer)) = answers.next().await {
+            let event = match answer {
+                Ok(rail) => {
+                    let loaded = Loaded {
+                        rail: Arc::new(rail),
+                        pages: 1,
+                    };
+                    if let Some(row) = rows.iter_mut().find(|(row, ..)| *row == id) {
+                        row.2 = Some(loaded.clone());
+                    }
+                    HomeEvent::Loaded(id, loaded)
                 }
-            } else {
-                Failed
+                Err(_) => HomeEvent::Failed(id),
             };
             if tx.send(event).await.is_err() {
                 return;
             }
         }
-        if settings.hero_enabled && !has_hero {
-            let mut sources = Vec::new();
-            'collections: for collection in &spec.collections {
-                for folder in &collection.folders {
-                    for source in super::library::folder_sources(folder) {
-                        if sources.len() == COLLECTION_SOURCE_LIMIT {
-                            break 'collections;
-                        }
-                        sources.push(source);
-                    }
-                }
-            }
-            let results = stream::iter(sources.into_iter().map(move |source| {
-                let d = self.clone();
-                let settings = settings.clone();
-                async move {
-                    let mut rows = tokio::time::timeout(REQUEST_BUDGET, d.collection_page(vec![source]))
-                        .await
-                        .ok()
-                        .and_then(Result::ok)
-                        .map(|p| p.items)
-                        .unwrap_or_default();
-                    rows.truncate(COLLECTION_ITEMS_PER_SOURCE);
-                    release_filter(&mut rows, &settings);
-                    rows
-                }
-            }))
-            .buffered(4)
-            .collect::<Vec<_>>()
-            .await;
-            let mut merged = Vec::new();
-            let mut seen = HashSet::new();
-            for i in 0..COLLECTION_ITEMS_PER_SOURCE {
-                for items in &results {
-                    if let Some(item) = items.get(i)
-                        && seen.insert(item.stable_key())
-                    {
-                        merged.push(item.clone());
-                    }
-                }
-            }
-            merged.truncate(8);
-            let _ = tx.send(Fallback(merged)).await;
+        if tx.send(HomeEvent::Settled).await.is_err() {
+            return;
         }
+        let rest: Vec<_> = rows
+            .into_iter()
+            .filter_map(|(id, shelf, loaded)| Some((id, loaded.filter(|l| shelf && l.unfinished())?)))
+            .collect();
+        for batch in rest.chunks(REQUESTS_AT_ONCE) {
+            let longer = futures::future::join_all(batch.iter().map(|(id, loaded)| {
+                let (d, id, loaded) = (self.clone(), id.clone(), loaded.clone());
+                async move { (id, d.rest_of_row(loaded).await) }
+            }))
+            .await;
+            for (id, loaded) in longer {
+                if let Some(loaded) = loaded
+                    && tx.send(HomeEvent::Loaded(id, loaded)).await.is_err()
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// The row with its next pages; `None` when nothing came of them.
+    async fn rest_of_row(&self, mut row: Loaded) -> Option<Loaded> {
+        let before = row.pages;
+        while row.unfinished() {
+            let rail = &row.rail;
+            let Ok(page) = self
+                .page(rail.catalog.clone(), "", rail.genre.clone(), rail.skip)
+                .await
+            else {
+                break;
+            };
+            Arc::make_mut(&mut row.rail).append(page);
+            row.pages += 1;
+        }
+        (row.pages > before).then_some(row)
+    }
+
+    /// Featured titles from the collections, for a Home whose own catalogs offer none.
+    pub(crate) async fn collection_hero(
+        self,
+        collections: Vec<Collection>,
+        settings: HomeCatalogSettings,
+    ) -> Vec<MetaPreview> {
+        let sources: Vec<_> = collections
+            .iter()
+            .flat_map(|collection| &collection.folders)
+            .flat_map(super::library::folder_sources)
+            .take(COLLECTION_SOURCE_LIMIT)
+            .collect();
+        let results = stream::iter(sources.into_iter().map(|source| {
+            let (d, settings) = (&self, &settings);
+            async move {
+                let mut rows = d
+                    .collection_page(vec![source])
+                    .await
+                    .map(|p| p.items)
+                    .unwrap_or_default();
+                rows.truncate(COLLECTION_ITEMS_PER_SOURCE);
+                release_filter(&mut rows, settings);
+                rows
+            }
+        }))
+        .buffered(REQUESTS_AT_ONCE)
+        .collect::<Vec<_>>()
+        .await;
+        let mut merged = Vec::new();
+        let mut seen = HashSet::new();
+        for i in 0..COLLECTION_ITEMS_PER_SOURCE {
+            for items in &results {
+                if let Some(item) = items.get(i)
+                    && seen.insert(item.stable_key())
+                {
+                    merged.push(item.clone());
+                }
+            }
+        }
+        merged.truncate(8);
+        merged
     }
 }
 
@@ -328,6 +404,14 @@ pub(crate) mod fixture {
         })
     }
 
+    fn requests(plan: HomeSpec) -> Vec<Request> {
+        let request = |definition| Request {
+            definition,
+            loaded: None,
+        };
+        plan.definitions.into_iter().map(request).collect()
+    }
+
     #[tokio::test]
     async fn home_feed_publishes_fast_shelf_while_slow_hidden_hero_is_pending() {
         let data = Data::new(Arc::new(nuvio_storage::Database::open_in_memory().unwrap()), 1, 1).unwrap();
@@ -338,38 +422,34 @@ pub(crate) mod fixture {
             r#"{"hideUnreleasedContent":true,"items":[{"key":"fixture.slow:movie:featured","enabled":false,"heroSourceEnabled":true,"order":0},{"key":"fixture.fast:movie:featured","enabled":true,"heroSourceEnabled":false,"order":1,"customTitle":"A custom title"}]}"#).unwrap();
         let plan = data.native_home_spec().unwrap();
         let pref = plan.settings.clone();
+        let rows = plan.definitions.clone();
+        assert!(!rows[0].shelf && rows[0].hero && rows[1].shelf && !rows[1].hero);
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        let work = tokio::spawn(data.home_feed(plan, tx));
+        let work = tokio::spawn(data.home_feed(requests(plan), tx));
         let first = tokio::time::timeout(Duration::from_secs(2), rx.recv())
             .await
             .unwrap()
             .unwrap();
-        let HomeEvent::Rail {
-            visible: true,
-            hero: false,
-            rail,
-            ..
-        } = first
-        else {
+        let HomeEvent::Loaded(id, row) = first else {
             panic!("Fast shelf was not first")
         };
-        assert_eq!(rail.items.len(), 1);
-        assert_eq!(shelf_title(&rail, &pref), "A custom title");
+        assert_eq!(id, rows[1].id);
+        let mut items = row.rail.items.clone();
+        release_filter(&mut items, &pref);
+        assert_eq!(items.len(), 1);
+        assert_eq!(shelf_title(&row.rail, &pref), "A custom title");
         release.send(()).unwrap();
         let second = tokio::time::timeout(Duration::from_secs(2), rx.recv())
             .await
             .unwrap()
             .unwrap();
-        let HomeEvent::Rail {
-            visible: false,
-            hero: true,
-            rail,
-            ..
-        } = second
-        else {
+        let HomeEvent::Loaded(id, row) = second else {
             panic!("Hidden hero was discarded")
         };
-        assert_eq!(rail.items[0].name, "Slow");
+        assert_eq!(id, rows[0].id);
+        assert_eq!(row.rail.items[0].name, "Slow");
+        assert!(matches!(rx.recv().await, Some(HomeEvent::Settled)));
+        assert!(rx.recv().await.is_none());
         work.await.unwrap();
         slow.join().unwrap();
         fast.join().unwrap();
@@ -385,11 +465,7 @@ pub(crate) mod fixture {
         let spec = data.native_home_spec().unwrap();
         assert!(spec.definitions.is_empty());
         assert_eq!(spec.collections.len(), 1);
-        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        data.home_feed(spec, tx).await;
-        let HomeEvent::Fallback(items) = rx.recv().await.unwrap() else {
-            panic!("Hidden shelf surfaced")
-        };
+        let items = data.collection_hero(spec.collections, spec.settings).await;
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].name, "Collection artwork");
         reply.join().unwrap();

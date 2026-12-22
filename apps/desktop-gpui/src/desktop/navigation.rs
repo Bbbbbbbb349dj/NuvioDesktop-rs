@@ -87,6 +87,7 @@ impl Desktop {
         self.series_ui.season_menu = None;
         self.notice = None;
         self.panes.clear();
+        self.page_scroll = gpui::ScrollHandle::new();
         self.stream_results.invalidate();
         self.stream_groups.clear();
         self.stream_search = None;
@@ -102,37 +103,17 @@ impl Player {
         let Some(d) = a.data.clone() else { return };
         a.navigate(Page::Section(s), false);
         a.back.clear();
-        a.rails.clear();
-        if s == Section::Home {
-            a.home = Default::default();
-            a.home_collections.clear();
-        }
-        a.lib.clear();
         a.history = Default::default();
         a.addons.clear();
         a.addon_remove = None;
-        a.searches.clear();
-        let writes = a.finishing.clone();
+        // A tab keeps what it showed; only what changed since then is read again.
         match s {
-            Section::Home => self.start_home(d, writes, cx),
-            Section::Search => self.start_search(cx),
-            Section::Library => {
-                self.app().library_display = Default::default();
-                self.job(
-                    async move {
-                        let library = d.library()?;
-                        let mut display = library::saved::Display::load(&d)?;
-                        display.set_watched_titles(d.library_watch_flags(&library)?);
-                        Ok((library, display))
-                    },
-                    cx,
-                    |v, (items, display), _| {
-                        let a = v.app();
-                        a.lib = items;
-                        a.library_display = display;
-                    },
-                )
+            Section::Home => {
+                self.refresh_home(false, cx);
+                self.schedule_home_rotation(cx);
             }
+            Section::Search => self.resume_search(cx),
+            Section::Library => self.refresh_library(cx),
             Section::History => self.load_local_history(d, cx),
             Section::Addons => self.job(async move { d.addon_list() }, cx, |v, rows, _| {
                 v.app().addons = rows
@@ -141,9 +122,66 @@ impl Player {
         }
     }
 
+    fn refresh_library(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = self.app().data.clone() else { return };
+        self.job(
+            async move {
+                let library = d.library()?;
+                let mut display = library::saved::Display::load(&d)?;
+                display.set_watched_titles(d.library_watch_flags(&library)?);
+                Ok((library, display))
+            },
+            cx,
+            |v, (items, mut display), _| {
+                let a = v.app();
+                a.lib = items;
+                display.keep_filters(&a.library_display);
+                a.library_display = display;
+            },
+        )
+    }
+
+    /// `handleRootTabClick`: the selected tab goes back to its top, and from a page of Settings
+    /// one step back.
+    pub(super) fn tab_click(&mut self, tab: Section, cx: &mut Context<Self>) {
+        let a = self.app();
+        if shell::main_tab(&a.page) != Some(tab) {
+            return self.section(tab, cx);
+        }
+        match (&a.page, tab) {
+            (Page::Section(Section::Home), Section::Home) => {
+                let top = a.home.scroll.clone();
+                self.scroll_to_top(top, cx);
+            }
+            (Page::Section(Section::Search), Section::Search) => {
+                a.fields.focus_on(Field::Search);
+                let top = a.search_scroll.clone();
+                self.scroll_to_top(top, cx);
+                cx.notify();
+            }
+            (Page::Section(Section::Library), Section::Library) => {
+                let top = a.library_scroll.clone();
+                self.scroll_to_top(top, cx);
+            }
+            (Page::Section(Section::Settings), Section::Settings) => {
+                if a.fields.settings_search.is_empty() {
+                    for top in a.panes.all() {
+                        self.scroll_to_top(top, cx);
+                    }
+                } else {
+                    a.fields.settings_search.clear();
+                    a.fields.focus = None;
+                    cx.notify();
+                }
+            }
+            (_, Section::Settings) => self.back_screen(cx),
+            _ => self.section(tab, cx),
+        }
+    }
+
     pub(super) fn show_rails(&mut self, b: Browse) {
         let a = self.app();
-        a.rails = b.rails.into_iter().map(Arc::new).collect();
+        a.discovery.rails = b.rails.into_iter().map(Arc::new).collect();
         if b.failed != 0 {
             a.notice = Some(format!("{} catalog requests failed.", b.failed))
         }
@@ -161,63 +199,65 @@ impl Player {
         let a = self.app();
         if let Some(p) = a.back.pop() {
             let home = matches!(p, Page::Section(Section::Home));
-            if home && (!a.home.complete || a.rails.is_empty()) {
-                self.section(Section::Home, cx)
-            } else {
-                let restored = match &p {
-                    Page::Details(m) => {
-                        let same_stream_owner = matches!(&a.page, Page::Streams { meta, .. }
-                            if meta.kind == m.kind && meta.id == m.id);
-                        if !same_stream_owner {
-                            a.season = series::initial_season(m, None);
-                            a.series_ui = Default::default();
-                            a.description_expanded = false;
-                        }
-                        a.details = Default::default();
-                        a.saved = false;
-                        a.data.clone().map(|data| (data, m.clone()))
+            let restored = match &p {
+                Page::Details(m) => {
+                    let same_stream_owner = matches!(&a.page, Page::Streams { meta, .. }
+                        if meta.kind == m.kind && meta.id == m.id);
+                    if !same_stream_owner {
+                        a.season = series::initial_season(m, None);
+                        a.series_ui = Default::default();
+                        a.description_expanded = false;
                     }
-                    _ => None,
-                };
-                let history = if matches!(p, Page::Section(Section::History)) {
-                    a.data.clone()
-                } else {
-                    None
-                };
-                let restore_usenet = matches!(&p, Page::Setting(s) if s == "Usenet")
-                    .then(|| a.data.clone())
-                    .flatten();
-                a.navigate(p, false);
-                self.rejoin_streams(cx);
-                if let Some(data) = restore_usenet {
-                    if data.db.provider_credentials_available() {
-                        self.job(async move { data.usenet_profile_config() }, cx, |v, config, _| {
-                            v.app().usenet_settings.restore_sources(config);
-                        });
-                    }
-                } else if home {
-                    self.resume_home(cx)
-                } else if let Some(data) = history {
-                    self.refresh_local_history(data, cx)
-                } else if matches!(self.app().page, Page::LibraryExtras(library::Screen::SavedSection(_))) {
-                    self.refresh_saved_section(cx)
-                } else if let Some((data, title)) = restored {
-                    self.job(
-                        async move {
-                            let saved = data
-                                .db
-                                .is_in_library(data.profile, &title.kind, &title.id)
-                                .map_err(|e| e.to_string())?;
-                            Ok((saved, data.details_state(&title)?))
-                        },
-                        cx,
-                        |v, (saved, state), _| {
-                            let a = v.app();
-                            a.saved = saved;
-                            a.details = state;
-                        },
-                    );
+                    a.details = Default::default();
+                    a.saved = false;
+                    a.data.clone().map(|data| (data, m.clone()))
                 }
+                _ => None,
+            };
+            let history = if matches!(p, Page::Section(Section::History)) {
+                a.data.clone()
+            } else {
+                None
+            };
+            let restore_usenet = matches!(&p, Page::Setting(s) if s == "Usenet")
+                .then(|| a.data.clone())
+                .flatten();
+            a.navigate(p, false);
+            self.rejoin_streams(cx);
+            if let Some(data) = restore_usenet {
+                if data.db.provider_credentials_available() {
+                    self.job(async move { data.usenet_profile_config() }, cx, |v, config, _| {
+                        v.app().usenet_settings.restore_sources(config);
+                    });
+                }
+            } else if home {
+                self.refresh_home(false, cx);
+                self.schedule_home_rotation(cx);
+            } else if let Some(data) = history {
+                self.refresh_local_history(data, cx)
+            } else if matches!(
+                self.app().page,
+                Page::LibraryExtras(library::Screen::SavedSection(_))
+            ) {
+                self.refresh_saved_section(cx)
+            } else if matches!(self.app().page, Page::Section(Section::Library)) {
+                self.refresh_library(cx)
+            } else if let Some((data, title)) = restored {
+                self.job(
+                    async move {
+                        let saved = data
+                            .db
+                            .is_in_library(data.profile, &title.kind, &title.id)
+                            .map_err(|e| e.to_string())?;
+                        Ok((saved, data.details_state(&title)?))
+                    },
+                    cx,
+                    |v, (saved, state), _| {
+                        let a = v.app();
+                        a.saved = saved;
+                        a.details = state;
+                    },
+                );
             }
         } else if matches!(a.page,Page::Section(s) if s!=Section::Home) {
             self.section(Section::Home, cx)

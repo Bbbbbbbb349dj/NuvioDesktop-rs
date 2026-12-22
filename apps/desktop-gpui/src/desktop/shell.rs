@@ -140,7 +140,7 @@ pub(super) fn sidebar(a: &Desktop, selected: Section, cx: &Context<Player>) -> S
             .gap(px(10.))
             .cursor_pointer()
             .overflow_hidden()
-            .on_click(cx.listener(move |v, _, _, cx| v.section(tab, cx)))
+            .on_click(cx.listener(move |v, _, _, cx| v.tab_click(tab, cx)))
             .child(slot);
         if expanded {
             item = item.child(
@@ -158,7 +158,7 @@ pub(super) fn sidebar(a: &Desktop, selected: Section, cx: &Context<Player>) -> S
             format!("nav:{i}"),
             a,
             cx,
-            move |v, cx| v.section(tab, cx),
+            move |v, cx| v.tab_click(tab, cx),
         ))
     }
     bar.child(rows)

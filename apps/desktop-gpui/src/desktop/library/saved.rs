@@ -204,6 +204,13 @@ fn effective_kind<'a>(model: &'a Display, entries: &[LibraryItem]) -> Option<&'a
         .filter(|selected| entries.iter().any(|entry| category(entry) == *selected))
 }
 impl Display {
+    /// The filters last for the session; the rest is read from the profile.
+    pub(in crate::desktop) fn keep_filters(&mut self, shown: &Self) {
+        self.watched = shown.watched;
+        self.genre = shown.genre.clone();
+        self.year = shown.year;
+        self.batches = shown.batches.clone();
+    }
     pub(in crate::desktop) fn set_watched_titles(&mut self, titles: BTreeSet<String>) {
         self.watched_titles = titles
     }
