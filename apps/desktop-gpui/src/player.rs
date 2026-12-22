@@ -1,6 +1,8 @@
 //! One libmpv session per open file. Only the newest image and snapshot cross
 //! into GPUI. Neither a slow window nor a paused player can grow a frame queue.
 mod frame_delivery;
+#[cfg(any(windows, test))]
+mod runtime_discovery;
 #[path = "track_choices.rs"]
 mod track_choices;
 pub use frame_delivery::Receiver as OutputReceiver;
@@ -761,13 +763,34 @@ fn play(
 ) -> Result<()> {
     let started = Instant::now();
     let diagnostics = std::env::var("NUVIO_GPUI_DIAGNOSTICS").as_deref() == Ok("1");
-    let dirs = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(Path::to_owned))
-        .into_iter()
-        .collect::<Vec<_>>();
-    let candidates = mpv_ffi::library_candidates(mpv_ffi::libmpv_path_override().as_deref(), &dirs);
-    let api = mpv_ffi::load_global(&candidates).map_err(|_| "Install libmpv 2 or place it beside Nuvio.")?;
+    #[cfg(windows)]
+    let api = {
+        use runtime_discovery::RuntimeError;
+        let exe = std::env::current_exe().map_err(|_| RuntimeError::ExecutableLocation.message())?;
+        let choice = runtime_discovery::choose(&exe, mpv_ffi::libmpv_path_override().as_deref())
+            .map_err(RuntimeError::message)?;
+        let api = mpv_ffi::load_global(&[choice.path().to_owned()]).map_err(|error| {
+            match error {
+                nuvio_core::PlayerError::MissingSymbol(_) => RuntimeError::Incompatible,
+                _ => RuntimeError::Unreadable,
+            }
+            .message()
+        })?;
+        choice
+            .verify_loaded(api.path(), api.has_render_api(), api.client_api_version().0)
+            .map_err(RuntimeError::message)?;
+        api
+    };
+    #[cfg(not(windows))]
+    let api = {
+        let dirs = std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(Path::to_owned))
+            .into_iter()
+            .collect::<Vec<_>>();
+        let candidates = mpv_ffi::library_candidates(mpv_ffi::libmpv_path_override().as_deref(), &dirs);
+        mpv_ffi::load_global(&candidates).map_err(|_| "Install libmpv 2 or place it beside Nuvio.")?
+    };
     let mut profile = MpvOptionsProfile::default();
     // Let integration tests decode and switch audio on hosts without a sound device.
     #[cfg(test)]

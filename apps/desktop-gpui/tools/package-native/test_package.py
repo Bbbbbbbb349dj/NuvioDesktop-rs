@@ -97,6 +97,20 @@ class PackagingMetadata(unittest.TestCase):
         for name in ("../libstdc++-6.dll", "bin/libstdc++-6.dll", "c:libstdc++-6.dll"):
             self.assertIsNone(pkg.DLL_NAME.fullmatch(name))
 
+    def test_first_party_media_os_imports_and_duplicate_descriptors(self):
+        names = ("avicap32.dll", "usp10.dll", "wsock32.dll", "KERNEL32.dll", "kernel32.dll")
+        runtime = pe(self.base / "libmpv-2.dll", dll=True, normal=names)
+        self.assertEqual(set(pkg.pe_imports(runtime)), {n.lower() for n in names})
+        self.assertTrue(all(pkg.windows_inbox_import(n.lower()) for n in names))
+        self.args.runtime = [runtime]
+        with patch.object(pkg, "run", self.compiler):
+            self.assertTrue(pkg.windows(self.args, self.stage, self.target).is_file())
+        for name in names:
+            self.assertNotIn(f'File "{name.lower()}"', self.script)
+        self.args.runtime.append(pe(self.base / "usp10.dll", dll=True))
+        with self.assertRaisesRegex(ValueError, "Do not bundle Windows inbox"):
+            pkg.windows(self.args, self.stage, self.target)
+
     def test_mismatched_runtime_machine_is_rejected(self):
         self.args.runtime = [pe(self.base / "libmpv-2.dll", machine=0xaa64, dll=True)]
         with self.assertRaisesRegex(ValueError, "Wrong-architecture"):

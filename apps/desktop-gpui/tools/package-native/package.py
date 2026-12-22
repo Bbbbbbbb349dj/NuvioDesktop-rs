@@ -131,15 +131,15 @@ def pe_machine(path, dll):
 # Inbox Windows 10/11 modules relevant to GPUI and ordinary media runtimes.
 # An unrecognized name is not looked up on the build host or silently bundled.
 WINDOWS_INBOX = frozenset("""
-    advapi32 avrt bcrypt bcryptprimitives cabinet cfgmgr32 clbcatq comctl32
+    advapi32 avicap32 avrt bcrypt bcryptprimitives cabinet cfgmgr32 clbcatq comctl32
     comdlg32 combase credui crypt32 cryptnet cryptui d2d1 d3d9 d3d11 d3d12
     d3dcompiler_47 dbghelp dcomp dnsapi dsound dwmapi dwrite dxcore dxgi
     gdi32 gdi32full hid imm32 iphlpapi kernel32 kernelbase ksuser mf
     mfplat mfreadwrite mmdevapi mpr msvcrt mswsock ncrypt netapi32
     normaliz ntdll ole32 oleacc oleaut32 opengl32 powrprof propsys psapi
     rasapi32 rpcrt4 secur32 setupapi shcore shell32 shlwapi sspicli
-    ucrtbase user32 userenv uxtheme version windowscodecs winhttp wininet winmm
-    winspool wintrust wldap32 ws2_32 wtsapi32
+    ucrtbase user32 userenv usp10 uxtheme version windowscodecs winhttp wininet winmm
+    winspool wintrust wldap32 ws2_32 wsock32 wtsapi32
 """.split())
 WINDOWS_API_SET = re.compile(r"(?:api|ext)-ms-win-[a-z0-9-]+-l[0-9]+-[0-9]+-[0-9]+\.dll")
 DLL_NAME = re.compile(r"[a-z0-9][a-z0-9._+-]{0,122}\.dll")
