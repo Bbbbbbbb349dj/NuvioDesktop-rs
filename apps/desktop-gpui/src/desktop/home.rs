@@ -760,7 +760,15 @@ pub(super) fn shows_hero_slot(a: &Desktop) -> bool {
             || a.home_collections.iter().any(|c| !c.folders.is_empty()))
 }
 
-pub(super) fn hero(a: &Desktop, width: f32, height: f32, active: bool, cx: &Context<Player>) -> Option<Div> {
+/// `rail` is how far the artwork goes on to the left of the page, under the sidebar.
+pub(super) fn hero(
+    a: &Desktop,
+    width: f32,
+    rail: f32,
+    height: f32,
+    active: bool,
+    cx: &Context<Player>,
+) -> Option<Div> {
     use super::{
         hero_fade::HeroSlot,
         hero_placeholder::{PlaceholderOptions, pending_kind, placeholder},
@@ -824,12 +832,13 @@ pub(super) fn hero(a: &Desktop, width: f32, height: f32, active: bool, cx: &Cont
             == nuvio_core::meta_screen::MetaScreenBackgroundMode::Cinematic
             && item.banner.as_ref().or(item.poster.as_ref()).is_some()
     });
+    let full = width + rail;
     let mut stage = div()
         .absolute()
         .top_0()
-        .left_0()
+        .left(px(-rail))
         .flex_none()
-        .w_full()
+        .w(px(full))
         .h(px(backdrop))
         .overflow_hidden()
         .when(!cinematic, |stage| stage.bg(rgb(bg)));
@@ -871,7 +880,7 @@ pub(super) fn hero(a: &Desktop, width: f32, height: f32, active: bool, cx: &Cont
         (0.46, 31),
         (0.54, 0),
     ];
-    let shades = stops.map(|(stop, alpha)| (width * stop, surface(alpha)));
+    let shades = stops.map(|(stop, alpha)| (full * stop, surface(alpha)));
     stage = stage.child(
         gpui::canvas(
             |_, _, _| (),
@@ -922,7 +931,7 @@ pub(super) fn hero(a: &Desktop, width: f32, height: f32, active: bool, cx: &Cont
         );
     let mut info = col()
         .absolute()
-        .left(px(pad))
+        .left(px(rail + pad))
         .bottom(px(bottom + (backdrop - h)))
         .w(px(((width - pad - 32.) * 0.58).clamp(100., 760.)))
         .gap_0();
@@ -1037,7 +1046,7 @@ pub(super) fn hero(a: &Desktop, width: f32, height: f32, active: bool, cx: &Cont
         let mut dots = row()
             .absolute()
             .bottom(px(16. + (backdrop - h)))
-            .left(px(pad))
+            .left(px(rail + pad))
             .gap(px(5.));
         for n in 0..home.slides.len() {
             dots = dots.child(

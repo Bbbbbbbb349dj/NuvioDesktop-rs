@@ -62,6 +62,10 @@ impl AssetSource for Assets {
         if path == "brand-mark.png" {
             return Ok(Some(Cow::Borrowed(include_bytes!("../assets/brand-mark.png"))));
         }
+        // `material:<name>` is the release's own Material icon of that name.
+        if let Some(name) = path.strip_prefix("material:") {
+            return Ok(material_icon(name).map(|svg| Cow::Owned(svg.into_bytes())));
+        }
         // The mirrored HUD is the source of truth for the monochrome SVG paths.
         // Extract just the requested symbol. No HTML or JavaScript is executed.
         let symbols = include_str!("../../desktop/player-ui/controls.html");
@@ -122,6 +126,18 @@ fn choose_ui_font(names: &[String]) -> &'static str {
         .unwrap_or(".SystemUIFont")
 }
 
+/// `Icon.svelte`'s drawing of an icon in `icons.ts`, which is generated from the Material sources.
+fn material_icon(name: &str) -> Option<String> {
+    let icons = include_str!("../../desktop/ui/src/lib/icons.ts");
+    let (_, paths) = icons.split_once("export const ICON_PATHS")?;
+    let (_, entry) = paths.split_once(&format!("\n  {name}:"))?;
+    let path = entry.split('"').nth(1)?;
+    let rule = if name == "grid" { "evenodd" } else { "nonzero" };
+    Some(format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"white\" fill-rule=\"{rule}\" d=\"{path}\"/></svg>"
+    ))
+}
+
 pub fn load_fonts(cx: &App) {
     UI_FONT.get_or_init(|| choose_ui_font(&cx.text_system().all_font_names()));
 }
@@ -132,7 +148,15 @@ pub fn ui_font_family() -> &'static str {
 
 #[cfg(test)]
 mod font_policy_tests {
-    use super::choose_ui_font;
+    use super::{choose_ui_font, material_icon};
+
+    #[test]
+    fn a_material_icon_is_found_by_its_whole_name() {
+        let check = material_icon("check").unwrap();
+        assert!(check.contains(" d=\"M") && !check.contains('\n'));
+        assert_ne!(check, material_icon("roundedCheck").unwrap());
+        assert!(material_icon("chec").is_none());
+    }
 
     #[test]
     fn selects_only_the_installed_reference_face_or_the_system_ui_family() {

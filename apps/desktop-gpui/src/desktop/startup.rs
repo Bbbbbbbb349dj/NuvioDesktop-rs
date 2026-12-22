@@ -13,7 +13,7 @@ const INDICATOR_RADIUS: f32 = 150. * 30. / 350.;
 const INDICATOR_STROKE: f32 = 50. * 30. / 350.;
 const CYCLE: Duration = Duration::from_secs(2);
 
-fn arc_at(elapsed: Duration, reduced: bool) -> (f32, f32) {
+pub(super) fn arc_at(elapsed: Duration, reduced: bool) -> (f32, f32) {
     if reduced {
         return (-90., 72.);
     }
@@ -47,6 +47,7 @@ pub(super) fn screen(a: &Desktop, cx: &Context<Player>) -> Div {
             .items_center()
             .justify_center()
             .child(mark)
+            .children(a.notice.clone().map(super::view::muted))
             .child(button("retry", "Try again", cx, |v, cx| v.start_desktop(cx)));
     }
     div()

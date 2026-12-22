@@ -103,6 +103,14 @@ impl Discovery {
         );
         (state.scroll.0.borrow().base_handle.offset().y, state.failed)
     }
+    /// Whether the tab already shows that a search or the first Discover page is loading.
+    pub(super) fn pending(&self, query: &str) -> bool {
+        if query.trim().is_empty() {
+            self.result.is_none()
+        } else {
+            self.search_completion.is_none()
+        }
+    }
     fn clear_search_results(&mut self) {
         if let Some(task) = self.search_abort.take() {
             task.abort();
@@ -353,12 +361,10 @@ pub(super) fn screen(a: &Desktop, rail: &Rail, width: f32, height: f32, cx: &Con
         )));
     } else if a.loading {
         body = body.child(
-            muted("Loading…")
+            super::toast::indicator("catalog-more", 28., Duration::ZERO, a)
                 .absolute()
                 .bottom(px(16.))
-                .right(px(pad))
-                .px_3()
-                .bg(gpui::rgb(0x232323)),
+                .right(px(pad)),
         );
     }
     body
