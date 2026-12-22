@@ -101,12 +101,18 @@ pub(in crate::desktop) fn backdrop(
     let shade = |alpha: f32| rgba(color << 8 | (alpha * 255.).round() as u32);
     let picture = picture_of(m);
     let cache = a.data.as_ref().and_then(|d| d.images.as_ref());
+    let preview = &a.home.trailer_preview;
+    let plays = preview.plays_for(&trailer::page_key(m));
+    let (share, fading) = if plays { preview.share(cx) } else { (0., false) };
+    // The shades let more of a trailer through than of a picture.
+    let depth = 1. - 0.7 * share;
+    let alone = a.home.detail_trailer.is_none();
     let layer = div()
         .absolute()
         .inset_0()
         .overflow_hidden()
         .bg(rgb(color))
-        .children(motion::next_frame(turning || springs));
+        .children(motion::next_frame(turning || springs || fading));
     let layer = if mode == Mode::Cinematic {
         let offset = scrolled.min(hero);
         let calm = 1. - ultrawide(width, height);
@@ -137,9 +143,18 @@ pub(in crate::desktop) fn backdrop(
                 a.artwork.banner(cache.clone(), url.clone(), pan, (above, tall))
             }));
         }
+        if alone {
+            preview.fit(width, tall, window.scale_factor(), true);
+        }
+        if plays {
+            stage = stage.children(striped(&pieces, share, |above| {
+                let piece = preview.piece(above, tall);
+                piece.expect("a trailer that plays has a frame")
+            }));
+        }
         let top = linear_gradient(
             180.,
-            linear_color_stop(shade(0.82), 0.),
+            linear_color_stop(shade(0.82 * depth), 0.),
             linear_color_stop(shade(0.), 1.),
         );
         layer
@@ -147,7 +162,7 @@ pub(in crate::desktop) fn backdrop(
             .child(
                 stage
                     .child(div().absolute().top_0().left_0().right_0().h(px(160.)).bg(top))
-                    .child(side_shade(pieces, width, color, &BANNER_SIDE, 1.)),
+                    .child(side_shade(pieces, width, color, &BANNER_SIDE, depth)),
             )
     } else {
         let (wide, whole) = frame(width, height);
@@ -174,8 +189,27 @@ pub(in crate::desktop) fn backdrop(
             };
             art = art.child(picture.absolute().inset_0().size_full());
         }
+        if alone {
+            preview.fit(wide, height, window.scale_factor(), true);
+        }
+        if plays && let Some(piece) = preview.piece(0., height) {
+            art = art.child(div().absolute().inset_0().opacity(share).child(piece.size_full()));
+        }
         let pieces = stripes(height, false, 1.);
-        layer.child(art.child(side_shade(pieces, wide, color, &PAGE_SIDE, 1.)))
+        // The page's own side stays covered.
+        let edge = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .w(gpui::relative(PAGE_SIDE[1].0))
+            .bg(linear_gradient(
+                90.,
+                linear_color_stop(shade(1.), 0.),
+                linear_color_stop(shade(0.), 1.),
+            ));
+        let side = side_shade(pieces, wide, color, &PAGE_SIDE, depth);
+        layer.child(art.child(side).when(share > 0., |art| art.child(edge)))
     };
     // `detailScrolledBackgroundAlpha`: the page's color comes over the picture.
     let gone = (scrolled / (hero * 0.75)).clamp(0., 1.);

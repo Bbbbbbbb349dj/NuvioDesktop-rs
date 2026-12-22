@@ -120,6 +120,7 @@ pin_incorrect
 pin_locked_try_again
 play_manually
 player_next_episode
+player_seek_position
 player_skip_intro
 profile_already_active
 profile_edit_add_title
@@ -400,6 +401,8 @@ detail_comments_title
 detail_more_like_this_powered_by_simkl
 detail_more_like_this_powered_by_tmdb
 detail_more_like_this_powered_by_trakt
+detail_tab_trailer
+detail_trailer_category_count
 detail_trailers_title
 details_actions_menu_label
 details_browse_kind_company
@@ -475,6 +478,11 @@ stream_default_name
 streams_empty_no_streams_message
 streams_refresh
 streams_size
+trailer_close
+trailer_enter_fullscreen
+trailer_exit_fullscreen
+trailer_no_playable_stream
+trailer_unable_to_play
 unit_bytes_gb
 unit_bytes_mb
 upcoming_section_title

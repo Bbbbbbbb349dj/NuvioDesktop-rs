@@ -70,7 +70,6 @@ impl Player {
     /// that were not there before are asked for, unless `force` asks for all of them again.
     pub(in crate::desktop) fn refresh_home(&mut self, force: bool, cx: &mut Context<Self>) {
         let a = self.app();
-        a.home.cancel_trailer_link();
         let Some(data) = a.data.clone() else { return };
         let writes = a.finishing.clone();
         let token = preview_epoch();

@@ -10,7 +10,7 @@ use crate::desktop::{
     motion, shell, spatial,
 };
 use crate::locale::tr;
-use gpui::{AnyElement, Stateful, canvas, relative};
+use gpui::{AnyElement, Stateful, relative};
 use nuvio_core::meta_screen::MetaScreenBackgroundMode as Mode;
 
 /// How far a page's picture and text move while it turns, out of the width.
@@ -28,6 +28,10 @@ pub(super) fn dimensions(width: f32, height: f32) -> (f32, f32, f32) {
         (p + (120. - p) * u).round(),
         (40. + 152. * u).round(),
     )
+}
+
+pub(in crate::desktop) fn banner_height(width: f32, height: f32) -> f32 {
+    dimensions(width, height).0
 }
 
 fn mode(a: &Desktop) -> Mode {
@@ -113,13 +117,14 @@ struct Stage {
     bottom: f32,
 }
 
-/// The pictures, the trailer over them and their shades. `waiting` draws what stands in for a
+/// The pictures, the trailer over them, of which `trailer` shows, and their shades. `waiting` draws what stands in for a
 /// picture that is on its way.
 fn backdrop(
     a: &Desktop,
     layers: &[Layer],
     stage: Stage,
     waiting: impl Fn() -> PlaceholderOptions,
+    trailer: f32,
     window: &Window,
 ) -> Div {
     let home = &a.home;
@@ -157,16 +162,16 @@ fn backdrop(
             }
         });
     let preview = &home.trailer_preview;
-    let video = preview
-        .frame
-        .as_ref()
-        .filter(|_| preview.key == featured.map(MetaPreview::stable_key));
+    let plays = featured.is_some_and(|item| preview.plays_for(&item.stable_key()));
+    if home.trailers {
+        preview.fit(full, stage.backdrop, window.scale_factor(), true);
+    }
     let still = layers.len() == 1;
     let arrived = featured
         .and_then(picture_of)
         .filter(|_| cache.is_some())
         .is_none_or(|url| a.artwork.variant_outcome(url, 1920).is_some());
-    if let Some(kind) = pending_kind(true, true, false, still && video.is_none() && !arrived, false) {
+    if let Some(kind) = pending_kind(true, true, false, still && !plays && !arrived, false) {
         view = view.child(
             placeholder(kind, waiting())
                 .absolute()
@@ -201,20 +206,10 @@ fn backdrop(
             }
         }
     }
-    if let Some(frame) = video {
-        view = view.children(striped(&stripes, 1., |above| {
-            let (frame, height) = (frame.clone(), px(stage.backdrop));
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| {
-                    let whole = gpui::Bounds::new(
-                        bounds.origin - point(px(0.), px(above)),
-                        gpui::size(bounds.size.width, height),
-                    );
-                    let placed = ObjectFit::Cover.get_bounds(whole, frame.size(0));
-                    let _ = window.paint_image(bounds, placed, px(0.).into(), frame, 0, false);
-                },
-            )
+    if plays {
+        view = view.children(striped(&stripes, trailer, |above| {
+            let piece = preview.piece(above, stage.backdrop);
+            piece.expect("a trailer that plays has a frame")
         }));
     }
     let fall = |from: f32, to: f32| {
@@ -293,23 +288,11 @@ fn copy(a: &Desktop, layer: Layer, stage: Stage, cx: &Context<Player>) -> Option
         });
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     let pill = pill.child(
-        canvas(|_, _, _| (), |b, _, _, _| HOME_HERO_DETAILS_BOUNDS.set(Some(b)))
+        gpui::canvas(|_, _, _| (), |b, _, _, _| HOME_HERO_DETAILS_BOUNDS.set(Some(b)))
             .absolute()
             .inset_0(),
     );
-    let mut actions = row().pt(px(24.)).gap(px(12.)).child(pill);
-    if home.trailers && current {
-        let selected = item.clone();
-        let label = if home.trailer_pending.is_some() {
-            "Looking up trailer…".into()
-        } else {
-            format!("{} ↗", tr(cx, "generic_trailer", "Trailer"))
-        };
-        let link = button("hero-trailer-link", label, cx, move |v, cx| {
-            v.open_home_trailer(selected.clone(), cx)
-        });
-        actions = actions.child(link.on_click(|_, _, cx| cx.stop_propagation()));
-    }
+    let actions = row().pt(px(24.)).gap(px(12.)).child(pill);
     let description = item.description.as_ref().filter(|text| !text.trim().is_empty());
     let text = col()
         .w_full()
@@ -484,20 +467,8 @@ pub(in crate::desktop) fn hero(
         pad,
         bottom,
     };
-    let muted = home.trailer_preview.muted;
-    let mute = home.trailer_preview.frame.is_some().then(|| {
-        let (label, icon) = if muted {
-            (
-                tr(cx, "compose_player_unmute", "Unmute"),
-                "material:roundedVolumeOff",
-            )
-        } else {
-            (tr(cx, "compose_player_mute", "Mute"), "material:roundedVolumeUp")
-        };
-        round_button("hero-preview-mute", label, icon, a)
-            .right(px(pad + 60.))
-            .on_click(cx.listener(|v, _, _, cx| v.toggle_preview_audio(cx)))
-    });
+    let (trailer, fading) = home.trailer_preview.share(cx);
+    let sound = trailer::sound_button(a, pad, trailer, cx);
     let (label, icon) = if window.is_fullscreen() {
         (
             tr(cx, "action_exit_fullscreen", "Exit fullscreen"),
@@ -518,15 +489,15 @@ pub(in crate::desktop) fn hero(
         .overflow_hidden()
         .children((home.slides.len() > 1).then(|| swipes(a, width, cx)))
         .children(layers.iter().filter_map(|layer| copy(a, *layer, stage, cx)))
-        .children(mute)
+        .children(sound)
         .child(fullscreen)
         .children(dots(a, &layers, pad, cx));
     Some(
         slot.h(px(h + stretch))
-            .child(backdrop(a, &layers, stage, options, window))
+            .child(backdrop(a, &layers, stage, options, trailer, window))
             .child(content)
             .children(metadata_overlay)
-            .children(motion::next_frame(moving || springs)),
+            .children(motion::next_frame(moving || springs || fading)),
     )
 }
 

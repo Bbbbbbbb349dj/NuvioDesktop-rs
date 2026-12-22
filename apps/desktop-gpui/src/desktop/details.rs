@@ -36,9 +36,16 @@ pub(super) struct Ui {
     tabs: HashMap<i32, MetaScreenSectionKey>,
     waiting: Cell<Option<Instant>>,
     ratings: Option<services::ratings::TitleRatings>,
+    /// The kind of trailers that is listed, and whether its menu is open.
+    pub(super) trailer_kind: Option<String>,
+    pub(super) trailer_menu: bool,
     later: Option<gpui::Task<()>>,
 }
 impl Ui {
+    /// Whether the page scrolled past the part above the sections.
+    pub(super) fn passed(&self, page: &gpui::ScrollHandle) -> bool {
+        self.hero.get() > 0. && -f32::from(page.offset().y) > self.hero.get()
+    }
     /// The clock of everything on the page that is still loading.
     pub(super) fn started(&self, cx: &gpui::App) -> Instant {
         let started = self
@@ -378,6 +385,12 @@ fn hero(
         .justify_end()
         .child(measure.absolute().inset_0())
         .child(info)
+        .children(trailer::sound_button(
+            a,
+            pad,
+            a.home.trailer_preview.share(cx).0,
+            cx,
+        ))
         .child(
             home::round_button("details-fullscreen", label, icon, a)
                 .right(px(pad))

@@ -162,9 +162,9 @@ impl Over {
 }
 
 /// `card-depth`: a sheen on the upper part and an edge of light that fades downwards.
-pub(super) fn depth(a: &Desktop, radius: f32) -> Option<AnyElement> {
+pub(super) fn depth(a: &Desktop, radius: f32, wanted: bool) -> Option<AnyElement> {
     let style = a.data.as_ref()?.card_depth;
-    if !style.enabled || !style.posters_enabled {
+    if !style.enabled || !wanted {
         return None;
     }
     let share = |value: i64| value.clamp(0, 100) as f32 / 100.;
@@ -306,7 +306,11 @@ pub(super) fn card(
     };
     tile = tile
         .children(over.draw(look.width, look.height))
-        .children(depth(a, radius))
+        .children(depth(
+            a,
+            radius,
+            a.data.as_ref().is_some_and(|d| d.card_depth.posters_enabled),
+        ))
         .child(
             a.spatial
                 .ring(key.clone(), radius, palette.focus_ring.to_rgb_u32()),

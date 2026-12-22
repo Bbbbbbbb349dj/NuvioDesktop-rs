@@ -107,7 +107,7 @@ impl Player {
     }
 
     /// Episodes may have aired while another window was in use.
-    pub(super) fn follow_window(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(in crate::desktop) fn follow_window(&mut self, window: &Window, cx: &mut Context<Self>) {
         let front = window.is_window_active();
         let Some(a) = self.desktop.as_mut() else { return };
         let before = a.home.progress.in_use.replace(front);

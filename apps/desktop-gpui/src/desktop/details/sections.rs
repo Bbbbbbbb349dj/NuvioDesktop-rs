@@ -196,10 +196,11 @@ fn one(key: Key, m: &Arc<MetaDetails>, a: &Desktop, place: Place, header: bool, 
             tr(cx, "detail_comments_title", "Comments").into(),
             comments::section(a, place.pad, cx),
         ),
-        Key::Trailers => titled(
-            tr(cx, "detail_trailers_title", "Trailers").into(),
-            detail_trailer::cards(m, a, place.width, place.pad, cx),
-        ),
+        Key::Trailers => {
+            let title = tr(cx, "detail_trailers_title", "Trailers");
+            let title = header.then(|| heading(title, place.inner()));
+            detail_trailer::section(m, a, place.width, place.pad, title, cx)
+        }
         Key::Details => {
             let title = if is_series(m) {
                 tr(cx, "details_show_details", "Show Details")
