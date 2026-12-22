@@ -1,0 +1,6 @@
+# Cross-platform byte pins for reviewed portable packaging helpers and receipts.
+*.py text eol=lf -filter -working-tree-encoding
+*.ps1 text eol=lf -filter -working-tree-encoding
+*.json text eol=lf -filter -working-tree-encoding
+*.md text eol=lf -filter -working-tree-encoding
+*.mp4 -text -filter -working-tree-encoding -diff -merge

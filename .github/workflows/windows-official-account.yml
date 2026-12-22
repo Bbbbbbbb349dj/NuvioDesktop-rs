@@ -3,11 +3,15 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Replay the existing pinned executable without rebuilding, or explicitly request a fresh build"
+        description: "Replay existing EXE, build a configured EXE, or explicitly run one private portable diagnostic (no artifact)"
         type: choice
-        options: [replay-existing, build-new]
+        options: [replay-existing, build-new, portable-probe]
         default: replay-existing
         required: true
+      expected_probe_commit:
+        description: 'Portable-probe only: full expected main commit (must equal this run SHA)'
+        type: string
+        required: false
       confirm_official_public_config:
         description: 'Owner requests this run with the pinned operator-published public client config'
         type: boolean
@@ -17,9 +21,9 @@ permissions:
   contents: read
 jobs:
   account-build:
-    if: github.repository == 'haaihond/nuvio-gpui' && github.ref == 'refs/heads/main' && inputs.confirm_official_public_config == true && inputs.mode == 'build-new'
+    if: github.repository == 'haaihond/nuvio-gpui' && github.ref == 'refs/heads/main' && inputs.confirm_official_public_config == true && (inputs.mode == 'build-new' || (inputs.mode == 'portable-probe' && inputs.expected_probe_commit == github.sha))
     runs-on: windows-2022
-    timeout-minutes: 90
+    timeout-minutes: ${{ inputs.mode == 'portable-probe' && 42 || 90 }}
     env:
       RUSTUP_TOOLCHAIN: '1.100.1'
       CARGO_INCREMENTAL: '0'
@@ -30,6 +34,32 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Preflight the explicit ephemeral candidate before paying for compilation
+        if: inputs.mode == 'portable-probe'
+        working-directory: .
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          NUVIO_EXPECTED_PROBE_COMMIT: ${{ inputs.expected_probe_commit }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+              $env:GITHUB_SHA -cne $env:NUVIO_EXPECTED_PROBE_COMMIT -or $env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$' -or
+              (git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Diagnostic requires the explicitly requested main checkout.' }
+          if ($env:RUSTFLAGS -or $env:CARGO_ENCODED_RUSTFLAGS -or $env:CARGO_BUILD_RUSTFLAGS -or $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS) { throw 'Unexpected inherited compiler flags.' }
+          if ((Get-Process -Id $PID).SessionId -eq 0 -or ![Environment]::UserInteractive) { throw 'No interactive Windows desktop.' }
+          if (!([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'No disposable firewall-control session.' }
+          $profiles=@(Get-NetFirewallProfile -PolicyStore ActiveStore)
+          if ($profiles.Count -ne 3 -or @($profiles | Where-Object { $_.Enabled -ne 'True' -or $_.AllowLocalFirewallRules -eq 'False' }).Count) { throw 'Required existing firewall policy unavailable.' }
+          python -B tools/windows-portable/candidate_probe.py --diagnostic-only --preflight-only
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate source/clean-host preflight failed; build not attempted.' }
+          $scratch=Join-Path $env:RUNNER_TEMP ('nuvio-portable-probe-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $scratch -ErrorAction Stop | Out-Null
+          "NUVIO_PROBE_SCRATCH=$scratch" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          $provider=New-Item -ItemType Directory -Path (Join-Path $scratch 'provider')
+          python -B tools/windows-portable/receive_candidate.py --diagnostic-only --directory $provider.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'The exact public runtime is unavailable; build not attempted.' }
+          'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static' | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Fetch locked crates without account config
         shell: bash
         run: |
@@ -79,12 +109,14 @@ jobs:
           & ../../tools/windows-console/verify-windows-subsystem.ps1 -ProductionMain ./src/main.rs -ProductionExecutable $bin -ExpectedExecutableSha256 $sha
           "NUVIO_ACCOUNT_EXE_SHA=$sha" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.mode == 'build-new'
         with:
           name: windows-x64-official-account-enabled-${{ github.sha }}
           path: ${{ runner.temp }}/official-account-artifact/nuvio-gpui-account-enabled.exe
           if-no-files-found: error
           retention-days: 7
       - name: Prepare optional bounded client-only offline OCR observer from Windows SDK
+        if: inputs.mode == 'build-new'
         shell: pwsh
         timeout-minutes: 3
         run: |
@@ -102,6 +134,7 @@ jobs:
           $hash=(Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash
           "NUVIO_LOCAL_OCR_SHA=$hash" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Observe actual account-enabled login UI in disposable fresh runner with exact app outbound block
+        if: inputs.mode == 'build-new'
         timeout-minutes: 5
         # The probe refuses noninteractive sessions, dirty profile, ineffective
         # firewall or inaccessible UIA controls; no real sign-in submission.
@@ -113,6 +146,39 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows console inspector failed to link' }
           $inspectSha=(Get-FileHash -LiteralPath $inspector -Algorithm SHA256).Hash
           & ../../tools/official-account/verify-windows-account-login.ps1 -Executable $bin -ExpectedSha256 $env:NUVIO_ACCOUNT_EXE_SHA -NoConsoleInspector $inspector -InspectorExpectedSha256 $inspectSha
+      - name: Replay one exact temporary package with real no-arg and two local video launches
+        if: inputs.mode == 'portable-probe'
+        working-directory: .
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference='Stop'
+          $app=Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc\release\nuvio-gpui.exe'
+          $sha=(Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sha -ine $env:NUVIO_ACCOUNT_EXE_SHA) { throw 'Release binary differs from shader/subsystem checked app.' }
+          $inspectorDir=New-Item -ItemType Directory -Path (Join-Path $env:NUVIO_PROBE_SCRATCH 'inspector') -ErrorAction Stop
+          $inspector=Join-Path $inspectorDir.FullName 'no-console.exe'
+          rustc +1.100.1 --edition 2024 --target x86_64-pc-windows-msvc -C opt-level=2 -C target-feature=+crt-static tools/windows-console/no-console.rs -o $inspector
+          if ($LASTEXITCODE -ne 0) { throw 'Native inspector failed to link.' }
+          $observer=(Get-FileHash -LiteralPath $inspector -Algorithm SHA256).Hash.ToLowerInvariant()
+          $archive=Join-Path $env:NUVIO_PROBE_SCRATCH 'provider\libmpv-v0.42.0-dev-gaf4a2cd74-50751117642-x86_64-w64-mingw32-gpl.zip'
+          python -B tools/windows-portable/candidate_probe.py --diagnostic-only --app $app --app-sha256 $sha --inspector $inspector --inspector-sha256 $observer --archive $archive
+          if ($LASTEXITCODE -ne 0) { throw 'No portable playback claim: ephemeral native gate failed.' }
+      - name: Remove only this diagnostic's private temporary inputs; never publish an artifact
+        if: always() && inputs.mode == 'portable-probe'
+        working-directory: .
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:NUVIO_PROBE_SCRATCH) {
+            $root=(Get-Item -LiteralPath $env:RUNNER_TEMP).FullName
+            $p=Get-Item -LiteralPath $env:NUVIO_PROBE_SCRATCH
+            if ($p.Parent.FullName -ine $root -or $p.Name -cnotmatch '^nuvio-portable-probe-[0-9a-f]{32}$' -or ($p.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected diagnostic scratch path.' }
+            Remove-Item -LiteralPath $p.FullName -Recurse -Force
+            if (Test-Path -LiteralPath $p.FullName) { throw 'Diagnostic scratch not removed.' }
+          }
+          $copy=Join-Path $env:RUNNER_TEMP 'official-account-artifact\nuvio-gpui-account-enabled.exe'
+          if (Test-Path -LiteralPath $copy -PathType Leaf) { Remove-Item -LiteralPath $copy -Force }
 
   replay-account:
     # First choice for a new, explicit Windows-test request. Do not fetch application source,

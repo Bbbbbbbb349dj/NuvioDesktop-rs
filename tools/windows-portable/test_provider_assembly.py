@@ -48,7 +48,7 @@ class Assembly(unittest.TestCase):
         license=write(workspace/'LICENSE',b'fictional license')
         project=write(f.src/'project.tar',b'fictional project source')
         notices=write(f.src/'notices.txt',b'fictional reviewed runtime notices')
-        review=copy.deepcopy(baseline.REVIEW);review['project_source'].update(file=project.name,sha256=p.a.sha(project),git_commit='f'*40)
+        review=copy.deepcopy(baseline.REVIEW);review['package_scope']='core-only';review['project_source'].update(file=project.name,sha256=p.a.sha(project),git_commit='f'*40)
         review['notices'].update(file=notices.name,sha256=p.a.sha(notices));review['project_license_sha256']=p.a.sha(license)
         for key,path in [('probe_sha256',probe),('console_inspector_sha256',inspector),('prepare_runtime_sha256',dirs/'prepare_runtime.py'),('codec_fixture_sha256',dirs/'codec_fixture.py')]:review[key]=p.a.sha(path)
         media=b'fictional compressed movie; not a valid codec test'
@@ -75,7 +75,7 @@ class Assembly(unittest.TestCase):
         args=SimpleNamespace(binary=f.exe,isolated_msys_root=runtime.base if runtime else None,static_release_archive=archive,
             provider_review=provider_review,provider_review_sha256=provider_sha,binary_sha256=p.a.sha(f.exe),package_script=package_script,
             package_script_sha256=p.a.sha(package_script),probe=probe,console_inspector=inspector,review=review_path,review_sha256=p.a.sha(review_path),source_dir=f.src,
-            codec_tool_prefix=codec_root,codec_provenance_dir=provenance,dynamic_root=[],output=scratch/'nuvio-portable-reviewed')
+            codec_tool_prefix=codec_root,codec_provenance_dir=provenance,dynamic_root=[],scope='core-only',output=scratch/'nuvio-portable-core-only-reviewed')
         return SimpleNamespace(f=f,args=args,workspace=workspace,scratch=scratch,runtime=runtime,review=review,media=media,dirs=dirs)
     def run_case(self,c,mutate=None,replay_fail=False):
         def generate(tools,avi,dest):
@@ -114,11 +114,12 @@ class Assembly(unittest.TestCase):
         for static in (False,True):
             with self.subTest(static=static):
                 c=self.setup_case(static);self.assertEqual(self.run_case(c),0)
-                with zipfile.ZipFile(c.args.output/'NuvioGPUI-Windows-x64.zip') as archive:
+                with zipfile.ZipFile(c.args.output/'NuvioGPUI-Windows-x64-core-only.zip') as archive:
                     manifest=json.loads(archive.read('SOURCE-AND-RUNTIME-MANIFEST.json'))
                     self.assertIn('static_provider' if static else 'package_sources',manifest)
+                    self.assertEqual(manifest['package_scope'],'core-only');self.assertEqual(manifest['engine_readiness']['torrent'],'not-included-not-native-verified');self.assertEqual(manifest['engine_readiness']['usenet'],'not-included-not-native-verified')
                     self.assertEqual(set(archive.namelist()),{'nuvio-gpui.exe','libmpv-2.dll','LICENSE.txt','RuntimeNotices.txt','runtime-files.json','SOURCE-AND-RUNTIME-MANIFEST.json'})
-                with zipfile.ZipFile(c.args.output/'NuvioGPUI-CorrespondingSource.zip') as source:
+                with zipfile.ZipFile(c.args.output/'NuvioGPUI-CorrespondingSource-core-only.zip') as source:
                     self.assertTrue(any(n.startswith('provider/' if static else 'packages/') for n in source.namelist()))
                     self.assertIn('project/project.tar',source.namelist());self.assertNotIn('private_review_evidence',source.namelist())
     def test_provider_and_source_drift_after_native_gate_fail_closed(self):
@@ -142,6 +143,14 @@ class Assembly(unittest.TestCase):
                     private=c.f.src/'rights-review.txt';c.review['notices'].update(file=private.name,sha256=p.a.sha(private));c.args.review.write_text(json.dumps(c.review));c.args.review_sha256=p.a.sha(c.args.review)
                 else:c.args.dynamic_root=['extra.dll']
                 with self.assertRaises((ValueError,OSError)):self.run_case(c)
+                self.assertFalse(c.args.output.exists())
+    def test_missing_full_engine_gate_and_core_review_mismatch_never_release(self):
+        for scope in (None,'engine-complete','core-only'):
+            with self.subTest(scope=scope):
+                c=self.setup_case(True);c.args.scope=scope
+                if scope=='core-only':
+                    c.review['package_scope']='engine-complete';c.args.review.write_text(json.dumps(c.review));c.args.review_sha256=p.a.sha(c.args.review)
+                with self.assertRaises(ValueError):self.run_case(c)
                 self.assertFalse(c.args.output.exists())
     def test_failed_probe_never_release_for_either_provider(self):
         for static in (False,True):

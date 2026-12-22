@@ -1,5 +1,7 @@
 # Native GPUI migration checklist
 
+Single-run Windows portable diagnostic prepared, not run. An explicitly requested check can build this exact main revision and test real playback from an ephemeral self-contained candidate without distributing it. Combined local tools suite: 70/70. The distribution, complete engine/source and Windows runtime gates remain open. [Evidence, cost and limits](docs/gpui/portable-native-diagnostic.md).
+
 Expanded local Saved shelves now open the release-style continuous virtualized catalog when a category has >18 titles. Four real GPUI component checks and four SQLite scope checks passed locally. Full-app workflow, matched release/native screens and the expanded long-press action sheet remain open. [Evidence, reference and limits](docs/gpui/dedicated-expanded-saved.md).
 
 Windows portable tooling now supports an optional exact first-party single-DLL provider under the existing clean-archive playback gate. 40 local tests passed; the mpv and FFmpeg root-source files matched the producer commits in full. Distribution and real Windows playback remain unverified. [Source and runtime evidence](docs/gpui/windows-runtime-evidence/README.md#first-party-build-integration-and-source-root-checks).

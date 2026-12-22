@@ -149,7 +149,7 @@ class TestPortable(unittest.TestCase):
         self.assertIn("$child.CloseMainWindow()",probe)
         self.assertIn("PATH=($system32 + ';' + $windows)",probe)
         source=Path(p.__file__).read_text()
-        self.assertLess(source.index("media_evidence, compressed_sha = verified_compressed_pair"),source.index('zip_exact(output/"NuvioGPUI-Windows-x64.zip"'))
+        self.assertLess(source.index("media_evidence, compressed_sha = verified_compressed_pair"),source.index('zip_exact(output/"NuvioGPUI-Windows-x64-core-only.zip"'))
         self.assertIn('"-CompressedMedia",str(compressed),"-CompressedMediaSha256",compressed_sha',source)
 
     def test_inventory_drift_denied(self):

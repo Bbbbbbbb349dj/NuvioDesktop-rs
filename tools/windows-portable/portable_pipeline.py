@@ -25,6 +25,9 @@ import audit as a
 import prepare_runtime as replay
 import codec_fixture as codec
 import static_provider as static
+import sidecar_contract as sidecars
+import stored_codec_fixture as stored
+import portable_fixture_pack as pack
 
 FIXTURE_SHA256 = "e6c8aabaaed5e044185adf9013e5876b65c063a5da6bd2a8472c0f6a4138701e"
 
@@ -323,7 +326,14 @@ def common_review(approval, observed):
     digest(approval["probe_sha256"]); digest(approval["fixture_sha256"])
     require(approval["fixture_sha256"] == FIXTURE_SHA256, "generated-avi-hash-not-pinned")
     digest(approval["prepare_runtime_sha256"]); digest(approval["console_inspector_sha256"])
-    codec_review(approval)
+    mode=approval.get("compressed_fixture_mode","windows-tools")
+    require(mode in {"windows-tools",stored.MODE},"unknown-compressed-fixture-review-mode")
+    if mode=="windows-tools":
+        require("stored_fixture" not in approval,"stored-review-not-valid-for-windows-tools")
+        codec_review(approval)
+    else:
+        require("stored_fixture" in approval and "test_codec_tools" not in approval,"stored-fixture-review-mode-mismatch")
+        digest(approval["compressed_fixture_sha256"])
 
 def copy_exact(source, target, digest_value):
     require(a.sha(source) == digest_value and not target.exists(), "bad-copy-preimage-or-target")
@@ -347,6 +357,21 @@ def zip_exact(path, files):
             with z.open(name) as f:
                 require(hashlib.file_digest(f, "sha256").hexdigest() == expected and a.sha(item) == expected,
                         "zip-entry-byte-mismatch")
+
+
+def stage_common_roots(roots,stage):
+    require(stage.is_dir() and not list(stage.iterdir()),"common-runtime-stage-not-empty")
+    for row in roots:copy_exact(row.path,stage/row.name,row.sha256)
+    return [{"name":row.name,"sha256":row.sha256} for row in roots]
+
+
+def verified_stored_inputs(approval,workspace):
+    helper=a.file(Path(pack.__file__))
+    require(helper==workspace/"tools/windows-portable/portable_fixture_pack.py"
+            and a.sha(helper)==digest(approval["stored_fixture"]["pack_sha256"]),"stored-fixture-pack-helper-unreviewed")
+    actual=stored.review_inputs(approval,workspace)
+    require(actual==pack.canonical_inputs(),"stored-fixture-review-does-not-match-canonical-pins")
+    return actual
 
 
 def native_powershell():
@@ -373,6 +398,13 @@ def main():
     parser.add_argument("--codec-provenance-dir", type=Path)
     parser.add_argument("--dynamic-root", action="append", default=[])
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--scope", choices=("core-only", "engine-complete"))
+    parser.add_argument("--compressed-fixture-mode", choices=("windows-tools",stored.MODE),default="windows-tools")
+    parser.add_argument("--sidecar-stage", type=Path)
+    parser.add_argument("--sidecar-manifest-sha256")
+    parser.add_argument("--sidecar-review", type=Path)
+    parser.add_argument("--sidecar-review-sha256")
+    parser.add_argument("--sidecar-source-root", type=Path)
     args = parser.parse_args()
     with ExitStack() as stack:
         return run_pipeline(args,stack)
@@ -411,18 +443,32 @@ def run_pipeline(args,stack):
         require(args.provider_review is None and args.provider_review_sha256 is None,"unexpected-static-provider-review")
         m = IsolatedMsys(args.isolated_msys_root,scratch)
         result = inventory(binary, validator, m, sorted(args.dynamic_root))
+    sc_inputs=tuple(getattr(args,name,None) for name in ("sidecar_stage","sidecar_manifest_sha256","sidecar_review","sidecar_review_sha256","sidecar_source_root"))
     if args.review is None:
+        require(all(v is None for v in sc_inputs),"diagnostic-mode-cannot-stage-sidecars")
         require(all(v is None for v in (args.output, args.review_sha256, args.source_dir, args.probe, args.console_inspector, args.codec_tool_prefix, args.codec_provenance_dir)),
                 "inventory-only-mode-cannot-build")
+        require(args.scope is None,"diagnostic-mode-cannot-claim-package-scope")
         print(json.dumps({"scope": "diagnostic-only, no redistribution approval", "inventory": result,
                           "zip_created": False}, sort_keys=True))
         return 0
-    require(all(v is not None for v in (args.output, args.review_sha256, args.source_dir, args.probe, args.console_inspector, args.codec_tool_prefix, args.codec_provenance_dir)),
+    require(args.scope in {"core-only","engine-complete"},"explicit-package-scope-required")
+    wants_engines=args.scope=="engine-complete"
+    require(all(v is not None for v in sc_inputs) if wants_engines else all(v is None for v in sc_inputs),
+            "scope-and-sidecar-inputs-mismatch")
+    fixture_mode=getattr(args,"compressed_fixture_mode","windows-tools")
+    stored_mode=fixture_mode==stored.MODE
+    require(fixture_mode in {"windows-tools",stored.MODE} and
+            (all(v is None for v in (args.codec_tool_prefix,args.codec_provenance_dir)) if stored_mode
+             else all(v is not None for v in (args.codec_tool_prefix,args.codec_provenance_dir))),"compressed-fixture-mode-tool-input-mismatch")
+    require(all(v is not None for v in (args.output, args.review_sha256, args.source_dir, args.probe, args.console_inspector)),
             "incomplete-reviewed-build-inputs")
     rev = a.file(args.review)
     require((rev.is_relative_to(scratch) or rev.is_relative_to(workspace)) and
             a.sha(rev) == digest(args.review_sha256), "review-digest-mismatch")
     approval = static.read_json(rev)
+    require(approval.get("package_scope")==args.scope,"review-package-scope-mismatch")
+    require(approval.get("compressed_fixture_mode","windows-tools")==fixture_mode,"review-compressed-fixture-mode-mismatch")
     srcroot = a.plain(args.source_dir)
     require(srcroot.is_dir() and srcroot.is_relative_to(scratch), "source-root-must-be-runner-private")
     require(approval["project_source"]["git_commit"] == os.environ.get("GITHUB_SHA"),
@@ -473,7 +519,28 @@ def run_pipeline(args,stack):
             for p in sources]
         provider=Provider(result,m.runtime,tuple(sources_zip),{"package_sources":public_sources},m.base,recheck_msys)
     result=provider.inventory
+    require(not any(row["name"].casefold() in {"nuvio_engine.dll","nuvio-usenet.exe"} for row in result["files"]),
+            "sidecars-cannot-enter-untyped-provider-inventory")
     sources_zip=list(provider.source_entries)
+    staged=None
+    if wants_engines:
+        scstage=a.plain(args.sidecar_stage);scsrc=a.plain(args.sidecar_source_root);screview=a.file(args.sidecar_review)
+        require(all(root.is_relative_to(scratch) and root!=scratch and disjoint(root,workspace)
+                    and disjoint(root,srcroot) and disjoint(root,provider.reserved_root)
+                    and (stored_mode or (disjoint(root,a.plain(args.codec_tool_prefix)) and disjoint(root,a.plain(args.codec_provenance_dir))))
+                    for root in (scstage,scsrc)) and screview.is_relative_to(scratch)
+                and disjoint(screview,srcroot) and disjoint(screview,scstage) and disjoint(screview,provider.reserved_root),"sidecar-inputs-not-isolated")
+        require(approval.get("sidecar_review_sha256")==digest(args.sidecar_review_sha256)
+                and approval.get("sidecar_manifest_sha256")==digest(args.sidecar_manifest_sha256),"common-sidecar-review-binding-mismatch")
+        helper_root=workspace/"tools/windows-portable"
+        contract=a.file(Path(sidecars.__file__));preparer=a.file(Path(sidecars.sc.__file__));pins=a.file(helper_root/"sidecars/usenet-notice-pins.json")
+        require(contract==helper_root/"sidecar_contract.py" and preparer==helper_root/"sidecars/prepare.py"
+                and all(a.sha(path)==digest(approval[key]) for path,key in ((contract,"sidecar_contract_sha256"),
+                        (preparer,"sidecar_prepare_sha256"),(pins,"sidecar_notice_pins_sha256"))),"sidecar-helpers-unreviewed")
+        staged=sidecars.inspect(scstage,args.sidecar_manifest_sha256,scsrc,screview,args.sidecar_review_sha256,
+                                result["app_sha256"],approval["project_source"]["git_commit"],validator,pins)
+        sources_zip.extend(staged.source_entries);sources_zip.extend(staged.notice_entries)
+    roots=sidecars.common_roots(binary,provider,validator,staged)
 
     project = approval["project_source"]
     source = explicit_file(srcroot,project["file"],project["sha256"])
@@ -503,30 +570,44 @@ def run_pipeline(args,stack):
     require(codec_helper==workspace/"tools/windows-portable/codec_fixture.py"
             and a.sha(codec_helper)==approval["codec_fixture_sha256"],
             "unreviewed-compressed-fixture-generator")
-    tools=verified_codec_tools(approval,args.codec_tool_prefix,args.codec_provenance_dir,
-                               provider.reserved_root,srcroot,scratch,validator)
+    if stored_mode:
+        verified_stored_inputs(approval,workspace)
+        tools=None
+    else:
+        tools=verified_codec_tools(approval,args.codec_tool_prefix,args.codec_provenance_dir,
+                                   provider.reserved_root,srcroot,scratch,validator)
+    if wants_engines:
+        # Exercise the actual common private staging interface, but never start
+        # app/engines or build a distributable until a reviewed native transport/
+        # protocol probe is implemented and independently validated in isolation.
+        with tempfile.TemporaryDirectory(prefix="engine-complete-private-stage-",dir=scratch) as tmp:
+            stage=Path(tmp);stage_common_roots(roots,stage)
+            staged.recheck();provider.recheck()
+            require(False,"engine-complete-native-sidecar-gate-not-established")
     dest = args.output
-    require(dest.is_absolute() and dest.name == "nuvio-portable-reviewed" and
+    require(dest.is_absolute() and dest.name == "nuvio-portable-core-only-reviewed" and
             a.plain(dest.parent).is_relative_to(scratch) and not dest.exists(), "unexpected-output-path")
     # Keep executable and dependent DLLs in a new disposable private directory.
     # No final artifact directory exists unless exact ZIP replay and all checks succeed.
     with tempfile.TemporaryDirectory(prefix="portable-stage-", dir=scratch) as name:
         work = Path(name)
         # Verify both synthetic inputs before even creating candidate ZIPs or staging app payload.
-        fixture=work/"portable-fixture.avi"
-        replay.generate(fixture)
+        if stored_mode:
+            fixture,raw_sha,compressed,compressed_sha=pack.verified_fixture_pair(work)
+            media_evidence=verified_stored_inputs(approval,workspace)[2]
+            require(raw_sha==FIXTURE_SHA256 and compressed_sha==approval["compressed_fixture_sha256"],
+                    "stored-fixture-pair-not-reviewed")
+        else:
+            fixture=work/"portable-fixture.avi"
+            replay.generate(fixture)
+            compressed=work/"portable-fixture.mp4"
+            media_evidence, compressed_sha = verified_compressed_pair(
+                tools, fixture, compressed, approval.get("compressed_fixture_sha256"))
         require(a.sha(fixture)==FIXTURE_SHA256==approval["fixture_sha256"],
                 "deterministic-moving-avi-digest-mismatch")
-        compressed=work/"portable-fixture.mp4"
-        media_evidence, compressed_sha = verified_compressed_pair(
-            tools, fixture, compressed, approval.get("compressed_fixture_sha256"))
         stage = work/"application"; stage.mkdir()
-        copy_exact(binary, stage/binary.name, result["app_sha256"])
-        for row in result["files"]:
-            copy_exact(provider.runtime_dir/row["name"],stage/row["name"],row["sha256"])
+        app_files=stage_common_roots(roots,stage)
         copy_exact(notices, stage/"RuntimeNotices.txt", approval["notices"]["sha256"])
-        app_files = [{"name":binary.name,"sha256":result["app_sha256"]}, *[
-            {"name":row["name"],"sha256":row["sha256"]} for row in result["files"]]]
         manifest = stage/"runtime-files.json"
         manifest.write_text(json.dumps({"files":app_files},sort_keys=True)+"\n",encoding="utf-8")
         manifest_sha = a.sha(manifest)
@@ -537,6 +618,9 @@ def run_pipeline(args,stack):
         public_manifest = work/"SOURCE-AND-RUNTIME-MANIFEST.json"
         public_manifest.write_text(json.dumps({
             "inventory": result,
+            "package_scope":"core-only",
+            "engine_readiness":{"torrent":"not-included-not-native-verified","usenet":"not-included-not-native-verified"},
+            "scope_notice":"Local and supported HTTP(S) playback development package only. Torrent and Usenet engines are not included. Not full engine parity or a complete self-contained app release.",
             **provider.public_manifest,
             "project_source": {k:project[k] for k in ("git_commit","file","sha256")},
             "project_license_sha256":approval["project_license_sha256"],
@@ -548,20 +632,26 @@ def run_pipeline(args,stack):
             "synthetic_raw_avi_sha256":approval["fixture_sha256"],
             "synthetic_compressed_mp4_sha256":compressed_sha,
             "compressed_fixture_independent_encodes":2,
+            "compressed_fixture_mode":fixture_mode,
+            "compressed_fixture_encode_platform":"reviewed Linux" if stored_mode else "native Windows runner",
+            "compressed_fixture_windows_rehydrations":2 if stored_mode else 0,
+            "stored_fixture_receipt_sha256":approval["stored_fixture"]["receipt_sha256"] if stored_mode else None,
+            "stored_fixture_recipe_sha256":approval["stored_fixture"]["recipe_sha256"] if stored_mode else None,
+            "stored_fixture_pack_sha256":approval["stored_fixture"]["pack_sha256"] if stored_mode else None,
             "compressed_fixture_prior_digest_pin":approval.get("compressed_fixture_sha256"),
             "codec_fixture_sha256":approval["codec_fixture_sha256"],
             "compressed_fixture_codec_evidence": {k:media_evidence[k] for k in (
                 "container","duration_seconds","video","audio","decoded_frames","decoded_stereo_pcm")},
             "verification_scope":"native local-profile startup plus raw AVI and H.264/AAC synthetic playback on clean-path Windows runner",
-            "source_companion":"NuvioGPUI-CorrespondingSource.zip"
+            "source_companion":"NuvioGPUI-CorrespondingSource-core-only.zip"
         },indent=2,sort_keys=True)+"\n",encoding="utf-8")
         evidence_files= [("LICENSE.txt",project_license,approval["project_license_sha256"]),
                          ("SOURCE-AND-RUNTIME-MANIFEST.json",public_manifest,a.sha(public_manifest))]
         app_zip += [*evidence_files,("RuntimeNotices.txt",stage/"RuntimeNotices.txt",approval["notices"]["sha256"]),
                     ("runtime-files.json",manifest,manifest_sha)]
         source_zip = [*sources_zip,*evidence_files,("RuntimeNotices.txt",notices,approval["notices"]["sha256"])]
-        zip_exact(output/"NuvioGPUI-Windows-x64.zip", app_zip)
-        zip_exact(output/"NuvioGPUI-CorrespondingSource.zip",source_zip)
+        zip_exact(output/"NuvioGPUI-Windows-x64-core-only.zip", app_zip)
+        zip_exact(output/"NuvioGPUI-CorrespondingSource-core-only.zip",source_zip)
         sums = output/"SHA256SUMS"
         def zip_sha(path):
             path = a.plain(path)
@@ -569,8 +659,8 @@ def run_pipeline(args,stack):
             with path.open("rb") as f: return hashlib.file_digest(f,"sha256").hexdigest()
         # Exact built ZIPs remain inside a private temporary directory: no
         # upload/move yet. Replay the application ZIP, not the pre-ZIP stage.
-        app_archive = output/"NuvioGPUI-Windows-x64.zip"
-        source_archive = output/"NuvioGPUI-CorrespondingSource.zip"
+        app_archive = output/"NuvioGPUI-Windows-x64-core-only.zip"
+        source_archive = output/"NuvioGPUI-CorrespondingSource-core-only.zip"
         app_archive_sha, source_archive_sha = zip_sha(app_archive), zip_sha(source_archive)
         extracted = work/"replayed-archive"
         expected = {name:expected_sha for name,_,expected_sha in app_zip}
@@ -608,8 +698,11 @@ def run_pipeline(args,stack):
                 and a.sha(inspector) == approval["console_inspector_sha256"],
                 "review-or-probe-input-changed")
         # Recheck the distinct test-only tool prefix and provenance after actual replay.
-        verified_codec_tools(approval,args.codec_tool_prefix,args.codec_provenance_dir,
-                             provider.reserved_root,srcroot,scratch,validator)
+        if stored_mode:
+            require(verified_stored_inputs(approval,workspace)[2]==media_evidence,"stored-fixture-evidence-changed-after-replay")
+        else:
+            verified_codec_tools(approval,args.codec_tool_prefix,args.codec_provenance_dir,
+                                 provider.reserved_root,srcroot,scratch,validator)
         provider.recheck()
         require(all(a.sha(item)==expected_sha for _,item,expected_sha in source_zip),
                 "source-input-changed-during-replay")
@@ -622,7 +715,7 @@ def run_pipeline(args,stack):
                         encoding="utf-8")
         require(not dest.exists(), "destination-created-during-review")
         output.rename(dest)
-    print(json.dumps({"scope":"review-approved static/dynamic roots and tested synthetic local media only",
+    print(json.dumps({"scope":"core-only, torrent/Usenet engines not included; not an engine-complete release",
                       "zip_created":True,"test_scope":"exact extracted ZIP, isolated native console-free no-arg, changing raw AVI and H.264/AAC MP4 video, adjacent mpv; no audible-output claim",
                       "redistribution": "restricted to the reviewed scope; transfer not performed"}))
     return 0
