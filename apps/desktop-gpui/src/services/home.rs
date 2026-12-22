@@ -33,6 +33,7 @@ pub(crate) struct HomeSpec {
     pub catalog_order: Vec<String>,
     pub collection_error: bool,
     pub trailers: bool,
+    pub banner: super::ratings::BannerRatings,
     pub definitions: Vec<Definition>,
 }
 /// The part of a catalog that has loaded so far.
@@ -198,6 +199,7 @@ impl Data {
             catalog_order,
             collection_error,
             trailers: self.home_trailer_links()?,
+            banner: self.banner_ratings()?,
             definitions,
         })
     }

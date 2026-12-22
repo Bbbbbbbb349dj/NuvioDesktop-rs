@@ -61,6 +61,9 @@ impl AssetSource for Assets {
         if path == "brand-mark.png" {
             return Ok(Some(Cow::Borrowed(include_bytes!("../assets/brand-mark.png"))));
         }
+        if let Some(logo) = path.strip_prefix("rating-") {
+            return Ok(rating_logo(logo).map(Cow::Borrowed));
+        }
         // `material:<name>` is the release's own Material icon of that name.
         if let Some(name) = path.strip_prefix("material:") {
             return Ok(material_icon(name).map(|svg| Cow::Owned(svg.into_bytes())));
@@ -135,6 +138,18 @@ fn material_icon(name: &str) -> Option<String> {
     Some(format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"white\" fill-rule=\"{rule}\" d=\"{path}\"/></svg>"
     ))
+}
+
+/// The logos of the services that rate titles.
+fn rating_logo(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "imdb.png" => include_bytes!("../../desktop/ui/public/images/rating_imdb.png"),
+        "tmdb.png" => include_bytes!("../../desktop/ui/public/images/rating_tmdb.png"),
+        "trakt.png" => include_bytes!("../../desktop/ui/public/images/rating_trakt.png"),
+        "letterboxd.png" => include_bytes!("../../desktop/ui/public/images/rating_letterboxd.png"),
+        "metacritic.png" => include_bytes!("../../desktop/ui/public/images/rating_metacritic.png"),
+        _ => return None,
+    })
 }
 
 pub fn load_fonts(cx: &App) {

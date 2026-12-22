@@ -335,7 +335,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                             content_width,
                             (width - content_width).max(0.),
                             height,
-                            window.is_window_active() && window.is_visible(),
+                            window,
                             cx,
                         );
                         p = col()
@@ -602,14 +602,18 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             | Page::LibraryExtras(super::library::Screen::Folder(_))
     );
     let player = cx.weak_entity();
+    let banner = matches!(a.page, Page::Section(Section::Home)) && super::home::shows_hero_slot(a);
+    let stretch = banner.then(|| a.home.stretch.clone());
+    let wheel = stretch.as_ref().map(|stretch| stretch.area(position));
     let drag = (scrolls && drags).then(|| {
-        a.page_mover.area(position, gpui::Axis::Vertical, move |_, cx| {
-            let _ = player.update(cx, |v, cx| {
-                v.app().hold = None;
-                v.app().preview.clear();
-                cx.notify();
-            });
-        })
+        a.page_mover
+            .area_under(position, gpui::Axis::Vertical, stretch, move |_, cx| {
+                let _ = player.update(cx, |v, cx| {
+                    v.app().hold = None;
+                    v.app().preview.clear();
+                    cx.notify();
+                });
+            })
     });
     let root = root.child(
         div()
@@ -618,6 +622,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             .min_h_0()
             .w_full()
             .children(drag)
+            .children(wheel)
             .child(scroller)
             .children(bar),
     );

@@ -2,6 +2,7 @@
 //! arrows that turn a row's pages.
 use super::fling::{Estimator, Fling};
 use super::motion;
+use super::stretch::Stretch;
 use gpui::{
     AnyElement, App, Axis, Canvas, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, ScrollEvent, ScrollHandle, Window, canvas, div, point, prelude::*, px, rgb,
@@ -102,7 +103,7 @@ impl Mover {
         });
     }
 
-    fn roll(&self, handle: &ScrollHandle, axis: Axis) -> bool {
+    fn roll(&self, handle: &ScrollHandle, axis: Axis, stretch: Option<&Stretch>) -> bool {
         let Some(rolling) = self.0.borrow().rolling else {
             return false;
         };
@@ -114,7 +115,13 @@ impl Mover {
                 (by * motion::standard(t), PAGE_TURN)
             }
         };
-        let room = place(handle, axis, rolling.from + moved);
+        let offset = rolling.from + moved;
+        let room = place(handle, axis, offset);
+        if offset > 0.
+            && let Some(stretch) = stretch
+        {
+            stretch.hit(offset);
+        }
         if !room || elapsed >= length {
             self.0.borrow_mut().rolling = None;
         }
@@ -129,12 +136,23 @@ impl Mover {
         axis: Axis,
         on_drag: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Canvas<Hitbox> {
-        let (roller, rolled) = (self.clone(), handle.clone());
+        self.area_under(handle, axis, None, on_drag)
+    }
+
+    /// The same for a page whose banner stretches when it is pulled past the top.
+    pub(super) fn area_under(
+        &self,
+        handle: &ScrollHandle,
+        axis: Axis,
+        stretch: Option<Stretch>,
+        on_drag: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Canvas<Hitbox> {
+        let (roller, rolled, hit) = (self.clone(), handle.clone(), stretch.clone());
         let (mover, handle) = (self.clone(), handle.clone());
         let on_drag = Rc::new(on_drag);
         canvas(
             move |bounds, window, _| {
-                if roller.roll(&rolled, axis) {
+                if roller.roll(&rolled, axis, hit.as_ref()) {
                     window.request_animation_frame();
                 }
                 window.insert_hitbox(bounds, HitboxBehavior::Normal)
@@ -161,7 +179,7 @@ impl Mover {
                         cx.stop_propagation();
                     }
                 });
-                let (moved, scrolled) = (mover.0.clone(), handle.clone());
+                let (moved, scrolled, pulled) = (mover.0.clone(), handle.clone(), stretch.clone());
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if !phase.capture() {
                         return;
@@ -198,12 +216,27 @@ impl Mover {
                     } else {
                         drop(state);
                     }
+                    if let Some(stretch) = &pulled {
+                        // What the banner takes or gives back does not move the page.
+                        let before = hold.offset;
+                        if step < 0. {
+                            hold.offset += stretch.slacken(-step);
+                        }
+                        let over = hold.offset + way;
+                        if over > 0. {
+                            stretch.pull(over);
+                            hold.offset -= over;
+                        }
+                        if hold.offset != before {
+                            moved.borrow_mut().hold = Some(hold);
+                        }
+                    }
                     place(&scrolled, axis, hold.offset + way);
                     cx.notify(view);
                     cx.stop_propagation();
                 });
                 let released = mover.0.clone();
-                let scrolled = handle.clone();
+                let (scrolled, let_go) = (handle.clone(), stretch.clone());
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                     if !phase.capture() || event.button != MouseButton::Left {
                         return;
@@ -213,7 +246,8 @@ impl Mover {
                         return;
                     }
                     let velocity = state.speed.velocity(state.time());
-                    state.rolling = Fling::new(velocity).map(|fling| Rolling {
+                    let sprung = let_go.as_ref().is_some_and(|stretch| stretch.release(velocity));
+                    state.rolling = Fling::new(velocity).filter(|_| !sprung).map(|fling| Rolling {
                         from: along(axis, scrolled.offset()),
                         since: Instant::now(),
                         way: Roll::Fling(fling),

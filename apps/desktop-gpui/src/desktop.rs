@@ -58,6 +58,7 @@ mod poster_style;
 mod resume_launch;
 mod profile_picker;
 mod profile_switcher;
+mod ratings;
 mod scrollbar;
 mod series;
 mod settings;
@@ -71,6 +72,7 @@ mod startup;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod startup_fixture;
 mod streams;
+mod stretch;
 mod text_field;
 mod toast;
 mod topbar;
