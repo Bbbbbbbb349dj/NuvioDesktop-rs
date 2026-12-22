@@ -390,7 +390,7 @@ impl Player {
                             s.episode_number,
                         )
                         .await?;
-                    let tracking = d.activity_capture(&s);
+                    let tracking = d.watch_playback(&s);
                     let presence_allowed = discord::allowed(&d).unwrap_or(false);
                     Ok::<_, String>((d, s, resume, prefs, prepared, tracking, presence_allowed))
                 }
@@ -463,7 +463,6 @@ impl Player {
                     v.set_party_media(&m, &vid);
                     v.app().presence.begin(presence_allowed, &s);
                     let (tx, mut rx) = tokio::sync::watch::channel(None);
-                    let cw_meta = m.clone();
                     let marker = services::resume_launch::Marker::from_session(&s);
                     let normal_exit = Arc::new(std::sync::atomic::AtomicBool::new(false));
                     let writer_exit = normal_exit.clone();
@@ -474,7 +473,6 @@ impl Player {
                         futures::future::join_all(previous_writers).await;
                         let mut marked = !writer_exit.load(std::sync::atomic::Ordering::Acquire)
                             && marker.as_ref().is_some_and(|m| d.mark_interrupted_playback(m).unwrap_or(false));
-                        let mut cached_next = false;
                         while rx.changed().await.is_ok() {
                             let sample = rx.borrow_and_update().clone();
                             if let Some(p) = sample {
@@ -487,15 +485,6 @@ impl Player {
                                         marked = marker
                                             .as_ref()
                                             .is_some_and(|m| d.mark_interrupted_playback(m).unwrap_or(false));
-                                    }
-                                    if !cached_next
-                                        && (p.ended
-                                            || p.duration_ms > 0
-                                                && p.position_ms >= p.duration_ms.saturating_mul(9) / 10)
-                                    {
-                                        cached_next = d
-                                            .remember_completed_series(&cw_meta, &s.video_id)
-                                            .unwrap_or(false);
                                     }
                                 }
                             }
@@ -514,7 +503,7 @@ impl Player {
                         _server: prepared.server,
                         writer,
                         sink: tx,
-                        tracking,
+                        tracking: Some(tracking),
                         last: Instant::now(),
                         paused: false,
                     });
@@ -533,6 +522,12 @@ impl Player {
     }
 
     pub(crate) fn record_snapshot(&mut self, closing: bool) {
+        let playing = self.desktop.as_ref().is_some_and(|a| a.active.is_some());
+        let look = playing.then(|| services::tracking::Look {
+            content_end: self.content_end_percent(),
+            hidden: self.minimised && self.pip.is_none(),
+            playback: (*self.output.playback).clone(),
+        });
         let p = &self.output.playback;
         if let Some(a) = self.desktop.as_mut() {
             a.presence.observe(p, self.output.frame.is_some(), closing);
@@ -546,27 +541,24 @@ impl Player {
             active.usenet_started = true;
         }
 
-        if let Some(activity) = self
-            .desktop
-            .as_mut()
-            .and_then(|a| a.active.as_mut())
-            .and_then(|active| active.tracking.as_mut())
-        {
-            activity.observe(p, self.output.frame.is_some(), closing);
-        }
-
         let unverified_auto =
             self.output.frame.is_none() && self.desktop.as_ref().is_some_and(|app| app.auto_stream.is_some());
-        if !unverified_auto
-            && let Some(active) = self.desktop.as_mut().and_then(|a| a.active.as_mut())
-            && (closing
-                || active.last.elapsed() >= Duration::from_secs(60)
-                || active.paused != p.paused
-                || p.ended)
+        if let Some(active) = self.desktop.as_mut().and_then(|a| a.active.as_mut())
+            && let Some(look) = look
         {
-            active.sink.send_replace(Some((**p).clone()));
-            active.last = Instant::now();
-            active.paused = p.paused
+            if let Some(tracking) = &active.tracking {
+                tracking.observe(&look, self.output.frame.is_some(), closing);
+            }
+            if !unverified_auto
+                && (closing
+                    || active.last.elapsed() >= Duration::from_secs(60)
+                    || active.paused != p.paused
+                    || p.ended)
+            {
+                active.sink.send_replace(Some(look));
+                active.last = Instant::now();
+                active.paused = p.paused
+            }
         }
         if closing && let Some(a) = self.desktop.as_mut() {
             a.resume_normal_exit = None;
@@ -574,7 +566,7 @@ impl Player {
             if let Some(active) = a.active.take() {
                 drop(active.sink);
                 if let Some(tracking) = active.tracking {
-                    a.finishing.push(tracking.finish().map(|_| ()).boxed().shared());
+                    account_sync::before_exit(tracking.finish().map(|_| ()));
                 }
                 a.finishing.push(active.writer.map(|_| ()).boxed().shared());
             }

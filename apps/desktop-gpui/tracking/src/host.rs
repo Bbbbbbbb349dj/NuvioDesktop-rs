@@ -1,0 +1,267 @@
+//! What the included modules expect of the app around them.
+use nuvio_addons::{AddonClient, AddonRepository};
+use nuvio_core::{addons::ManagedAddon, meta::MetaDetails};
+use nuvio_metadata::tmdb::TmdbMetadataService;
+use nuvio_storage::{Database, StorageError, profile_setting_key};
+use nuvio_sync::Accounts;
+use serde::Serialize;
+use std::{
+    any::{Any, TypeId},
+    collections::HashMap,
+    marker::PhantomData,
+    ops::Deref,
+    sync::{
+        Arc, Mutex, PoisonError, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+/// The native app, as the tracking services see it.
+pub trait Host: Send + Sync {
+    /// A title's details from the profile's addons.
+    fn details(
+        &self,
+        kind: String,
+        id: String,
+    ) -> futures::future::BoxFuture<'static, Result<MetaDetails, String>>;
+    /// Something a screen may show has changed. The names are the fallback app's events.
+    fn event(&self, name: &str, payload: serde_json::Value);
+}
+
+/// `ApiState`: the open profile.
+pub struct ApiState {
+    session: u64,
+    profile: i32,
+    addon_profile: i32,
+    database: Arc<Database>,
+    client: AddonClient,
+    pub(crate) tmdb: Arc<TmdbMetadataService>,
+    /// The details read for shuffled episodes, newest last.
+    details: Mutex<Vec<(String, MetaDetails)>>,
+    pub(crate) host: Arc<dyn Host>,
+}
+impl ApiState {
+    pub(crate) fn new(
+        database: Arc<Database>,
+        profile: i32,
+        addon_profile: i32,
+        client: AddonClient,
+        tmdb: Arc<TmdbMetadataService>,
+        host: Arc<dyn Host>,
+    ) -> Self {
+        static SESSION: AtomicU64 = AtomicU64::new(1);
+        Self {
+            session: SESSION.fetch_add(1, Ordering::Relaxed),
+            profile,
+            addon_profile,
+            database,
+            client,
+            tmdb,
+            details: Mutex::default(),
+            host,
+        }
+    }
+    pub(crate) fn session_id(&self) -> u64 {
+        self.session
+    }
+    pub fn profile(&self) -> i32 {
+        self.profile
+    }
+    pub fn database(&self) -> &Arc<Database> {
+        &self.database
+    }
+    pub fn addon_client(&self) -> &AddonClient {
+        &self.client
+    }
+    pub(crate) fn addon_list(&self) -> Result<Vec<ManagedAddon>, nuvio_addons::AddonError> {
+        AddonRepository::new(self.database.clone(), self.addon_profile).load()
+    }
+    pub(crate) fn get_setting(&self, key: &str) -> Result<Option<String>, StorageError> {
+        self.database.get_setting(&profile_setting_key(key, self.profile))
+    }
+    pub(crate) fn set_setting(&self, key: &str, value: &str) -> Result<(), StorageError> {
+        self.database
+            .set_setting(&profile_setting_key(key, self.profile), value)
+    }
+    pub(crate) fn remove_setting(&self, key: &str) -> Result<(), StorageError> {
+        self.database
+            .remove_setting(&profile_setting_key(key, self.profile))
+    }
+    pub(crate) fn store_get(&self, key: &str) -> Result<Option<String>, StorageError> {
+        self.database.get_setting(key)
+    }
+    pub(crate) fn store_set(&self, key: &str, value: &str) -> Result<(), StorageError> {
+        self.database.set_setting(key, value)
+    }
+    pub(crate) fn store_remove(&self, key: &str) -> Result<(), StorageError> {
+        self.database.remove_setting(key)
+    }
+    pub(crate) fn cache_meta(&self, kind: &str, id: &str, meta: &MetaDetails) {
+        const KEPT: usize = 64;
+        let key = format!("{kind}:{id}");
+        let mut details = self.details.lock().unwrap_or_else(PoisonError::into_inner);
+        details.retain(|(known, _)| *known != key);
+        if details.len() >= KEPT {
+            details.remove(0);
+        }
+        details.push((key, meta.clone()));
+    }
+    pub(crate) fn shuffle_cached_meta(&self, kind: &str, id: &str) -> Option<MetaDetails> {
+        let key = format!("{kind}:{id}");
+        let details = self.details.lock().unwrap_or_else(PoisonError::into_inner);
+        details
+            .iter()
+            .find(|(known, _)| *known == key)
+            .map(|(_, meta)| meta.clone())
+    }
+    /// The native account sync finds changes by itself (`services/sync.rs`).
+    pub(crate) fn notify(&self, _: crate::api::Change) {}
+}
+
+/// The open profile as a command argument.
+pub struct ActiveApi(Arc<ApiState>);
+impl ActiveApi {
+    pub fn shared(&self) -> Arc<ApiState> {
+        self.0.clone()
+    }
+    pub(crate) fn from_shared(api: Arc<ApiState>) -> Self {
+        Self(api)
+    }
+}
+impl Deref for ActiveApi {
+    type Target = ApiState;
+    fn deref(&self) -> &ApiState {
+        &self.0
+    }
+}
+
+/// `Shell`: which profile is open.
+#[derive(Default)]
+pub struct Shell(RwLock<Option<Arc<ApiState>>>);
+impl Shell {
+    pub fn active(&self) -> Option<Arc<ApiState>> {
+        self.0.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+    pub(crate) fn open(&self, api: Option<Arc<ApiState>>) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = api;
+    }
+    /// The included modules would send to the account themselves. Here that is only the native
+    /// account sync's job, so they never get one.
+    pub fn accounts(&self) -> Result<Arc<Accounts>, String> {
+        Err("The account belongs to the native sync.".into())
+    }
+}
+
+type States = Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>;
+
+/// One open profile's shared state. Opening another profile makes a new one.
+#[derive(Clone)]
+pub struct AppHandle {
+    states: Arc<States>,
+    host: Arc<dyn Host>,
+}
+impl AppHandle {
+    pub(crate) fn new(host: Arc<dyn Host>) -> Self {
+        Self {
+            states: Arc::default(),
+            host,
+        }
+    }
+}
+
+/// A piece of that state.
+pub struct State<'a, T>(Arc<T>, PhantomData<&'a T>);
+impl<T> Deref for State<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+pub trait Manager {
+    fn state<T: Default + Send + Sync + 'static>(&self) -> State<'_, T>;
+}
+impl Manager for AppHandle {
+    fn state<T: Default + Send + Sync + 'static>(&self) -> State<'_, T> {
+        let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = states
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Arc::new(T::default()))
+            .clone();
+        State(state.downcast().expect("kept by its type"), PhantomData)
+    }
+}
+
+pub trait Emitter {
+    fn emit<T: Serialize + Clone>(&self, event: &str, payload: T) -> Result<(), serde_json::Error>;
+}
+impl Emitter for AppHandle {
+    fn emit<T: Serialize + Clone>(&self, event: &str, payload: T) -> Result<(), serde_json::Error> {
+        self.host.event(event, serde_json::to_value(payload)?);
+        Ok(())
+    }
+}
+
+/// Background tasks, on the native app's own runtime.
+pub mod async_runtime {
+    use std::sync::OnceLock;
+
+    static RUNTIME: OnceLock<tokio::runtime::Handle> = OnceLock::new();
+
+    pub(crate) fn set(handle: tokio::runtime::Handle) {
+        let _ = RUNTIME.set(handle);
+    }
+    /// The native app's runtime, or one of its own in a test that has none.
+    fn runtime() -> tokio::runtime::Handle {
+        static OWN: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+        if let Some(runtime) = RUNTIME.get() {
+            return runtime.clone();
+        }
+        tokio::runtime::Handle::try_current().unwrap_or_else(|_| {
+            let own = OWN.get_or_init(|| {
+                let mut own = tokio::runtime::Builder::new_multi_thread();
+                own.worker_threads(1)
+                    .enable_all()
+                    .build()
+                    .expect("tracking runtime")
+            });
+            own.handle().clone()
+        })
+    }
+
+    pub struct RuntimeHandle(tokio::runtime::Handle);
+    impl RuntimeHandle {
+        pub fn inner(&self) -> &tokio::runtime::Handle {
+            &self.0
+        }
+    }
+    pub fn handle() -> RuntimeHandle {
+        RuntimeHandle(runtime())
+    }
+
+    pub struct JoinHandle<T>(tokio::task::JoinHandle<T>);
+    impl<T> JoinHandle<T> {
+        pub fn abort(&self) {
+            self.0.abort()
+        }
+        pub fn inner(&self) -> &tokio::task::JoinHandle<T> {
+            &self.0
+        }
+    }
+    impl<T> Future for JoinHandle<T> {
+        type Output = Result<T, tokio::task::JoinError>;
+        fn poll(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Self::Output> {
+            std::pin::Pin::new(&mut self.0).poll(cx)
+        }
+    }
+    pub fn spawn<F>(work: F) -> JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        JoinHandle(runtime().spawn(work))
+    }
+}

@@ -3,12 +3,9 @@
 use super::{Data, Result, err, now};
 use futures::{StreamExt, stream};
 use nuvio_storage::profile_setting_key;
-use nuvio_trackers::{
-    WatchedState,
-    calendar::{
-        self, CalendarArtwork, CalendarSnapshot, CalendarTarget, CalendarUiState, CalendarViewMode,
-        CalendarWatched, EpisodeScheduleResult,
-    },
+use nuvio_trackers::calendar::{
+    self, CalendarArtwork, CalendarSnapshot, CalendarTarget, CalendarUiState, CalendarViewMode,
+    CalendarWatched, EpisodeScheduleResult,
 };
 
 const PAYLOAD: &str = "calendar_payload";
@@ -47,8 +44,8 @@ impl Data {
         }
     }
     fn calendar_targets(&self) -> Result<(Vec<CalendarTarget>, CalendarWatched)> {
-        let progress = self.progress()?.entries();
-        let watched = WatchedState::decode(self.db.watched_payload(self.profile).map_err(err)?.as_deref());
+        let progress = self.shown_progress()?;
+        let watched = self.shown_history()?;
         let targets = calendar::calendar_targets(
             &self.library()?,
             &progress,

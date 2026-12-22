@@ -1,4 +1,5 @@
 use super::*;
+use nuvio_core::PlayerPlaybackSnapshot;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::thread;
@@ -101,13 +102,17 @@ async fn real_http_catalog_to_player_identity_to_sqlite_resume() {
         title: m.name.clone(),
         ..Default::default()
     };
+    let at = |playback| tracking::Look {
+        playback,
+        ..Default::default()
+    };
     d.record(
         &s,
-        &PlayerPlaybackSnapshot {
+        &at(PlayerPlaybackSnapshot {
             position_ms: 90_000,
             duration_ms: 300_000,
             ..Default::default()
-        },
+        }),
     )
     .unwrap();
     assert_eq!(d.resume(&s).unwrap().position_ms, Some(90_000));
@@ -122,12 +127,12 @@ async fn real_http_catalog_to_player_identity_to_sqlite_resume() {
         ended: true,
         ..Default::default()
     };
-    d.record(&s, &ended).unwrap();
+    d.record(&s, &at(ended)).unwrap();
     assert!(seen(&d));
     let other = Data::new(d.db.clone(), 2, 1).unwrap();
     assert!(!seen(&other));
     assert_eq!(other.resume(&s).unwrap().position_ms, None);
-    assert!(other.record(&s, &PlayerPlaybackSnapshot::default()).is_err());
+    assert!(other.record(&s, &at(Default::default())).is_err());
     server.join().unwrap();
 }
 

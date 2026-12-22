@@ -4427,6 +4427,7 @@ dependencies = [
 name = "nuvio-gpui"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "dirs",
  "futures",
  "gpui",
@@ -4438,6 +4439,7 @@ dependencies = [
  "nuvio-core",
  "nuvio-discord",
  "nuvio-engines",
+ "nuvio-gpui-tracking",
  "nuvio-metadata",
  "nuvio-net",
  "nuvio-party",
@@ -4461,6 +4463,30 @@ dependencies = [
  "windows 0.62.2",
  "zbus 5.19.0",
 ]
+
+[[package]]
+name = "nuvio-gpui-tracking"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "indexmap",
+ "log",
+ "nuvio-addons",
+ "nuvio-core",
+ "nuvio-gpui-tracking-macros",
+ "nuvio-metadata",
+ "nuvio-net",
+ "nuvio-storage",
+ "nuvio-sync",
+ "nuvio-trackers",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "nuvio-gpui-tracking-macros"
+version = "0.1.0"
 
 [[package]]
 name = "nuvio-metadata"

@@ -404,8 +404,8 @@ struct ActivePlayback {
     usenet_started: bool,
     _server: Option<nuvio_engines::servers::relay::Lease>,
     writer: tokio::task::JoinHandle<()>,
-    sink: tokio::sync::watch::Sender<Option<nuvio_core::PlayerPlaybackSnapshot>>,
-    tracking: Option<services::tracking_playback::Capture>,
+    sink: tokio::sync::watch::Sender<Option<services::tracking::Look>>,
+    tracking: Option<services::tracking::Watching>,
     last: Instant,
     paused: bool,
 }
@@ -542,6 +542,7 @@ impl Player {
         open: impl FnOnce() -> Result<Host> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        nuvio_gpui_tracking::use_runtime(rt().handle().clone());
         self.desktop = Some(Desktop::new());
         self.job(
             async move {
@@ -847,17 +848,6 @@ impl Player {
         )
     }
 
-    pub(crate) fn finish_discord_presence(&mut self) -> Option<tokio::task::JoinHandle<()>> {
-        let presence = self.desktop.as_mut()?.presence.release()?;
-        Some(rt().spawn_blocking(move || presence.shutdown()))
-    }
-
-    pub(crate) fn finish_writes(&mut self) -> Vec<ProgressBarrier> {
-        self.desktop
-            .as_mut()
-            .map(|d| std::mem::take(&mut d.finishing))
-            .unwrap_or_default()
-    }
     fn desktop_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         if key == "escape" && self.app().native_settings.home_display_editor.is_some() {
@@ -868,6 +858,10 @@ impl Player {
         if key == "escape" && self.app().native_settings.discard_plugin_confirmation() {
             cx.stop_propagation();
             cx.notify();
+            return;
+        }
+        if key == "escape" && self.close_tracker_dialog(window, cx) {
+            cx.stop_propagation();
             return;
         }
         if key == "escape" && self.close_stream_modal(window, cx) {

@@ -25,6 +25,11 @@ fn format_pattern(pattern: &str, args: &[Arg<'_>]) -> Option<String> {
             remaining = rest;
             continue;
         }
+        // Some texts have a percent sign of their own that is not doubled.
+        if !remaining.starts_with(|next: char| next.is_ascii_digit()) {
+            result.push('%');
+            continue;
+        }
         let (position, rest) = remaining.split_once('$')?;
         let index = position.parse::<usize>().ok()?.checked_sub(1)?;
         match (args.get(index)?, rest.as_bytes().first()?) {
@@ -37,6 +42,14 @@ fn format_pattern(pattern: &str, args: &[Arg<'_>]) -> Option<String> {
     }
     result.push_str(remaining);
     used.iter().all(|value| *value).then_some(result)
+}
+
+/// A moment in this computer's time, to the minute.
+pub(crate) fn date_time(epoch_ms: i64) -> String {
+    use chrono::{Local, TimeZone};
+    let at = Local.timestamp_millis_opt(epoch_ms).single();
+    at.map(|at| at.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_default()
 }
 
 /// `formatReleaseDateForDisplay`: a date as `d MMMM y` in the interface language, and anything
@@ -208,5 +221,9 @@ mod tests {
         assert!(format_pattern("E%2$d/S%1$d", &args).is_none());
         assert!(format_pattern("E%0$d", &args).is_none());
         assert_eq!(format_pattern("100%%", &[]).as_deref(), Some("100%"));
+        assert_eq!(
+            format_pattern("Resume from %1$d%", &args[1..2]).as_deref(),
+            Some("Resume from 42%"),
+        );
     }
 }

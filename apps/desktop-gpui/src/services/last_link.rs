@@ -101,7 +101,8 @@ impl Data {
 
     pub(crate) fn resume_point(&self, meta: &MetaDetails, video: &str) -> Option<ResumePoint> {
         let episode = meta.videos.iter().find(|e| e.id == video);
-        let entry = self.progress().ok()?.progress_for_video(
+        let entry = nuvio_trackers::identity::resolve_progress_for_video(
+            &self.shown_progress().ok()?,
             video,
             Some(&meta.id),
             episode.and_then(|e| e.season),

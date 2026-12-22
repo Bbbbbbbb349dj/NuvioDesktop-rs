@@ -4,7 +4,10 @@
 use super::*;
 use futures::future::join_all;
 use nuvio_storage::Database;
-use services::sync::{Pulled, Sync};
+use services::{
+    sync::{Pulled, Sync},
+    tracking::Event,
+};
 use std::sync::{Mutex, PoisonError, Weak};
 
 /// How long the last changes may take to leave when a profile or the app is closed.
@@ -12,14 +15,21 @@ const LAST_SEND: Duration = Duration::from_secs(3);
 /// What arrives within this time is shown at once.
 const SETTLE: Duration = Duration::from_millis(250);
 
-/// The last sends of the profiles that were left.
+/// What the services outside still have to be told, after a profile or a player was left.
 static LEAVING: Mutex<Vec<tokio::task::JoinHandle<()>>> = Mutex::new(Vec::new());
+
+/// Work that goes on by itself, and that closing the app waits for a little.
+pub(super) fn before_exit(work: impl Future<Output = ()> + Send + 'static) {
+    let mut left = LEAVING.lock().unwrap_or_else(PoisonError::into_inner);
+    left.retain(|task| !task.is_finished());
+    left.push(rt().spawn(work));
+}
 
 /// Waits for the last changes to be sent. The window is already gone by then.
 pub(crate) fn settle_accounts() {
     let left = std::mem::take(&mut *LEAVING.lock().unwrap_or_else(PoisonError::into_inner));
     if !left.is_empty() {
-        rt().block_on(join_all(left));
+        let _ = rt().block_on(async { tokio::time::timeout(LAST_SEND, join_all(left)).await });
     }
 }
 
@@ -31,10 +41,9 @@ impl Desktop {
     }
 
     pub(super) fn leave_account(&mut self) {
-        let Some(last) = self.last_send() else { return };
-        let mut left = LEAVING.lock().unwrap_or_else(PoisonError::into_inner);
-        left.retain(|task| !task.is_finished());
-        left.push(rt().spawn(last));
+        if let Some(last) = self.last_send() {
+            before_exit(last);
+        }
     }
 }
 
@@ -67,6 +76,55 @@ impl Player {
         .detach();
     }
 
+    /// Starts the tracking services of the open profile and shows what they change.
+    pub(super) fn start_tracking(&mut self, cx: &mut Context<Self>) {
+        let Some(data) = self.app().data.clone() else {
+            return;
+        };
+        let opening = Arc::downgrade(&data.db);
+        let mut events = data.tracking_events();
+        rt().spawn(async move { data.tracking().start().await });
+        cx.spawn(async move |this, cx| {
+            while let Some(event) = events.recv().await {
+                cx.background_executor().timer(SETTLE).await;
+                let mut news = vec![event];
+                while let Ok(more) = events.try_recv() {
+                    news.push(more);
+                }
+                if !this
+                    .update(cx, |v, cx| v.tracked(&opening, &news, cx))
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Reads the service that keeps the progress, if another one did until now (`HomeScreen`,
+    /// `TrackingSettingsPage`).
+    pub(super) fn follow_tracking_source(&mut self) {
+        if let Some(data) = self.app().data.clone() {
+            rt().spawn(async move { data.tracking().follow_source().await });
+        }
+    }
+
+    fn tracked(&mut self, opening: &Weak<Database>, news: &[Event], cx: &mut Context<Self>) -> bool {
+        let mut changed = Pulled::default();
+        for event in news {
+            match event {
+                Event::Changed(more) => changed = changed.and(*more),
+                Event::Accounts | Event::Ratings => {}
+            }
+        }
+        let open = self.synced(opening, changed, cx);
+        if open && news.contains(&Event::Accounts) {
+            self.read_trackers(cx);
+        }
+        open
+    }
+
     /// The window is in front again.
     pub(crate) fn window_returned(&mut self) {
         if let Some(sync) = self.desktop.as_ref().and_then(|a| a.sync.as_ref()) {
@@ -74,9 +132,15 @@ impl Player {
         }
     }
 
-    pub(crate) fn finish_account(&mut self) {
-        if let Some(a) = self.desktop.as_mut() {
-            a.leave_account();
+    /// Closing the app waits for the last writes, the account and the presence.
+    pub(crate) fn finish_app(&mut self) {
+        let Some(a) = self.desktop.as_mut() else { return };
+        a.leave_account();
+        before_exit(join_all(std::mem::take(&mut a.finishing)).map(|_| ()));
+        if let Some(presence) = a.presence.release() {
+            before_exit(async move {
+                let _ = rt().spawn_blocking(move || presence.shutdown()).await;
+            });
         }
     }
 

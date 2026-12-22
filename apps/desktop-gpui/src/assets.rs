@@ -63,6 +63,9 @@ impl AssetSource for Assets {
         if path == "brand-mark.png" {
             return Ok(Some(Cow::Borrowed(include_bytes!("../assets/brand-mark.png"))));
         }
+        if let Some(logo) = path.strip_prefix("tracking/") {
+            return Ok(tracking_logo(logo).map(Cow::Borrowed));
+        }
         if let Some(logo) = path.strip_prefix("rating-") {
             return Ok(rating_logo(logo).map(Cow::Borrowed));
         }
@@ -140,6 +143,18 @@ fn material_icon(name: &str) -> Option<String> {
     Some(format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"white\" fill-rule=\"{rule}\" d=\"{path}\"/></svg>"
     ))
+}
+
+/// The brands of the tracking services.
+fn tracking_logo(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "trakt.svg" => include_bytes!("../../desktop/ui/public/images/trakt_tv_favicon.svg"),
+        "trakt-word.svg" => include_bytes!("../../desktop/ui/public/images/trakt_logo_wordmark.svg"),
+        "simkl.svg" => include_bytes!("../../desktop/ui/public/images/simkl_logo_glyph.svg"),
+        "simkl-word.svg" => include_bytes!("../../desktop/ui/public/images/simkl_logo_wordmark.svg"),
+        "mdblist.svg" => include_bytes!("../../desktop/ui/public/images/mdblist_logo.svg"),
+        _ => return None,
+    })
 }
 
 /// The logos of the services that rate titles.

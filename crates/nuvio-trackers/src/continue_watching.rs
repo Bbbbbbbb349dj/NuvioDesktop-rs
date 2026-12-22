@@ -22,7 +22,7 @@ pub const METADATA_ENRICHMENT_MAX_ATTEMPTS: u32 = 3;
 pub const METADATA_RETRY_BASE_DELAY_MS: u64 = 750;
 
 /// `ContinueWatchingItem` for a progress row (next-up fields stay at their defaults).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContinueWatchingItem {
     pub parent_meta_id: String,

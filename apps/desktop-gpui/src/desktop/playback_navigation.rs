@@ -2,6 +2,7 @@
 use super::*;
 use crate::Command;
 use gpui::{Div, div, px, rgb, rgba};
+use nuvio_player::content_end::{content_end_percent, credits_start_seconds};
 use nuvio_player::next_episode::{SkipInterval, UpNextSettings};
 use nuvio_player::skip_intro::{
     SkipSegmentsSettings, active_skip_interval, skip_prompt_label, skip_prompt_label_key,
@@ -175,6 +176,12 @@ impl Player {
         let movie = self.playback_route().is_some_and(|(m, _, _)| m.kind == "movie");
         nav.intro_lookup
             .combine(chapters, movie, self.output.playback.duration_ms)
+    }
+
+    /// `currentContentEndPercent`: from the credits of what is playing.
+    pub(super) fn content_end_percent(&self) -> Option<f64> {
+        let credits = credits_start_seconds(&self.skip_intervals());
+        content_end_percent(credits, self.output.playback.duration_ms)
     }
 
     pub(super) fn playback_route(&self) -> Option<(&Arc<MetaDetails>, &str, &[StreamItem])> {

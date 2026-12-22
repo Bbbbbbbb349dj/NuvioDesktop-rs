@@ -1,34 +1,20 @@
 //! Native Home rows derived from the active profile; cache never grants playback authorization.
-use super::{Data, Result, err, now, tracking_cache::CacheStatus};
-use futures::StreamExt;
+use super::{Data, Result, err};
 use nuvio_core::meta::MetaDetails;
 use nuvio_storage::profile_setting_key;
 use nuvio_trackers::{
-    ContinueWatchingItem, WatchedState,
-    continue_watching::{HOME_MAX_RECENT_PROGRESS_ITEMS, merge_home_items_with_cache},
-    next_up::{NextUpCache, Seed, has_usable_next_up_metadata, retry_delay_ms, seeds},
+    ContinueWatchingItem,
     preferences::{self, ClickAction, ContinueWatchingPreferences, SectionStyle, SortMode},
     progress::is_series_like,
     tracking::{self, TrackingProviderId, WatchProgressSource},
 };
-use std::{sync::Mutex, time::Duration};
-use tokio::sync::mpsc::Sender;
-
-/// Cards that were found show after this long at the latest, while others are still looked up.
-const FOUND: Duration = Duration::from_millis(400);
-const LOOKUPS_AT_ONCE: usize = 4;
-/// One change of the saved Next Up cards at a time, as each reads all of them and writes them back.
-static CARDS: Mutex<()> = Mutex::new(());
-const MOST_CACHED: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 pub(crate) struct Rows {
-    pub(crate) local: bool,
     pub(crate) prefs: ContinueWatchingPreferences,
     pub(crate) poster: nuvio_core::PosterCardStyle,
     pub(crate) items: Vec<ContinueWatchingItem>,
     pub(crate) upcoming: Vec<ContinueWatchingItem>,
-    pub(crate) lookup: Option<Lookup>,
 }
 
 impl Rows {
@@ -47,29 +33,6 @@ impl Rows {
             .min()
     }
 }
-
-/// Series in progress, some of which have no card for their next episode yet.
-#[derive(Clone)]
-pub(crate) struct Lookup {
-    source: &'static str,
-    candidates: Vec<Seed>,
-    show_unaired: bool,
-    pending: Vec<Seed>,
-}
-impl Lookup {
-    /// Whether this asks for what `other` asked for already.
-    pub(crate) fn repeats(&self, other: &Self) -> bool {
-        self.source == other.source
-            && self.show_unaired == other.show_unaired
-            && self.candidates == other.candidates
-    }
-    pub(crate) fn is_done(&self) -> bool {
-        self.pending.is_empty()
-    }
-}
-
-/// What a series' details say comes next: a card, or nothing.
-type Found = (Seed, Option<(i64, ContinueWatchingItem)>);
 
 #[derive(Clone, Copy)]
 pub(crate) enum Setting {
@@ -181,67 +144,11 @@ impl Data {
             .map_err(err)
     }
 
-    /// Update the native local Next Up cache from verified metadata already used to play this
-    /// series. No new addon request, provider credentials or stream URL is persisted here.
-    pub(crate) fn remember_completed_series(&self, meta: &MetaDetails, video: &str) -> Result<bool> {
-        if !is_series_like(&meta.kind, true) {
-            return Ok(false);
-        }
-        let entries = self.progress()?.entries();
-        if !entries.iter().any(|entry| {
-            entry.parent_meta_id == meta.id
-                && entry.video_id == video
-                && entry.should_use_as_completed_seed_for_continue_watching()
-        }) {
-            return Ok(false);
-        }
-        if !self.watch_progress_source()?.owns_completed_history_projection() {
-            self.note_finished_series(meta)?;
-        }
-        let watched =
-            WatchedState::decode(self.db.watched_payload(self.profile).map_err(err)?.as_deref()).items();
-        let prefs = self.continue_preferences()?;
-        let candidates = seeds(&entries, &watched, prefs.up_next_from_furthest_episode);
-        let Some(seed) = candidates
-            .iter()
-            .find(|seed| seed.id == meta.id && seed.kind == meta.kind)
-        else {
-            return Ok(false);
-        };
-        let _alone = CARDS.lock().unwrap_or_else(|broken| broken.into_inner());
-        let key = profile_setting_key("cw_enrichment_cache_nuvio_sync", self.profile);
-        let old = self.db.get_setting(&key).map_err(err)?;
-        let mut cache: NextUpCache = match old.as_deref() {
-            Some(data) if data.len() <= MOST_CACHED => {
-                serde_json::from_str(data).map_err(|_| "The saved Next Up cache could not be read.")?
-            }
-            Some(_) => return Err("The saved Next Up cache is too large.".into()),
-            None => NextUpCache::default(),
-        };
-        let timestamp = now();
-        let restored = cache.fallback_item(seed, timestamp, true);
-        let Ok(next) = seed.resolve_candidate(
-            meta,
-            &nuvio_core::release_date::today_iso_date(),
-            timestamp,
-            true,
-            restored.as_ref(),
-        ) else {
-            return Ok(false);
-        };
-        let mut previous = cache.restore(&candidates, timestamp, true, false, |_| false);
-        previous.retain(|(_, item)| item.parent_meta_id != meta.id || item.parent_meta_type != meta.kind);
-        previous.extend(next);
-        if cache.replace(&candidates, &previous, timestamp) {
-            let raw = serde_json::to_string(&cache).map_err(err)?;
-            self.db.set_setting(&key, &raw).map_err(err)?;
-        }
-        Ok(true)
-    }
-
-    pub(crate) fn continue_watching(&self) -> Result<Rows> {
-        let history = WatchedState::decode(self.db.watched_payload(self.profile).map_err(err)?.as_deref());
-        self.show_watched_posters(&history);
+    /// The rows of the source that keeps this profile's progress. What they miss is looked up, and
+    /// `Event::Changed` says when to read them again. `refresh` asks again for series that had no
+    /// next episode.
+    pub(crate) fn continue_watching(&self, refresh: bool) -> Result<Rows> {
+        self.show_watched_posters(&self.shown_history()?);
         let prefs = self.continue_preferences()?;
         if !prefs.is_visible {
             return Ok(Rows {
@@ -253,171 +160,41 @@ impl Data {
             .db
             .get_setting(&profile_setting_key("poster_card_style", self.profile))
             .map_err(err)?;
-        let poster = nuvio_core::PosterCardStyle::decode(style.as_deref());
-        let mut entries = self.progress()?.entries();
-        let mut watched = history.items();
-        let mut source = "nuvio_sync";
-        // Never reconstruct a provider's active progress set from a stale enrichment cache.
-        if let Ok(offline) = self.offline_tracking()
-            && let Some(progress) = offline.progress.filter(|p| p.status == CacheStatus::Cached)
-        {
-            source = progress.provider.storage_id();
-            entries = progress.rows;
-            watched = offline
-                .watched
-                .filter(|p| p.provider == progress.provider && p.status == CacheStatus::Cached)
-                .map(|w| w.rows)
-                .unwrap_or_default();
-        }
-        let raw = self
-            .db
-            .get_setting(&profile_setting_key(
-                &format!("cw_enrichment_cache_{source}"),
-                self.profile,
-            ))
-            .map_err(err)?;
-        let cache: NextUpCache = raw
-            .as_deref()
-            .filter(|raw| raw.len() <= MOST_CACHED)
-            .and_then(|raw| serde_json::from_str(raw).ok())
-            .unwrap_or_default();
-        let timestamp = now();
-        let mut candidates = seeds(&entries, &watched, prefs.up_next_from_furthest_episode);
-        candidates.retain(|seed| !prefs.is_dismissed(&seed.id));
-        let next = cache.restore(&candidates, timestamp, prefs.show_unaired_next_up, true, |id| {
-            prefs.is_dismissed(id)
-        });
-        let merged = merge_home_items_with_cache(&entries, &cache.in_progress_by_key(), &next);
-        // A service that numbers episodes its own way needs its own tracker for this.
-        let lookup = matches!(source, "nuvio_sync" | "simkl").then(|| Lookup {
-            source,
-            show_unaired: prefs.show_unaired_next_up,
-            pending: candidates
-                .iter()
-                .filter(|seed| {
-                    !next
-                        .iter()
-                        .any(|(_, item)| item.parent_meta_id == seed.id && has_usable_next_up_metadata(item))
-                })
-                .cloned()
-                .collect(),
-            candidates,
-        });
-        let sorted = preferences::sort_items(merged, prefs.sort_mode, timestamp);
-        let (items, upcoming) = preferences::split_upcoming(sorted, prefs.sort_mode, timestamp);
+        let rows = self.tracking().continue_watching(refresh);
         Ok(Rows {
-            local: source == "nuvio_sync",
+            poster: nuvio_core::PosterCardStyle::decode(style.as_deref()),
             prefs,
-            poster,
-            items,
-            upcoming,
-            lookup,
+            items: rows.items,
+            upcoming: rows.upcoming,
         })
     }
 
-    /// Finds the next episode of every series that has no card for it (`resolveNextUp`), and says so
-    /// through `tx` whenever there are new ones.
-    pub(crate) async fn look_up_next(self, lookup: Lookup, tx: Sender<()>) {
-        let mut pending = lookup.pending.clone();
-        for attempt in 0.. {
-            pending = self.look_up_batch(&lookup, pending, &tx).await;
-            if pending.is_empty() {
-                break;
-            }
-            let Some(delay) = retry_delay_ms(attempt, true) else {
-                break;
-            };
-            tokio::time::sleep(Duration::from_millis(delay)).await;
-        }
+    /// Whether a card is still one of the rows, so that its menu can act on it.
+    pub(crate) fn has_card(&self, item: &ContinueWatchingItem) -> bool {
+        self.continue_watching(false).is_ok_and(|rows| {
+            rows.items
+                .iter()
+                .chain(&rows.upcoming)
+                .any(|row| same_item(row, item))
+        })
     }
 
-    /// Returns the series whose details did not arrive. The release also marks a series without a next
-    /// episode as watched here. That mark would go to the account without anyone asking for it, so
-    /// only watching or marking an episode makes it.
-    async fn look_up_batch(&self, lookup: &Lookup, pending: Vec<Seed>, tx: &Sender<()>) -> Vec<Seed> {
-        let mut answers = futures::stream::iter(pending)
-            .map(|seed| async move { (self.meta(&seed.kind, &seed.id).await, seed) })
-            .buffer_unordered(LOOKUPS_AT_ONCE);
-        let (mut found, mut failed) = (Vec::new(), Vec::new());
-        let mut deadline = tokio::time::Instant::now() + FOUND;
-        loop {
-            let answer = if found.is_empty() {
-                answers.next().await
-            } else {
-                match tokio::time::timeout_at(deadline, answers.next()).await {
-                    Ok(answer) => answer,
-                    Err(_) => {
-                        self.publish_next(lookup, &mut found, tx).await;
-                        continue;
-                    }
-                }
-            };
-            let Some((meta, seed)) = answer else { break };
-            let Ok(meta) = meta else {
-                failed.push(seed);
-                continue;
-            };
-            let next = seed.resolve_candidate(
-                &meta,
-                &nuvio_core::release_date::today_iso_date(),
-                now(),
-                lookup.show_unaired,
-                None,
-            );
-            match next {
-                Ok(next) => {
-                    if found.is_empty() {
-                        deadline = tokio::time::Instant::now() + FOUND;
-                    }
-                    found.push((seed, next));
-                }
-                Err(_) => failed.push(seed),
-            }
-        }
-        self.publish_next(lookup, &mut found, tx).await;
-        failed
+    pub(crate) async fn mark_continue_watched(&self, item: &ContinueWatchingItem) -> Result<Rows> {
+        let tracking = self.tracking();
+        tracking
+            .mark_card_watched(&item.parent_meta_id, &item.video_id)
+            .await?;
+        self.continue_watching(false)
     }
 
-    async fn publish_next(&self, lookup: &Lookup, found: &mut Vec<Found>, tx: &Sender<()>) {
-        let found = std::mem::take(found);
-        if self.store_next(lookup, found).unwrap_or(false) {
-            let _ = tx.send(()).await;
-        }
+    /// The whole title goes, or another episode in progress would take its place.
+    pub(crate) async fn remove_continue_item(&self, item: &ContinueWatchingItem) -> Result<Rows> {
+        let tracking = self.tracking();
+        tracking
+            .remove_card(&item.parent_meta_id, item.is_next_up)
+            .await?;
+        self.continue_watching(false)
     }
-
-    /// Adds cards to the saved ones. Returns whether that changed any.
-    fn store_next(&self, lookup: &Lookup, found: Vec<Found>) -> Result<bool> {
-        if found.is_empty() {
-            return Ok(false);
-        }
-        let _alone = CARDS.lock().unwrap_or_else(|broken| broken.into_inner());
-        let key = profile_setting_key(&format!("cw_enrichment_cache_{}", lookup.source), self.profile);
-        let mut cache: NextUpCache = self
-            .db
-            .get_setting(&key)
-            .map_err(err)?
-            .filter(|raw| raw.len() <= MOST_CACHED)
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default();
-        let stamp = now();
-        let mut cards = cache.restore(&lookup.candidates, stamp, lookup.show_unaired, true, |_| false);
-        for (seed, next) in found {
-            cards.retain(|(_, card)| card.parent_meta_id != seed.id);
-            cards.extend(next.filter(|_| cards.len() < HOME_MAX_RECENT_PROGRESS_ITEMS));
-        }
-        let changed = cache.replace(&lookup.candidates, &cards, stamp);
-        if changed {
-            let raw = serde_json::to_string(&cache).map_err(err)?;
-            self.db.set_setting(&key, &raw).map_err(err)?;
-        }
-        Ok(changed)
-    }
-}
-
-#[derive(Clone)]
-pub(crate) enum Removal {
-    Progress(Box<nuvio_trackers::WatchProgressEntry>),
-    NextUp,
 }
 
 pub(crate) fn same_item(a: &ContinueWatchingItem, b: &ContinueWatchingItem) -> bool {
@@ -427,110 +204,6 @@ pub(crate) fn same_item(a: &ContinueWatchingItem, b: &ContinueWatchingItem) -> b
         && a.season_number == b.season_number
         && a.episode_number == b.episode_number
         && a.is_next_up == b.is_next_up
-}
-
-impl Data {
-    pub(crate) fn continue_removal(&self, item: &ContinueWatchingItem) -> Result<Option<Removal>> {
-        let rows = self.continue_watching()?;
-        if !rows.local
-            || !rows
-                .items
-                .iter()
-                .chain(&rows.upcoming)
-                .any(|p| same_item(p, item))
-        {
-            return Ok(None);
-        }
-        if item.is_next_up {
-            return Ok(Some(Removal::NextUp));
-        }
-        let entries = self.progress()?.entries();
-        let mut exact = entries.into_iter().filter(|e| {
-            e.is_in_progress_for_continue_watching() && same_item(&e.to_continue_watching_item(), item)
-        });
-        let found = exact.next();
-        Ok(found
-            .filter(|_| exact.next().is_none())
-            .map(|e| Removal::Progress(Box::new(e))))
-    }
-
-    pub(crate) fn mark_continue_watched(
-        &self,
-        item: &ContinueWatchingItem,
-        selected: &Removal,
-    ) -> Result<Rows> {
-        let stale = || String::from("This Continue Watching item changed. Open its actions again.");
-        let current = self.continue_removal(item)?.ok_or_else(stale)?;
-        if preferences::is_upcoming(item, now())
-            || item.is_watched
-            || !matches!(
-                (selected, &current),
-                (Removal::Progress(_), Removal::Progress(_)) | (Removal::NextUp, Removal::NextUp)
-            )
-            || is_series_like(&item.parent_meta_type, true)
-                && item.season_number.zip(item.episode_number).is_none()
-        {
-            return Err(stale());
-        }
-        let watched_item = nuvio_trackers::watched::continue_watching_watched_item(item);
-        let updated = self
-            .db
-            .update_watched_with_progress(self.profile, |w, p| {
-                let mut watched = WatchedState::decode(w);
-                let mut progress = nuvio_trackers::WatchProgressState::decode(p);
-                let updated_progress = match selected {
-                    Removal::Progress(exact) if progress.remove_confirmed_history_entry(exact) => {
-                        Some(progress.encode())
-                    }
-                    Removal::Progress(_) => return (None, None, false),
-                    Removal::NextUp => None,
-                };
-                watched.mark(std::slice::from_ref(&watched_item), now());
-                (Some(watched.encode()), updated_progress, true)
-            })
-            .map_err(err)?;
-        if !updated {
-            return Err(stale());
-        }
-        self.continue_watching()
-    }
-
-    pub(crate) fn remove_continue_item(
-        &self,
-        item: &ContinueWatchingItem,
-        selected: &Removal,
-    ) -> Result<Rows> {
-        let stale = || String::from("This Continue Watching item changed. Open its actions again.");
-        let current = self.continue_removal(item)?.ok_or_else(stale)?;
-        match (selected, current) {
-            (Removal::Progress(exact), Removal::Progress(_)) => {
-                let changed = self
-                    .db
-                    .update_watch_progress(self.profile, |raw| {
-                        let mut state = nuvio_trackers::WatchProgressState::decode(raw);
-                        // The whole title goes, or another episode in progress would take its place.
-                        let removed = state.entries().contains(exact)
-                            && !state
-                                .remove_progress(&exact.parent_meta_id, None, None)
-                                .is_empty();
-                        (removed.then(|| state.encode()), removed)
-                    })
-                    .map_err(err)?;
-                if !changed {
-                    return Err(stale());
-                }
-            }
-            (Removal::NextUp, Removal::NextUp) => {
-                let mut prefs = self.continue_preferences()?;
-                if !prefs.add_dismissed(&item.parent_meta_id) {
-                    return Err(stale());
-                }
-                self.store_dismissals(&prefs)?;
-            }
-            _ => return Err(stale()),
-        }
-        self.continue_watching()
-    }
 }
 
 /// Prefer the stored ID, then match the exact season and episode when a current addon replaced
@@ -567,7 +240,10 @@ pub(crate) fn target(meta: &MetaDetails, item: &ContinueWatchingItem) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::now;
+    use futures::executor::block_on;
     use nuvio_core::meta::MetaVideo;
+    use nuvio_trackers::WatchedState;
     use nuvio_trackers::{WatchProgressEntry, WatchProgressState};
     use std::sync::Arc;
 
@@ -661,18 +337,18 @@ mod tests {
             .unwrap();
         }
         let card = local
-            .continue_watching()
+            .continue_watching(false)
             .unwrap()
             .items
             .into_iter()
             .next()
             .unwrap();
-        let selected = local.continue_removal(&card).unwrap().unwrap();
+        assert!(local.has_card(&card));
         assert_eq!(local.progress().unwrap().entries().len(), 2);
-        local.remove_continue_item(&card, &selected).unwrap();
+        block_on(local.remove_continue_item(&card)).unwrap();
         assert!(local.progress().unwrap().entries().is_empty());
         assert_eq!(other.progress().unwrap().entries().len(), 2);
-        assert!(local.remove_continue_item(&card, &selected).is_err());
+        assert!(!local.has_card(&card) && other.has_card(&card));
     }
 
     #[test]
@@ -703,15 +379,15 @@ mod tests {
             .unwrap();
         }
         let card = local
-            .continue_watching()
+            .continue_watching(false)
             .unwrap()
             .items
             .into_iter()
             .next()
             .unwrap();
-        let selected = local.continue_removal(&card).unwrap().unwrap();
+        assert!(local.has_card(&card));
         assert_eq!(local.progress().unwrap().entries().len(), 2);
-        local.mark_continue_watched(&card, &selected).unwrap();
+        block_on(local.mark_continue_watched(&card)).unwrap();
         let episode = card.episode_number.unwrap();
         let sibling = if episode == 1 { 2 } else { 1 };
         let marks = WatchedState::decode(db.watched_payload(1).unwrap().as_deref());
@@ -769,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn profile_scoped_styles_and_real_cache_restore_for_matching_seed_only() {
+    fn the_style_belongs_to_the_profile_and_other_fields_stay() {
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
         let a = Data::new(db.clone(), 1, 1).unwrap();
         let b = Data::new(db.clone(), 2, 1).unwrap();
@@ -786,113 +462,6 @@ mod tests {
         assert!(pref.is_dismissed("tt-dismissed"));
         assert_eq!(b.continue_preferences().unwrap().style, SectionStyle::Card);
         assert!(db.get_setting(&key).unwrap().unwrap().contains("retain"));
-
-        let mut row = WatchProgressEntry::new("series", "tt1", "series", "ep1", "Fixture series");
-        row.season_number = Some(1);
-        row.episode_number = Some(1);
-        row.duration_ms = 80_000;
-        row.last_position_ms = 80_000;
-        row.is_completed = true;
-        row.last_updated_epoch_ms = now() - 3_600_000;
-        let mut state = WatchProgressState::default();
-        state.apply_playback(row.clone(), false);
-        db.update_watch_progress(1, |_| (Some(state.encode()), ()))
-            .unwrap();
-        let meta = MetaDetails {
-            kind: "series".into(),
-            id: "tt1".into(),
-            name: "Fixture series".into(),
-            background: Some("https://synthetic.invalid/series.png".into()),
-            videos: vec![
-                MetaVideo {
-                    id: "ep1".into(),
-                    title: "Episode 1".into(),
-                    season: Some(1),
-                    episode: Some(1),
-                    available: true,
-                    ..Default::default()
-                },
-                MetaVideo {
-                    id: "ep2".into(),
-                    title: "Episode 2".into(),
-                    season: Some(1),
-                    episode: Some(2),
-                    available: true,
-                    released: Some("2099-12-01T12:00:00Z".into()),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        };
-        assert!(!b.remember_completed_series(&meta, "ep1").unwrap());
-        assert!(a.remember_completed_series(&meta, "ep1").unwrap());
-        let raw = db
-            .get_setting(&profile_setting_key("cw_enrichment_cache_nuvio_sync", 1))
-            .unwrap()
-            .unwrap();
-        db.set_setting(&profile_setting_key("cw_enrichment_cache_nuvio_sync", 2), &raw)
-            .unwrap();
-        a.set_continue_preference(Setting::Sort(SortMode::SplitUpcoming))
-            .unwrap();
-        let rows = a.continue_watching().unwrap();
-        assert!(rows.items.is_empty());
-        assert_eq!(rows.upcoming[0].video_id, "ep2");
-        assert!(b.continue_watching().unwrap().upcoming.is_empty());
-        a.set_continue_preference(Setting::Unaired(false)).unwrap();
-        assert!(a.continue_watching().unwrap().upcoming.is_empty());
-    }
-
-    #[test]
-    fn a_series_watched_elsewhere_gets_its_next_episode_from_its_details() {
-        let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
-        let data = Data::new(db.clone(), 1, 1).unwrap();
-        let mut seen = WatchProgressEntry::new("series", "tt1", "series", "tt1:1:1", "Fixture");
-        (seen.season_number, seen.episode_number) = (Some(1), Some(1));
-        (seen.last_position_ms, seen.duration_ms) = (100_000, 100_000);
-        (seen.last_updated_epoch_ms, seen.is_completed) = (now(), true);
-        db.update_watch_progress(1, |_| {
-            let mut state = WatchProgressState::default();
-            state.apply_external_progress(vec![seen.clone()]);
-            (Some(state.encode()), ())
-        })
-        .unwrap();
-        let rows = data.continue_watching().unwrap();
-        assert!(rows.items.is_empty());
-        let lookup = rows.lookup.unwrap();
-        assert!(!lookup.is_done() && lookup.repeats(&lookup.clone()));
-
-        let episode = |number, released: &str| MetaVideo {
-            id: format!("tt1:1:{number}"),
-            title: format!("Episode {number}"),
-            season: Some(1),
-            episode: Some(number),
-            released: Some(released.into()),
-            ..Default::default()
-        };
-        let meta = MetaDetails {
-            id: "tt1".into(),
-            kind: "series".into(),
-            name: "Fixture".into(),
-            poster: Some("poster".into()),
-            videos: vec![episode(1, "2020-01-01"), episode(2, "2020-01-08")],
-            ..Default::default()
-        };
-        let seed = lookup.pending[0].clone();
-        let next = seed
-            .resolve_candidate(&meta, "2026-01-01", now(), lookup.show_unaired, None)
-            .unwrap();
-        assert!(
-            data.store_next(&lookup, vec![(seed.clone(), next.clone())])
-                .unwrap()
-        );
-        assert!(!data.store_next(&lookup, vec![(seed, next)]).unwrap());
-        let rows = data.continue_watching().unwrap();
-        assert_eq!(rows.items.len(), 1);
-        assert_eq!(rows.items[0].video_id, "tt1:1:2");
-        assert!(rows.items[0].is_next_up);
-        // The card is known now, and the question is the same one.
-        assert!(rows.lookup.as_ref().unwrap().is_done());
-        assert!(rows.lookup.unwrap().repeats(&lookup));
     }
 
     #[test]

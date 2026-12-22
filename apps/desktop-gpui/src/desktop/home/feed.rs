@@ -81,7 +81,7 @@ impl Player {
         }
         let read = rt().spawn(async move {
             futures::future::join_all(writes).await;
-            let rows = data.continue_watching();
+            let rows = data.continue_watching(force);
             (data.native_home_spec(), rows, data)
         });
         cx.spawn(async move |this, cx| {
@@ -92,14 +92,12 @@ impl Player {
                 };
                 match read {
                     Ok((spec, rows, data)) => {
-                        // Another addon may know more about the series in progress.
-                        let changed = spec.as_ref().is_ok_and(|spec| spec.addons != a.home.feed.addons);
                         match spec {
                             Ok(spec) => v.apply_home_spec(spec, data, force, cx),
                             Err(_) => a.home.fail_setup(),
                         }
                         if let Ok(rows) = rows {
-                            v.show_continue_rows(rows, force || changed, cx);
+                            v.show_continue_rows(rows, cx);
                         }
                     }
                     Err(_) => a.home.fail_setup(),
