@@ -3953,11 +3953,11 @@ pub(super) mod fixture {
             .unwrap()
             .save(scratch.join("plugins-inventory.png"))
             .unwrap();
-        press(&mut app, win, "Turn off all fallback plugins");
+        press(&mut app, win, "Turn off all plugins");
         press(&mut app, win, "Cancel");
         assert!(data.installed_plugins().unwrap().fallback_enabled);
         press(&mut app, win, "Owner provider");
-        press(&mut app, win, "Revoke permission");
+        press(&mut app, win, "Turn off");
         wait(&mut app, win, |a| {
             !a.loading
                 && a.native_settings
@@ -3975,8 +3975,8 @@ pub(super) mod fixture {
         );
         assert_eq!(after["futureField"], installed["futureField"]);
         assert!(data.installed_plugins().unwrap().fallback_enabled);
-        press(&mut app, win, "Turn off all fallback plugins");
-        press(&mut app, win, "Revoke permission");
+        press(&mut app, win, "Turn off all plugins");
+        press(&mut app, win, "Turn off");
         wait(&mut app, win, |a| {
             !a.loading
                 && a.native_settings
