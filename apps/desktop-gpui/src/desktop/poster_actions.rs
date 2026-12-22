@@ -39,7 +39,11 @@ impl Player {
                 move |v, cx| v.toggle_library(kept.clone(), true, cx),
             );
             // A service may still ask before it lets go of the title.
-            if data.keeps_library() { row.burning() } else { row.danger() }
+            if data.keeps_library() {
+                row.burning()
+            } else {
+                row.danger()
+            }
         } else {
             Row::new(
                 "material:add",

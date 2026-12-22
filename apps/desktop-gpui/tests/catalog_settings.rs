@@ -449,6 +449,10 @@ pub mod locale_format {
         }
         s
     }
+    pub fn plural(cx: &gpui::App, keys: [&str; 2], english: [&'static str; 2], count: i32) -> String {
+        let form = usize::from(count != 1);
+        text(cx, keys[form], english[form], &[Arg::Number(count)])
+    }
 }
 #[path = "../src/desktop"]
 mod desktop {

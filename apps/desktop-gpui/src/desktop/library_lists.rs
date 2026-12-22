@@ -67,7 +67,9 @@ fn list_text(key: &str) -> Option<(&'static str, &'static str)> {
 }
 /// `trackingTabTitle`.
 pub(super) fn list_title(key: &str, own: &str, cx: &gpui::App) -> String {
-    list_text(key).map_or(own, |(key, english)| tr(cx, key, english)).into()
+    list_text(key)
+        .map_or(own, |(key, english)| tr(cx, key, english))
+        .into()
 }
 
 /// `showTrackingMembershipRewriteFeedback`: the service put the title in another list.
@@ -115,13 +117,10 @@ impl Player {
         self.change_library(change, Vec::new(), cx);
     }
 
-    pub(super) fn change_library(
-        &mut self,
-        change: Change,
-        confirmed: Vec<String>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(data) = self.app().data.clone() else { return };
+    pub(super) fn change_library(&mut self, change: Change, confirmed: Vec<String>, cx: &mut Context<Self>) {
+        let Some(data) = self.app().data.clone() else {
+            return;
+        };
         let work = rt().spawn({
             let (data, change, confirmed) = (data.clone(), change.clone(), confirmed.clone());
             async move { data.change_library(change, &confirmed).await }
@@ -130,7 +129,9 @@ impl Player {
             let done = work.await;
             let _ = this.update(cx, |v, cx| {
                 let done = done.unwrap_or_else(|_| {
-                    Err(Refused::Failed("The operation was interrupted. Try again.".into()))
+                    Err(Refused::Failed(
+                        "The operation was interrupted. Try again.".into(),
+                    ))
                 });
                 v.library_changed(&data, change, confirmed, done, cx);
                 cx.notify();
@@ -149,13 +150,17 @@ impl Player {
     ) {
         let focus = cx.focus_handle();
         let a = self.app();
-        let here = a.data.as_ref().is_some_and(|open| Arc::ptr_eq(&open.db, &data.db));
+        let here = a
+            .data
+            .as_ref()
+            .is_some_and(|open| Arc::ptr_eq(&open.db, &data.db));
         if !here {
             return;
         }
         a.library_lists.removal = None;
         let picking = a.library_lists.picker.as_mut();
-        let picking = picking.filter(|p| matches!(&change, Change::SetLists(item, _) if item.key() == p.item.key()));
+        let picking =
+            picking.filter(|p| matches!(&change, Change::SetLists(item, _) if item.key() == p.item.key()));
         match done {
             Ok(changed) => {
                 if picking.is_some() {
@@ -195,7 +200,12 @@ impl Player {
                     Refused::Confirm(service) | Refused::Failed(service) => message(service.trim(), cx),
                 };
                 let why = Some(why).filter(|why| !why.is_empty()).unwrap_or_else(|| {
-                    tr(cx, "tracking_lists_update_failed", "Failed to update tracking lists").into()
+                    tr(
+                        cx,
+                        "tracking_lists_update_failed",
+                        "Failed to update tracking lists",
+                    )
+                    .into()
                 });
                 match picking {
                     Some(picker) => {
@@ -217,7 +227,9 @@ impl Player {
 
     /// Opens the lists of a title, with the ones it is in chosen once they are known.
     pub(super) fn choose_lists(&mut self, item: LibraryItem, cx: &mut Context<Self>) {
-        let Some(data) = self.app().data.clone() else { return };
+        let Some(data) = self.app().data.clone() else {
+            return;
+        };
         let (first, wanted) = (data.clone(), item.clone());
         let known = rt().spawn(async move { first.tracking().lists_for(&wanted).await });
         cx.spawn(async move |this, cx| {
@@ -381,13 +393,21 @@ fn groups(tabs: &[LibraryListTab]) -> Vec<(Option<&'static str>, Vec<&LibraryLis
 pub(super) fn overlay(a: &Desktop, window: &Window, cx: &Context<Player>) -> Vec<Stateful<Div>> {
     let ui = &a.library_lists;
     let picker = ui.picker.as_ref().map(|picker| lists(picker, a, window, cx));
-    let removal = ui.removal.as_ref().map(|removal| question(removal, a, window, cx));
+    let removal = ui
+        .removal
+        .as_ref()
+        .map(|removal| question(removal, a, window, cx));
     picker.into_iter().chain(removal).collect()
 }
 
 fn lists(picker: &Picker, a: &Desktop, window: &Window, cx: &Context<Player>) -> Stateful<Div> {
     let muted = rgb(dialog::MUTED);
-    let line = |size: f32, height: f32| div().text_size(px(size)).line_height(px(height)).text_color(muted);
+    let line = |size: f32, height: f32| {
+        div()
+            .text_size(px(size))
+            .line_height(px(height))
+            .text_color(muted)
+    };
     let groups = groups(&picker.tabs);
     let several = groups.len() > 1;
     let body = if groups.is_empty() && picker.pending {
@@ -548,7 +568,10 @@ mod tests {
         assert!(on("simkl:status:completed") && on("trakt:watchlist") && on("trakt:list:1"));
         choose(&tabs, &mut chosen, "local:status:completed");
         assert!(chosen.get("local:status:completed") == Some(&false));
-        let services: Vec<_> = groups(&tabs).iter().map(|(id, lists)| (*id, lists.len())).collect();
+        let services: Vec<_> = groups(&tabs)
+            .iter()
+            .map(|(id, lists)| (*id, lists.len()))
+            .collect();
         assert_eq!(services, [(None, 2), (Some("simkl"), 1), (Some("trakt"), 2)]);
     }
 }

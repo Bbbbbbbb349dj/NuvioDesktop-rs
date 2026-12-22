@@ -2,7 +2,7 @@
 
 Trakt, Simkl and MDBList work here through the release's own code. `apps/desktop-gpui/tracking` compiles
 the Tauri modules (`trakt*.rs`, `simkl*.rs`, `mdblist*.rs`, `watch_progress.rs`, `watched.rs`,
-`library_membership.rs`, `tracking*.rs`) without changing them, against a small stand-in for the parts
+`library_membership.rs`, `library_status.rs`, `related.rs`, `tracking*.rs`) without changing them, against a small stand-in for the parts
 of Tauri they use. A fix in one of those files reaches both apps.
 
 | File | Role |
@@ -10,9 +10,13 @@ of Tauri they use. A fix in one of those files reaches both apps.
 | `tracking/src/lib.rs` | which files are compiled, and the parts of the Tauri app they expect |
 | `tracking/src/host.rs` | state, events and the runtime; the account is never reached from here |
 | `tracking/src/profile.rs` | `Profile`: what the native app asks of the services |
+| `tracking/src/library.rs`, `title.rs` | the library, wherever it is kept, and what a title's page needs |
 | `src/services/tracking.rs` | opens the services with the profile and turns their events into `Event` |
 | `src/services/tracking/playback.rs` | tells the services what is being played |
+| `src/services/tracking/library.rs` | saving, removing and the lists of a title |
 | `src/desktop/settings/trackers.rs` | Settings → Services → Tracking |
+| `src/desktop/library_lists.rs` | the list picker, and the question before a removal that clears more |
+| `src/desktop/rating_sheet.rs` | the user's rating on a title's page |
 
 ## What it does
 
@@ -26,13 +30,27 @@ of Tauri they use. A fix in one of those files reaches both apps.
 - Playing a title sends a start, a pause and a stop to every connected service, and a stop with a new
   start after a seek to those that ask for it. Closing the window sends the stop too: closing waits for
   it for 3 seconds at most.
+- Saving and removing a title act on the source chosen for the library, and the marks on posters come
+  from it. Holding Save, or Manage Lists in a poster's menu, shows every list of Nuvio and of the
+  connected services. Simkl asks before a removal that would clear the history and the rating too.
+- Marks of a title, an episode, a season or the ones before go through the source in use. A series is
+  marked itself once all its released episodes are, but not before the whole history was read.
+- Nuvio's own lists follow what is watched (`LibraryStatusAutomation`).
+- The title's page has the user's rating with its sheet, the similar titles of the chosen service and
+  the ratings of a connected MDBList account.
+- Trakt is asked for news every minute while it keeps the progress. For a profile of an account the
+  services are read with the account's activity, every 15 minutes and when the window returns.
 - The account sync stays the only part that talks to the Nuvio account.
 
 Sessions, choices and caches are stored where the release stores them, so both apps can read them.
 
 ## Not part of it yet
 
-- The Library page by source, the list picker and the rating sheet.
+- The Library page shows the titles of the source, by type and not by list. MDBList lists cannot be
+  created or edited there.
+- The menu of a title in the Library is still the local one, so it is not offered for titles of a
+  service.
+- Finding out that the network is back does not read the source again.
 - Marks for titles of a media server do not reach the server.
 - Addons that ask for library events hear about saved titles, not about watched marks
   (`services/library_events.rs`).
@@ -42,11 +60,13 @@ Sessions, choices and caches are stored where the release stores them, so both a
 
 `cargo test tracking` opens the services over a profile in memory: a series watched elsewhere gets its
 next episode, a profile shows the history of the service it chose, and every message of the services
-has its text. `services::tracking::playback` covers starts, pauses, seeks, endings, short clips and a
+has its text. `library_lists` and `rating_sheet` cover the rules of the lists and of the stars.
+`services::tracking::playback` covers starts, pauses, seeks, endings, short clips and a
 minimised window.
 
 On 2026-12-22 the Windows app was used with made-up servers in place of the three services: signing in
 to each, progress and watched marks from Trakt and then from MDBList on Home, resuming at the percentage
 of the service, start, pause, seek and stop while playing, closing the window while playing, marking a
-card as watched, removing one, hiding an MDBList list, and signing out of Trakt. No real service was
-used.
+card as watched, removing one, hiding an MDBList list, choosing lists of Nuvio, Simkl and MDBList for a
+title, rating one, removing one that Simkl had watched and rated, and signing out of Trakt. No real
+service was used.
