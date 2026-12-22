@@ -360,6 +360,120 @@ pub(super) fn cards(rail: &Arc<Rail>, i: usize, a: &Desktop, cx: &Context<Player
         .child(items)
 }
 
+fn addons_inline(width: f32, rail: f32) -> bool {
+    width - rail >= 960.
+}
+
+#[cfg(test)]
+mod addons_shell_tests {
+    use super::addons_inline;
+
+    #[test]
+    fn inline_addons_uses_available_settings_width() {
+        assert!(!addons_inline(1024., 68.));
+        assert!(addons_inline(1028., 68.));
+        assert!(!addons_inline(1151., 192.));
+        assert!(addons_inline(1152., 192.));
+        assert!(!addons_inline(959., 0.));
+        assert!(addons_inline(960., 0.));
+    }
+}
+
+fn addons_standalone(content: Div, cx: &Context<Player>) -> Div {
+    let rtl = crate::locale::is_rtl(cx);
+    let back = crate::locale::tr(cx, "action_back", "Back");
+    let fullscreen = crate::locale::tr(cx, "action_fullscreen", "Fullscreen");
+    let header = row()
+        .h(px(68.))
+        .px(px(16.))
+        .flex_none()
+        .justify_between()
+        .when(rtl, |r| r.flex_row_reverse())
+        .child(
+            row()
+                .gap(px(8.))
+                .when(rtl, |r| r.flex_row_reverse())
+                .child(
+                    div()
+                        .id("addon-back")
+                        .role(Role::Button)
+                        .aria_label(back)
+                        .tab_index(0)
+                        .size(px(48.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .rounded_full()
+                        .hover(|r| r.bg(gpui::rgba(0xffffff16)))
+                        .focus_visible(|r| r.border_1().border_color(rgb(0xf5f7f8)))
+                        .child(
+                            gpui::svg()
+                                .path(if rtl { "settings-back-rtl" } else { "nav-back" })
+                                .size(px(22.))
+                                .text_color(rgb(0xf5f7f8)),
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| super::settings::addons_back(v, cx)))
+                        .on_key_down(cx.listener(|v, event, _, cx| {
+                            if super::settings::activate_key(event) {
+                                super::settings::addons_back(v, cx);
+                                cx.stop_propagation();
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .text_size(px(38.))
+                        .line_height(px(48.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(0xf5f7f8))
+                        .child(crate::locale::tr(cx, "addons_overview_addons", "Addons")),
+                ),
+        )
+        .child(
+            div()
+                .id("addon-fullscreen")
+                .role(Role::Button)
+                .aria_label(fullscreen)
+                .tab_index(0)
+                .size(px(48.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .rounded_full()
+                .hover(|r| r.bg(gpui::rgba(0xffffff16)))
+                .focus_visible(|r| r.border_1().border_color(rgb(0xf5f7f8)))
+                .child(
+                    gpui::svg()
+                        .path("icon-fullscreen")
+                        .size(px(24.))
+                        .text_color(rgb(0xf5f7f8)),
+                )
+                .on_click(|_, window, _| window.toggle_fullscreen())
+                .on_key_down(|event, window, cx| {
+                    if super::settings::activate_key(event) {
+                        window.toggle_fullscreen();
+                        cx.stop_propagation();
+                    }
+                }),
+        );
+    col().size_full().min_h_0().gap_0().child(header).child(
+        div()
+            .id("addons-standalone-scroll")
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .px(px(16.))
+            .pt(px(6.))
+            .pb(px(24.))
+            .overflow_y_scroll()
+            .child(content),
+    )
+}
+
 pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> Stateful<Div> {
     v.sync_home_preview(window, cx);
     super::controller::sync(v, window, cx);
@@ -382,6 +496,18 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     let width = f32::from(window.viewport_size().width);
     let height = f32::from(window.viewport_size().height);
     let narrow = width < 700.;
+    let addon_page = matches!(a.page, Page::Section(Section::Addons));
+    let inline_addons = addon_page
+        && a.data.is_some()
+        && addons_inline(
+            width,
+            if a.appearance.layout == nuvio_core::settings::DesktopNavigationLayout::Sidebar {
+                super::shell::reserved(a)
+            } else {
+                0.
+            },
+        );
+    let standalone_addons = addon_page && !inline_addons;
     let mut root = div()
         .id("nuvio-desktop")
         .size_full()
@@ -530,7 +656,14 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     super::library::saved::render(a, width - rail - 32., narrow, cx)
                 }
                 Section::History => super::library::history::render(a, cx),
-                Section::Addons => super::addons::render(a, cx),
+                Section::Addons => {
+                    let content = super::addons::render_content(a, cx, inline_addons);
+                    if inline_addons {
+                        content
+                    } else {
+                        addons_standalone(content, cx)
+                    }
+                }
                 Section::Settings => super::settings::root(
                     a,
                     width
@@ -594,12 +727,16 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .data
         .as_ref()
         .and_then(|_| super::shell::main_tab(&a.page))
-        .filter(|_| !full_calendar && !full_editor && !super::library::downloads_full_window(&a.page));
+        .filter(|_| {
+            !full_calendar
+                && !full_editor
+                && !standalone_addons
+                && !super::library::downloads_full_window(&a.page)
+        });
     let side =
         main.is_some() && a.appearance.layout == nuvio_core::settings::DesktopNavigationLayout::Sidebar;
-    let settings =
-        super::settings::is_settings_page(&a.page) && !matches!(a.page, Page::Section(Section::Addons));
-    if settings {
+    let settings = super::settings::is_settings_page(&a.page);
+    if settings && !standalone_addons {
         page = super::settings::layout(
             page,
             a,

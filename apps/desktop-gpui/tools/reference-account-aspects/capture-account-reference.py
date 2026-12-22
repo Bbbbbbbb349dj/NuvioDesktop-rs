@@ -70,8 +70,12 @@ def main():
     parser.add_argument("--compiler-cache", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--suite", choices=["all","matrix","compact","edit"], default="all")
+    parser.add_argument("--surface", choices=["account","addons"], default="account",
+                        help="Official reference surface (account default unchanged)")
     parser.add_argument("--sizes", nargs="+", help="Matrix-only custom viewports WxH")
     args = parser.parse_args()
+    if args.surface=="addons" and args.suite not in ("all","matrix"):
+        parser.error("Addons uses the matrix suite only")
     sizes = args.sizes or MATRIX
     if args.sizes and args.suite not in ("matrix","all"):
         parser.error("--sizes only selects matrix viewports")
@@ -117,11 +121,13 @@ def main():
             "-Duser.home="+str(home),"-Djava.io.tmpdir="+str(scratch),
             "-Duser.language=en","-Duser.country=US","-Duser.timezone=UTC"]
         fixture=temp/"reference.jar"
+        reference_class="AccountReference" if args.surface=="account" else "AddonsReference"
         run([java,*vm,"-cp",cp+":"+compiler_cp,"org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
              "-no-stdlib","-no-reflect","-jvm-target","25",
              "-Xplugin="+str(cache/"kotlin-compose-compiler-plugin-embeddable.jar"),
-             "-cp",cp,"-d",fixture,root/"AccountReference.kt"],120)
-        suites=["matrix","compact","edit"] if args.suite=="all" else [args.suite]
+             "-cp",cp,"-d",fixture,root/(reference_class+".kt")],120)
+        suites=(["matrix"] if args.surface=="addons" else
+                ["matrix","compact","edit"] if args.suite=="all" else [args.suite])
         for suite in suites:
             suite_home=temp/("home-"+suite)
             suite_home.mkdir()
@@ -134,7 +140,7 @@ def main():
             dimensions=sizes if suite=="matrix" else ["360x640","700x576"] if suite=="compact" else ["700x576"]
             run([java,*suite_vm,"-Dhttp.proxyHost=127.0.0.1","-Dhttp.proxyPort=1",
                  "-Dhttps.proxyHost=127.0.0.1","-Dhttps.proxyPort=1",
-                 "-cp",f"{app}:{cp}:{fixture}","AccountReferenceKt",target,suite,*dimensions],240)
+                 "-cp",f"{app}:{cp}:{fixture}",reference_class+"Kt",target,suite,*dimensions],240)
     print("Capture complete (released components, not OS window launch).")
 
 if __name__=="__main__":

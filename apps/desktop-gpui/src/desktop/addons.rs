@@ -351,18 +351,182 @@ fn icon_action(
         .justify_center()
         .hover(|s| s.bg(rgb(0x282828)))
         .focus(|s| s.border_1().border_color(rgb(0xf5f5f5)))
-        .child(svg().path(icon).size(px(22.)).text_color(rgb(tint)))
+        .child(svg().path(icon).size(px(24.)).text_color(rgb(tint)))
         .on_click(cx.listener(move |v, _, w, cx| call(v, w, cx)))
 }
 fn label(t: &'static str) -> Div {
     div()
         .text_size(px(13.))
         .line_height(px(15.))
-        .font_weight(FontWeight::BOLD)
-        .text_color(rgb(0x989d9f))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(0x969ca3))
         .child(t)
 }
-pub(super) fn render(a: &Desktop, cx: &Context<Player>) -> Div {
+// Release typography uses 1.08 desktop font scaling. Compose trims the line
+// leading at the first and last line; the negative outer margins retain that
+// spacing while keeping a full line-height for wrapped metadata.
+fn detail_text(
+    text: impl Into<gpui::SharedString>,
+    size: f32,
+    height: f32,
+    trim: f32,
+    tint: u32,
+) -> Div {
+    div()
+        .text_size(px(size))
+        .line_height(px(height))
+        .mt(px(-trim))
+        .mb(px(-trim))
+        .text_color(rgb(tint))
+        .child(text.into())
+}
+
+fn addon_badge(text: impl Into<gpui::SharedString>, fill: gpui::Rgba) -> Div {
+    div()
+        .flex_none()
+        .max_w_full()
+        .px(px(10.))
+        .py(px(6.))
+        .rounded_full()
+        .bg(fill)
+        .text_size(px(12.96))
+        .line_height(px(15.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(0x969ca3))
+        .truncate()
+        .child(text.into())
+}
+
+fn count_label(cx: &gpui::App, key: &str, fallback: &'static str, count: usize) -> String {
+    crate::locale::tr(cx, key, fallback).replace("%1$d", &count.to_string())
+}
+
+fn manifest_summary(manifest: &nuvio_core::addons::AddonManifest, cx: &gpui::App) -> String {
+    let types = manifest
+        .types
+        .iter()
+        .map(|kind| {
+            let mut chars = kind.chars();
+            chars
+                .next()
+                .map(|initial| initial.to_uppercase().collect::<String>() + chars.as_str())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let resources = manifest
+        .resources
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut summary = format!("{types} • {resources}");
+    if !manifest.id_prefixes.is_empty() {
+        summary.push_str(" • ");
+        summary.push_str(&count_label(
+            cx,
+            "addons_summary_id_rules",
+            "%1$d id rules",
+            manifest.id_prefixes.len(),
+        ));
+    }
+    if manifest.behavior_hints.p2p {
+        summary.push_str(" • P2P");
+    }
+    summary
+}
+
+fn installed_details(
+    addon: &nuvio_core::addons::ManagedAddon,
+    card: gpui::Rgba,
+    cx: &gpui::App,
+) -> Div {
+    let status = if !addon.enabled {
+        crate::locale::tr(cx, "addons_badge_disabled", "Disabled")
+    } else if addon.is_refreshing {
+        crate::locale::tr(cx, "addons_badge_refreshing", "Refreshing")
+    } else if addon.manifest.is_some() {
+        crate::locale::tr(cx, "addons_badge_active", "Active")
+    } else {
+        crate::locale::tr(cx, "addons_badge_unavailable", "Unavailable")
+    };
+    let mut badges = row()
+        .gap(px(10.))
+        .flex_wrap()
+        .child(addon_badge(status, card));
+    if let Some(manifest) = &addon.manifest {
+        badges = badges
+            .child(addon_badge(
+                count_label(
+                    cx,
+                    "addons_badge_resources",
+                    "%1$d resources",
+                    manifest.resources.len(),
+                ),
+                card,
+            ))
+            .child(addon_badge(
+                count_label(
+                    cx,
+                    "addons_badge_catalogs",
+                    "%1$d catalogs",
+                    manifest.catalogs.len(),
+                ),
+                card,
+            ));
+        if manifest.behavior_hints.configurable {
+            badges = badges.child(addon_badge(
+                crate::locale::tr(cx, "addons_badge_configurable", "Configurable"),
+                card,
+            ));
+        }
+    }
+    let mut details = col()
+        .gap_0()
+        .child(div().h(px(1.)).bg(rgb(0x252a2a)))
+        .child(div().h(px(18.)).flex_none())
+        .child(badges);
+    if addon.is_refreshing {
+        details = details
+            .child(div().h(px(16.)).flex_none())
+            .child(detail_text(
+                crate::locale::tr(
+                    cx,
+                    "addons_loading_manifest_details",
+                    "Loading manifest details...",
+                ),
+                16.2,
+                23.76,
+                2.,
+                0x969ca3,
+            ));
+    } else if let Some(manifest) = &addon.manifest {
+        details = details.child(div().h(px(16.)).flex_none());
+        if !manifest.description.trim().is_empty() {
+            details = details
+                .child(detail_text(
+                    manifest.description.clone(),
+                    16.2,
+                    23.76,
+                    2.,
+                    0x969ca3,
+                ))
+                .child(div().h(px(14.)).flex_none());
+        }
+        details = details.child(detail_text(
+            manifest_summary(manifest, cx),
+            15.12,
+            21.6,
+            3.,
+            0x969ca3,
+        ));
+    }
+    // Do not surface arbitrary provider error text here: it can contain URLs
+    // and account-specific diagnostics. Manifest-unavailable state remains visible.
+    details
+}
+
+pub(super) fn render_content(a: &Desktop, cx: &Context<Player>, wide: bool) -> Div {
     let c = super::shell::colors(a);
     let surface = rgb(c.background_elevated.to_rgb_u32());
     let card = rgb(c.background_card.to_rgb_u32());
@@ -375,42 +539,26 @@ pub(super) fn render(a: &Desktop, cx: &Context<Player>) -> Div {
         .filter_map(|x| x.manifest.as_ref())
         .map(|m| m.catalogs.len())
         .sum::<usize>();
-    let title = row()
-        .h(px(54.))
-        .gap(px(12.))
-        .child(icon_action(
-            "addon-back",
-            "Back to Settings".into(),
-            "addon-arrowBack",
-            0xf5f5f5,
-            cx,
-            |v, _, cx| v.section(Section::Settings, cx),
-        ))
-        .child(
-            div()
-                .text_size(px(40.))
-                .line_height(px(48.))
-                .font_weight(FontWeight::BOLD)
-                .child(crate::locale::tr(cx, "addons_overview_addons", "Addons")),
-        );
-    let mut p = col()
-        .px(px(16.))
-        .pt(px(8.))
-        .pb_4()
-        .gap(px(12.))
-        .child(title)
-        .child(label(crate::locale::tr(
-            cx,
-            "addons_section_overview",
-            "Overview",
-        )));
-    let mut summary = row().h(px(100.)).gap_0().rounded(px(24.)).bg(surface);
+    let mut p = col().gap(px(12.)).child(label(crate::locale::tr(
+        cx,
+        "addons_section_overview",
+        "Overview",
+    )));
+    let mut summary = row()
+        .h(px(100.))
+        .px(px(18.))
+        .gap_0()
+        .rounded(px(24.))
+        .bg(surface);
     for (i, (value, title)) in [
         (
             a.addons.len(),
             crate::locale::tr(cx, "addons_overview_addons", "Addons"),
         ),
-        (active, crate::locale::tr(cx, "addons_overview_active", "Active")),
+        (
+            active,
+            crate::locale::tr(cx, "addons_overview_active", "Active"),
+        ),
         (
             catalogs,
             crate::locale::tr(cx, "addons_overview_catalogs", "Catalogs"),
@@ -420,7 +568,7 @@ pub(super) fn render(a: &Desktop, cx: &Context<Player>) -> Div {
     .enumerate()
     {
         if i > 0 {
-            summary = summary.child(div().w(px(1.)).h(px(64.)).bg(card));
+            summary = summary.child(div().w(px(1.)).mx(px(10.)).h(px(64.)).bg(rgb(0x252a2a)));
         }
         summary = summary.child(
             col()
@@ -428,13 +576,10 @@ pub(super) fn render(a: &Desktop, cx: &Context<Player>) -> Div {
                 .gap_0()
                 .items_center()
                 .child(
-                    div()
-                        .text_size(px(26.))
-                        .line_height(px(29.))
-                        .font_weight(FontWeight::BOLD)
-                        .child(value.to_string()),
+                    detail_text(value.to_string(), 28.08, 32.4, 2., 0xf5f7f8)
+                        .font_weight(FontWeight::SEMIBOLD),
                 )
-                .child(muted(title)),
+                .child(detail_text(title, 16.2, 23.76, 2., 0x969ca3)),
         );
     }
     p = p.child(summary);
@@ -449,7 +594,10 @@ pub(super) fn render(a: &Desktop, cx: &Context<Player>) -> Div {
         .max_w_full()
         .py(px(15.))
         .rounded(px(12.))
-        .bg(card);
+        .bg(card)
+        .when(a.fields.focus != Some(Field::Addon), |e| {
+            e.border_color(rgb(0x252a2a))
+        });
         let ready = !a.fields.addon.trim().is_empty() && !a.loading;
         let mut submit = div()
             .flex()
@@ -465,17 +613,29 @@ pub(super) fn render(a: &Desktop, cx: &Context<Player>) -> Div {
             submit
                 .id("install-addon")
                 .role(Role::Button)
-                .aria_label(crate::locale::tr(cx, "addons_install_button", "Install Addon"))
+                .aria_label(crate::locale::tr(
+                    cx,
+                    "addons_install_button",
+                    "Install Addon",
+                ))
                 .tab_index(0)
                 .cursor_pointer()
                 .on_click(cx.listener(|v, _, _, cx| v.install(cx)))
-                .child(crate::locale::tr(cx, "addons_install_button", "Install Addon"))
+                .child(crate::locale::tr(
+                    cx,
+                    "addons_install_button",
+                    "Install Addon",
+                ))
         } else {
             submit
-                .bg(rgb(0x707070))
-                .text_color(rgb(0x444444))
+                .bg(rgb(0x6d6d6d))
+                .text_color(rgb(0x494949))
                 .id("install-disabled")
-                .child(crate::locale::tr(cx, "addons_install_button", "Install Addon"))
+                .child(crate::locale::tr(
+                    cx,
+                    "addons_install_button",
+                    "Install Addon",
+                ))
         };
         p = p
             .child(label(crate::locale::tr(
@@ -503,20 +663,30 @@ pub(super) fn render(a: &Desktop, cx: &Context<Player>) -> Div {
         "Installed Addons",
     )));
     if a.addons.is_empty() && !a.loading {
-        p = p.child(muted(crate::locale::tr(
-            cx,
-            "addons_empty_title",
-            "No addons installed yet.",
-        )))
+        p = p.child(
+            col()
+                .gap_0()
+                .p(px(18.))
+                .rounded(px(24.))
+                .bg(surface)
+                .child(detail_text(crate::locale::tr(cx, "addons_empty_title", "No addons installed yet."), 19.44, 25.92, 2., 0xf5f7f8).font_weight(FontWeight::SEMIBOLD))
+                .child(div().h(px(8.)).flex_none())
+                .child(detail_text(crate::locale::tr(cx, "addons_empty_subtitle", "Add a manifest URL to start loading catalogs, metadata, streams or subtitles into Nuvio."), 16.2, 23.76, 2., 0x969ca3)),
+        )
     }
+    let mut installed = col().gap(px(if wide { 18. } else { 12. }));
     for (i, addon) in a.addons.iter().enumerate() {
         let name = addon.display_title();
         let caption = addon.manifest.as_ref().map_or_else(
             || "Manifest unavailable".into(),
-            |m| format!("Version {}", m.version),
+            |m| {
+                crate::locale::tr(cx, "addons_version_format", "Version %1$s")
+                    .replace("%1$s", &m.version)
+            },
         );
         let base = addon.clone();
         let mut header = row()
+            .gap_0()
             .items_start()
             .child(
                 div()
@@ -526,27 +696,30 @@ pub(super) fn render(a: &Desktop, cx: &Context<Player>) -> Div {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        svg()
-                            .path("addon-extension")
-                            .size(px(32.))
-                            .text_color(rgb(0x74bcdf)),
-                    ),
+                    .child(svg().path("addon-extension").size(px(34.)).text_color(rgb(
+                        if addon.manifest.is_some() {
+                            0x71bde8
+                        } else {
+                            0x969ca3
+                        },
+                    ))),
             )
+            .child(div().w(px(16.)).flex_none())
             .child(
                 col()
                     .flex_1()
+                    .min_w_0()
                     .gap_0()
                     .child(
-                        div()
-                            .text_size(px(26.))
+                        detail_text(name.clone(), 28.08, 32.4, 2., 0xf5f7f8)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(name.clone()),
+                            .line_clamp(2),
                     )
-                    .child(muted(caption)),
+                    .child(div().h(px(8.)).flex_none())
+                    .child(detail_text(caption, 16.2, 23.76, 2., 0x969ca3)),
             );
         if can_edit {
-            header = header.child(
+            header = header.child(div().w(px(12.)).flex_none()).child(
                 div()
                     .id(("addon-enabled", i))
                     .role(Role::Button)
@@ -564,16 +737,24 @@ pub(super) fn render(a: &Desktop, cx: &Context<Player>) -> Div {
                     .items_center()
                     .when(addon.enabled, |x| x.justify_end())
                     .px(px(4.))
+                    .when(!addon.enabled, |v| {
+                        v.border_2().border_color(rgb(0x252a2a)).pl(px(4.))
+                    })
                     .bg(rgb(if addon.enabled {
                         c.secondary.to_rgb_u32()
                     } else {
-                        0x464646
+                        0x49454f
                     }))
-                    .child(div().size(px(24.)).rounded_full().bg(rgb(if addon.enabled {
-                        c.on_secondary.to_rgb_u32()
-                    } else {
-                        0xb3b3b3
-                    })))
+                    .child(
+                        div()
+                            .size(px(if addon.enabled { 24. } else { 16. }))
+                            .rounded_full()
+                            .bg(rgb(if addon.enabled {
+                                c.on_secondary.to_rgb_u32()
+                            } else {
+                                0x969ca3
+                            })),
+                    )
                     .on_click(cx.listener(move |v, _, _, cx| {
                         if !v.app().loading {
                             v.toggle_addon(base.clone(), cx)
@@ -583,15 +764,21 @@ pub(super) fn render(a: &Desktop, cx: &Context<Player>) -> Div {
         }
         let mut body = col()
             .p(px(18.))
-            .gap_3()
+            .gap_0()
             .rounded(px(24.))
             .bg(surface)
             .child(header);
-        if addon.manifest.as_ref().is_some_and(|m| m.is_tracking_addon()) {
-            body = body.child(muted("Tracking enabled by consent for this addon."));
+        if addon
+            .manifest
+            .as_ref()
+            .is_some_and(|m| m.is_tracking_addon())
+        {
+            body = body
+                .child(div().h(px(12.)).flex_none())
+                .child(muted("Tracking enabled by consent for this addon."));
         }
         if can_edit {
-            let mut tools = row().justify_end();
+            let mut tools = row().h(px(48.)).gap(px(8.)).justify_end();
             for (earlier, label) in [(true, "Move up"), (false, "Move down")] {
                 if (earlier && i == 0) || (!earlier && i + 1 == a.addons.len()) {
                     continue;
@@ -604,30 +791,41 @@ pub(super) fn render(a: &Desktop, cx: &Context<Player>) -> Div {
                         cx,
                         move |v, cx| v.reorder_addon(url.clone(), earlier, cx),
                     )
-                    .aria_label(format!("{label}: {name}")),
+                    .aria_label(format!("{label}: {name}"))
+                    .size(px(48.))
+                    .p_0()
+                    .flex()
+                    .items_center()
+                    .justify_center(),
                 );
             }
             let refresh = addon.manifest_url.clone();
             let remove = refresh.clone();
-            tools = tools.child(icon_action(
-                ("refresh-addon", i),
-                format!("Refresh {name}"),
-                "addon-refresh",
-                0xf5f5f5,
-                cx,
-                move |v, _, cx| v.refresh_native_addon(refresh.clone(), cx),
-            ));
+            tools = tools.child(
+                icon_action(
+                    ("refresh-addon", i),
+                    format!("Refresh {name}"),
+                    "addon-refresh",
+                    0xf5f5f5,
+                    cx,
+                    move |v, _, cx| v.refresh_native_addon(refresh.clone(), cx),
+                )
+                .size(px(48.)),
+            );
             if services::addon_config::configurable(addon) {
                 let selected = addon.manifest_url.clone();
                 let label = crate::locale::tr(cx, "addons_configure", "Configure");
-                tools = tools.child(icon_action(
-                    ("configure-addon", i),
-                    format!("{label}: {name}"),
-                    "settings-settings",
-                    0x9bd5ea,
-                    cx,
-                    move |v, _, cx| v.configure_installed_addon(selected.clone(), cx),
-                ));
+                tools = tools.child(
+                    icon_action(
+                        ("configure-addon", i),
+                        format!("{label}: {name}"),
+                        "settings-settings",
+                        0xefb8c8,
+                        cx,
+                        move |v, _, cx| v.configure_installed_addon(selected.clone(), cx),
+                    )
+                    .size(px(48.)),
+                );
             }
             let delete = icon_action(
                 ("remove-addon", i),
@@ -636,13 +834,21 @@ pub(super) fn render(a: &Desktop, cx: &Context<Player>) -> Div {
                 0xe15d87,
                 cx,
                 move |v, w, cx| v.begin_addon_removal(&remove, w, cx),
-            );
+            )
+            .size(px(48.));
             #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
             let delete = super::catalog_fixture::addon_delete_hit(delete, "trash");
             tools = tools.child(delete);
-            body = body.child(tools);
+            body = body.child(div().h(px(12.)).flex_none()).child(tools);
         }
-        p = p.child(body)
+        body = body
+            .child(div().h(px(12.)).flex_none())
+            .child(installed_details(addon, card, cx));
+        installed = installed.child(body)
     }
-    p
+    if a.addons.is_empty() {
+        p
+    } else {
+        p.child(installed)
+    }
 }

@@ -74,3 +74,28 @@ fabricating a reference or silently modifying its expected values. The fresh por
 byte, with all matrix, compact and edit suites exiting successfully. See [measurements](reference-geometry.md) for precise anchors and source
 layout rules. No output image is checked in.
 
+
+## Optional installed Addons manager reference
+
+Use the same pinned release, compiler dependencies, isolation and launcher with
+`--surface addons`; the default account mode is unchanged. The public
+`AddonsReference.kt` fixture uses two synthetic, metadata-only addon manifests
+and a disposable anonymous profile; no install, refresh, Configure, delete,
+plugin execution or real account access occurs. See
+[Addons reference geometry and provenance](addons-reference-geometry.md).
+
+```sh
+mkdir addons-output
+python3 capture-account-reference.py --surface addons \
+    --tag 0.1.44-beta --deb /path/to/official-release.deb \
+    --compiler-cache /path/to/compiler-jars --output addons-output
+(cd addons-output && sha256sum -c ../addons-reference-frame-sha256.txt)
+```
+
+This suite takes genuine Addons frames in all seven matrix viewports, using
+the released inline Settings route in wide windows and the released standalone
+AddonsSettingsScreen in narrow windows. It uses actual wheel input for scrolling.
+A fresh extended-tool replay reproduced all 49 Addons frame hashes byte for
+byte. A second fresh run without --surface reproduced all 53 existing account
+frame hashes byte for byte, verifying that the default behavior is unchanged.
+No packaged assets or images are included.

@@ -1105,6 +1105,10 @@ impl Player {
             return;
         }
         self.collection_draft_before_back();
+        if matches!(self.app().page, Page::Section(Section::Addons)) {
+            settings::addons_back(self, cx);
+            return;
+        }
         let a = self.app();
         if let Some(p) = a.back.pop() {
             let home = matches!(p, Page::Section(Section::Home));

@@ -1,5 +1,7 @@
 # Parity Ledger
 
+The installed Addons manager now uses the release's wide Settings drawer or compact standalone shell. Across seven viewports the three empty-state card bounds matched exactly; installed-card edges were within 2 px in matched detail crops. This is display/interaction work, not cloud add-on restoration. [Evidence](docs/gpui/native-addon-aspects.md).
+
 Sign-in and profile selection now follow the release's narrow-window geometry. Across seven matched real release/component viewports the sign-in primary was within 2 px, and the five-profile picker scrolls to Manage. Signed-in add-on restore is a **separate open functional defect**, not fixed by this UI milestone. [Measured results and boundaries](docs/gpui/native-account-aspects.md).
 
 **Current dedicated-repository status:** [native acceptance dashboard](docs/gpui/CURRENT.md). Older M1–M17 entries below retain their original scope; newer source-only milestones are not evidence of a current packaged runtime.

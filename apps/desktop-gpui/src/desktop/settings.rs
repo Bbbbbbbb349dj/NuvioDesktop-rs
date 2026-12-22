@@ -166,6 +166,11 @@ fn select_category(category: Category, v: &mut Player, cx: &mut Context<Player>)
         cx.notify();
     }
 }
+pub(super) fn addons_back(v: &mut Player, cx: &mut Context<Player>) {
+    // Section navigation clears the generic history stack. Return to the
+    // real Media settings category, rather than back_screen's Home fallback.
+    select_category(Category::Watch, v, cx);
+}
 /// Blend the release's white/default 7.5% indicator and 15% inner tint with the active theme.
 fn tint(surface: u32, accent: u32, alpha: f32) -> u32 {
     [16, 8, 0].into_iter().fold(0, |result, shift| {
@@ -308,8 +313,7 @@ pub(super) fn layout(content: Div, a: &Desktop, available_width: f32, cx: &Conte
         112.
     };
     let inset = if wide { 40. } else { 16. };
-    let external_header = matches!(&a.page,Page::Setting(name) if !handles(name))
-        || matches!(a.page, Page::Section(Section::Addons));
+    let external_header = matches!(&a.page,Page::Setting(name) if !handles(name));
     let scroll_id = match &a.page {
         Page::Setting(name) => format!("settings-scroll-{name}"),
         Page::Section(Section::Addons) => "settings-scroll-addons".into(),
@@ -333,6 +337,13 @@ pub(super) fn layout(content: Div, a: &Desktop, available_width: f32, cx: &Conte
         })
         .when(external_header && !a.back.is_empty(), |r| {
             r.child(back_button(cx))
+        })
+        .when(matches!(a.page, Page::Section(Section::Addons)), |r| {
+            r.child(screen_heading(
+                crate::locale::tr(cx, "addons_overview_addons", "Addons"),
+                a,
+                cx,
+            ))
         })
         .child(content);
     let pane = if matches!(&a.page, Page::Setting(name) if name == catalogs::ROUTE) {
@@ -411,10 +422,10 @@ fn back_button(cx: &Context<Player>) -> Stateful<Div> {
                 .size(px(20.))
                 .text_color(rgb(0xf5f7f8)),
         )
-        .on_click(cx.listener(|v, _, _, cx| v.back_screen(cx)))
+        .on_click(cx.listener(|v, _, _, cx| settings_header_back(v, cx)))
         .on_key_down(cx.listener(|v, event: &KeyDownEvent, _, cx| {
             if activate_key(event) {
-                v.back_screen(cx);
+                settings_header_back(v, cx);
                 cx.stop_propagation();
             }
         }));
@@ -430,16 +441,28 @@ fn back_button(cx: &Context<Player>) -> Stateful<Div> {
     control
 }
 
+fn settings_header_back(v: &mut Player, cx: &mut Context<Player>) {
+    if matches!(v.app().page, Page::Section(Section::Addons)) {
+        addons_back(v, cx);
+    } else {
+        v.back_screen(cx);
+    }
+}
+
 fn screen_heading(name: &str, a: &Desktop, cx: &Context<Player>) -> Div {
     let mut title = row().when(crate::locale::is_rtl(cx), |s| {
         s.flex_row_reverse().text_align(gpui::TextAlign::Right)
     });
-    if !a.back.is_empty() {
+    if !a.back.is_empty() || matches!(a.page, Page::Section(Section::Addons)) {
         title = title.child(back_button(cx))
     }
     title.child(
         div()
-            .text_size(px(27.))
+            .text_size(px(if matches!(a.page, Page::Section(Section::Addons)) {
+                26.
+            } else {
+                27.
+            }))
             .line_height(px(33.))
             .font_weight(FontWeight::SEMIBOLD)
             .child(name.to_owned()),
