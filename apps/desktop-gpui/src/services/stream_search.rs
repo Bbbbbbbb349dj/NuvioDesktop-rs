@@ -2,7 +2,7 @@
 //! `StreamsRepository.kt`): every source is asked at once and each one's results are published as
 //! it answers. A search in progress is joined, and a finished one with results is reused for
 //! 15 minutes. Results stay in memory only, because addon links may expire.
-use super::{Data, Result, err, usenet::StreamTarget};
+use super::{Data, Result, err, plugins, usenet::StreamTarget};
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use nuvio_core::{
     addons::{AddonManifest, ManagedAddon},
@@ -248,6 +248,9 @@ struct Search {
     video: String,
     addons: Vec<AddonTarget>,
     usenet: Option<StreamTarget>,
+    plugins: Vec<plugins::Group>,
+    /// Season and episode, when the title is one.
+    numbers: (Option<i32>, Option<i32>),
     debrid: Arc<DebridSettings>,
     installed_order: Vec<String>,
     force: bool,
@@ -260,6 +263,11 @@ impl Search {
             .addons
             .iter()
             .map(|addon| Group::loading(&addon.id, &addon.name))
+            .chain(
+                self.plugins
+                    .iter()
+                    .map(|group| Group::loading(&group.id, &group.name)),
+            )
             .chain(
                 self.usenet
                     .iter()
@@ -284,6 +292,42 @@ impl Search {
                 &HashSet::new(),
             );
         });
+    }
+
+    /// One provider of a group finished: its results join the others', and the group stays
+    /// loading until the last one answers.
+    fn merge(&self, publisher: &watch::Sender<State>, group: &str, found: Vec<StreamItem>, last: bool) {
+        let mut streams = publisher
+            .borrow()
+            .groups
+            .iter()
+            .find(|known| known.id == group)
+            .map(|known| (*known.streams).clone())
+            .unwrap_or_default();
+        streams.extend(found);
+        self.apply(
+            publisher,
+            Answer {
+                id: group.to_owned(),
+                streams: plugins::sorted(streams),
+                loading: !last,
+                failed: false,
+            },
+        );
+    }
+
+    async fn ask_plugins(&self, group: &plugins::Group, publisher: &watch::Sender<State>) {
+        let mut answers: FuturesUnordered<_> = group
+            .scrapers
+            .iter()
+            .map(|scraper| {
+                self.data
+                    .run_plugin(group, scraper, &self.meta.kind, &self.video, self.numbers)
+            })
+            .collect();
+        while let Some(found) = answers.next().await {
+            self.merge(publisher, &group.id, found, answers.is_empty());
+        }
     }
 
     async fn ask_addon(&self, addon: &AddonTarget) -> Answer {
@@ -326,6 +370,9 @@ impl Search {
             sources.push(
                 async move { search.apply(publisher, search.ask_addon(addon).await) }.boxed(),
             );
+        }
+        for group in &self.plugins {
+            sources.push(search.ask_plugins(group, publisher).boxed());
         }
         if let Some(target) = &self.usenet {
             sources.push(
@@ -415,6 +462,13 @@ impl Data {
             video,
         );
         let usenet = self.usenet_stream_target(meta, video);
+        // Their code is read from the database; keep that off the async workers.
+        let plugins = {
+            let (data, kind) = (self.clone(), meta.kind.clone());
+            tokio::task::spawn_blocking(move || data.plugin_groups(&kind))
+                .await
+                .map_err(|_| "The installed plugins could not be read.")??
+        };
         let debrid = self.debrid_settings();
         let names: Vec<_> = addons.iter().map(|addon| addon.name.clone()).collect();
         let urls: Vec<_> = addons.iter().map(|addon| addon.url.clone()).collect();
@@ -427,6 +481,10 @@ impl Data {
         // `sourceConfiguration`: changes whenever the queried sources or the debrid account do.
         let mut setup: Vec<String> = addons.iter().map(|addon| addon.id.clone()).collect();
         setup.extend(usenet.as_ref().map(StreamTarget::configuration_key));
+        setup.extend(plugins.iter().map(|group| {
+            let scrapers: Vec<_> = group.scrapers.iter().map(|scraper| scraper.id.as_str()).collect();
+            format!("{}:{}", group.id, scrapers.join(","))
+        }));
         if let Some(account) = availability::cache_check_account(&debrid) {
             setup.push(format!("debrid:{}:{}", account.provider.id, account.api_key));
         }
@@ -445,6 +503,12 @@ impl Data {
             video: video.to_owned(),
             addons,
             usenet,
+            plugins,
+            numbers: meta
+                .videos
+                .iter()
+                .find(|episode| episode.id == video)
+                .map_or((None, None), |episode| (episode.season, episode.episode)),
             debrid,
             installed_order,
             force,

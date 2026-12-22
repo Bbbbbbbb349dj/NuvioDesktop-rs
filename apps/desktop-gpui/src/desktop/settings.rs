@@ -1204,7 +1204,7 @@ const SEARCH_INDEX: &[SettingsHit] = &[
     SettingsHit::page("Subtitles", "Preferred subtitle language"),
     SettingsHit::page("Skip segments", "Skip intro and chapters"),
     SettingsHit::page("Up Next", "Next episode timing, percentage and minutes"),
-    SettingsHit::page("Plugins", "Installed repositories and saved fallback permissions"),
+    SettingsHit::page("Plugins", "Installed repositories and providers"),
     SettingsHit::page("Integrations", "Addon management and saved tracking connections"),
     SettingsHit::page(
         "Notifications",
@@ -3376,7 +3376,7 @@ fn integrations(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         .child(link(
             "installed-plugins",
             "Plugins",
-            "Installed repositories and saved fallback permissions",
+            "Installed repositories and providers",
             cx,
         ))
         .child(settings_row(

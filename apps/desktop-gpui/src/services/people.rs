@@ -261,6 +261,21 @@ impl Data {
         .unwrap_or_else(|| id.into())
     }
 
+    /// The TMDB id a plugin provider is asked for, and the key it may use (`ensureTmdbId`).
+    pub(super) async fn plugin_title_id(&self, content: &str, kind: &str) -> (String, String) {
+        let content = content.trim();
+        let key = self
+            .tmdb_settings()
+            .map(|settings| settings.effective_api_key(bundled_key()).to_owned())
+            .unwrap_or_default();
+        let found = if content.is_empty() {
+            None
+        } else {
+            self.metadata.0.ids().ensure_tmdb_id(&key, content, kind, None).await
+        };
+        (found.unwrap_or_else(|| content.to_owned()), key)
+    }
+
     pub(super) async fn enrich_metadata(&self, meta: MetaDetails, id: &str) -> MetaDetails {
         if !supports_metadata(&meta.kind) {
             return meta;

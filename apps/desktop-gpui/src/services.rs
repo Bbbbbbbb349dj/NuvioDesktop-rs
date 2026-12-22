@@ -19,6 +19,7 @@ pub(crate) mod meta_layout;
 pub(crate) mod party;
 pub(crate) mod people;
 pub(crate) mod plugin_inventory;
+mod plugins;
 pub(crate) mod poster;
 pub(crate) mod resume_launch;
 pub(crate) mod catalog_settings;

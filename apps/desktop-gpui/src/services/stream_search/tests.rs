@@ -262,6 +262,78 @@ async fn torrents_the_debrid_account_holds_are_shown_and_play_from_its_link() {
     assert!(prepared.headers.is_empty() && prepared.torrent.is_none());
 }
 
+/// Two providers of one repository, and one of another that is turned off.
+fn install_plugins(data: &Data, grouped: bool) {
+    let provider = |id: &str, name: &str, repository: &str, enabled: bool, code: &str| {
+        serde_json::json!({
+            "id": id, "repositoryUrl": repository, "name": name, "version": "1", "filename": "a.js",
+            "supportedTypes": ["movie", "tv"], "enabled": enabled, "manifestEnabled": true, "code": code,
+        })
+    };
+    let (one, two) = ("https://one.example.invalid/manifest.json", "https://two.example.invalid/manifest.json");
+    let state = serde_json::json!({
+        "pluginsEnabled": true,
+        "groupStreamsByRepository": grouped,
+        "repositories": [{"manifestUrl": one, "name": "One"}, {"manifestUrl": two, "name": "Two"}],
+        "scrapers": [
+            provider("late", "Zeta", one, true, r#"module.exports.getStreams = async (id, type, season, episode) => {
+                await new Promise((done) => setTimeout(done, 150));
+                return [{ title: [id, type, season, episode].join(" "), url: "https://media.example.invalid/z.mp4", quality: "720p" }];
+            };"#),
+            provider("early", "alpha", one, true, r#"module.exports.getStreams = async () => [
+                { name: "b", title: "", url: "https://media.example.invalid/b.mp4", headers: { Referer: " https://example.invalid/ ", Range: "bytes=0-" } },
+                { name: "a", title: "", url: "https://media.example.invalid/a.mp4", size: "1 GB" },
+            ];"#),
+            provider("off", "Off", two, false, "module.exports.getStreams = async () => [{ title: 'off', url: 'https://media.example.invalid/off.mp4' }];"),
+        ],
+    });
+    let key = nuvio_core::plugins::stored_plugin_state_key(1);
+    data.db.set_setting(&key, &state.to_string()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn enabled_plugin_providers_are_searched_and_grouped_like_the_profile_asks() {
+    let meta = Arc::new(MetaDetails {
+        id: "tmdb:603".into(),
+        kind: "movie".into(),
+        ..Default::default()
+    });
+    let grouped = data();
+    install_plugins(&grouped, true);
+    let mut search = grouped.search_streams(&meta, &meta.id, false).await.unwrap();
+    // The repository is shown while a provider is still running, and stays loading until it ends.
+    let partial = until(&mut search, |state| !state.rows().is_empty()).await;
+    assert_eq!(names(&partial), [("One", 2, true, false)]);
+    let complete = until(&mut search, |state| state.complete).await;
+    assert_eq!(names(&complete), [("One", 3, false, false)]);
+    let rows = complete.rows();
+    let shown: Vec<_> = rows
+        .iter()
+        .map(|row| (row.source_name.as_deref().unwrap(), row.name.as_deref().unwrap()))
+        .collect();
+    assert_eq!(shown[..2], [("alpha", "a"), ("alpha", "b")]);
+    assert_eq!(shown[2].0, "Zeta");
+    assert!(shown[2].1.starts_with("603 movie"), "{}", shown[2].1);
+    assert_eq!(rows[0].description.as_deref(), Some("1 GB"));
+    assert_eq!(
+        rows[1].request_headers(),
+        [("Referer".to_owned(), "https://example.invalid/".to_owned())]
+    );
+    assert!(grouped.can_play(&rows[1]));
+
+    let apart = data();
+    install_plugins(&apart, false);
+    let mut search = apart.search_streams(&meta, &meta.id, false).await.unwrap();
+    let complete = until(&mut search, |state| state.complete).await;
+    assert_eq!(
+        names(&complete),
+        [("Zeta", 1, false, false), ("alpha", 2, false, false)]
+    );
+    apart.revoke_plugin_consent(crate::services::plugin_inventory::Revoke::All).unwrap();
+    let mut search = apart.search_streams(&meta, &meta.id, false).await.unwrap();
+    assert!(until(&mut search, |state| state.complete).await.groups.is_empty());
+}
+
 #[test]
 fn held_searches_expire_and_give_way_to_a_new_source_setup() {
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();

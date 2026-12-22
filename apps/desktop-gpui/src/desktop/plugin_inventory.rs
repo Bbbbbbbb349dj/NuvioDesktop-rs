@@ -52,9 +52,9 @@ impl Player {
                 a.native_settings.installed_plugins = Some(state);
                 a.notice = Some(
                     if removing {
-                        "Repository and providers removed on this device. No plugin ran."
+                        "Repository and providers removed on this device."
                     } else {
-                        "Saved fallback permissions updated. No plugin ran."
+                        "Plugins updated for this profile."
                     }
                     .into(),
                 );
@@ -64,7 +64,7 @@ impl Player {
 }
 
 pub(super) fn screen(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    p = p.child(muted("Plugins do not run in this app. This page shows the current profile's saved plugin inventory and fallback permissions."));
+    p = p.child(muted("Enabled providers are searched with your addons when you open a title's streams. Installing, updating and turning providers back on is not available here yet."));
     let Some(Inventory {
         fallback_enabled,
         group_by_repository,
@@ -98,26 +98,26 @@ pub(super) fn screen(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
     p = p
         .child(section("Overview"))
         .child(muted(if *fallback_enabled {
-            "Saved fallback permission: On"
+            "Plugins: On"
         } else {
-            "Saved fallback permission: Off"
+            "Plugins: Off"
         }))
         .child(muted(if *group_by_repository {
-            "Fallback stream grouping: By repository"
+            "Streams grouped by repository"
         } else {
-            "Fallback stream grouping: By provider"
+            "Streams grouped by provider"
         }));
     if let Some(pending) = &a.native_settings.plugin_confirmation {
         let (question, description, confirm, detail) = match pending.target {
             Change::Revoke(_) => (
-                format!("Revoke fallback permission for {}?", pending.name),
-                "This writes only the saved fallback preference. It does not remove any repository, settings or code. Close and reopen the fallback app if it is running.",
-                "Revoke permission",
-                "Turn off the saved fallback permission",
+                format!("Turn off {}?", pending.name),
+                "It stays installed, but is no longer searched. This page cannot turn it back on yet.",
+                "Turn off",
+                "Stop searching it in this profile",
             ),
             Change::Remove(_) => (
                 format!("Remove {}?", pending.name),
-                "The repository and its providers will be removed from this profile on this device. Cached files and preferences stay. Close and reopen the fallback if it is running.",
+                "The repository and its providers will be removed from this profile on this device. Cached files and preferences stay.",
                 "Remove repository",
                 "This does not contact the repository or change the cloud copy",
             ),
@@ -154,7 +154,7 @@ pub(super) fn screen(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
     if *fallback_enabled && !*inherited {
         p = p.child(settings_row(
             "disable-all-fallback-plugins",
-            "Turn off all fallback plugins",
+            "Turn off all plugins",
             "Revoke the saved global permission for this profile",
             "",
             cx,
@@ -182,7 +182,7 @@ pub(super) fn screen(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
             p = p.child(settings_row(
                 ("review-saved-plugin-repo", group),
                 "Review saved repository metadata",
-                "Check the current manifest without updating the fallback inventory",
+                "Check the current manifest without updating the installed providers",
                 "",
                 cx,
                 move |v, cx| v.open_plugin_catalog_preview(Some(saved.clone()), cx),
@@ -206,9 +206,9 @@ pub(super) fn screen(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
             let mut description = if !provider.in_manifest {
                 "Unavailable in saved manifest"
             } else if provider.fallback_enabled {
-                "Saved provider permission: On"
+                "On"
             } else {
-                "Saved provider permission: Off"
+                "Off"
             }
             .to_owned();
             if let Some(v) = &provider.version {
@@ -218,7 +218,7 @@ pub(super) fn screen(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
                 description.push_str(&format!(" · {}", provider.kinds.join(", ")));
             }
             if provider.exposes_settings {
-                description.push_str(" · Dynamic settings available only in the fallback");
+                description.push_str(" · Its own settings cannot be changed here yet");
             }
             if provider.fallback_enabled && !*inherited {
                 let key = provider.key.clone();
@@ -227,7 +227,7 @@ pub(super) fn screen(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
                     ("revoke-plugin", group * 256 + i),
                     provider.title.clone(),
                     description,
-                    "Revoke…",
+                    "Turn off…",
                     cx,
                     move |v, cx| v.request_plugin_revoke(Revoke::Provider(key.clone()), name.clone(), cx),
                 ));

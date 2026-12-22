@@ -155,7 +155,7 @@ impl Data {
         let changed = self
             .db
             .revoke_stored_plugin_consent(self.profile, target)
-            .map_err(|_| "The saved fallback permission could not be revoked.")?;
+            .map_err(|_| "The plugin could not be turned off.")?;
         if !changed {
             return Err("That permission is no longer active. Reopen Plugins to refresh.".into());
         }
