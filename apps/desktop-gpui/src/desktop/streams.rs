@@ -73,6 +73,146 @@ impl BoundRow {
 
 const VIRTUAL_THRESHOLD: usize = 40;
 
+/// What a result needs before the player can open it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Opening {
+    Debrid,
+    Usenet,
+    Engine,
+}
+impl Opening {
+    /// `None` for a link that plays as it is.
+    pub(super) fn of(row: &StreamItem) -> Option<Self> {
+        if services::network_source(row).is_some() {
+            None
+        } else if services::usenet::Access::is_private_row(row) {
+            Some(Self::Usenet)
+        } else if row.is_addon_debrid_candidate() {
+            Some(Self::Debrid)
+        } else {
+            Some(Self::Engine)
+        }
+    }
+}
+
+/// `streamLoadingMessage`: the screen covers the list while a match is looked for or prepared.
+fn opening_message(a: &Desktop) -> Option<(&'static str, &'static str)> {
+    let preparing = ("player_loading_preparing", "Preparing stream…");
+    match (a.stream_opening.filter(|_| a.loading), &a.auto_stream) {
+        (Some(Opening::Debrid), _) => Some(("debrid_resolving_stream", "Resolving debrid stream")),
+        (Some(Opening::Usenet), _) => Some(("usenet_opening", "Opening Usenet stream…")),
+        (Some(Opening::Engine), _) => Some(preparing),
+        (None, Some(run)) if run.opening() => Some(preparing),
+        (None, Some(_)) => Some(("streams_finding_source", "Finding stream source")),
+        (None, None) => None,
+    }
+}
+
+/// `OpeningOverlay` as `StreamLoadingScreen` shows it: the artwork under a black gradient and the
+/// title's logo or name, pulsing, with the status below. The page's own Back button stays on top.
+fn opening_screen(
+    m: &MetaDetails,
+    a: &Desktop,
+    width: f32,
+    height: f32,
+    message: (&'static str, &'static str),
+    cx: &Context<Player>,
+) -> Div {
+    let images = a.data.as_ref().and_then(|d| d.images.as_ref());
+    let mut scene = div()
+        .relative()
+        .w_full()
+        .h(px(height))
+        .overflow_hidden()
+        .bg(rgb(0));
+    if let Some((cache, url)) = images.zip(m.background.as_ref().or(m.poster.as_ref())) {
+        scene = scene.child(
+            a.artwork
+                .panel(cache.clone(), url.clone(), 1920, 0.)
+                .absolute()
+                .inset_0()
+                .size_full(),
+        );
+        // 30, 60, 80 and 90 % black at 0, 35, 70 and 100 %.
+        for (top, share, from, to) in [
+            (0., 0.35, 0x4d, 0x99),
+            (0.35, 0.35, 0x99, 0xcc),
+            (0.7, 0.3, 0xcc, 0xe6),
+        ] {
+            scene = scene.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .w_full()
+                    .top(gpui::relative(top))
+                    .h(gpui::relative(share))
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(rgba(from), 0.),
+                        linear_color_stop(rgba(to), 1.),
+                    )),
+            );
+        }
+    }
+    let still = cx.reduce_motion();
+    let logo = images.zip(m.logo.as_ref()).map(|(cache, url)| {
+        a.artwork
+            .fitted(cache.clone(), url.clone(), 640, 0., ObjectFit::Contain)
+            .size_full()
+    });
+    let (wide, tall) = ((width - 48.).min(320.), (height * 0.4).min(180.));
+    let named = logo.is_none();
+    let art = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(!named, |art| art.w(px(wide)).h(px(tall)))
+        .children(logo)
+        .when(named, |art| {
+            art.px(px(24.))
+                .text_center()
+                .text_size(px(if width <= 600. { 30. } else { 42. }))
+                .font_weight(FontWeight::EXTRA_BOLD)
+                .text_color(rgb(0xffffff))
+                .child(m.name.clone())
+        });
+    // Fades in after 400 ms, over 700 ms. GPUI cannot scale an element, so it breathes in place.
+    let art = if still {
+        art.into_any_element()
+    } else {
+        art.with_animation(
+            "stream-opening-art",
+            gpui::Animation::new(Duration::from_millis(1100)),
+            |art, elapsed| art.opacity(((elapsed * 1100. - 400.) / 700.).clamp(0., 1.)),
+        )
+        .into_any_element()
+    };
+    scene.child(
+        div()
+            .absolute()
+            .inset_0()
+            .px(px(24.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .child(art)
+            .child(
+                div()
+                    .mt(px(16.))
+                    .mb(px(-56.))
+                    .h(px(40.))
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgba(0xffffffb8))
+                    .child(crate::locale::tr(cx, message.0, message.1)),
+            ),
+    )
+}
+
 /// `streamSourceName`: scraper results name their own source, addon results their addon.
 fn source_name(result: &StreamItem) -> &str {
     result
@@ -435,6 +575,9 @@ pub(super) fn screen(
         status::Layout::Compact { hero_height } => (true, 0., hero_height),
         status::Layout::Wide { pane_left } => (false, pane_left, 0.),
     };
+    if let Some(message) = opening_message(a) {
+        return opening_screen(m, a, width, height, message, cx);
+    }
     let mut scene = div()
         .relative()
         .w_full()
@@ -568,27 +711,6 @@ pub(super) fn screen(
         .gap_0()
         .overflow_hidden()
         .when(!narrow, |node| node.rounded(px(24.)).bg(rgba(0x10121866)));
-    if a.stream_opening && a.loading && a.auto_stream.is_none() {
-        pane = pane.child(row().px(px(12.)).pb_2().child(muted(crate::locale::tr(
-            cx,
-            "player_loading_preparing",
-            "Preparing playback…",
-        ))));
-    }
-    if a.auto_stream.is_some() {
-        pane = pane.child(
-            row()
-                .pb_2()
-                .flex_wrap()
-                .child(muted("Opening an automatic match…"))
-                .child(button(
-                    "cancel-stream-autoplay",
-                    "Choose manually",
-                    cx,
-                    |v, cx| v.cancel_pending_auto_stream(cx),
-                )),
-        );
-    }
     let (groups, viewport) =
         a.stream_results
             .viewport(streams, &a.stream_groups, a.stream_filter.as_deref());

@@ -823,7 +823,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             || !a.home.continue_rows.upcoming.is_empty());
     if a.loading
         && !(matches!(a.page, Page::Streams { .. })
-            && (a.stream_fetch == super::streams::status::FetchState::Loading || a.stream_opening))
+            && (a.stream_fetch == super::streams::status::FetchState::Loading || a.stream_opening.is_some()))
         && !loaded_home
         && !full_calendar
         && !full_editor

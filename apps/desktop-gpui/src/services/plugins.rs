@@ -117,7 +117,7 @@ fn stream(result: PluginRuntimeResult, scraper: &PluginScraper, group: &Group) -
         stream_type: normalize_stream_type(result.kind.as_deref()),
         behavior_hints: StreamBehaviorHints {
             not_web_ready: !headers.is_empty(),
-            proxy_headers: (!headers.is_empty()).then(|| StreamProxyHeaders {
+            proxy_headers: (!headers.is_empty()).then_some(StreamProxyHeaders {
                 request: Some(headers),
                 response: None,
             }),

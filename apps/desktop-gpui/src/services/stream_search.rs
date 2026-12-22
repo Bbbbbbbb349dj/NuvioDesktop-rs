@@ -29,7 +29,7 @@ use tokio::{sync::watch, task::AbortHandle};
 const COMPLETED_TTL: Duration = Duration::from_secs(15 * 60);
 /// `MAX_SESSIONS`.
 const MAX_SESSIONS: usize = 12;
-const EMBEDDED_GROUP_ID: &str = "embedded";
+pub(super) const EMBEDDED_GROUP_ID: &str = "embedded";
 const MEDIA_SERVER_GROUP_ID: &str = "builtin:media-server";
 
 /// `AddonStreamGroup`: one source and what it has answered so far.

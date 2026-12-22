@@ -276,6 +276,10 @@ playback_unavailable
 stream_default_name
 streams_empty_no_streams_message
 streams_refresh
+streams_finding_source
+debrid_resolving_stream
+usenet_opening
+player_loading_preparing
 streams_active_scrapers
 streams_fetching
 streams_checking_more_addons

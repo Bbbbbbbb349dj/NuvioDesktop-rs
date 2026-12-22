@@ -1,15 +1,25 @@
-//! Shared profile policy; native autoplay is restricted to enabled installed direct addon media.
-use super::{Data, Result, engine::Prepared, err, network_source};
+//! The profile's automatic stream choice (`updateAutoPlayAfterStreamsChanged`).
+use super::{
+    Data, Result,
+    stream_search::{EMBEDDED_GROUP_ID, Group, State},
+    usenet,
+};
 pub use nuvio_core::stream_auto_play::{
     StreamAutoPlayMode as Mode, StreamAutoPlaySettings as Settings, StreamAutoPlaySource as Scope,
 };
 use nuvio_core::{
-    addons::AddonManifest,
-    stream_auto_play::{AutoPlayRequest, evaluate_auto_play_stream, is_regex_selection_configured, keys},
+    stream_auto_play::{
+        AutoPlayRequest, StreamAutoPlayEvaluation, evaluate_auto_play_stream, is_regex_selection_configured,
+        keys,
+    },
     streams::StreamItem,
 };
-use nuvio_engines::servers::{models::is_same_server_origin, relay};
-use std::collections::HashSet;
+use nuvio_engines::{debrid::settings::DebridSettings, usenet::streams::BUILT_IN_USENET_GROUP_ID};
+use std::{sync::Arc, time::Duration};
+
+/// `STREAM_AUTO_PLAY_TIMEOUT_VALUES`: no limit, with one minute before the list is shown.
+const UNLIMITED: i32 = i32::MAX;
+const UNLIMITED_FALLBACK: Duration = Duration::from_secs(60);
 
 pub const PRESETS: [(&str, &str); 4] = [
     ("4K", r"(2160p|4k)"),
@@ -59,144 +69,261 @@ impl Data {
         self.stream_policy()
     }
 
-    pub fn auto_streams(&self, streams: &[StreamItem]) -> Result<(Settings, Vec<StreamItem>)> {
-        let policy = self.stream_policy()?;
-        if policy.mode == Mode::Manual {
-            return Ok((policy, vec![]));
+    /// The choice to make for a title about to be searched, or `None` when the user picks. A
+    /// pattern that was never filled in counts as picking by hand.
+    pub(crate) fn auto_play(&self) -> Option<AutoPlay> {
+        let settings = self.stream_policy().ok()?;
+        let chooses = match settings.mode {
+            Mode::Manual => false,
+            Mode::FirstStream => true,
+            Mode::RegexMatch => is_regex_selection_configured(&settings.regex),
+        };
+        chooses.then(|| AutoPlay {
+            waited: settings.timeout_seconds <= 0 || settings.timeout_seconds == UNLIMITED,
+            debrid: self.debrid_settings(),
+            settings,
+        })
+    }
+}
+
+/// What the results so far lead to.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Choice {
+    /// Keep looking.
+    Wait,
+    /// Nothing fits: the user picks from the list.
+    List,
+    /// The match first, then what else fits, for when it cannot be opened.
+    Play(Vec<StreamItem>),
+}
+
+pub(crate) struct AutoPlay {
+    settings: Settings,
+    debrid: Arc<DebridSettings>,
+    /// The time to compare sources is over: the first match opens.
+    waited: bool,
+}
+
+impl AutoPlay {
+    /// How many sources may be opened one after the other when playback fails.
+    pub(crate) fn fallbacks(&self) -> usize {
+        if self.settings.fallback_on_failure {
+            usize::try_from(self.settings.fallback_max_sources).unwrap_or_default()
+        } else {
+            0
         }
-        let installed = self.addons().active_manifests().map_err(err)?;
-        let rows = candidates(streams, &installed, &policy);
-        Ok((policy, rows))
+    }
+    pub(crate) fn startup_seconds(&self) -> u64 {
+        u64::try_from(self.settings.fallback_startup_timeout_seconds).unwrap_or(15)
     }
 
-    pub async fn prepare_auto_stream(&self, row: &StreamItem) -> Result<Prepared> {
-        let addons = self.addons().active_manifests().map_err(err)?;
-        let (origin, source) = authorized_source(row, &addons)
-            .ok_or("That source is no longer eligible for automatic playback.")?;
-        let lease = relay::open_installed_addon(origin, source)
-            .await
-            .map_err(|_| "The automatic source could not be opened.")?;
-        Ok(Prepared {
-            url: lease.url().into(),
-            headers: vec![],
-            torrent: None,
-            usenet: None,
-            server: Some(lease),
-        })
+    /// When [`Self::on_timer`] is due after the search started.
+    pub(crate) fn timer(&self) -> Option<Duration> {
+        match self.settings.timeout_seconds {
+            UNLIMITED => Some(UNLIMITED_FALLBACK),
+            seconds => u64::try_from(seconds)
+                .ok()
+                .filter(|seconds| *seconds > 0)
+                .map(Duration::from_secs),
+        }
+    }
+
+    fn evaluate(&self, state: &State) -> StreamAutoPlayEvaluation {
+        // Built-in Usenet rows stand for releases kept elsewhere; the selector has to know them.
+        let mut rows = state.rows();
+        for row in rows.iter_mut().filter(|row| usenet::Access::is_private_row(row)) {
+            row.nzb_url.clone_from(&row.stream_type);
+        }
+        let installed: Vec<_> = state
+            .groups
+            .iter()
+            .filter(|group| is_installed(group))
+            .map(|group| group.name.clone())
+            .collect();
+        let mut found = evaluate_auto_play_stream(
+            &rows,
+            &AutoPlayRequest {
+                mode: self.settings.mode,
+                regex_pattern: &self.settings.regex,
+                source: self.settings.source,
+                installed_addon_names: &installed,
+                selected_addons: &self.settings.selected_addons,
+                selected_plugins: &self.settings.selected_plugins,
+                preferred_binge_group: None,
+                prefer_binge_group_in_selection: false,
+                binge_group_only: false,
+                debrid_enabled: self.debrid.can_resolve_playable_links(),
+                active_resolver_provider_id: self.debrid.active_resolver_provider_id(),
+            },
+        );
+        for row in found.ready_streams.iter_mut().chain(&mut found.stream) {
+            if usenet::Access::is_private_row(row) {
+                row.nzb_url = None;
+            }
+        }
+        found
+    }
+
+    /// `areAutoPlaySourcesLoaded`: every source the choice may come from has answered.
+    fn sources_loaded(&self, state: &State) -> bool {
+        state.complete
+            || !state.groups.iter().any(|group| {
+                group.loading
+                    && match self.settings.source {
+                        Scope::AllSources => true,
+                        Scope::InstalledAddonsOnly => is_installed(group),
+                        Scope::EnabledPluginsOnly => !is_installed(group),
+                    }
+            })
+    }
+
+    pub(crate) fn on_results(&self, state: &State) -> Choice {
+        // A title's own streams are never chosen for the user.
+        if state.groups.iter().any(|group| group.id == EMBEDDED_GROUP_ID) {
+            return Choice::List;
+        }
+        if self.waited {
+            let found = self.evaluate(state);
+            if found.stream.is_some() {
+                return settle(found);
+            }
+        }
+        if self.sources_loaded(state) {
+            settle(self.evaluate(state))
+        } else {
+            Choice::Wait
+        }
+    }
+
+    pub(crate) fn on_timer(&mut self, state: &State) -> Choice {
+        if std::mem::replace(&mut self.waited, true) {
+            return settle(self.evaluate(state));
+        }
+        let found = self.evaluate(state);
+        // With nothing yet, or a torrent still being checked, the next answer decides.
+        if found.stream.is_some()
+            || (!found.has_pending_debrid_candidate && state.groups.iter().any(|g| !g.streams.is_empty()))
+        {
+            settle(found)
+        } else {
+            Choice::Wait
+        }
     }
 }
 
-fn authorized_source<'a>(row: &'a StreamItem, addons: &'a [AddonManifest]) -> Option<(&'a str, &'a str)> {
-    let source = network_source(row)?;
-    if row.behavior_hints.clear_keys.is_some()
-        || row.needs_server_preparation()
-        || row.is_usenet()
-        || row.is_addon_debrid_candidate()
-        || !row.request_headers().is_empty()
-    {
-        return None;
-    }
-    let url = url::Url::parse(source).ok()?;
-    if url.fragment().is_some() || !url.username().is_empty() || url.password().is_some() {
-        return None;
-    }
-    addons
-        .iter()
-        .find(|addon| {
-            super::stream_search::addon_instance_id(addon) == row.addon_id
-                && is_same_server_origin(&addon.transport_url, source)
-        })
-        .map(|addon| (addon.transport_url.as_str(), source))
+/// Built-in Usenet counts as an installed addon.
+fn is_installed(group: &Group) -> bool {
+    group.id.starts_with("addon:") || group.id == BUILT_IN_USENET_GROUP_ID
 }
 
-fn candidates(streams: &[StreamItem], installed: &[AddonManifest], policy: &Settings) -> Vec<StreamItem> {
-    if policy.mode == Mode::Manual
-        || policy.source == Scope::EnabledPluginsOnly
-        || (policy.mode == Mode::RegexMatch
-            && (policy.regex.len() > 512 || !is_regex_selection_configured(&policy.regex)))
-    {
-        return vec![];
-    }
-    let eligible: Vec<_> = streams
-        .iter()
-        .take(256)
-        .filter(|row| authorized_source(row, installed).is_some())
-        .cloned()
-        .collect();
-    // Every eligible row comes from an installed addon, under the name the user sees for it.
-    let installed_names: Vec<_> = eligible.iter().map(|row| row.addon_name.clone()).collect();
-    let mut seen = HashSet::new();
-    evaluate_auto_play_stream(
-        &eligible,
-        &AutoPlayRequest {
-            mode: policy.mode,
-            regex_pattern: &policy.regex,
-            source: policy.source,
-            installed_addon_names: &installed_names,
-            selected_addons: &policy.selected_addons,
-            selected_plugins: &policy.selected_plugins,
-            preferred_binge_group: None,
-            prefer_binge_group_in_selection: false,
-            binge_group_only: false,
-            debrid_enabled: false,
-            active_resolver_provider_id: None,
-        },
-    )
-    .ready_streams
-    .into_iter()
-    .filter(|row| network_source(row).is_some_and(|url| seen.insert(url.to_owned())))
-    .take(if policy.fallback_on_failure {
-        policy.fallback_max_sources as usize
+fn settle(found: StreamAutoPlayEvaluation) -> Choice {
+    if found.stream.is_some() {
+        Choice::Play(found.ready_streams)
     } else {
-        1
-    })
-    .collect()
+        Choice::List
+    }
 }
 
-#[test]
-fn filters_disallowed_paths_before_shared_selector_and_respects_profile_rule() {
-    let origin = "http://127.0.0.1:8420";
-    let addon = nuvio_addons::parse_manifest(
-        &format!("{origin}/manifest.json"),
-        r#"{"id":"fixture.auto","name":"Fixture","version":"1.0.0","resources":["stream"],"types":["movie"]}"#,
-    ).unwrap();
-    let row = |name: &str, url: &str| StreamItem {
-        name: Some(name.into()),
-        url: Some(url.into()),
-        addon_name: addon.name.clone(),
-        addon_id: super::stream_search::addon_instance_id(&addon),
-        ..Default::default()
-    };
-    let mut protected = row("1080p protected", &format!("{origin}/protected.mp4"));
-    protected.behavior_hints.clear_keys = Some("fixture".into());
-    let mut unknown = row("1080p uninstalled", &format!("{origin}/unknown.mp4"));
-    unknown.addon_id = "uninstalled".into();
-    let good = row("1080p eligible", &format!("{origin}/eligible.mp4"));
-    let other = row("4k eligible", &format!("{origin}/other.mp4"));
-    let streams = vec![
-        row(
-            "1080p never follow another port",
-            "http://127.0.0.1:8421/off-origin.mp4",
-        ),
-        protected,
-        unknown,
-        good.clone(),
-        good.clone(),
-        other.clone(),
-    ];
-    let mut p = Settings::default();
-    let addons = [addon];
-    assert!(candidates(&streams, &addons, &p).is_empty());
-    p.mode = Mode::FirstStream;
-    assert_eq!(
-        candidates(&streams, &addons, &p).as_slice(),
-        std::slice::from_ref(&good)
-    );
-    p.fallback_on_failure = true;
-    assert_eq!(candidates(&streams, &addons, &p), [good.clone(), other]);
-    p.mode = Mode::RegexMatch;
-    p.regex = PRESETS[1].1.into();
-    assert_eq!(candidates(&streams, &addons, &p), [good]);
-    p.source = Scope::EnabledPluginsOnly;
-    assert!(candidates(&streams, &addons, &p).is_empty());
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(id: &str, name: &str, streams: &[&str], loading: bool) -> Group {
+        let row = |label: &&str| StreamItem {
+            name: Some((*label).into()),
+            url: Some(format!("https://media.example.invalid/{name}/{label}.mp4")),
+            addon_name: name.into(),
+            addon_id: id.into(),
+            ..Default::default()
+        };
+        Group {
+            id: id.into(),
+            name: name.into(),
+            streams: Arc::new(streams.iter().map(row).collect()),
+            loading,
+            failed: false,
+        }
+    }
+    fn state(groups: Vec<Group>) -> State {
+        let mut state = State::default();
+        state.groups = groups;
+        state
+    }
+    fn policy(edit: impl FnOnce(&mut Settings)) -> AutoPlay {
+        let mut settings = Settings {
+            mode: Mode::FirstStream,
+            ..Default::default()
+        };
+        edit(&mut settings);
+        AutoPlay {
+            waited: settings.timeout_seconds <= 0 || settings.timeout_seconds == UNLIMITED,
+            debrid: Arc::default(),
+            settings,
+        }
+    }
+    fn names(choice: Choice) -> Vec<String> {
+        match choice {
+            Choice::Play(rows) => rows.into_iter().filter_map(|row| row.name).collect(),
+            other => panic!("expected a match, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sources_get_time_to_answer_before_the_first_match_opens() {
+        let fast = || group("addon:fast", "Fast", &["1080p", "720p"], false);
+        let partial = state(vec![group("addon:slow", "Slow", &[], true), fast()]);
+        let mut choice = policy(|_| ());
+        assert_eq!(choice.timer(), Some(Duration::from_secs(3)));
+        assert_eq!(choice.on_results(&partial), Choice::Wait);
+        assert_eq!(names(choice.on_timer(&partial)), ["1080p", "720p"]);
+        // The slow source answered in time: the installed order decides.
+        let whole = state(vec![group("addon:slow", "Slow", &["4k"], false), fast()]);
+        assert_eq!(names(policy(|_| ()).on_results(&whole))[0], "4k");
+        // Without a wait the first answer with a match is enough, and an empty one is not.
+        let instant = policy(|settings| settings.timeout_seconds = 0);
+        assert_eq!(instant.timer(), None);
+        assert_eq!(names(instant.on_results(&partial))[0], "1080p");
+        let nothing = state(vec![group("addon:slow", "Slow", &[], true)]);
+        assert_eq!(instant.on_results(&nothing), Choice::Wait);
+        // After the wait the next answer decides, and the end of the search shows the list.
+        assert_eq!(choice.on_timer(&nothing), Choice::List);
+        let mut late = policy(|_| ());
+        assert_eq!(late.on_timer(&nothing), Choice::Wait);
+        assert_eq!(names(late.on_results(&partial))[0], "1080p");
+        assert_eq!(policy(|_| ()).on_results(&state(vec![])), Choice::List);
+    }
+
+    #[test]
+    fn the_rule_and_the_allowed_sources_decide_what_matches() {
+        let sources = |loading| {
+            state(vec![
+                group("addon:a", "Addon", &["720p", "1080p"], false),
+                group("plugin:p", "Plugin", &["1080p plugin"], loading),
+            ])
+        };
+        let rule = |source| {
+            policy(|settings| {
+                settings.mode = Mode::RegexMatch;
+                settings.regex = PRESETS[1].1.into();
+                settings.source = source;
+            })
+        };
+        assert_eq!(names(rule(Scope::AllSources).on_results(&sources(false))), [
+            "1080p",
+            "1080p plugin"
+        ]);
+        // A plugin still running does not hold back a choice limited to addons.
+        assert_eq!(names(rule(Scope::InstalledAddonsOnly).on_results(&sources(true))), [
+            "1080p"
+        ]);
+        assert_eq!(rule(Scope::AllSources).on_results(&sources(true)), Choice::Wait);
+        assert_eq!(names(rule(Scope::EnabledPluginsOnly).on_results(&sources(false))), [
+            "1080p plugin"
+        ]);
+        let none = policy(|settings| {
+            settings.mode = Mode::RegexMatch;
+            settings.regex = PRESETS[0].1.into();
+        });
+        assert_eq!(none.on_results(&sources(false)), Choice::List);
+    }
 }

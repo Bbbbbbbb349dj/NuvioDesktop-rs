@@ -283,7 +283,8 @@ pub struct Desktop {
     stream_groups: Vec<services::stream_search::Group>,
     stream_search: Option<gpui::Task<()>>,
     stream_fetch: streams::status::FetchState,
-    stream_opening: bool,
+    /// What a chosen result is waiting for, when it cannot be played as it is.
+    stream_opening: Option<streams::Opening>,
     auto_stream: Option<source_policy::Run>,
     stream_menu: Option<usize>,
     details_menu: bool,
@@ -392,7 +393,7 @@ impl Desktop {
             stream_groups: Vec::new(),
             stream_search: None,
             stream_fetch: Default::default(),
-            stream_opening: false,
+            stream_opening: None,
             auto_stream: None,
             stream_menu: None,
             details_menu: false,
@@ -448,7 +449,7 @@ impl Desktop {
             task.abort()
         }
         self.loading = false;
-        self.stream_opening = false;
+        self.stream_opening = None;
     }
     fn navigate(&mut self, page: Page, push: bool) {
         if !matches!(&page, Page::LibraryExtras(library::Screen::Editor(_))) {
@@ -871,7 +872,8 @@ impl Player {
             a.stream_filter = None;
         }
         a.stream_fetch = streams::status::FetchState::Loading;
-        self.follow_streams(d, m, video, refresh, !refresh, cx);
+        let auto = if refresh { None } else { self.begin_auto_choice(&m, &video) };
+        self.follow_streams(d, m, video, refresh, auto, cx);
         cx.notify();
     }
 
@@ -889,7 +891,7 @@ impl Player {
         if rows.is_empty() {
             a.stream_fetch = streams::status::FetchState::Loading;
         }
-        self.follow_streams(d, m, video, false, false, cx);
+        self.follow_streams(d, m, video, false, None, cx);
     }
 
     /// Joins the search for the title on screen and shows each result as it arrives. Playback
@@ -900,13 +902,13 @@ impl Player {
         m: Arc<MetaDetails>,
         video: String,
         force: bool,
-        may_auto_play: bool,
+        mut auto: Option<(u64, services::stream_policy::AutoPlay)>,
         cx: &mut Context<Self>,
     ) {
+        use services::stream_policy::Choice;
         let window = self.main_window;
         let target = (Arc::downgrade(&m), video.clone(), Arc::downgrade(&d.db));
         let search = {
-            let (d, m, video) = (d.clone(), m.clone(), video.clone());
             rt().spawn(async move {
                 let appearance = d.stream_appearance().ok();
                 (appearance, d.search_streams(&m, &video, force).await)
@@ -931,6 +933,7 @@ impl Player {
                     let _ = this.update(cx, |v, cx| {
                         if on_screen(v) {
                             let a = v.app();
+                            a.auto_stream = None;
                             a.stream_fetch = streams::status::FetchState::Failed;
                             a.stream_filter = None;
                             a.notice = Some(error);
@@ -940,6 +943,10 @@ impl Player {
                     return;
                 }
             };
+            let mut timer = auto
+                .as_ref()
+                .and_then(|(_, policy)| policy.timer())
+                .map(|wait| cx.background_executor().timer(wait));
             let complete = loop {
                 let state = search.borrow_and_update().clone();
                 let shown = window.update(cx, |_, window, cx| {
@@ -957,17 +964,51 @@ impl Player {
                 if !matches!(shown, Ok(Ok(true))) {
                     return;
                 }
-                if state.complete {
-                    break true;
+                let mut choice = auto
+                    .as_ref()
+                    .map_or(Choice::Wait, |(_, policy)| policy.on_results(&state));
+                if choice == Choice::Wait {
+                    if state.complete {
+                        break true;
+                    }
+                    let changed = std::pin::pin!(search.changed());
+                    let wake = match timer.as_mut() {
+                        Some(due) => futures::future::select(changed, due).await,
+                        None => match changed.await {
+                            Ok(()) => continue,
+                            Err(_) => break false,
+                        },
+                    };
+                    match wake {
+                        futures::future::Either::Left((Ok(()), _)) => continue,
+                        futures::future::Either::Left((Err(_), _)) => break false,
+                        futures::future::Either::Right(_) => timer = None,
+                    }
+                    if let Some((_, policy)) = auto.as_mut() {
+                        choice = policy.on_timer(&state);
+                    }
                 }
-                if search.changed().await.is_err() {
-                    break false;
+                let rows = match choice {
+                    Choice::Wait => continue,
+                    Choice::List => Vec::new(),
+                    Choice::Play(rows) => rows,
+                };
+                timer = None;
+                if let Some((ticket, _)) = auto.take() {
+                    let _ = this.update(cx, |v, cx| {
+                        if on_screen(v) {
+                            v.finish_auto_choice(ticket, rows, cx);
+                        }
+                    });
                 }
             };
             if !complete {
                 // `withoutPendingGroups`: a dropped search leaves its other sources without a result.
                 let _ = this.update(cx, |v, cx| {
                     if on_screen(v) {
+                        if let Some((ticket, _)) = auto {
+                            v.finish_auto_choice(ticket, Vec::new(), cx);
+                        }
                         let a = v.app();
                         for group in &mut a.stream_groups {
                             group.loading = false;
@@ -979,22 +1020,7 @@ impl Player {
                         cx.notify();
                     }
                 });
-                return;
             }
-            if !may_auto_play {
-                return;
-            }
-            let rows = search.borrow().rows();
-            let Ok(Ok((policy, rows))) = rt().spawn(async move { d.auto_streams(&rows) }).await else {
-                return;
-            };
-            let _ = this.update(cx, |v, cx| {
-                // Whoever already opened a result, or is opening one, chose it.
-                if on_screen(v) && !v.app().loading {
-                    v.schedule_auto_stream(m, video, policy, rows, cx);
-                    cx.notify();
-                }
-            });
         });
         self.app().stream_search = Some(listener);
     }
@@ -1347,6 +1373,7 @@ impl Player {
             ..Default::default()
         };
         let title = m.name.clone();
+        let opening = streams::Opening::of(&row);
         let preparing_from_streams = matches!(&self.app().page, Page::Streams {meta, video, ..}
             if meta.id == m.id && meta.kind == m.kind && *video == vid);
         let writes = self.app().finishing.clone();
@@ -1373,18 +1400,15 @@ impl Player {
                         }
                     }
                     let prefs = d.native_playback_settings()?;
-                    let prepared = if automatic {
-                        d.prepare_auto_stream(&row).await?
-                    } else {
-                        d.prepare_playback(
+                    let prepared = d
+                        .prepare_playback(
                             &row,
                             &s.parent_meta_id,
                             &s.video_id,
                             s.season_number,
                             s.episode_number,
                         )
-                        .await?
-                    };
+                        .await?;
                     let tracking = d.activity_capture(&s);
                     let presence_allowed = discord::allowed(&d).unwrap_or(false);
                     Ok::<_, String>((d, s, resume, prefs, prepared, tracking, presence_allowed))
@@ -1396,8 +1420,8 @@ impl Player {
             move |v, setup, cx| {
                 let (d, s, resume, prefs, prepared, tracking, presence_allowed) = match setup {
                     Ok(value) => value,
-                    Err(_) if automatic => {
-                        v.attempt_auto_stream(cx);
+                    Err(error) if automatic => {
+                        v.attempt_auto_stream(Some(error), cx);
                         return;
                     }
                     Err(error) => {
@@ -1439,7 +1463,7 @@ impl Player {
                 );
                 v.app().auto_stream = auto_stream;
                 if automatic && v.commands.is_none() {
-                    v.attempt_auto_stream(cx);
+                    v.attempt_auto_stream(None, cx);
                     return;
                 }
                 v.interface = interface;
@@ -1509,7 +1533,7 @@ impl Player {
                 }
             },
         );
-        self.app().stream_opening = preparing_from_streams;
+        self.app().stream_opening = opening.filter(|_| preparing_from_streams);
     }
     // Closing the app with its player still open intentionally retains the marker.
     // Normal Back/stop/handoff, unlike app quit, marks the writer to compare-and-clear.

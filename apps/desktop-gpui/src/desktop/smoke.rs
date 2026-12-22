@@ -3521,10 +3521,8 @@ fn real_desktop_stream_policy_manual_cancel_regex_fallback() {
 
     data.set_stream_policy(Change::First).unwrap();
     action(&mut app, win, enter);
-    wait(&mut app, win, "first-source cancellation window", |v| {
-        v.desktop.as_ref().unwrap().auto_stream.is_some()
-    });
-    shot(&mut app, win, &scratch, "stream-policy-cancel");
+    // The choice covers the list from the start, before any source answered.
+    assert!(action(&mut app, win, |v, _| v.app().auto_stream.is_some()));
     app.update_window(win.into(), |_, w, cx| {
         w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
     })
@@ -3539,13 +3537,9 @@ fn real_desktop_stream_policy_manual_cancel_regex_fallback() {
 
     data.set_stream_policy(Change::Preset(PRESETS[0].1)).unwrap();
     action(&mut app, win, enter);
-    wait(&mut app, win, "4K rule finds no 1080p source", |v| {
-        v.desktop
-            .as_ref()
-            .unwrap()
-            .notice
-            .as_ref()
-            .is_some_and(|notice| notice.contains("No eligible automatic match"))
+    wait(&mut app, win, "4K rule leaves the list", |v| {
+        let a = v.desktop.as_ref().unwrap();
+        a.auto_stream.is_none() && matches!(&a.page, Page::Streams{rows,..} if rows.len()==2)
     });
     assert_eq!(provider.alternate_requests.load(Ordering::Acquire), 0);
     assert_eq!(provider.broken_requests.load(Ordering::Acquire), 0);
@@ -3553,11 +3547,6 @@ fn real_desktop_stream_policy_manual_cancel_regex_fallback() {
     data.set_stream_policy(Change::Preset(PRESETS[1].1)).unwrap();
     data.set_stream_policy(Change::Fallback(true)).unwrap();
     action(&mut app, win, enter);
-    wait(&mut app, win, "1080p source candidates", |v| {
-        v.desktop.as_ref().unwrap().auto_stream.is_some()
-    });
-    app.run_until_parked();
-    app.advance_clock(Duration::from_secs(3));
     wait(
         &mut app,
         win,
