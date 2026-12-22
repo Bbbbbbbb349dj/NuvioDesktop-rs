@@ -1,7 +1,8 @@
 //! Transport subset of the mirrored player-ui/controls.{html,css,js}.
+pub(crate) mod caption_style;
 mod panels;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-pub(crate) use panels::{cue_button_center, track_fixture_bounds};
+pub(crate) use panels::track_fixture_bounds;
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 

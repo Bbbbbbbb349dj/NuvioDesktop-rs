@@ -287,6 +287,9 @@ struct Player {
     cloud_file_lease: Option<nuvio_engines::servers::relay::Lease>,
     restore_volume: f64,
     volume: player_volume::RememberedVolume,
+    captions: Option<hud::caption_style::CaptionLook>,
+    captions_save: Option<Task<()>>,
+    captions_opacity: i32,
     shortcuts: shortcuts::Shortcuts,
     resize_mode: nuvio_core::ResizeMode,
     hold_speed: hold_speed::HoldSpeed,
@@ -400,6 +403,9 @@ impl Player {
             cloud_file_lease: None,
             restore_volume: 1.0,
             volume: player_volume::RememberedVolume::new(None),
+            captions: None,
+            captions_save: None,
+            captions_opacity: 100,
             shortcuts: Default::default(),
             resize_mode: nuvio_core::ResizeMode::Fit,
             hold_speed: Default::default(),
@@ -503,7 +509,9 @@ impl Player {
         resize_mode: nuvio_core::ResizeMode,
         cx: &mut Context<Self>,
     ) {
+        let look = tracks.caption_look();
         self.open_config_internal(cfg, title, Some(tracks), cx);
+        self.captions = look;
         if self.commands.is_some() {
             self.resize_mode = resize_mode.supported_on_desktop();
         }

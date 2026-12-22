@@ -243,6 +243,8 @@ fn real_desktop_explicit_embedded_tracks_survive_source_and_profile_reopen() {
         // Existing fixture advertises an external caption. Select the first embedded
         // French row, never the download/caption row on the right.
         track_click(&mut app, win, "Subtitles", 0);
+        // The panel stays open after a choice.
+        press(&mut app, win, "escape");
         wait(&mut app, win, "pointer selected French embedded subtitles", |v| {
             v.output
                 .playback
@@ -301,6 +303,8 @@ fn real_desktop_explicit_embedded_tracks_survive_source_and_profile_reopen() {
             v.panel == Some(Panel::Subtitles)
         });
         track_click(&mut app, win, "Languages", 0);
+        // The panel stays open after a choice.
+        press(&mut app, win, "escape");
         wait(&mut app, win, "real explicit CC Off", |v| {
             v.output.playback.subtitle_tracks.iter().all(|t| !t.selected)
         });

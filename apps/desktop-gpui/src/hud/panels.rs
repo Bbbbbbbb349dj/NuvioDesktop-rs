@@ -52,31 +52,6 @@ impl Player {
     }
 }
 
-#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-thread_local! {
-    static CUE_BUTTONS: std::cell::RefCell<[Option<gpui::Bounds<gpui::Pixels>>; 2]> = const {
-        std::cell::RefCell::new([None, None])
-    };
-}
-
-#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-fn cue_anchor(index: usize) -> impl IntoElement {
-    gpui::canvas(
-        |_, _, _| (),
-        move |bounds, _, _, _| CUE_BUTTONS.with_borrow_mut(|values| values[index] = Some(bounds)),
-    )
-    .absolute()
-    .inset_0()
-}
-
-#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-pub(crate) fn cue_button_center(index: usize) -> gpui::Point<gpui::Pixels> {
-    let b = CUE_BUTTONS
-        .with_borrow_mut(|values| values[index].take())
-        .expect("visible cue button");
-    gpui::point(b.origin.x + b.size.width / 2., b.origin.y + b.size.height / 2.)
-}
-
 enum Selection {
     Command(Command),
     Language(String),
@@ -144,16 +119,6 @@ fn list(
                 .text_size(px(16.))
                 .line_height(px(20.))
                 .child(div().flex_1().min_w_0().truncate().child(item.label))
-                .when(
-                    cfg!(all(test, feature = "offscreen-fixtures", target_os = "linux"))
-                        && id == "caption-captured-cues"
-                        && index == 0,
-                    |row| {
-                        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-                        let row = row.relative().child(cue_anchor(1));
-                        row
-                    },
-                )
                 .when(item.selected, |row| {
                     row.bg(rgb(0xf5f5f5))
                         .text_color(rgb(0x0d0d0d))
@@ -184,7 +149,10 @@ fn list(
                             } else {
                                 view.send(*cmd);
                             }
-                            view.panel = None;
+                            // The subtitles panel stays, to try another one or change the style.
+                            if !matches!(cmd, Command::Subtitle(_) | Command::ApplySubtitleCue(..)) {
+                                view.panel = None;
+                            }
                         }
                     }
                     view.interact(cx);
@@ -222,7 +190,7 @@ fn list(
 }
 
 impl Player {
-    fn subtitles(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
+    fn subtitles(&self, width: f32, height: f32, cx: &Context<Self>) -> Stateful<Div> {
         let tracks = &self.output.playback.subtitle_tracks;
         let addon = self.addon_subtitles();
         let selected = tracks.iter().find(|t| t.selected);
@@ -309,159 +277,99 @@ impl Player {
                 });
             }
         }
-        let timing = height >= 108. && tracks.iter().any(|t| t.selected);
-        let local = self.local_sync.media.is_some();
-        let capture_available = timing
-            && height >= 148.
-            && !self.output.subtitles_hidden
-            && selected.is_some_and(|track| track.external);
-        let capture = self
-            .output
-            .subtitle_cue_capture
-            .as_ref()
-            .filter(|_| capture_available);
-        let cue_height = if capture.is_some() {
-            (height - 156.).clamp(48., 136.)
+        let list_height = height.max(60.);
+        let (left, right, side) = if width >= DESKTOP {
+            (200., 300., 280.)
         } else {
-            0.
+            (180., 260., 260.)
         };
-        let list_height =
-            (height - cue_height - if timing { 50. } else { 0. } - if local { 44. } else { 0. }).max(60.);
-        let left = if width >= DESKTOP { 200. } else { 180. };
-        let right = if width >= DESKTOP { 300. } else { 260. };
-        let column = |title: &'static str, w: f32, choices| {
+        let title = |key, fallback: &'static str| {
             div()
-                .min_w_0()
-                .w(px(w))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgba(0xffffff99))
-                        .child(title),
-                )
-                .child(list(title, choices, (list_height - 20.).max(42.), "None", cx))
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgba(0xffffff99))
+                .child(crate::locale::tr(cx, key, fallback))
         };
-        let tracks_layout = div()
+        let inner = (list_height - 20.).max(42.);
+        let style = selected.and_then(|_| self.caption_style(inner, cx));
+        div()
+            .id("subtitle-rails")
             .flex()
             .gap(px(14.))
             .h(px(list_height))
-            .child(column("Languages", left, languages))
+            .overflow_x_scroll()
             .child(
                 div()
-                    .child(column("Subtitles", right, lines))
+                    .flex_none()
+                    .w(px(left))
+                    .child(title("compose_player_languages", "Languages"))
+                    .child(list("Languages", languages, inner, "None", cx)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(right))
+                    .child(title("compose_player_subtitles", "Subtitles"))
+                    .child(list("Subtitles", lines, inner, "None", cx))
                     .when_some(self.addon_subtitle_status(), |d, status| {
                         d.child(div().text_sm().text_color(rgba(0xffffff99)).child(status))
-                    }),
-            );
-        div()
-            .flex()
-            .flex_col()
-            .h(px(height))
-            .child(tracks_layout)
-            .when(local, |panel| {
-                panel.child(
-                    row()
-                        .gap_2()
-                        .h(px(44.))
-                        .flex_none()
-                        .text_size(px(13.))
-                        .child(
-                            button(
-                                "caption-align-local",
-                                "Align local SRT to embedded subtitle timing",
-                                cx,
-                                |v, _, cx| {
-                                    cx.stop_propagation();
-                                    v.pick_local_sync(cx);
-                                },
-                            )
-                            .h(px(34.))
-                            .px_3()
-                            .tab_stop(true)
-                            .bg(rgba(0xffffff21))
-                            .child("Align local SRT…"),
-                        )
-                        .when_some(self.local_sync.message, |row, label| {
-                            row.child(div().text_color(rgba(0xffffff99)).truncate().child(label))
-                        }),
-                )
-            })
-            .when(timing, |panel| {
-                let action = |id, label, name, command| {
-                    button(id, name, cx, move |v, _, cx| {
-                        cx.stop_propagation();
-                        v.send(command);
                     })
-                    .h(px(34.))
-                    .min_w(px(36.))
-                    .px_3()
-                    .tab_stop(true)
-                    .focus(|style| style.border_1().border_color(rgb(0xf5f5f5)))
-                    .bg(rgba(0xffffff21))
-                    .child(label)
-                };
-                panel.child(
-                    row()
-                        .gap_2()
-                        .h(px(50.))
-                        .flex_none()
-                        .text_size(px(13.))
-                        .child("Subtitle Delay")
-                        .child(action(
-                            "caption-time-less",
-                            "−",
-                            "Show subtitles 100 ms earlier",
-                            Command::SubtitleDelayBy(-100),
-                        ))
-                        .child(
-                            div()
-                                .w(px(59.))
-                                .text_center()
-                                .child(format!("{:+.3}s", self.output.subtitle_delay_ms as f64 / 1000.)),
-                        )
-                        .child(action(
-                            "caption-time-more",
-                            "+",
-                            "Show subtitles 100 ms later",
-                            Command::SubtitleDelayBy(100),
-                        ))
-                        .child(action(
-                            "caption-time-reset",
-                            "Reset",
-                            "Reset subtitle timing",
-                            Command::ResetSubtitleDelay,
-                        ))
-                        .when(capture_available, |row| {
-                            row.child(
-                                button("caption-capture-cue", "Capture subtitle time", cx, |v, _, cx| {
-                                    cx.stop_propagation();
-                                    v.send(Command::CaptureSubtitleCue);
-                                    v.interact(cx);
-                                })
-                                .h(px(34.))
-                                .px_3()
-                                .tab_stop(true)
-                                .bg(rgba(0xffffff21))
-                                .child("Capture")
-                                .when(
-                                    cfg!(all(test, feature = "offscreen-fixtures", target_os = "linux")),
-                                    |button| {
-                                        #[cfg(all(
-                                            test,
-                                            feature = "offscreen-fixtures",
-                                            target_os = "linux"
-                                        ))]
-                                        let button = button.relative().child(cue_anchor(0));
-                                        button
-                                    },
-                                ),
-                            )
-                        }),
-                )
-            })
-            .when_some(capture, |panel, capture| {
+                    // Without a subtitle there is no style column to hold it.
+                    .when(style.is_none(), |rail| rail.children(self.local_sync_button(cx))),
+            )
+            .children(style.map(|style| {
+                div()
+                    .flex_none()
+                    .w(px(side))
+                    .child(title("compose_player_style", "Style"))
+                    .child(style)
+            }))
+    }
+
+    /// Aligning a subtitle file of this computer to the video's own subtitles.
+    fn local_sync_button(&self, cx: &Context<Self>) -> Option<Div> {
+        self.local_sync.media.as_ref()?;
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(8.))
+                .child(caption_style::panel_button(
+                    "caption-align-local",
+                    "Align local SRT to embedded subtitle timing",
+                    "Align local SRT…",
+                    false,
+                    cx,
+                    |v, cx| v.pick_local_sync(cx),
+                ))
+                .when_some(self.local_sync.message, |column, label| {
+                    column.child(div().text_size(px(13.)).text_color(rgba(0xffffff99)).child(label))
+                }),
+        )
+    }
+
+    /// The line spoken now sets the delay of an external subtitle.
+    pub(super) fn caption_sync_section(&self, cx: &Context<Self>) -> Option<Div> {
+        let external = !self.output.subtitles_hidden
+            && self
+                .output
+                .playback
+                .subtitle_tracks
+                .iter()
+                .any(|track| track.selected && track.external);
+        let local = self.local_sync_button(cx);
+        if !external && local.is_none() {
+            return None;
+        }
+        let capture = crate::locale::tr(cx, "compose_player_capture_line", "Capture");
+        let cues = self
+            .output
+            .subtitle_cue_capture
+            .as_ref()
+            .filter(|_| external)
+            .map(|capture| {
                 let choices = capture
                     .cues
                     .iter()
@@ -471,14 +379,30 @@ impl Player {
                         selection: Selection::Command(Command::ApplySubtitleCue(capture.id, cue.index)),
                     })
                     .collect();
-                panel.child(list(
+                list(
                     "caption-captured-cues",
                     choices,
-                    cue_height,
+                    136.,
                     "No readable subtitle lines. Captions must be no larger than 256 KiB.",
                     cx,
-                ))
-            })
+                )
+                .w_full()
+            });
+        Some(
+            caption_style::section(crate::locale::tr(cx, "compose_player_auto_sync", "Auto Sync"))
+                .when(external, |section| {
+                    section.child(caption_style::panel_button(
+                        "caption-capture-cue",
+                        capture,
+                        capture,
+                        false,
+                        cx,
+                        |v, _| v.send(Command::CaptureSubtitleCue),
+                    ))
+                })
+                .children(cues)
+                .children(local),
+        )
     }
 
     fn info(&self) -> Div {
@@ -612,7 +536,14 @@ impl Player {
         let available = (height - top - bottom - heading).max(64.);
         let max_width = width - 2. * left;
         let w = if panel == Panel::Subtitles {
-            if narrow { 454. } else { 514. }
+            // `style-visible`: the style column only shows with a subtitle on.
+            let styled = self.captions.is_some() && state.subtitle_tracks.iter().any(|track| track.selected);
+            match (narrow, styled) {
+                (true, false) => 454.,
+                (false, false) => 514.,
+                (true, true) => 728.,
+                (false, true) => 808.,
+            }
         } else {
             444.
         };

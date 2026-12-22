@@ -557,6 +557,11 @@ fn real_desktop_routes() {
         |v| v.addon_subtitle_selected(0),
     );
     shot(&mut app, win, &base, "playing-addon-selected");
+    // Like the release, the player's keys wait for the panel to close.
+    action(&mut app, win, |v, cx| {
+        v.panel = None;
+        cx.notify();
+    });
     app.update_window(win.into(), |_, w, cx| {
         w.dispatch_keystroke(gpui::Keystroke::parse("h").unwrap(), cx);
     })

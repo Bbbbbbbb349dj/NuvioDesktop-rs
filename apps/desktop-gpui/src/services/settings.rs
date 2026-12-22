@@ -331,6 +331,22 @@ impl Data {
         }
     }
 
+    /// `setSubtitleStyle` / `setAssSubtitleStyle`.
+    pub(crate) fn save_caption_look(
+        &self,
+        ass: bool,
+        look: &crate::hud::caption_style::CaptionLook,
+    ) -> Result<()> {
+        use nuvio_core::subtitle_style::ASS_STYLE_KEY;
+        if ass {
+            return self.put_preference(ASS_STYLE_KEY, Some(&look.ass.normalized().encode_ass()));
+        }
+        for (key, value) in look.plain.normalized().storage_values() {
+            self.put_preference(key, Some(&value))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn save_native_resize_mode(&self, mode: nuvio_core::ResizeMode) -> Result<()> {
         self.put_preference("resize_mode", Some(mode.supported_on_desktop().storage_name()))
     }

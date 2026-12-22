@@ -457,7 +457,6 @@ impl Player {
                 }
             }
             "c" if self.has_playback_chapters() => self.toggle_panel(Panel::Chapters),
-            "i" => self.toggle_panel(Panel::Info),
             // Modal key presses must not change playback position or volume.
             _ if self.panel.is_some() => {}
             "enter" if !self.on_control(window, cx) => {
@@ -469,6 +468,8 @@ impl Player {
             "g" | "h" => self.send(Command::SubtitleDelayBy(if key == "g" { -100 } else { 100 })),
             "m" => self.mute(cx),
             "p" => self.toggle_pip(window, cx),
+            "o" => self.dim_captions(false, cx),
+            "i" => self.dim_captions(true, cx),
             _ if faster.is_some() => {
                 if let Some(speed) = faster.and_then(|faster| speed_step(self.speed_now(), faster)) {
                     self.set_speed(speed, cx)
