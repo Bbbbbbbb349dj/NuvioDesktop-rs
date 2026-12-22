@@ -4,9 +4,14 @@ on:
   push:
     branches: [main]
     paths:
-      - '.github/workflows/linux-native.yml'
-      - 'apps/desktop-gpui/tools/verify-x11-local.sh'
-      - 'tools/desktop-smoke/**'
+      - 'apps/desktop-gpui/src/**'
+      - 'apps/desktop-gpui/assets/**'
+      - 'apps/desktop-gpui/Cargo.*'
+      - 'apps/desktop-gpui/build.rs'
+      - 'apps/desktop-gpui/locales.keys'
+      - 'apps/desktop-gpui/tools/package-native/**'
+      - 'apps/desktop/ui/public/i18n/**'
+      - 'crates/**'
 permissions:
   contents: read
 jobs:

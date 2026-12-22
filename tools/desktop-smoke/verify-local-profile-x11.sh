@@ -32,30 +32,39 @@ wmctrl -ia "$win"
 # Captured image and click coordinates are both in actual X11 client pixels.
 capture(){ kill -0 "$app"; import -window "$win" "$base/client.png"; tesseract "$base/client.png" "$base/ocr" -l eng --psm 11 tsv 2>/dev/null; }
 # Only positive and unambiguous exact spans authorize a click.
-locate(){ local label=$1 xy; for ((i=0;i<20;i++)); do capture; if xy=$(python3 "$helper" "$base/ocr.tsv" "$label"); then printf '%s\n' "$xy"; return 0; fi; sleep .5; done; printf 'Missing or ambiguous visible control: %s\n' "$label" >&2; return 1; }
-expect(){ locate "$1" >/dev/null; }
+locate(){ local label=$1 mode=${2:---exact-line} xy; for ((i=0;i<20;i++)); do capture; if xy=$(python3 "$helper" "$base/ocr.tsv" "$label" "$mode"); then printf '%s\n' "$xy"; return 0; fi; sleep .5; done; printf 'Missing or ambiguous fixed label: %s\n' "$label" >&2; python3 "$helper" "$base/ocr.tsv" --counts >&2; return 1; }
+expect(){ locate "$@" >/dev/null; }
 click(){ local pos x y; pos=$(locate "$1"); read -r x y <<<"$pos"; xdotool mousemove --window "$win" "$x" "$y" click 1; }
 # In the credential-free build Host::Local selects profile 1 and enters Home directly.
 # Cloud guest sign-in requires a configured server and is NOT exercised here.
 # Reveal adaptive sidebar at its measured width (68 px), without selecting a control.
 xdotool mousemove --window "$win" 30 180
 expect 'Home'
-expect 'No sources available'
+expect 'No content sources'
+expect 'Add an addon' --phrase
 click 'Settings'
-expect 'Search settings'
+expect 'Search settings...'
+expect 'Account and sync status'
 click 'Account'
+expect 'Account'
+expect 'This installation uses local storage.' --phrase
 expect 'Edit profile'
 click 'Edit profile'
+expect 'Edit Profile'
 expect 'This device only'
-expect 'Profile name'
+expect 'Choose your profile color.'
+expect 'Save'
 click 'Cancel'
+expect 'Account'
+expect 'This installation uses local storage.' --phrase
 expect 'Edit profile'
 # The Settings Account page is dismissed by Escape; verify real root body returns.
 xdotool key Escape
-expect 'Search settings'
+expect 'Search settings...'
 xdotool mousemove --window "$win" 30 180
 click 'Home'
-expect 'No sources available'
+expect 'No content sources'
+expect 'Add an addon' --phrase
 wmctrl -ic "$win"
 for ((i=0;i<150;i++)); do
  if ! kill -0 "$app" 2>/dev/null; then wait "$app"; app=; echo 'Production local-profile route: Home → Settings → Account → Edit profile → Cancel → Settings → Home → clean WM close.'; exit 0; fi
