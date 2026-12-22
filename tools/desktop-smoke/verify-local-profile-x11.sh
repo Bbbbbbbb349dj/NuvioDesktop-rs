@@ -73,25 +73,95 @@ wait_app_window
 if ! wmctrl -ir "$win" -b add,maximized_vert,maximized_horz 2>/dev/null; then echo 'Maximize request failed.' >&2; exit 1; fi
 if ! wmctrl -ia "$win" 2>/dev/null; then echo 'Activate request failed.' >&2; exit 1; fi
 if ! xwininfo -id "$win" 2>/dev/null | grep -q 'Map State: IsViewable'; then echo 'Application client not viewable after activation.' >&2; exit 1; fi
-# Captured image and click coordinates are both in actual X11 client pixels.
-capture(){ kill -0 "$app"; import -window "$win" "$base/client.png"; tesseract "$base/client.png" "$base/ocr" -l eng --psm 11 tsv 2>/dev/null; }
-# Only positive and unambiguous exact spans authorize a click.
-locate(){ local label=$1 mode=${2:---exact-line} xy; for ((i=0;i<20;i++)); do capture; if xy=$(python3 "$helper" "$base/ocr.tsv" "$label" "$mode"); then printf '%s\n' "$xy"; return 0; fi; sleep .5; done; printf 'Missing or ambiguous fixed label: %s\n' "$label" >&2; python3 "$helper" "$base/ocr.tsv" --counts >&2; return 1; }
+# Original client pixels only; crop is for OCR, never visual comparisons.
+capture(){
+  kill -0 "$app"
+  xwininfo -id "$win" 2>/dev/null | grep -q 'Map State: IsViewable'
+  import -window "$win" "$base/client.png"
+  read -r width height < <(identify -format '%w %h\n' "$base/client.png")
+  [[ "$width" =~ ^[0-9]+$ && "$height" =~ ^[0-9]+$ ]]
+  (( width >= 1200 && width <= 1600 && height >= 750 && height <= 1000 ))
+}
+recognize(){
+  local region=$1 psm=$2
+  if [[ "$region" == sidebar ]]; then
+    # Hover-expanded navigation is entirely in the leading quarter.
+    # Require unique paired navigation labels before using its coordinates.
+    ocr_width=$((width/4))
+    convert "$base/client.png" -crop "${ocr_width}x${height}+0+0" +repage "$base/region.png"
+  else
+    ocr_width=$width
+    cp "$base/client.png" "$base/region.png"
+  fi
+  tesseract "$base/region.png" "$base/ocr" -l eng --psm "$psm" tsv 2>/dev/null
+}
+diagnose(){
+  local region=$1 psm=$2
+  printf 'Fixed-label OCR diagnostics: region=%s psm=%s client=%sx%s crop=%sx%s\n' "$region" "$psm" "$width" "$height" "$ocr_width" "$height" >&2
+  python3 "$helper" "$base/ocr.tsv" --width "$ocr_width" --height "$height" -- --counts >&2
+}
+locate(){
+  local label=$1 mode=${2:-exact} region=body xy psm i status first second ax ay bx by conflict
+  [[ "$mode" != sidebar ]] || region=sidebar
+  for ((i=0;i<20;i++)); do
+    capture
+    # Missing in one OCR mode is acceptable. Contradictory matches, including
+    # a duplicate in either mode, are not. Agreeing results use the first raw
+    # recognized center, never a manufactured averaged coordinate.
+    first=; second=; conflict=0
+    for psm in 11 6; do
+      recognize "$region" "$psm"
+      if xy=$(python3 "$helper" "$base/ocr.tsv" "$label" --mode "$mode" --width "$ocr_width" --height "$height"); then
+        if [[ -z "$first" ]]; then first=$xy; else second=$xy; fi
+      else
+        status=$?
+        if ((status != 1)); then conflict=1; fi
+      fi
+    done
+    if [[ -n "$first" && -n "$second" ]]; then
+      read -r ax ay <<<"$first"; read -r bx by <<<"$second"
+      if (( (ax-bx)*(ax-bx) > 100 || (ay-by)*(ay-by) > 100 )); then conflict=1; fi
+    fi
+    if [[ -n "$first" && "$conflict" == 0 ]]; then
+      printf '%s\n' "$first"
+      return 0
+    fi
+    sleep .5
+  done
+  printf 'Missing or ambiguous fixed label: %s (%s)\n' "$label" "$region" >&2
+  # Both independent modes and both regions, allowlisted labels and integer geometry only.
+  for region in sidebar body; do
+    for psm in 11 6; do
+      recognize "$region" "$psm"
+      diagnose "$region" "$psm"
+    done
+  done
+  return 1
+}
 expect(){ locate "$@" >/dev/null; }
-click(){ local pos x y; pos=$(locate "$1"); read -r x y <<<"$pos"; xdotool mousemove --window "$win" "$x" "$y" click 1; }
+click(){
+  local pos x y
+  pos=$(locate "$1" "${2:-exact}")
+  read -r x y <<<"$pos"
+  xdotool mousemove --window "$win" "$x" "$y" click 1
+  # Do not let the hover-expanded sidebar cover body labels after navigation.
+  if [[ "${2:-exact}" == sidebar ]]; then xdotool mousemove --window "$win" 800 500; fi
+}
 # In the credential-free build Host::Local selects profile 1 and enters Home directly.
 # Cloud guest sign-in requires a configured server and is NOT exercised here.
 # Reveal adaptive sidebar at its measured width (68 px), without selecting a control.
 xdotool mousemove --window "$win" 30 180
-expect 'Home'
+expect 'Home' sidebar
+xdotool mousemove --window "$win" 800 500
 expect 'No content sources'
-expect 'Add an addon' --phrase
-click 'Settings'
+expect 'Add an addon' phrase
+xdotool mousemove --window "$win" 30 180
+click 'Settings' sidebar
 expect 'Search settings...'
 expect 'Account and sync status'
 click 'Account'
 expect 'Account'
-expect 'This installation uses local storage.' --phrase
+expect 'This installation uses local storage.' phrase
 expect 'Edit profile'
 click 'Edit profile'
 expect 'Edit Profile'
@@ -100,15 +170,15 @@ expect 'Choose your profile color.'
 expect 'Save'
 click 'Cancel'
 expect 'Account'
-expect 'This installation uses local storage.' --phrase
+expect 'This installation uses local storage.' phrase
 expect 'Edit profile'
 # The Settings Account page is dismissed by Escape; verify real root body returns.
 xdotool key Escape
 expect 'Search settings...'
 xdotool mousemove --window "$win" 30 180
-click 'Home'
+click 'Home' sidebar
 expect 'No content sources'
-expect 'Add an addon' --phrase
+expect 'Add an addon' phrase
 wmctrl -ic "$win"
 for ((i=0;i<150;i++)); do
  if ! kill -0 "$app" 2>/dev/null; then wait "$app"; app=; echo 'Production local-profile route: Home → Settings → Account → Edit profile → Cancel → Settings → Home → clean WM close.'; exit 0; fi
