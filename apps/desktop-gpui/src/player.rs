@@ -1444,6 +1444,20 @@ mod tests {
             });
             let snapshot = updates.borrow().video.clone();
             assert!(snapshot.codec.is_some());
+            if let Some(expected_path) = std::env::var_os("NUVIO_TEST_EXPECT_LIBMPV") {
+                let expected_path = Path::new(&expected_path);
+                assert!(
+                    expected_path.is_absolute(),
+                    "expected an absolute test library path"
+                );
+                let api = mpv_ffi::global_api().expect("decoded frame without loaded libmpv");
+                assert_eq!(
+                    std::fs::canonicalize(api.path()).unwrap(),
+                    std::fs::canonicalize(expected_path).unwrap(),
+                    "decoder did not load the designated runner library"
+                );
+                println!("Verified libmpv client API {:?}", api.client_api_version());
+            }
             drop(connection);
             drop(updates);
         }

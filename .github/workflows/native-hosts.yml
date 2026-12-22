@@ -120,3 +120,57 @@ jobs:
           path: apps/desktop-gpui/target/${{ matrix.target }}/release/${{ matrix.exe }}
           retention-days: 7
           if-no-files-found: error
+      - name: Install Homebrew core bottles with package-manager checksum verification
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun --sdk macosx --find clang
+          brew install --force-bottle homebrew/core/mpv homebrew/core/ffmpeg
+          brew list --versions mpv ffmpeg
+          brew info --json=v2 mpv ffmpeg
+          test -f "$(brew --prefix mpv)/lib/libmpv.2.dylib"
+          file "$(brew --prefix mpv)/lib/libmpv.2.dylib"
+      - name: Install authenticated official MSYS2 UCRT packages on the disposable runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msys = 'C:\msys64\usr\bin\bash.exe'
+          if (!(Test-Path -LiteralPath $msys)) { throw 'Runner MSYS2 distribution unavailable' }
+          function Msys([string]$script) {
+            & $msys --login -c $script
+            if ($LASTEXITCODE -ne 0) { throw "MSYS2 package verification or install failed: $LASTEXITCODE" }
+          }
+          $signatureCheck = 'set -eu; repos="$(pacman-conf --repo-list)"; printf "%s\n" "$repos" | grep -Fx ucrt64; printf "%s\n" "$repos" | grep -Fx msys; for repo in $repos; do case "$repo" in msys|mingw32|mingw64|ucrt64|clang32|clang64|clangarm64) ;; *) echo "Unexpected enabled MSYS2 repository"; exit 1 ;; esac; level="$(pacman-conf --repo "$repo" SigLevel)"; printf "%s signature policy: %s\n" "$repo" "$level"; if printf "%s\n" "$level" | grep -Eq "(^|[[:space:]])(Never|PackageNever|Optional|PackageOptional|TrustAll|PackageTrustAll)([[:space:]]|$)"; then exit 1; fi; printf "%s\n" "$level" | grep -Eq "(^|[[:space:]])(Required|PackageRequired)([[:space:]]|$)"; done'
+          Msys $signatureCheck
+          # MSYS2 documented full upgrade, repeated for core updates. No partial sync/upgrade.
+          Msys 'pacman -Syu --noconfirm'
+          Msys 'pacman -Syu --noconfirm'
+          Msys $signatureCheck
+          Msys 'pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-mpv mingw-w64-ucrt-x86_64-ffmpeg'
+          Msys 'set -eu; pacman -Q mingw-w64-ucrt-x86_64-mpv mingw-w64-ucrt-x86_64-ffmpeg; pacman -Qi mingw-w64-ucrt-x86_64-mpv mingw-w64-ucrt-x86_64-ffmpeg; pacman -Qkk mingw-w64-ucrt-x86_64-mpv mingw-w64-ucrt-x86_64-ffmpeg'
+          if (!(Test-Path -LiteralPath 'C:\msys64\ucrt64\bin\libmpv-2.dll')) { throw 'Signed UCRT libmpv package is missing its declared DLL' }
+          if (!(Test-Path -LiteralPath 'C:\msys64\ucrt64\bin\ffmpeg.exe')) { throw 'Signed UCRT ffmpeg package is missing its executable' }
+      - name: Compile decoder tests with native SDK (debug loader override supported)
+        shell: bash
+        run: cargo test --locked --no-run
+      - name: Decode generated media on macOS and verify loaded library identity
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/test-native-decoder.py --libmpv "$(brew --prefix mpv)/lib/libmpv.2.dylib" --ffmpeg "$(brew --prefix ffmpeg)/bin/ffmpeg"
+      - name: Decode generated media on Windows MSVC and verify loaded library identity
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Only runtime dependencies available to the decoder step; never use MSYS2 Cargo.
+          $nativeRuntime = 'C:\msys64\ucrt64\bin'
+          $cargo = (Get-Command cargo.exe -ErrorAction Stop).Source
+          $python = (Get-Command python.exe -ErrorAction Stop).Source
+          $env:PATH = "$nativeRuntime;$env:PATH"
+          if ((Get-Command cargo.exe -ErrorAction Stop).Source -ne $cargo) { throw 'Unexpected Cargo shadowing' }
+          & $python tools/test-native-decoder.py --libmpv "$nativeRuntime\libmpv-2.dll" --ffmpeg "$nativeRuntime\ffmpeg.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Native local media decoder verification failed' }
