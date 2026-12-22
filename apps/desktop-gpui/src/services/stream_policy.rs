@@ -103,8 +103,7 @@ fn authorized_source<'a>(row: &'a StreamItem, addons: &'a [AddonManifest]) -> Op
     addons
         .iter()
         .find(|addon| {
-            addon.id == row.addon_id
-                && addon.name == row.addon_name
+            super::stream_search::addon_instance_id(addon) == row.addon_id
                 && is_same_server_origin(&addon.transport_url, source)
         })
         .map(|addon| (addon.transport_url.as_str(), source))
@@ -118,13 +117,14 @@ fn candidates(streams: &[StreamItem], installed: &[AddonManifest], policy: &Sett
     {
         return vec![];
     }
-    let installed_names: Vec<_> = installed.iter().map(|addon| addon.name.clone()).collect();
     let eligible: Vec<_> = streams
         .iter()
         .take(256)
         .filter(|row| authorized_source(row, installed).is_some())
         .cloned()
         .collect();
+    // Every eligible row comes from an installed addon, under the name the user sees for it.
+    let installed_names: Vec<_> = eligible.iter().map(|row| row.addon_name.clone()).collect();
     let mut seen = HashSet::new();
     evaluate_auto_play_stream(
         &eligible,
@@ -164,7 +164,7 @@ fn filters_disallowed_paths_before_shared_selector_and_respects_profile_rule() {
         name: Some(name.into()),
         url: Some(url.into()),
         addon_name: addon.name.clone(),
-        addon_id: addon.id.clone(),
+        addon_id: super::stream_search::addon_instance_id(&addon),
         ..Default::default()
     };
     let mut protected = row("1080p protected", &format!("{origin}/protected.mp4"));

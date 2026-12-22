@@ -113,7 +113,7 @@ fn next_episode<'a>(meta: &'a MetaDetails, current: &str) -> Option<&'a MetaVide
     resolve_next_episode(&meta.videos, v.season, v.episode)
 }
 fn source_supported(data: Option<&Data>, row: &StreamItem) -> bool {
-    data.is_some_and(|d| d.engines.can_play(row))
+    data.is_some_and(|d| d.can_play(row))
 }
 
 /// Only unambiguous ordinary network sources are eligible for unattended switching. Keep

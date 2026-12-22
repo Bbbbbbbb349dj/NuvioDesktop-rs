@@ -898,7 +898,6 @@ impl Player {
         self.job(async move { data.interrupted_fresh_choices(&id).await }, cx,
             |v, (meta, video, rows, ticket), cx| {
                 let a = v.app();
-                let meta = Arc::new(meta);
                 a.download_queue.restart = Some((Arc::downgrade(&meta), video.clone(), ticket));
                 a.stream_menu = None;
                 a.stream_filter = None;
@@ -1052,6 +1051,12 @@ impl Drop for ActiveDownload {
     }
 }
 impl DownloadQueue {
+    /// Whether this title's list was opened to restart an interrupted download.
+    pub(super) fn restarts(&self, title: &Arc<nuvio_core::meta::MetaDetails>) -> bool {
+        self.restart
+            .as_ref()
+            .is_some_and(|(meta, _, _)| meta.ptr_eq(&Arc::downgrade(title)))
+    }
     fn running(&self) -> bool {
         self.pausing || self.task.as_ref().is_some_and(|slot| !slot.task.is_finished())
     }

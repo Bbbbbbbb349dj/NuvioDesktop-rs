@@ -84,6 +84,8 @@ impl Data {
         if row.behavior_hints.clear_keys.is_some() {
             return Err("Protected playback is not available in this frontend yet.".into());
         }
+        let resolved = self.resolve_debrid(row, season, episode).await?;
+        let row = &resolved;
         if let Some(url) = network_source(row) {
             return Ok(Prepared {
                 url: url.to_owned(),

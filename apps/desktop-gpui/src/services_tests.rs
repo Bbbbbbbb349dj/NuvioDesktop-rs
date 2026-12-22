@@ -87,7 +87,7 @@ async fn real_http_catalog_to_player_identity_to_sqlite_resume() {
     assert_eq!(m.name, "Fixture movie");
     assert!(d.toggle_save(&m).unwrap());
     assert_eq!(d.library().unwrap()[0].id, m.id);
-    let (streams, failed) = d.streams(&m, &m.id).await.unwrap();
+    let (streams, failed) = d.streams(&Arc::new(m.clone()), &m.id).await.unwrap();
     assert_eq!(failed, 0);
     assert_eq!(
         network_source(&streams[0]),

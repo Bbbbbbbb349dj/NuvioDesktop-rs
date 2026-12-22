@@ -275,6 +275,8 @@ pub struct Desktop {
     poster_width_options: bool,
     stream_filter: Option<String>,
     stream_results: streams::Results,
+    stream_groups: Vec<services::stream_search::Group>,
+    stream_search: Option<gpui::Task<()>>,
     stream_fetch: streams::status::FetchState,
     stream_opening: bool,
     auto_stream: Option<source_policy::Run>,
@@ -380,6 +382,8 @@ impl Desktop {
             poster_width_options: false,
             stream_filter: None,
             stream_results: Default::default(),
+            stream_groups: Vec::new(),
+            stream_search: None,
             stream_fetch: Default::default(),
             stream_opening: false,
             auto_stream: None,
@@ -438,9 +442,6 @@ impl Desktop {
         }
         self.loading = false;
         self.stream_opening = false;
-        if self.stream_fetch == streams::status::FetchState::Loading {
-            self.stream_fetch = streams::status::FetchState::Failed;
-        }
     }
     fn navigate(&mut self, page: Page, push: bool) {
         if !matches!(&page, Page::LibraryExtras(library::Screen::Editor(_))) {
@@ -527,6 +528,8 @@ impl Desktop {
         self.series_ui.season_menu = None;
         self.notice = None;
         self.stream_results.invalidate();
+        self.stream_groups.clear();
+        self.stream_search = None;
         self.stream_fetch = Default::default();
         self.page = page
     }
@@ -844,7 +847,9 @@ impl Player {
         let refresh = matches!(&self.app().page,Page::Streams{meta,video:playing,..} if meta.id==m.id && meta.kind==m.kind && playing==&video);
         self.clear_auto_stream();
         let a = self.app();
-        // Keep the same screen when retrying, and let Back cancel even before providers settle.
+        a.cancel();
+        // Keep the same screen when retrying. It opens before any provider answers, and Back
+        // leaves it at once.
         a.navigate(
             Page::Streams {
                 meta: m.clone(),
@@ -857,71 +862,141 @@ impl Player {
         if !refresh {
             a.stream_filter = None;
         }
-        // job() advances the generation exactly once. Bind completion to this target and owner
-        // in addition to the generic job cancellation check.
-        let stamp = streams::status::RouteStamp::new(
-            a.generation.wrapping_add(1),
-            &m,
-            &video,
-            &d.db,
-            d.profile,
-        );
-        self.job(
-            async move {
-                let setup = async move {
-                    let (rows, failed, attempted) = d.streams_with_stats(&m, &video).await?;
-                    let appearance = d.stream_appearance().ok();
-                    let auto = (!refresh).then(|| d.auto_streams(&rows).ok()).flatten();
-                    Ok::<_, String>((m, video, rows, failed, attempted, appearance, auto))
-                }
-                .await;
-                Ok(setup)
-            },
-            cx,
-            move |v, setup, cx| {
-                let a = v.app();
-                if !streams::route_matches(a, &stamp) {
+        a.stream_fetch = streams::status::FetchState::Loading;
+        self.follow_streams(d, m, video, refresh, !refresh, cx);
+        cx.notify();
+    }
+
+    /// Back to a list whose search may still be running, or is still held.
+    fn rejoin_streams(&mut self, cx: &mut Context<Self>) {
+        let a = self.app();
+        let (Some(d), Page::Streams { meta, video, rows }) = (a.data.clone(), &a.page) else {
+            return;
+        };
+        // A restarted download chose its own results; its list stays as it was opened.
+        if a.download_queue.restarts(meta) {
+            return;
+        }
+        let (m, video) = (meta.clone(), video.clone());
+        if rows.is_empty() {
+            a.stream_fetch = streams::status::FetchState::Loading;
+        }
+        self.follow_streams(d, m, video, false, false, cx);
+    }
+
+    /// Joins the search for the title on screen and shows each result as it arrives. Playback
+    /// starting from the list does not stop it; leaving the list only stops listening.
+    fn follow_streams(
+        &mut self,
+        d: Data,
+        m: Arc<MetaDetails>,
+        video: String,
+        force: bool,
+        may_auto_play: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let window = self.main_window;
+        let target = (Arc::downgrade(&m), video.clone(), Arc::downgrade(&d.db));
+        let search = {
+            let (d, m, video) = (d.clone(), m.clone(), video.clone());
+            rt().spawn(async move {
+                let appearance = d.stream_appearance().ok();
+                (appearance, d.search_streams(&m, &video, force).await)
+            })
+        };
+        let listener = cx.spawn(async move |this, cx| {
+            let on_screen = |v: &Self| {
+                v.desktop.as_ref().is_some_and(|a| {
+                    matches!(&a.page, Page::Streams { meta, video, .. }
+                        if target.0.ptr_eq(&Arc::downgrade(meta)) && *video == target.1)
+                        && a.data
+                            .as_ref()
+                            .is_some_and(|d| target.2.ptr_eq(&Arc::downgrade(&d.db)))
+                })
+            };
+            let (appearance, search) = search
+                .await
+                .unwrap_or_else(|_| (None, Err("The stream search was interrupted. Try again.".into())));
+            let mut search = match search {
+                Ok(search) => search,
+                Err(error) => {
+                    let _ = this.update(cx, |v, cx| {
+                        if on_screen(v) {
+                            let a = v.app();
+                            a.stream_fetch = streams::status::FetchState::Failed;
+                            a.stream_filter = None;
+                            a.notice = Some(error);
+                            cx.notify();
+                        }
+                    });
                     return;
                 }
-                let (meta, video, rows, failed, attempted, appearance, auto) = match setup {
-                    Ok(value) => value,
-                    Err(error) => {
-                        a.stream_fetch = streams::status::FetchState::Failed;
-                        a.stream_filter = None;
-                        a.notice = Some(error);
-                        return;
+            };
+            let complete = loop {
+                let state = search.borrow_and_update().clone();
+                let shown = window.update(cx, |_, window, cx| {
+                    this.update(cx, |v, cx| {
+                        if !on_screen(v) {
+                            return false;
+                        }
+                        let a = v.app();
+                        a.native_settings.stream_appearance = appearance;
+                        a.show_streams(&state, window);
+                        cx.notify();
+                        true
+                    })
+                });
+                if !matches!(shown, Ok(Ok(true))) {
+                    return;
+                }
+                if state.complete {
+                    break true;
+                }
+                if search.changed().await.is_err() {
+                    break false;
+                }
+            };
+            if !complete {
+                // `withoutPendingGroups`: a dropped search leaves its other sources without a result.
+                let _ = this.update(cx, |v, cx| {
+                    if on_screen(v) {
+                        let a = v.app();
+                        for group in &mut a.stream_groups {
+                            group.loading = false;
+                        }
+                        a.stream_results.replace(a.stream_results.top_row());
+                        if a.stream_fetch == streams::status::FetchState::Loading {
+                            a.stream_fetch = streams::status::FetchState::Failed;
+                        }
+                        cx.notify();
                     }
-                };
-                a.native_settings.stream_appearance = appearance;
-                a.stream_fetch = streams::status::FetchState::completed(rows.len(), attempted, failed);
-                if a.stream_filter.as_deref().is_some_and(|filter| {
-                    !rows.iter().any(|row| streams::provider(row) == filter)
-                }) {
-                    a.stream_filter = None;
+                });
+                return;
+            }
+            if !may_auto_play {
+                return;
+            }
+            let rows = search.borrow().rows();
+            let Ok(Ok((policy, rows))) = rt().spawn(async move { d.auto_streams(&rows) }).await else {
+                return;
+            };
+            let _ = this.update(cx, |v, cx| {
+                // Whoever already opened a result, or is opening one, chose it.
+                if on_screen(v) && !v.app().loading {
+                    v.schedule_auto_stream(m, video, policy, rows, cx);
+                    cx.notify();
                 }
-                a.stream_results.invalidate();
-                a.page = Page::Streams {
-                    meta: meta.clone(),
-                    video: video.clone(),
-                    rows,
-                };
-                if failed != 0 && a.stream_fetch == streams::status::FetchState::Settled {
-                    a.notice = Some(format!("{failed} stream providers could not be reached."))
-                }
-                if let Some((policy, rows)) = auto {
-                    v.schedule_auto_stream(meta, video, policy, rows, cx);
-                }
-            },
-        );
-        self.app().stream_fetch = streams::status::FetchState::Loading;
+            });
+        });
+        self.app().stream_search = Some(listener);
     }
 
     fn refresh_visible_streams(&mut self, stamp: &streams::Route, cx: &mut Context<Self>) {
         let a = self.app();
-        // Reload is explicitly allowed to restart this same in-flight fetch,
-        // but must not interrupt a different action (opening, download, etc.).
+        // Reload may restart a search still in progress, but must not interrupt a different
+        // action (opening, download, etc.).
         if !streams::route_matches(a, stamp)
-            || (a.loading && a.stream_fetch != streams::status::FetchState::Loading)
+            || a.loading
         {
             return;
         }
@@ -1139,6 +1214,7 @@ impl Player {
                     .then(|| a.data.clone())
                     .flatten();
                 a.navigate(p, false);
+                self.rejoin_streams(cx);
                 if let Some(data) = restore_usenet {
                     if data.db.provider_credentials_available() {
                         self.job(async move { data.usenet_profile_config() }, cx, |v, config, _| {
@@ -1220,7 +1296,7 @@ impl Player {
             cx.notify();
             return;
         }
-        if !d.engines.can_play(&row) {
+        if !d.can_play(&row) {
             self.app().notice = Some(
                 if row.needs_local_debrid_resolve() && !d.engines.torrent_enabled() {
                     "Torrent playback is disabled for this profile or the engine is not installed."

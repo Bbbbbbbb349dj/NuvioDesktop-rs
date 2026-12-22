@@ -5,6 +5,7 @@ pub(crate) mod calendar;
 pub(crate) mod cloud_library;
 pub(crate) mod comments;
 pub(crate) mod continue_watching;
+pub(crate) mod debrid;
 pub(crate) mod details;
 pub(crate) mod engine;
 pub(crate) mod external_player;
@@ -24,6 +25,7 @@ pub(crate) mod catalog_settings;
 pub(crate) mod saved_movie_watch;
 pub(crate) mod settings;
 pub(crate) mod stream_policy;
+pub(crate) mod stream_search;
 pub(crate) mod tracking_cache;
 pub(crate) mod tracking_playback;
 pub(crate) mod usenet;
@@ -264,6 +266,8 @@ pub struct Data {
     pub client: AddonClient,
     pub images: Option<nuvio_net::ImageCache>,
     poster_membership: Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
+    debrid: debrid::Debrid,
+    searches: stream_search::Sessions,
 }
 #[derive(Clone)]
 pub struct Catalog {
@@ -317,6 +321,8 @@ impl Data {
             addon_profile,
             plugin_profile: profile,
             client: AddonClient::new(HttpClient::new(NetConfig::default()).map_err(err)?),
+            debrid: debrid::Debrid::new().map_err(err)?,
+            searches: Default::default(),
         })
     }
     pub(crate) fn set_controller_enabled(&self, enabled: bool) -> Result<bool> {
@@ -457,44 +463,6 @@ impl Data {
         self.standalone_metadata(kind, id)
             .await
             .ok_or_else(|| "No enabled source returned details for this title.".into())
-    }
-    pub async fn streams(&self, m: &MetaDetails, v: &str) -> Result<(Vec<StreamItem>, usize)> {
-        let (rows, failed, _) = self.streams_with_stats(m, v).await?;
-        Ok((rows, failed))
-    }
-
-    /// The count describes requests actually eligible for this title, not all installed addons.
-    pub(crate) async fn streams_with_stats(
-        &self,
-        m: &MetaDetails,
-        v: &str,
-    ) -> Result<(Vec<StreamItem>, usize, usize)> {
-        if nuvio_engines::servers::models::ServerItemRef::is_server_id(Some(&m.id))
-            || nuvio_engines::servers::models::ServerItemRef::is_server_id(Some(v))
-        {
-            // A private server id is never sent as lookup input to remote addons.
-            return self.media_server_streams(m, v).await.map(|rows| (rows, 0, 1));
-        }
-
-        let mut rows = m
-            .videos
-            .iter()
-            .find(|x| x.id == v)
-            .map(|a| a.streams.clone())
-            .unwrap_or_default();
-        let kind = &m.kind;
-        let manifests = self.addons().active_manifests().map_err(err)?;
-        let mut requests = Vec::new();
-        for m in &manifests {
-            if m.supports_resource("stream", kind, v) {
-                requests.push(self.client.fetch_streams(m, kind, v, false, None))
-            }
-        }
-        let attempted = requests.len();
-        let results: Vec<_> = stream::iter(requests).buffered(4).collect().await;
-        let failed = results.iter().filter(|r| r.is_err()).count();
-        rows.extend(results.into_iter().flatten().flatten());
-        Ok((rows, failed, attempted))
     }
     pub fn library(&self) -> Result<Vec<LibraryItem>> {
         let items = self.db.load_library(self.profile).map_err(err)?;

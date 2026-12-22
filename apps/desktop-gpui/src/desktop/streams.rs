@@ -1,12 +1,16 @@
 //! Release StreamsPanel: a left identity panel, selectable provider tabs and real stream groups.
 use super::{
-    view::{button, col, muted, row},
+    view::{button, col, muted, plain_button, row},
     *,
 };
 use crate::services::settings::{StreamAppearance, StreamBadgePlacement};
-use gpui::{Div, FontWeight, ObjectFit, Role, div, linear_color_stop, linear_gradient, px, rgb, rgba};
+use crate::services::stream_search::{Group, State};
+use gpui::{
+    AnimationExt, Div, FontWeight, ObjectFit, Role, div, linear_color_stop, linear_gradient, px, rgb, rgba,
+};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
+mod shimmer;
 pub(super) mod status;
 
 pub(super) type Route = status::RouteStamp<MetaDetails, nuvio_storage::Database>;
@@ -69,7 +73,8 @@ impl BoundRow {
 
 const VIRTUAL_THRESHOLD: usize = 40;
 
-pub(super) fn provider(result: &StreamItem) -> &str {
+/// `streamSourceName`: scraper results name their own source, addon results their addon.
+fn source_name(result: &StreamItem) -> &str {
     result
         .source_name
         .as_deref()
@@ -77,49 +82,114 @@ pub(super) fn provider(result: &StreamItem) -> &str {
         .unwrap_or(&result.addon_name)
 }
 
+/// One provider with its rows, by index into the page's flat list.
+struct Section {
+    id: String,
+    name: String,
+    loading: bool,
+    /// `buildStreamSectionRenderModels`: sources by name, rows in the provider's order.
+    sources: Vec<(String, Vec<usize>)>,
+}
+impl Section {
+    fn new(id: String, name: String, loading: bool, rows: &[StreamItem], indices: Vec<usize>) -> Self {
+        let mut sources: Vec<(String, Vec<usize>)> = Vec::new();
+        for index in indices {
+            let name = source_name(&rows[index]);
+            match sources.iter_mut().find(|(known, _)| known == name) {
+                Some((_, rows)) => rows.push(index),
+                None => sources.push((name.to_owned(), vec![index])),
+            }
+        }
+        sources.sort_by_cached_key(|(name, _)| name.to_lowercase());
+        Self {
+            id,
+            name,
+            loading,
+            sources,
+        }
+    }
+    /// `ProviderFilterRow`: only providers that returned streams or are still loading.
+    fn listed(&self) -> bool {
+        self.loading || !self.sources.is_empty()
+    }
+}
+
 #[derive(Default)]
 struct Grouping {
-    names: Vec<String>,
-    rows: Vec<Vec<usize>>,
-    by_name: HashMap<String, usize>,
+    sections: Vec<Section>,
 }
 impl Grouping {
-    fn new(rows: &[StreamItem]) -> Self {
-        let mut groups = Self::default();
-        for (index, result) in rows.iter().enumerate() {
-            let name = provider(result);
-            let group = match groups.by_name.get(name) {
-                Some(group) => *group,
-                None => {
-                    let group = groups.names.len();
-                    groups.names.push(name.to_owned());
-                    groups.rows.push(Vec::new());
-                    groups.by_name.insert(name.to_owned(), group);
-                    group
-                }
+    /// `groups` describes `rows` in the same order. Pages opened with ready results have none, and
+    /// their rows are grouped by addon name instead.
+    fn new(rows: &[StreamItem], groups: &[Group]) -> Self {
+        if !groups.is_empty() && groups.iter().map(|group| group.streams.len()).sum::<usize>() == rows.len() {
+            let mut start = 0;
+            let sections = groups.iter().map(|group| {
+                let indices = (start..start + group.streams.len()).collect();
+                start += group.streams.len();
+                Section::new(group.id.clone(), group.name.clone(), group.loading, rows, indices)
+            });
+            return Self {
+                sections: sections.collect(),
             };
-            groups.rows[group].push(index);
         }
-        groups
+        let mut names: Vec<(&str, Vec<usize>)> = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            match names.iter_mut().find(|(name, _)| *name == row.addon_name) {
+                Some((_, indices)) => indices.push(index),
+                None => names.push((&row.addon_name, vec![index])),
+            }
+        }
+        Self {
+            sections: names
+                .into_iter()
+                .map(|(name, indices)| Section::new(name.into(), name.into(), false, rows, indices))
+                .collect(),
+        }
     }
-    fn selected(&self, name: Option<&str>) -> Option<usize> {
-        name.and_then(|name| self.by_name.get(name)).copied()
+    fn selected(&self, id: Option<&str>) -> Option<usize> {
+        let id = id?;
+        self.sections
+            .iter()
+            .position(|section| section.id == id && section.listed())
+    }
+    fn loading(&self, selected: Option<usize>) -> bool {
+        self.sections
+            .iter()
+            .enumerate()
+            .any(|(index, section)| section.loading && selected.is_none_or(|only| only == index))
     }
     fn entries(&self, selected: Option<usize>) -> Vec<Entry> {
-        (0..self.names.len())
-            .filter(|&group| selected.is_none_or(|selected| selected == group))
-            .flat_map(|group| {
-                std::iter::once(Entry::Heading(group))
-                    .chain(self.rows[group].iter().copied().map(Entry::Result))
-            })
-            .collect()
+        let mut entries = Vec::new();
+        for (group, section) in self.sections.iter().enumerate() {
+            if !section.listed() || selected.is_some_and(|only| only != group) {
+                continue;
+            }
+            // The chosen filter already names the provider.
+            if selected.is_none() {
+                entries.push(Entry::Heading(group));
+            }
+            for (source, (_, rows)) in section.sources.iter().enumerate() {
+                if section.sources.len() > 1 {
+                    entries.push(Entry::Source(group, source));
+                }
+                entries.extend(rows.iter().copied().map(Entry::Result));
+            }
+        }
+        if self.loading(selected) && entries.iter().any(|entry| matches!(entry, Entry::Result(_))) {
+            entries.push(Entry::Checking);
+        }
+        entries
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Entry {
     Heading(usize),
+    Source(usize, usize),
     Result(usize),
+    /// `streams_checking_more_addons`, below the results while more may come.
+    Checking,
 }
 
 struct Viewport {
@@ -176,6 +246,8 @@ impl Viewport {
 struct ResultsCache {
     grouping: Option<Rc<Grouping>>,
     viewport: Option<Rc<Viewport>>,
+    /// The row at the top of the replaced list and how far it was scrolled past.
+    anchor: Option<(usize, gpui::Pixels)>,
 }
 
 #[derive(Default)]
@@ -184,18 +256,55 @@ impl Results {
     pub(super) fn invalidate(&self) {
         *self.0.borrow_mut() = Default::default();
     }
-    fn viewport(&self, rows: &[StreamItem], filter: Option<&str>) -> (Rc<Grouping>, Rc<Viewport>) {
+    /// The first row on screen and the scroll offset inside it, when the list left its top.
+    pub(super) fn top_row(&self) -> Option<(usize, gpui::Pixels)> {
+        let cache = self.0.borrow();
+        let viewport = cache.viewport.as_ref()?;
+        let top = viewport.list.as_ref()?.logical_scroll_top();
+        if top.item_ix == 0 && top.offset_in_item <= px(0.) {
+            return None;
+        }
+        viewport.entries[top.item_ix.min(viewport.entries.len())..]
+            .iter()
+            .enumerate()
+            .find_map(|(after, entry)| match entry {
+                Entry::Result(row) => Some((*row, if after == 0 { top.offset_in_item } else { px(0.) })),
+                _ => None,
+            })
+    }
+    /// The rows changed; `anchor` is the new place of the row that was at the top.
+    pub(super) fn replace(&self, anchor: Option<(usize, gpui::Pixels)>) {
+        *self.0.borrow_mut() = ResultsCache {
+            anchor,
+            ..Default::default()
+        };
+    }
+    fn viewport(
+        &self,
+        rows: &[StreamItem],
+        described: &[Group],
+        filter: Option<&str>,
+    ) -> (Rc<Grouping>, Rc<Viewport>) {
         let mut cache = self.0.borrow_mut();
         let groups = cache
             .grouping
-            .get_or_insert_with(|| Rc::new(Grouping::new(rows)))
+            .get_or_insert_with(|| Rc::new(Grouping::new(rows, described)))
             .clone();
+        let anchor = cache.anchor.take();
         let selected = groups.selected(filter);
         let viewport = cache
             .viewport
             .get_or_insert_with(|| Rc::new(Viewport::new(&groups, selected)));
         if viewport.selected != selected {
             *viewport = Rc::new(Viewport::new(&groups, selected));
+        }
+        if let Some((row, offset_in_item)) = anchor
+            && let Some((list, (index, _))) = viewport.list.as_ref().zip(viewport.row_positions.get(&row))
+        {
+            list.scroll_to(gpui::ListOffset {
+                item_ix: *index,
+                offset_in_item,
+            });
         }
         (groups, viewport.clone())
     }
@@ -478,10 +587,10 @@ pub(super) fn screen(
                 )),
         );
     }
-    if let Some(search_usenet) = super::usenet::search_action(a, m, vid, cx) {
-        pane = pane.child(row().pb_2().child(search_usenet));
-    }
-    let (groups, viewport) = a.stream_results.viewport(streams, a.stream_filter.as_deref());
+    let (groups, viewport) =
+        a.stream_results
+            .viewport(streams, &a.stream_groups, a.stream_filter.as_deref());
+    let searching = groups.loading(None);
     viewport.measure(width, height, a.stream_menu);
     let mut chips = row()
         .id("stream-providers")
@@ -506,12 +615,7 @@ pub(super) fn screen(
         .flex()
         .items_center()
         .justify_center()
-        .child(
-            gpui::svg()
-                .path("nav-refresh")
-                .size(px(20.))
-                .text_color(rgb(0xf5f5f5)),
-        )
+        .child(refresh_icon(searching && !cx.reduce_motion()))
         .on_click(cx.listener(move |v, _, _, cx| {
             if let Some(stamp) = &refresh_stamp {
                 v.refresh_visible_streams(stamp, cx);
@@ -540,27 +644,43 @@ pub(super) fn screen(
     };
     chips = chips.child(refresh);
     let filter_stamp = action_stamp(a, m, vid);
-    for (i, key) in std::iter::once(None)
-        .chain(groups.names.iter().map(Some))
-        .enumerate()
-    {
-        let label = key.cloned().unwrap_or_else(|| {
-            crate::locale::tr(cx, "collections_tab_all", "All").to_owned()
-        });
-        let key = key.cloned();
+    for section in std::iter::once(None).chain(
+        groups
+            .sections
+            .iter()
+            .enumerate()
+            .filter(|(_, section)| section.listed())
+            .map(Some),
+    ) {
+        let i = section.map_or(0, |(index, _)| index + 1);
+        let label = section.map_or_else(
+            || crate::locale::tr(cx, "collections_tab_all", "All").to_owned(),
+            |(_, section)| section.name.clone(),
+        );
+        let key = section.map(|(_, section)| section.id.clone());
         let stamp = filter_stamp.clone();
-        let selected = viewport.selected == i.checked_sub(1);
+        let selected = viewport.selected == section.map(|(index, _)| index);
         #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
         let caption = label.clone();
         chips = chips.child(
-            button(("stream-tab", i), label, cx, move |v, cx| {
+            plain_button(("stream-tab", i), label, cx, move |v, cx| {
                 let Some(stamp) = &stamp else { return };
                 let a = v.app();
                 if !route_matches(a, stamp) {
                     return;
                 }
                 let Page::Streams { rows, .. } = &a.page else { return };
-                if !status::filter_present(key.as_deref(), rows.iter().map(provider), a.loading) {
+                let (groups, _) = a.stream_results.viewport(
+                    rows,
+                    &a.stream_groups,
+                    a.stream_filter.as_deref(),
+                );
+                let listed = groups.sections.iter().filter(|section| section.listed());
+                if !status::filter_present(
+                    key.as_deref(),
+                    listed.map(|section| section.id.as_str()),
+                    a.loading,
+                ) {
                     return;
                 }
                 a.stream_filter = key.clone();
@@ -593,7 +713,7 @@ pub(super) fn screen(
             .text_color(rgb(if selected { 0x151515 } else { 0xf6f6f6 })),
         )
     }
-    pane = pane.child(chips);
+    pane = pane.child(chips).children(active_scrapers(&groups, cx));
     if let Some(list_state) = viewport.list.as_ref() {
         let weak = cx.weak_entity();
         let results = viewport.clone();
@@ -614,7 +734,11 @@ pub(super) fn screen(
                 };
                 let mut item = col().w_full().pb(px(5.));
                 match entry {
-                    Entry::Heading(group) => item = item.child(heading(group, &groups)),
+                    Entry::Heading(group) => item = item.child(heading(group, &groups, cx)),
+                    Entry::Source(group, source) => {
+                        item = item.child(source_heading(&groups.sections[group].sources[source].0));
+                    }
+                    Entry::Checking => item = item.child(checking_more(cx)),
                     Entry::Result(i) => {
                         let Some(stream) = rows.get(i) else {
                             return div().into_any_element();
@@ -645,9 +769,10 @@ pub(super) fn screen(
         .px(px(12.))
         .pt(px(12.))
         .gap(px(5.));
-    if streams.is_empty() {
-        let state = if a.stream_fetch == status::FetchState::Loading && !a.loading {
-            status::FetchState::Failed
+    if viewport.row_order.is_empty() {
+        // The placeholder cards stand for every provider on screen until the first result.
+        let state = if groups.loading(viewport.selected) {
+            status::FetchState::Loading
         } else {
             a.stream_fetch.visible(0)
         };
@@ -662,7 +787,12 @@ pub(super) fn screen(
     }
     for entry in &viewport.entries {
         match *entry {
-            Entry::Heading(group) => list = list.child(heading(group, &groups)),
+            Entry::Heading(_) if viewport.row_order.is_empty() => {}
+            Entry::Heading(group) => list = list.child(heading(group, &groups, cx)),
+            Entry::Source(group, source) => {
+                list = list.child(source_heading(&groups.sections[group].sources[source].0));
+            }
+            Entry::Checking => list = list.child(checking_more(cx)),
             Entry::Result(i) => {
                 let (result, menu) = result_row(i, &streams[i], m, vid, a, appearance, cx);
                 list = list.child(result).children(menu);
@@ -672,14 +802,201 @@ pub(super) fn screen(
     scene.child(pane.child(list))
 }
 
-fn heading(group: usize, groups: &Grouping) -> gpui::Stateful<Div> {
+fn refresh_icon(spinning: bool) -> gpui::AnyElement {
+    let icon = gpui::svg()
+        .path("nav-refresh")
+        .size(px(20.))
+        .text_color(rgb(0xf5f5f5));
+    if !spinning {
+        return icon.into_any_element();
+    }
+    icon.with_animation(
+        "streams-refreshing",
+        gpui::Animation::new(Duration::from_secs(1)).repeat(),
+        |icon, turn| icon.with_transformation(gpui::Transformation::rotate(gpui::percentage(turn))),
+    )
+    .into_any_element()
+}
+
+/// `ActiveScrapersStatusBlock`: the providers still being asked.
+fn active_scrapers(groups: &Grouping, cx: &gpui::App) -> Option<Div> {
+    let mut names: Vec<&str> = Vec::new();
+    for section in groups.sections.iter().filter(|section| section.loading) {
+        if !section.name.is_empty() && !names.contains(&section.name.as_str()) {
+            names.push(&section.name);
+        }
+    }
+    if names.is_empty() {
+        return None;
+    }
+    Some(
+        col()
+            .flex_none()
+            .gap(px(6.))
+            .mb(px(4.))
+            .px(px(16.))
+            .py(px(8.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgba(0xc3c5cdcc))
+                    .child(crate::locale::tr(cx, "streams_active_scrapers", "Active scrapers")),
+            )
+            .child(
+                row()
+                    .id("active-scrapers")
+                    .gap(px(4.))
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .children(names.into_iter().enumerate().map(|(index, name)| {
+                        div()
+                            .flex_none()
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(6.))
+                            .bg(rgba(0xffffff14))
+                            .text_size(px(11.))
+                            .line_height(px(16.))
+                            .child(shimmer::text(
+                                ("active-scraper", index),
+                                name.to_owned(),
+                                rgb(0xc3c5cd),
+                                cx,
+                            ))
+                    })),
+            ),
+    )
+}
+
+fn heading(group: usize, groups: &Grouping, cx: &gpui::App) -> gpui::Stateful<Div> {
+    let section = &groups.sections[group];
     div()
         .id(("result-heading", group))
+        .flex()
+        .items_center()
+        .justify_between()
         .pt(px(17.))
-        .pl(px(12.))
-        .font_weight(FontWeight::BOLD)
-        .text_size(px(15.))
-        .child(groups.names[group].clone())
+        .px(px(12.))
+        .child(
+            div()
+                .font_weight(FontWeight::BOLD)
+                .text_size(px(15.))
+                .child(section.name.clone()),
+        )
+        .children(
+            section
+                .loading
+                .then(|| fetching_label(("result-fetching", group), "streams_fetching", "Fetching…", cx)),
+        )
+}
+
+/// `labelLarge` below the provider name, only when a provider mixes several sources.
+fn source_heading(name: &str) -> Div {
+    div()
+        .px(px(12.))
+        .py(px(6.))
+        .text_size(px(12.))
+        .line_height(px(18.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(0xc3c5cd))
+        .child(name.to_owned())
+}
+
+fn checking_more(cx: &gpui::App) -> Div {
+    div()
+        .flex()
+        .w_full()
+        .justify_center()
+        .p(px(16.))
+        .child(fetching_label(
+            "streams-checking",
+            "streams_checking_more_addons",
+            "Checking more addons…",
+            cx,
+        ))
+}
+
+fn fetching_label(
+    id: impl Into<gpui::ElementId>,
+    key: &'static str,
+    fallback: &'static str,
+    cx: &gpui::App,
+) -> Div {
+    div()
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .font_weight(FontWeight::MEDIUM)
+        .child(shimmer::text(
+            id,
+            crate::locale::tr(cx, key, fallback).to_owned(),
+            rgb(0xf5f5f5),
+            cx,
+        ))
+}
+
+/// The same result after its provider answered again. Built-in Usenet gives its rows a new
+/// private name on every update.
+fn same_result(left: &StreamItem, right: &StreamItem) -> bool {
+    left.addon_id == right.addon_id
+        && left.name == right.name
+        && left.title == right.title
+        && left.description == right.description
+        && left.url == right.url
+        && left.info_hash == right.info_hash
+        && left.file_idx == right.file_idx
+}
+
+impl Desktop {
+    /// Shows what a search has found so far. The menu, the keyboard selection and the first
+    /// visible row stay on the same results while other providers add theirs around them.
+    pub(super) fn show_streams(&mut self, state: &State, window: &Window) {
+        let found = state.rows();
+        let Page::Streams { rows, .. } = &mut self.page else {
+            return;
+        };
+        let moved = |index: usize| {
+            let row = rows.get(index)?;
+            if found.get(index).is_some_and(|same| same_result(same, row)) {
+                return Some(index);
+            }
+            found.iter().position(|other| same_result(other, row))
+        };
+        let menu = self.stream_menu.and_then(moved);
+        let anchor = self
+            .stream_results
+            .top_row()
+            .and_then(|(row, offset)| Some((moved(row)?, offset)));
+        let selected = self
+            .spatial
+            .selected(window)
+            .and_then(|id| id.strip_prefix("stream:")?.parse::<usize>().ok());
+        if let Some(row) = selected
+            && let Some(place) = moved(row).filter(|place| *place != row)
+        {
+            self.spatial.reveal_focus(format!("stream:{place}"));
+        }
+        *rows = found;
+        self.stream_menu = menu;
+        self.stream_groups.clone_from(&state.groups);
+        self.stream_results.replace(anchor);
+        if self.stream_filter.as_deref().is_some_and(|filter| {
+            !state
+                .groups
+                .iter()
+                .any(|group| group.id == filter && (group.loading || !group.streams.is_empty()))
+        }) {
+            self.stream_filter = None;
+        }
+        let shown = state.groups.iter().map(|group| group.streams.len()).sum();
+        let (failed, attempted) = state.failures();
+        self.stream_fetch = if shown == 0 && !state.complete {
+            status::FetchState::Loading
+        } else {
+            status::FetchState::completed(shown, attempted, failed)
+        };
+    }
 }
 
 fn result_row(
@@ -857,36 +1174,68 @@ fn stream_tags_respect_known_positive_sizes_and_keep_addon_labels() {
 
 #[cfg(test)]
 #[test]
-fn stream_grouping_preserves_first_provider_and_source_order() {
-    let source = |explicit: Option<&str>, addon: &str| StreamItem {
-        source_name: explicit.map(str::to_owned),
+fn stream_grouping_follows_the_search_and_falls_back_to_addon_names() {
+    use Entry::{Checking, Heading as H, Result as R, Source as S};
+    let row = |source: Option<&str>, addon: &str| StreamItem {
+        source_name: source.map(str::to_owned),
         addon_name: addon.into(),
         ..Default::default()
     };
-    let rows = [
-        source(Some("B"), "ignored"),
-        source(None, "A"),
-        source(Some(""), "B"),
-        source(Some("A"), "another"),
-        source(None, "C"),
-        source(None, "A"),
+    let group = |id: &str, name: &str, streams: Vec<StreamItem>, loading| Group {
+        id: id.into(),
+        name: name.into(),
+        streams: Arc::new(streams),
+        loading,
+        failed: false,
+    };
+    let scrapers = vec![
+        row(Some("beta"), "P"),
+        row(Some("Alpha"), "P"),
+        row(Some("beta"), "P"),
     ];
-    let groups = Grouping::new(&rows);
-    use Entry::{Heading as H, Result as R};
-    assert_eq!(groups.names, ["B", "A", "C"]);
+    let described = [
+        group("addon:a", "Same name", vec![row(None, "Same name")], false),
+        group("addon:b", "Same name", vec![row(None, "Same name")], false),
+        group("quiet", "Quiet", vec![], false),
+        group("plugin", "P", scrapers, false),
+        group("slow", "Slow", vec![], true),
+    ];
+    let rows: Vec<_> = described
+        .iter()
+        .flat_map(|g| g.streams.iter().cloned())
+        .collect();
+    let groups = Grouping::new(&rows, &described);
+    // Providers that share a name stay apart, one with nothing is not listed, and scraper sources
+    // are sorted by name under their provider.
     assert_eq!(
-        groups.entries(groups.selected(Some("uninstalled"))),
-        [H(0), R(0), R(2), H(1), R(1), R(3), R(5), H(2), R(4)]
+        groups.entries(None),
+        [
+            H(0),
+            R(0),
+            H(1),
+            R(1),
+            H(3),
+            S(3, 0),
+            R(3),
+            S(3, 1),
+            R(2),
+            R(4),
+            H(4),
+            Checking
+        ]
     );
-    assert_eq!(
-        groups.entries(groups.selected(Some("A"))),
-        [H(1), R(1), R(3), R(5)]
-    );
+    assert_eq!(groups.selected(Some("quiet")), None);
+    assert_eq!(groups.entries(groups.selected(Some("addon:b"))), [R(1)]);
+    assert_eq!(groups.entries(groups.selected(Some("slow"))), []);
+
+    let ready = [row(None, "B"), row(None, "A"), row(None, "B")];
+    let groups = Grouping::new(&ready, &[]);
+    assert_eq!(groups.entries(None), [H(0), R(0), R(2), H(1), R(1)]);
     let cache = Results::default();
-    let (_, first) = cache.viewport(&rows, None);
+    let (_, first) = cache.viewport(&ready, &[], None);
     assert!(first.list.is_none());
     assert!(cache.is_current(&first));
-    let (_, filtered) = cache.viewport(&rows, Some("A"));
+    let (_, filtered) = cache.viewport(&ready, &[], Some("A"));
     assert!(!cache.is_current(&first));
     assert!(cache.is_current(&filtered));
     cache.invalidate();

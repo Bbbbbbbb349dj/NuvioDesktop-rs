@@ -1053,7 +1053,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(meta.name, "Native server fixture");
-        let (sources, _) = data.streams(&meta, &meta.id).await.unwrap();
+        let (sources, _) = data.streams(&Arc::new(meta.clone()), &meta.id).await.unwrap();
         assert!(!format!("{sources:?}").contains(TOKEN));
         let source = &sources[0];
         assert!(data.engines.can_play(source));
@@ -1143,7 +1143,7 @@ pub(crate) mod tests {
             .media_server_details(&target.connection_id, &target.item_id)
             .await
             .unwrap();
-        let (sources, _) = data.streams(&meta, &meta.id).await.unwrap();
+        let (sources, _) = data.streams(&Arc::new(meta.clone()), &meta.id).await.unwrap();
         let row = &sources[0];
         assert!(other.prepare_download(&meta, &meta.id, row).await.is_err());
         assert!(

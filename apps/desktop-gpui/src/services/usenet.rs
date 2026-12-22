@@ -53,6 +53,29 @@ struct Candidate {
     release: StreamItem,
 }
 
+/// The built-in search for one title, with the sources it was set up with.
+pub(super) struct StreamTarget {
+    config: Arc<UsenetSourceConfiguration>,
+    video: String,
+    season: Option<i32>,
+    episode: Option<i32>,
+}
+impl StreamTarget {
+    /// Changes with any source setting, so a held search for an older setup is not reused.
+    pub(super) fn configuration_key(&self) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        serde_json::to_string(&self.config)
+            .unwrap_or_default()
+            .hash(&mut hasher);
+        format!("usenet:{:x}", hasher.finish())
+    }
+    /// The addons listed above built-in Usenet, by manifest URL.
+    pub(super) fn addons_above(&self) -> Option<&[String]> {
+        self.config.addons_above.as_deref()
+    }
+}
+
 struct Slot {
     db: Arc<Database>,
     key: &'static str,
@@ -318,20 +341,43 @@ impl Data {
         Ok(())
     }
 
-    pub async fn builtin_usenet_rows(&self, m: &MetaDetails, video: &str) -> Result<Vec<StreamItem>> {
+    /// `UsenetStreamSource.create`: the search for this title, or `None` when built-in Usenet is
+    /// off, incomplete or cannot search it.
+    pub(super) fn usenet_stream_target(&self, m: &MetaDetails, video: &str) -> Option<StreamTarget> {
         let access = &self.engines.usenet;
-        if access.engine.is_none() {
-            return Ok(vec![]);
+        if !access.installed() || !access.configured() {
+            return None;
         }
-        let Some(config) = sources(self)?.filter(|c| c.ready() && c.first_use_accepted) else {
-            return Ok(vec![]);
-        };
+        let config = sources(self)
+            .ok()
+            .flatten()
+            .filter(|c| c.ready() && c.first_use_accepted)?;
         let episode = m.videos.iter().find(|e| e.id == video);
         let season = episode.and_then(|e| e.season);
         let episode = episode.and_then(|e| e.episode);
-        if !can_search(&m.kind, video, season, episode) {
-            return Ok(vec![]);
-        }
+        can_search(&m.kind, video, season, episode).then(|| StreamTarget {
+            config: Arc::new(config),
+            video: video.to_owned(),
+            season,
+            episode,
+        })
+    }
+
+    /// `UsenetStreamSource.search`: `update` gets the releases found so far as each indexer
+    /// answers; the result is the whole list, or an error when no indexer could be reached.
+    pub(super) async fn search_usenet(
+        &self,
+        m: &MetaDetails,
+        target: &StreamTarget,
+        update: &mut (dyn FnMut(Vec<StreamItem>) + Send),
+    ) -> Result<Vec<StreamItem>> {
+        let access = &self.engines.usenet;
+        let StreamTarget {
+            config,
+            video,
+            season,
+            episode,
+        } = target;
         let meta = UsenetTitleMetadata {
             imdb_id: m
                 .imdb_id
@@ -343,7 +389,8 @@ impl Data {
             ..Default::default()
         };
         let settings = configuration(self);
-        let stats = access.measure(&config);
+        let templates = self.debrid_settings();
+        let stats = access.measure(config);
         let slot = |key| {
             Arc::new(Slot {
                 db: self.db.clone(),
@@ -367,16 +414,16 @@ impl Data {
             stats,
             catalog: None,
             size_badges: Arc::new(|| true),
-            stream_templates: Arc::new(|| None),
+            stream_templates: Arc::new(move || Some((*templates).clone())),
             clock_time: Arc::new(|_| String::new()),
             now: Arc::new(now),
             runtime,
         };
         let params = UsenetSearchParams {
             content_type: m.kind.clone(),
-            video_id: video.into(),
-            season,
-            episode,
+            video_id: video.clone(),
+            season: *season,
+            episode: *episode,
             group_name: BUILT_IN_USENET_GROUP_NAME.into(),
             group_id: BUILT_IN_USENET_GROUP_ID.into(),
             content_id: Some(m.id.clone()),
@@ -384,9 +431,12 @@ impl Data {
         let mut rows = Vec::new();
         let mut failed = false;
         service
-            .search(&config, &params, &mut |update| {
-                failed |= update.failure.is_some();
-                if let Some(group) = update.group {
+            .search(config, &params, &mut |progress| {
+                failed |= progress.failure.is_some();
+                if let Some(group) = progress.group {
+                    if group.is_loading && !group.streams.is_empty() {
+                        update(access.publish(m, video, config.clone(), group.streams.clone()));
+                    }
                     rows = group.streams;
                 }
             })
@@ -394,7 +444,7 @@ impl Data {
         if rows.is_empty() && failed {
             return Err("Built-in Usenet could not reach a configured indexer.".into());
         }
-        Ok(access.publish(m, video, Arc::new(config), rows))
+        Ok(access.publish(m, video, config.clone(), rows))
     }
 
     pub async fn prepare_usenet(
@@ -569,6 +619,7 @@ mod tests {
         let mut data = Data::new(db, 3, 3).unwrap();
         data.engines.usenet = Access {
             engine: Some(binary),
+            ready: Arc::new(AtomicBool::new(true)),
             ..Default::default()
         };
         let title = MetaDetails {
@@ -578,7 +629,11 @@ mod tests {
             release_info: Some("2026".into()),
             ..Default::default()
         };
-        let rows = data.builtin_usenet_rows(&title, &title.id).await.unwrap();
+        let target = data.usenet_stream_target(&title, &title.id).unwrap();
+        let rows = data
+            .search_usenet(&title, &target, &mut |_| ())
+            .await
+            .unwrap();
         assert_eq!(rows.len(), 1, "expected one parsed Newznab release");
         let row = &rows[0];
         assert!(!format!("{row:?}").contains("generated-fixture-only"));

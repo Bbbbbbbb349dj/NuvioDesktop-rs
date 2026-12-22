@@ -1168,7 +1168,6 @@ impl Player {
             async move {
                 let meta = Arc::new(d.meta(&item.parent_meta_type, &item.parent_meta_id).await?);
                 let video = services::continue_watching::target(&meta, &item)?;
-                let (rows, failed) = d.streams(&meta, &video).await?;
                 let resume = Resume {
                     profile: d.profile,
                     parent: meta.id.clone(),
@@ -1177,20 +1176,12 @@ impl Player {
                     restart,
                     fraction: item.resume_progress_fraction,
                 };
-                let appearance = d.stream_appearance().ok();
-                Ok((meta, video, rows, failed, resume, appearance))
+                Ok((meta, video, resume))
             },
             cx,
-            |v, (meta, video, rows, n, resume, appearance), _| {
-                let a = v.app();
-                a.native_settings.stream_appearance = appearance;
-                a.stream_menu = None;
-                a.stream_filter = None;
-                a.navigate(Page::Streams { meta, video, rows }, true);
-                a.home.continue_resume = Some(resume);
-                if n > 0 {
-                    a.notice = Some(format!("{n} stream providers could not be reached."));
-                }
+            |v, (meta, video, resume), cx| {
+                v.streams(meta, video, cx);
+                v.app().home.continue_resume = Some(resume);
             },
         );
     }

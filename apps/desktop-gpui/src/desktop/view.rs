@@ -22,6 +22,15 @@ pub(super) fn button(
     cx: &Context<Player>,
     action: impl Fn(&mut Player, &mut Context<Player>) + 'static,
 ) -> Stateful<Div> {
+    plain_button(id, label, cx, action).hover(|s| s.bg(rgb(0x35353d)))
+}
+/// A button whose own colors stay the same under the pointer.
+pub(super) fn plain_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    cx: &Context<Player>,
+    action: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+) -> Stateful<Div> {
     let label = label.into();
     div()
         .id(id)
@@ -34,7 +43,6 @@ pub(super) fn button(
         .py_2()
         .rounded(px(12.))
         .bg(rgb(shell::palette().background_card.to_rgb_u32()))
-        .hover(|s| s.bg(rgb(0x35353d)))
         .focus_visible(|s| s.border_1().border_color(rgb(0xf5f2fb)))
         .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| action(v, cx)))
         .child(label)

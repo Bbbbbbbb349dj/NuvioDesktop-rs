@@ -624,12 +624,10 @@ impl Player {
                 if local.key() != same_key {
                     return Err("Your metadata provider returned a different title or episode.".into());
                 }
-                let (rows, failures) = data.streams(&metadata, &video).await?;
-                let appearance = data.stream_appearance().ok();
-                Ok((metadata, video, rows, failures, appearance))
+                Ok((metadata, video))
             },
             cx,
-            move |v, (meta, video, rows, failures, appearance), _| {
+            move |v, (meta, video), cx| {
                 let a = v.app();
                 if a.party.view.room.as_ref().is_none_or(|room| {
                     !room.connected
@@ -641,13 +639,7 @@ impl Player {
                     a.notice = Some("The party changed titles. Open its current title instead.".into());
                     return;
                 }
-                a.native_settings.stream_appearance = appearance;
-                a.stream_filter = None;
-                a.stream_menu = None;
-                a.navigate(Page::Streams { meta, video, rows }, true);
-                if failures > 0 {
-                    a.notice = Some(format!("{failures} stream providers could not be reached."));
-                }
+                v.streams(meta, video, cx);
             },
         );
     }

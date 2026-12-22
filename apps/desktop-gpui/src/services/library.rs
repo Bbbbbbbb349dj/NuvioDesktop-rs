@@ -196,7 +196,7 @@ impl Data {
         &self,
         id: &str,
     ) -> Result<(
-        nuvio_core::meta::MetaDetails,
+        Arc<nuvio_core::meta::MetaDetails>,
         String,
         Vec<nuvio_core::streams::StreamItem>,
         RestartTicket,
@@ -219,7 +219,7 @@ impl Data {
                     && !nuvio_core::library::is_server_item_id(Some(&row.parent_meta_id))
             })
             .ok_or("This interrupted direct download is no longer available for the selected profile.")?;
-        let meta = self.meta(&saved.parent_meta_type, &saved.parent_meta_id).await?;
+        let meta = Arc::new(self.meta(&saved.parent_meta_type, &saved.parent_meta_id).await?);
         let video =
             match_fresh_target(&saved, &meta).ok_or("The exact saved title or episode is not available.")?;
         let (choices, _) = self.streams(&meta, &video).await?;
@@ -542,6 +542,7 @@ mod tests {
                         Err(e) => panic!("missing collection request {expected}: {e}"),
                     }
                 };
+                // Windows hands the listener's non-blocking mode to accepted connections.
                 conn.set_nonblocking(false).unwrap();
                 conn.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 let mut line = String::new();

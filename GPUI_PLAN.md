@@ -1,5 +1,7 @@
 # Native GPUI migration checklist
 
+Streams now lists each source as it answers instead of waiting for the slowest one, keeps a finished search for 15 minutes, searches built-in Usenet with the addons, and checks and opens torrents through the profile's debrid account. The shared core is level with NuvioDesktop-rs `main` at `78653278`. The journey Home → Details → Streams → playback → back was exercised in the real app on Windows 11. [Behavior, evidence and gaps](docs/gpui/native-stream-search.md).
+
 The installed Addons manager now uses the release's wide Settings drawer or compact standalone shell. Across seven viewports the three empty-state card bounds matched exactly; installed-card edges were within 2 px in matched detail crops. This is display/interaction work, not cloud add-on restoration. [Evidence](docs/gpui/native-addon-aspects.md).
 
 Sign-in and profile selection now follow the release's narrow-window geometry. Across seven matched real release/component viewports the sign-in primary was within 2 px, and the five-profile picker scrolls to Manage. Signed-in add-on restore is a **separate open functional defect**, not fixed by this UI milestone. [Measured results and boundaries](docs/gpui/native-account-aspects.md).

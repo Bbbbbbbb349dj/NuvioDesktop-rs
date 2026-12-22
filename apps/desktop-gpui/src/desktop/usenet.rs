@@ -151,29 +151,6 @@ impl Player {
         });
     }
 
-    pub(super) fn search_usenet(&mut self, meta: Arc<MetaDetails>, video: String, cx: &mut Context<Self>) {
-        let Some(data) = self.app().data.clone() else {
-            return;
-        };
-        self.job(
-            async move { data.builtin_usenet_rows(&meta, &video).await },
-            cx,
-            |v, found, _| {
-                let empty = found.is_empty();
-                let a = v.app();
-                if let Page::Streams { rows, .. } = &mut a.page {
-                    rows.retain(|row| !services::usenet::Access::is_private_row(row));
-                    rows.extend(found);
-                    a.stream_results.invalidate();
-                    a.stream_menu = None;
-                    if empty {
-                        a.notice = Some("No Usenet releases found on the configured indexers.".into());
-                    }
-                }
-            },
-        )
-    }
-
     fn save_usenet(&mut self, config: UsenetSourceConfiguration, cx: &mut Context<Self>) {
         let Some(data) = self.app().data.clone() else {
             return;
@@ -540,26 +517,6 @@ pub(super) fn render(a: &Desktop, cx: &Context<Player>) -> Div {
         v.app().usenet_settings.draft = Some(Draft::Indexer(None, UsenetIndexer::default()));
         cx.notify()
     }))
-}
-
-pub(super) fn search_action(
-    a: &Desktop,
-    meta: &Arc<MetaDetails>,
-    video: &str,
-    cx: &Context<Player>,
-) -> Option<impl IntoElement> {
-    let d = a.data.as_ref()?;
-    if !d.engines.usenet.installed() || !d.engines.usenet.configured() {
-        return None;
-    }
-    let metadata = meta.clone();
-    let video = video.to_string();
-    Some(button(
-        "search-built-in-usenet",
-        "Search my Usenet indexers",
-        cx,
-        move |v, cx| v.search_usenet(metadata.clone(), video.clone(), cx),
-    ))
 }
 
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]

@@ -276,6 +276,9 @@ playback_unavailable
 stream_default_name
 streams_empty_no_streams_message
 streams_refresh
+streams_active_scrapers
+streams_fetching
+streams_checking_more_addons
 compose_player_episode_code_full
 streams_episode_title_with_name
 action_retry
