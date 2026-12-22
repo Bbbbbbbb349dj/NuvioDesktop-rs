@@ -513,8 +513,8 @@ impl Player {
             .when(!pip && self.integrated_playback(), |row| {
                 let sources = text("compose_player_sources", "Sources");
                 row.child(item(
-                    button("playback-source-drawer", sources, cx, |v, _, _| {
-                        v.show_playback_sources()
+                    button("playback-source-drawer", sources, cx, |v, _, cx| {
+                        v.show_playback_sources(cx)
                     }),
                     "icon-source",
                     sources.into(),

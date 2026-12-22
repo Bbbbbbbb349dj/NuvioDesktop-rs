@@ -102,7 +102,7 @@ fn season_image(m: &MetaDetails, season: i32) -> Option<&str> {
                 .and_then(|v| v.season_poster.as_deref())
         })
 }
-fn formatted_date(raw: &str) -> Option<String> {
+pub(super) fn formatted_date(raw: &str) -> Option<String> {
     let head = raw.split('T').next()?;
     let mut parts = head.split('-');
     let year = parts.next()?.parse::<i32>().ok()?;

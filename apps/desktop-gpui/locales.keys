@@ -421,3 +421,10 @@ player_skip_movie_credits
 player_skip_outro
 player_skip_recap
 player_skip
+compose_action_reload
+compose_player_no_episodes_available
+compose_player_no_streams_found
+compose_player_panel_episodes
+compose_player_panel_sources
+compose_player_panel_streams
+compose_player_playing

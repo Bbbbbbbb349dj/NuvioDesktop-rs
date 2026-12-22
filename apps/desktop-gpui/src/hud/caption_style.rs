@@ -480,7 +480,7 @@ fn stepper(
 }
 
 /// `.panel-button`, filled while what it switches is on.
-pub(super) fn panel_button(
+pub(crate) fn panel_button(
     id: &'static str,
     name: &'static str,
     text: &'static str,

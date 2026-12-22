@@ -393,7 +393,7 @@ impl Player {
     /// `onManualSelectionRequired`: the card gives way to the sources of the episode.
     fn pick_next_episode_source(&mut self, video: String, cx: &mut Context<Self>) {
         self.cancel_auto_next();
-        self.find_playback_sources(video, true, cx);
+        self.find_playback_sources(video, cx);
         cx.notify();
     }
 
@@ -406,24 +406,8 @@ impl Player {
         automatic: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(data) = self.app().data.clone() else {
-            return;
-        };
         self.count_binge(&meta, &video, automatic);
-        // Sends the final progress and queues the end of the old session.
-        self.stop(cx);
-        let a = self.app();
-        a.navigate(
-            Page::Streams {
-                meta: meta.clone(),
-                video: video.clone(),
-                rows: state.rows(),
-            },
-            false,
-        );
-        a.stream_filter = None;
-        a.stream_groups.clone_from(&state.groups);
-        self.follow_streams(data, meta.clone(), video.clone(), false, None, cx);
+        self.change_playing(&meta, &video, &state, cx);
         self.open_chosen(&meta, &video, choices, limits, cx);
     }
 

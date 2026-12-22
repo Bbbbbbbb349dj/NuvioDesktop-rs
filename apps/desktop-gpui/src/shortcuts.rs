@@ -442,7 +442,7 @@ impl Player {
             "e" if self.episodes_drawer_open() => self.clear_playback_panel(),
             "e" => self.show_playback_episodes(),
             "q" if self.sources_drawer_open() => self.clear_playback_panel(),
-            "q" => self.show_playback_sources(),
+            "q" => self.show_playback_sources(cx),
             // Tabs/Enter must reach GPUI's focusable drawer controls, not transport shortcuts.
             _ if self.playback_panel_open() => {}
             "up" | "down" if self.panel == Some(Panel::Audio) => self.send(Command::StepAudio(key == "down")),

@@ -231,7 +231,7 @@ fn handle(
             || v.panel.is_some() => {}
         PlayerAction::Volume(up) => v.step_volume(up, cx),
         PlayerAction::Episodes => v.show_playback_episodes(),
-        PlayerAction::Sources => v.show_playback_sources(),
+        PlayerAction::Sources => v.show_playback_sources(cx),
     }
     cx.notify();
 }

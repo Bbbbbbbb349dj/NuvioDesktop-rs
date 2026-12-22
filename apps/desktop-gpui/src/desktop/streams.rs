@@ -1161,7 +1161,7 @@ fn fetching_label(
 
 /// The same result after its provider answered again. Built-in Usenet gives its rows a new
 /// private name on every update.
-fn same_result(left: &StreamItem, right: &StreamItem) -> bool {
+pub(super) fn same_result(left: &StreamItem, right: &StreamItem) -> bool {
     left.addon_id == right.addon_id
         && left.name == right.name
         && left.title == right.title
