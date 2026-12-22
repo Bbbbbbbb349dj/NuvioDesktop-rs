@@ -7,6 +7,8 @@ verification. Release output requires independently reviewed exact source and
 runtime manifests and actual clean release process/window/media probes.
 """
 import argparse
+from contextlib import ExitStack
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -22,6 +24,7 @@ import zipfile
 import audit as a
 import prepare_runtime as replay
 import codec_fixture as codec
+import static_provider as static
 
 FIXTURE_SHA256 = "e6c8aabaaed5e044185adf9013e5876b65c063a5da6bd2a8472c0f6a4138701e"
 
@@ -269,16 +272,9 @@ def verified_codec_tools(approval,prefix,provenance,msys_root,source_root,scratc
 
 
 def review_approval(approval, observed):
-    review = approval["review"]
-    require(review.get("approved") is True and isinstance(review.get("reviewer"), str)
-            and 0 < len(review["reviewer"]) <= 200
-            and review.get("scope") == "private-development-recipients"
-            and all(review.get(k) is True for k in (
-                "corresponding_source_complete", "notices_complete", "native_dependency_closure_reviewed",
-                "runtime_loaded_components_reviewed", "redistribution_terms_reviewed"))
-            and review.get("non_dll_runtime_required") is False,
-            "human-review-incomplete")
-    require(approval.get("inventory") == observed, "observed-closure-or-version-drift")
+    common_review(approval, observed)
+    require("provider_review_sha256" not in approval and "static_provider_sha256" not in approval,
+            "static-review-not-valid-for-msys")
     sources = approval["package_sources"]
     require(isinstance(sources, list), "missing-package-source-list")
     expected = {(p["package"], p["version"], p["binary_archive_sha256"]) for p in observed["packages"]}
@@ -303,6 +299,21 @@ def review_approval(approval, observed):
                     and "/../" not in extra["url"], "supplemental-source-origin-unreviewed")
             digest(extra["sha256"])
 
+    return sources
+
+
+
+def common_review(approval, observed):
+    review = approval["review"]
+    require(review.get("approved") is True and isinstance(review.get("reviewer"), str)
+            and 0 < len(review["reviewer"]) <= 200
+            and review.get("scope") == "private-development-recipients"
+            and all(review.get(k) is True for k in (
+                "corresponding_source_complete", "notices_complete", "native_dependency_closure_reviewed",
+                "runtime_loaded_components_reviewed", "redistribution_terms_reviewed"))
+            and review.get("non_dll_runtime_required") is False,
+            "human-review-incomplete")
+    require(approval.get("inventory") == observed, "observed-closure-or-version-drift")
     require(re.fullmatch(r"[a-f0-9]{40}", approval["project_source"]["git_commit"]) is not None,
             "project-source-revision-unpinned")
     require(approval["project_source"]["matches_executable_reviewed"] is True,
@@ -313,8 +324,6 @@ def review_approval(approval, observed):
     require(approval["fixture_sha256"] == FIXTURE_SHA256, "generated-avi-hash-not-pinned")
     digest(approval["prepare_runtime_sha256"]); digest(approval["console_inspector_sha256"])
     codec_review(approval)
-    return sources
-
 
 def copy_exact(source, target, digest_value):
     require(a.sha(source) == digest_value and not target.exists(), "bad-copy-preimage-or-target")
@@ -340,10 +349,18 @@ def zip_exact(path, files):
                         "zip-entry-byte-mismatch")
 
 
+def native_powershell():
+    return a.file(Path(r"C:\Program Files\PowerShell\7\pwsh.exe"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--isolated-msys-root", type=Path, required=True)
+    providers=parser.add_mutually_exclusive_group(required=True)
+    providers.add_argument("--isolated-msys-root", type=Path)
+    providers.add_argument("--static-release-archive", type=Path)
+    parser.add_argument("--provider-review", type=Path)
+    parser.add_argument("--provider-review-sha256")
     parser.add_argument("--binary-sha256", required=True)
     parser.add_argument("--package-script", type=Path, required=True)
     parser.add_argument("--package-script-sha256", required=True)
@@ -357,6 +374,26 @@ def main():
     parser.add_argument("--dynamic-root", action="append", default=[])
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    with ExitStack() as stack:
+        return run_pipeline(args,stack)
+
+
+@dataclass(frozen=True)
+class Provider:
+    inventory: dict
+    runtime_dir: Path
+    source_entries: tuple
+    public_manifest: dict
+    reserved_root: Path
+    recheck: object
+    static_only: bool = False
+
+
+def disjoint(a_path,b_path):
+    return not a_path.is_relative_to(b_path) and not b_path.is_relative_to(a_path)
+
+
+def run_pipeline(args,stack):
     scratch, workspace = guard()
     default_mpv_absent()
     binary = a.file(args.binary)
@@ -366,8 +403,14 @@ def main():
     require(pkgscript == workspace/"apps/desktop-gpui/tools/package-native/package.py",
             "unexpected-package-script-path")
     validator = a.load_validator(pkgscript, digest(args.package_script_sha256))
-    m = IsolatedMsys(args.isolated_msys_root,scratch)
-    result = inventory(binary, validator, m, sorted(args.dynamic_root))
+    is_static=args.static_release_archive is not None
+    if is_static:
+        require(args.review is not None and args.provider_review is not None and args.provider_review_sha256 is not None
+                and not args.dynamic_root,"static-provider-requires-two-reviews-no-dynamic-roots")
+    else:
+        require(args.provider_review is None and args.provider_review_sha256 is None,"unexpected-static-provider-review")
+        m = IsolatedMsys(args.isolated_msys_root,scratch)
+        result = inventory(binary, validator, m, sorted(args.dynamic_root))
     if args.review is None:
         require(all(v is None for v in (args.output, args.review_sha256, args.source_dir, args.probe, args.console_inspector, args.codec_tool_prefix, args.codec_provenance_dir)),
                 "inventory-only-mode-cannot-build")
@@ -379,28 +422,70 @@ def main():
     rev = a.file(args.review)
     require((rev.is_relative_to(scratch) or rev.is_relative_to(workspace)) and
             a.sha(rev) == digest(args.review_sha256), "review-digest-mismatch")
-    approval = json.loads(rev.read_text(encoding="utf-8"))
+    approval = static.read_json(rev)
     srcroot = a.plain(args.source_dir)
     require(srcroot.is_dir() and srcroot.is_relative_to(scratch), "source-root-must-be-runner-private")
-    sources = review_approval(approval, result)
     require(approval["project_source"]["git_commit"] == os.environ.get("GITHUB_SHA"),
             "project-source-revision-does-not-match-runner-checkout")
-    sources_zip = []
-    for package in sources:
-        source = explicit_file(srcroot, package["source_file"], package["source_sha256"])
-        recipe = explicit_file(srcroot, package["recipe_file"], package["recipe_sha256"])
-        group = package["package"]
-        require(a.NAME.fullmatch(group) is not None, "unexpected-source-package-name")
-        sources_zip.extend([(f"packages/{group}/{source.name}",source,package["source_sha256"]),
-                            (f"packages/{group}/{recipe.name}",recipe,package["recipe_sha256"])])
-        for extra in package["supplemental_sources"]:
-            item = explicit_file(srcroot, extra["file"], extra["sha256"])
-            sources_zip.append((f"packages/{group}/supplemental/{item.name}",item,extra["sha256"]))
+    if is_static:
+        archive=a.file(args.static_release_archive);provider_review=a.file(args.provider_review)
+        root=archive.parent
+        require(root.is_relative_to(scratch) and root!=scratch and provider_review.parent==root
+                and disjoint(root,srcroot) and disjoint(root,workspace) and disjoint(root,binary)
+                and disjoint(root,rev) and srcroot!=scratch,
+                "static-provider-input-prefix-not-separate")
+        require(a.sha(provider_review)==digest(args.provider_review_sha256)
+                and approval.get("provider_review_sha256")==args.provider_review_sha256
+                and approval.get("provider")==static.PROVIDER and "package_sources" not in approval,
+                "static-provider-common-review-binding-mismatch")
+        static_helper=a.file(Path(static.__file__))
+        require(static_helper==workspace/"tools/windows-portable/static_provider.py"
+                and a.sha(static_helper)==digest(approval["static_provider_sha256"]),"static-provider-helper-unreviewed")
+        stage=Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="static-provider-",dir=scratch)))
+        prepared=static.prepare(binary,archive,provider_review,args.provider_review_sha256,srcroot,stage,
+                                validator,approval["project_source"]["git_commit"])
+        common_review(approval,prepared.inventory)
+        def recheck_static():
+            require(a.sha(static_helper)==approval["static_provider_sha256"],"static-provider-helper-drift")
+            prepared.recheck()
+        provider=Provider(prepared.inventory,prepared.runtime.parent,prepared.source_entries,
+                         {"static_provider":prepared.public_provider_manifest,
+                          "provider_review_sha256":args.provider_review_sha256,
+                          "static_provider_sha256":approval["static_provider_sha256"]},root,recheck_static,True)
+    else:
+        sources = review_approval(approval, result)
+        sources_zip = []
+        for package in sources:
+            source = explicit_file(srcroot, package["source_file"], package["source_sha256"])
+            recipe = explicit_file(srcroot, package["recipe_file"], package["recipe_sha256"])
+            group = package["package"]
+            require(a.NAME.fullmatch(group) is not None, "unexpected-source-package-name")
+            sources_zip.extend([(f"packages/{group}/{source.name}",source,package["source_sha256"]),
+                                (f"packages/{group}/{recipe.name}",recipe,package["recipe_sha256"])])
+            for extra in package["supplemental_sources"]:
+                item = explicit_file(srcroot, extra["file"], extra["sha256"])
+                sources_zip.append((f"packages/{group}/supplemental/{item.name}",item,extra["sha256"]))
+        def recheck_msys():
+            require(inventory(binary,validator,m,sorted(args.dynamic_root))==result,"msys-provider-drift")
+        public_sources=[{k:p[k] for k in ("package","version","binary_archive_sha256",
+            "source_url","source_file","source_sha256","recipe_url","recipe_file","recipe_sha256")}
+            | {"supplemental_sources":[{k:e[k] for k in ("url","file","sha256")} for e in p["supplemental_sources"]]}
+            for p in sources]
+        provider=Provider(result,m.runtime,tuple(sources_zip),{"package_sources":public_sources},m.base,recheck_msys)
+    result=provider.inventory
+    sources_zip=list(provider.source_entries)
 
     project = approval["project_source"]
     source = explicit_file(srcroot,project["file"],project["sha256"])
     sources_zip.append((f"project/{source.name}",source,project["sha256"]))
     notices = explicit_file(srcroot,approval["notices"]["file"],approval["notices"]["sha256"])
+    if is_static:
+        require(notices!=source and not ({source,notices}&set(prepared.private_evidence_paths))
+                and not ({source,notices}&{item for _,item,_ in provider.source_entries})
+                and all(item.suffix.lower() not in {".dll",".exe",".jar",".a",".lib"}
+                        and item.name.casefold() not in {PurePosixPath(n).name.casefold() for n in static.SDK|static.BDJ_JARS}
+                        and item.name!=static.RELEASE.name for item in (source,notices)),
+                "private-provider-evidence-or-binary-not-common-source")
     project_license = a.file(workspace/"LICENSE")
     require(a.sha(project_license) == approval["project_license_sha256"], "project-license-mismatch")
 
@@ -419,7 +504,7 @@ def main():
             and a.sha(codec_helper)==approval["codec_fixture_sha256"],
             "unreviewed-compressed-fixture-generator")
     tools=verified_codec_tools(approval,args.codec_tool_prefix,args.codec_provenance_dir,
-                               m.base,srcroot,scratch,validator)
+                               provider.reserved_root,srcroot,scratch,validator)
     dest = args.output
     require(dest.is_absolute() and dest.name == "nuvio-portable-reviewed" and
             a.plain(dest.parent).is_relative_to(scratch) and not dest.exists(), "unexpected-output-path")
@@ -438,7 +523,7 @@ def main():
         stage = work/"application"; stage.mkdir()
         copy_exact(binary, stage/binary.name, result["app_sha256"])
         for row in result["files"]:
-            copy_exact(m.runtime/row["name"],stage/row["name"],row["sha256"])
+            copy_exact(provider.runtime_dir/row["name"],stage/row["name"],row["sha256"])
         copy_exact(notices, stage/"RuntimeNotices.txt", approval["notices"]["sha256"])
         app_files = [{"name":binary.name,"sha256":result["app_sha256"]}, *[
             {"name":row["name"],"sha256":row["sha256"]} for row in result["files"]]]
@@ -452,11 +537,7 @@ def main():
         public_manifest = work/"SOURCE-AND-RUNTIME-MANIFEST.json"
         public_manifest.write_text(json.dumps({
             "inventory": result,
-            "package_sources": [{k:p[k] for k in ("package","version","binary_archive_sha256",
-                "source_url","source_file","source_sha256","recipe_url","recipe_file","recipe_sha256")}
-                | {"supplemental_sources":[{k:e[k] for k in ("url","file","sha256")}
-                                            for e in p["supplemental_sources"]]}
-                for p in sources],
+            **provider.public_manifest,
             "project_source": {k:project[k] for k in ("git_commit","file","sha256")},
             "project_license_sha256":approval["project_license_sha256"],
             "runtime_notices_sha256":approval["notices"]["sha256"],
@@ -503,10 +584,11 @@ def main():
             require(validator.pe_machine(dll,True) == 0x8664, "extracted-dll-not-x64")
             extracted_runtime.append((row["name"],dll))
         validator.validate_windows_imports(exe, sorted(extracted_runtime))
+        if provider.static_only:static.static_imports(exe,extracted/"libmpv-2.dll",validator)
         require(a.sha(fixture)==approval["fixture_sha256"] and a.sha(compressed)==compressed_sha,
                 "verified-synthetic-media-changed-before-replay")
         default_mpv_absent()
-        pwsh = a.file(Path(r"C:\Program Files\PowerShell\7\pwsh.exe"))
+        pwsh = native_powershell()
         run = subprocess.run([str(pwsh),"-NoLogo","-NoProfile","-NonInteractive","-File",str(probe),
                               "-Executable",str(exe),"-ExpectedSha256",result["app_sha256"],
                               "-Media",str(fixture),"-MediaSha256",approval["fixture_sha256"],
@@ -527,7 +609,10 @@ def main():
                 "review-or-probe-input-changed")
         # Recheck the distinct test-only tool prefix and provenance after actual replay.
         verified_codec_tools(approval,args.codec_tool_prefix,args.codec_provenance_dir,
-                             m.base,srcroot,scratch,validator)
+                             provider.reserved_root,srcroot,scratch,validator)
+        provider.recheck()
+        require(all(a.sha(item)==expected_sha for _,item,expected_sha in source_zip),
+                "source-input-changed-during-replay")
         require(set(p.name for p in extracted.iterdir()) == set(expected)
                 and all(a.sha(extracted/name) == value for name,value in expected.items()),
                 "tested-extracted-files-changed")
