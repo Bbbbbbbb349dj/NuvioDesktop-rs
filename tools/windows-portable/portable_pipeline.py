@@ -28,6 +28,7 @@ import static_provider as static
 import sidecar_contract as sidecars
 import stored_codec_fixture as stored
 import portable_fixture_pack as pack
+import source_built_provider as built
 
 FIXTURE_SHA256 = "e6c8aabaaed5e044185adf9013e5876b65c063a5da6bd2a8472c0f6a4138701e"
 
@@ -276,7 +277,8 @@ def verified_codec_tools(approval,prefix,provenance,msys_root,source_root,scratc
 
 def review_approval(approval, observed):
     common_review(approval, observed)
-    require("provider_review_sha256" not in approval and "static_provider_sha256" not in approval,
+    require("provider_review_sha256" not in approval and "static_provider_sha256" not in approval
+            and "source_built_provider_sha256" not in approval,
             "static-review-not-valid-for-msys")
     sources = approval["package_sources"]
     require(isinstance(sources, list), "missing-package-source-list")
@@ -384,6 +386,7 @@ def main():
     providers=parser.add_mutually_exclusive_group(required=True)
     providers.add_argument("--isolated-msys-root", type=Path)
     providers.add_argument("--static-release-archive", type=Path)
+    providers.add_argument("--source-built-root", type=Path)
     parser.add_argument("--provider-review", type=Path)
     parser.add_argument("--provider-review-sha256")
     parser.add_argument("--binary-sha256", required=True)
@@ -436,7 +439,11 @@ def run_pipeline(args,stack):
             "unexpected-package-script-path")
     validator = a.load_validator(pkgscript, digest(args.package_script_sha256))
     is_static=args.static_release_archive is not None
-    if is_static:
+    is_built=getattr(args,"source_built_root",None) is not None
+    if is_built:
+        require(os.environ.get("GITHUB_EVENT_NAME")=="workflow_dispatch" and os.environ.get("GITHUB_REF")=="refs/heads/main",
+                "source-built-manual-main-only")
+    if is_built or is_static:
         require(args.review is not None and args.provider_review is not None and args.provider_review_sha256 is not None
                 and not args.dynamic_root,"static-provider-requires-two-reviews-no-dynamic-roots")
     else:
@@ -498,6 +505,33 @@ def run_pipeline(args,stack):
                          {"static_provider":prepared.public_provider_manifest,
                           "provider_review_sha256":args.provider_review_sha256,
                           "static_provider_sha256":approval["static_provider_sha256"]},root,recheck_static,True)
+    elif is_built:
+        root=a.plain(args.source_built_root);provider_review=a.file(args.provider_review)
+        require(root.is_dir() and root.is_relative_to(scratch) and root!=scratch and
+                srcroot!=scratch and provider_review.parent==root and disjoint(srcroot,workspace) and
+                disjoint(srcroot,binary) and disjoint(srcroot,rev) and
+                all(disjoint(root,item) for item in (srcroot,workspace,binary,rev)),
+                "source-built-input-prefix-not-separate")
+        require(a.sha(provider_review)==digest(args.provider_review_sha256)
+                and approval.get("provider_review_sha256")==args.provider_review_sha256
+                and approval.get("provider")==built.PROVIDER and "package_sources" not in approval
+                and "static_provider_sha256" not in approval,
+                "source-built-common-review-binding-mismatch")
+        built_helper=a.file(Path(built.__file__))
+        require(built_helper==workspace/"tools/windows-portable/source_built_provider.py"
+                and a.sha(built_helper)==digest(approval["source_built_provider_sha256"]),
+                "source-built-helper-unreviewed")
+        prepared=built.prepare(binary,root,provider_review,args.provider_review_sha256,srcroot,
+                               validator,approval["project_source"]["git_commit"])
+        common_review(approval,prepared.inventory)
+        def recheck_built():
+            require(a.sha(built_helper)==approval["source_built_provider_sha256"],"source-built-helper-drift")
+            prepared.recheck()
+        provider=Provider(prepared.inventory,prepared.runtime_dir,prepared.source_entries,
+                          {"source_built_provider":prepared.public_provider_manifest,
+                           "provider_review_sha256":args.provider_review_sha256,
+                           "source_built_provider_sha256":approval["source_built_provider_sha256"]},
+                          root,recheck_built)
     else:
         sources = review_approval(approval, result)
         sources_zip = []
@@ -546,7 +580,7 @@ def run_pipeline(args,stack):
     source = explicit_file(srcroot,project["file"],project["sha256"])
     sources_zip.append((f"project/{source.name}",source,project["sha256"]))
     notices = explicit_file(srcroot,approval["notices"]["file"],approval["notices"]["sha256"])
-    if is_static:
+    if is_static or is_built:
         require(notices!=source and not ({source,notices}&set(prepared.private_evidence_paths))
                 and not ({source,notices}&{item for _,item,_ in provider.source_entries})
                 and all(item.suffix.lower() not in {".dll",".exe",".jar",".a",".lib"}

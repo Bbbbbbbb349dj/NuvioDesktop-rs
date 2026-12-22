@@ -1,5 +1,7 @@
 # Native GPUI migration checklist
 
+Windows portable playback: source-built provider and non-approving draft generator verified (81/81 local tests). Authenticated FFmpeg sources produced six Windows x64 DLLs and six Linux libraries that actually decoded the exact synthetic video, stereo audio and subtitle. No target Windows run, downloadable portable app or distribution clearance yet. [Evidence, reproducible component smoke and remaining gates](docs/gpui/windows-source-built-components.md).
+
 Native Catalogs now has its own Settings route, local live names, grouped drag with edge scrolling, immediate Reset and interleaved Home projection. Twelve real GPUI/SQLite component tests, seven projection checks and two reproducible native component frames; full app/host and matched original-frame verification remain open. [Evidence and remaining differences](docs/gpui/dedicated-catalogs.md).
 
 Single-run Windows portable diagnostic prepared, not run. An explicitly requested check can build this exact main revision and test real playback from an ephemeral self-contained candidate without distributing it. Combined local tools suite: 70/70. The distribution, complete engine/source and Windows runtime gates remain open. [Evidence, cost and limits](docs/gpui/portable-native-diagnostic.md).

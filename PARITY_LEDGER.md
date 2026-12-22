@@ -1,5 +1,7 @@
 # Parity Ledger
 
+Windows portable playback: source-built provider and non-approving draft generator verified (81/81 local tests). Authenticated FFmpeg sources produced six Windows x64 DLLs and six Linux libraries that actually decoded the exact synthetic video, stereo audio and subtitle. No target Windows run, downloadable portable app or distribution clearance yet. [Evidence, reproducible component smoke and remaining gates](docs/gpui/windows-source-built-components.md).
+
 Catalogs is a real native route distinct from Home Layout: profile-scoped live edits, Reset, grouping and drag/keyboard ordering feed Home. Component interactions and SQLite are verified in isolation; real full-app/native-host builds and measured reference parity are not claimed. [Details](docs/gpui/dedicated-catalogs.md).
 
 Windows portable distribution: a manual exact-revision three-launch diagnostic and generated compact H.264/AAC fixture are ready; 70 local tool tests pass. No Windows run or new package at this checkpoint. Torrent/Usenet, release/source clearance and official-equivalent packaging are not verified. [Scope and evidence](docs/gpui/portable-native-diagnostic.md).
