@@ -13,6 +13,7 @@ mod feed;
 mod hero;
 mod hero_meta;
 mod pager;
+mod progress;
 pub(super) use hero::{hero, persistent_background, shows_hero_slot};
 
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
@@ -23,6 +24,7 @@ pub(super) struct Home {
     pub(super) trailer_preview: TrailerPreview,
     pub(super) detail_trailer: Option<super::detail_trailer::Modal>,
     pub(super) continue_rows: services::continue_watching::Rows,
+    progress: progress::Progress,
     pub(super) continue_resume: Option<super::continue_watching::Resume>,
     pub(super) settings: HomeCatalogSettings,
     catalog_order: Vec<String>,
@@ -183,6 +185,7 @@ impl Player {
     }
 
     pub(super) fn sync_home_preview(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.follow_window(window, cx);
         let Some(a) = self.desktop.as_ref() else { return };
         if let Some(modal) = &a.home.detail_trailer {
             if !window.is_window_active() || self.commands.is_some() || !modal.matches(&a.page) {

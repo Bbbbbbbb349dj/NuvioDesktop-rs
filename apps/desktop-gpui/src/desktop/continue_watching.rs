@@ -165,8 +165,8 @@ impl Player {
         let Some(data) = self.app().data.clone() else {
             return;
         };
-        self.job(async move { change(&data) }, cx, |v, rows, _| {
-            v.app().home.continue_rows = rows
+        self.job(async move { change(&data) }, cx, |v, rows, cx| {
+            v.show_continue_rows(rows, false, cx)
         });
     }
 

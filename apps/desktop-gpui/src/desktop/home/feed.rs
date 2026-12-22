@@ -15,6 +15,8 @@ struct Row {
 
 #[derive(Default)]
 pub(in crate::desktop) struct Feed {
+    /// The addons in use, with their versions.
+    addons: Vec<(String, String)>,
     definitions: Vec<Definition>,
     loaded: HashMap<Arc<str>, Row>,
     pub(super) failed: HashSet<Arc<str>>,
@@ -91,12 +93,14 @@ impl Player {
                 };
                 match read {
                     Ok((spec, rows, data)) => {
-                        if let Ok(rows) = rows {
-                            a.home.continue_rows = rows;
-                        }
+                        // Another addon may know more about the series in progress.
+                        let changed = spec.as_ref().is_ok_and(|spec| spec.addons != a.home.feed.addons);
                         match spec {
                             Ok(spec) => v.apply_home_spec(spec, data, force, cx),
                             Err(_) => a.home.fail_setup(),
+                        }
+                        if let Ok(rows) = rows {
+                            v.show_continue_rows(rows, force || changed, cx);
                         }
                     }
                     Err(_) => a.home.fail_setup(),
@@ -123,6 +127,7 @@ impl Player {
         home.settings = spec.settings;
         home.catalog_order = std::mem::take(&mut spec.catalog_order);
         let feed = &mut home.feed;
+        feed.addons = spec.addons;
         let same = feed.definitions.len() == spec.definitions.len()
             && spec
                 .definitions

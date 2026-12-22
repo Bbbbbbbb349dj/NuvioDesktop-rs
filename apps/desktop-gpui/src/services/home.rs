@@ -34,6 +34,8 @@ pub(crate) struct HomeSpec {
     pub collection_error: bool,
     pub trailers: bool,
     pub banner: super::ratings::BannerRatings,
+    /// The addresses and versions of the addons in use.
+    pub addons: Vec<(String, String)>,
     pub definitions: Vec<Definition>,
 }
 /// The part of a catalog that has loaded so far.
@@ -171,8 +173,8 @@ impl Data {
         let catalog_order =
             super::catalog_settings::home_order(&settings, &catalogs, &collections).unwrap_or_default();
         settings::order_catalogs(&settings, &mut catalogs);
-        let has_catalog_sources =
-            !catalogs.is_empty() || !self.addons().active_manifests().map_err(err)?.is_empty();
+        let addons = self.addons().active_manifests().map_err(err)?;
+        let has_catalog_sources = !catalogs.is_empty() || !addons.is_empty();
         let definitions = configured(catalogs, &settings, &hero);
         collections.retain(|c| {
             settings
@@ -200,6 +202,10 @@ impl Data {
             collection_error,
             trailers: self.home_trailer_links()?,
             banner: self.banner_ratings()?,
+            addons: addons
+                .into_iter()
+                .map(|addon| (addon.transport_url, addon.version))
+                .collect(),
             definitions,
         })
     }
