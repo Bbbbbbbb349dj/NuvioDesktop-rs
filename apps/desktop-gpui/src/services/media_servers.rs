@@ -223,7 +223,7 @@ impl Data {
             .set_setting(&format!("{PREFIX}{STORE_INDEX}"), &bytes)
             .map_err(err)
     }
-    fn persist_server_list(&self, rows: &[ServerConnection]) -> Result<()> {
+    pub(super) fn persist_server_list(&self, rows: &[ServerConnection]) -> Result<()> {
         let data = serde_json::to_string(rows).map_err(err)?;
         self.write_server_store(&connection_key(self.profile), Some(&data))
     }

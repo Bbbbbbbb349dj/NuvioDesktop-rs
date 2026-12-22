@@ -131,3 +131,21 @@ async fn real_http_catalog_to_player_identity_to_sqlite_resume() {
     assert!(other.record(&s, &PlayerPlaybackSnapshot::default()).is_err());
     server.join().unwrap();
 }
+
+#[test]
+fn opening_waits_for_an_app_that_is_still_closing() {
+    let root = tempfile::tempdir().unwrap();
+    // Nothing to wait for without an account.
+    wait_for_previous(root.path());
+    let held = std::fs::File::create(root.path().join("account.lock")).unwrap();
+    held.try_lock().unwrap();
+    let closing = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(held);
+    });
+    let start = std::time::Instant::now();
+    wait_for_previous(root.path());
+    assert!(start.elapsed() >= std::time::Duration::from_millis(150));
+    assert!(start.elapsed() < std::time::Duration::from_secs(4));
+    closing.join().unwrap();
+}

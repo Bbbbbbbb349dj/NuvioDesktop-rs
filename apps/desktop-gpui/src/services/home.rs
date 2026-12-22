@@ -134,8 +134,7 @@ impl Data {
 
     pub(crate) fn native_home_spec(&self) -> Result<HomeSpec> {
         let settings = self.native_home_settings()?;
-        let mut catalogs = self.catalogs()?;
-        catalogs.append(&mut self.server_catalogs()?);
+        let mut catalogs = self.home_sources()?;
         let hero = self.native_home_hero_sources(&catalogs)?;
         let (mut collections, collection_error) = match self.collections() {
             Ok(rows) => (rows, false),

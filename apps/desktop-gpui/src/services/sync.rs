@@ -383,6 +383,9 @@ impl Session {
             // The saved marks on posters come from this read.
             let _ = self.link.data.library();
         }
+        if pulled.watched {
+            self.watched.show(&self.link);
+        }
         if pulled != Pulled::default() {
             let _ = self.events.send(pulled);
         }

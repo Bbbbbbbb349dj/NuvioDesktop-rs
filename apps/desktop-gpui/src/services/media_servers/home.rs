@@ -296,6 +296,13 @@ mod tests {
             .map(|d| d.catalog.entry.id.as_str())
             .collect();
         assert_eq!(shown, ["resume", "l1"]);
+        let library = crate::services::settings::HomeSetting::HeroSource("server:c1:l1".into(), false);
+        data.set_native_home(library).unwrap();
+        let sources = data.home_sources().unwrap();
+        assert_eq!(
+            data.native_home_hero_sources(&sources).unwrap(),
+            ["server:c1:resume"]
+        );
         assert!(settings.has_catalog_sources);
     }
 

@@ -1025,7 +1025,7 @@ impl Data {
         use nuvio_core::home_catalog::HERO_SOURCE_SELECTION_LIMIT;
         use nuvio_storage::StorageError;
         use serde_json::{Value, json};
-        let keys = eligible_hero_catalogs(&self.catalogs()?);
+        let keys = eligible_hero_catalogs(&self.home_sources()?);
         if !keys.iter().any(|id| id == key) {
             return Err("This catalog is not available as a Home hero source.".into());
         }

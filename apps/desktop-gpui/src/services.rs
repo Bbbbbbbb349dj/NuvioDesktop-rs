@@ -75,6 +75,21 @@ pub(crate) fn app_data_root() -> Result<std::path::PathBuf> {
     .ok_or("Cannot locate your application data folder.")?;
     Ok(app_dir(&base, os))
 }
+/// An app that was just closed can still be sending its last changes (`settle_accounts`), and holds
+/// the account's files until then.
+fn wait_for_previous(root: &Path) {
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+    let Ok(lock) = std::fs::File::options()
+        .write(true)
+        .open(root.join("account.lock"))
+    else {
+        return;
+    };
+    let start = std::time::Instant::now();
+    while matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)) && start.elapsed() < LIMIT {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
 #[derive(Clone)]
 pub enum Host {
     Local(Arc<Database>),
@@ -113,6 +128,7 @@ impl Host {
         key: &str,
         protection: nuvio_storage::secrets::SecretProtection,
     ) -> Result<Self> {
+        wait_for_previous(root);
         match (url.is_empty(), key.is_empty()) {
             (true, true) => Ok(Self::Local(Arc::new(
                 Database::open_with_protection(&root.join("nuvio.db"), protection).map_err(err)?,
@@ -353,6 +369,7 @@ impl Data {
             controller_enabled: fresh.controller_enabled,
             meta_screen: fresh.meta_screen,
             poster: fresh.poster,
+            card_depth: fresh.card_depth,
             theme: fresh.theme,
             appearance: fresh.appearance,
             ..self.clone()
@@ -407,6 +424,12 @@ impl Data {
                 })
             })
             .collect())
+    }
+    /// Every catalog Home can show, those of media servers included.
+    pub(crate) fn home_sources(&self) -> Result<Vec<Catalog>> {
+        let mut catalogs = self.catalogs()?;
+        catalogs.append(&mut self.server_catalogs()?);
+        Ok(catalogs)
     }
     pub async fn page(&self, cat: Catalog, query: &str, genre: Option<String>, skip: u32) -> Result<Rail> {
         if media_servers::home::connection(&cat).is_some() {

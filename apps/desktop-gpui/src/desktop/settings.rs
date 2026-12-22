@@ -532,7 +532,7 @@ type HomeSettingsView = (HomeCatalogSettings, Vec<Catalog>, bool, Vec<String>);
 fn load_home(data: &Data) -> Result<HomeSettingsView> {
     let settings = data.native_home_settings()?;
     let mut catalogs: Vec<_> = data
-        .catalogs()?
+        .home_sources()?
         .into_iter()
         .filter(|c| c.entry.shows_on_home())
         .collect();
@@ -2545,6 +2545,9 @@ fn hero_sources(
         {
             return title.to_owned();
         }
+        if let Some(server) = crate::services::media_servers::home::resumed(c) {
+            return format!("{server} · Continue watching");
+        }
         let clean = if c.entry.name.trim().is_empty() {
             c.manifest.name.trim()
         } else {
@@ -2555,7 +2558,7 @@ fn hero_sources(
             "series" => tr(cx, "media_series", "Series"),
             other => other,
         };
-        if kind.is_empty() {
+        if kind.is_empty() || crate::services::media_servers::home::connection(c).is_some() {
             clean.into()
         } else {
             format!("{clean} - {kind}")

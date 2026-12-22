@@ -89,16 +89,18 @@ pub(crate) fn home_keys(data: &Data) -> Result<Vec<String>> {
 }
 
 /// Whether two stored layouts show Home differently on the other devices: another order, other
-/// names, other hidden rows or other switches. The featured catalogs and following the addons'
-/// order are choices of this computer.
+/// names, other hidden rows or other switches. The featured catalogs, following the addons' order
+/// and the rows of media servers are choices of this computer.
 pub(crate) fn differs_elsewhere(data: &Data, a: &Value, b: &Value) -> Result<bool> {
     let definitions = load_definitions(data)?.rows;
     let seen = |raw: &Value| -> Result<_> {
         let settings = order::settings(raw)?;
-        let view = order::project(raw, &definitions)?;
+        let mut view = order::project(raw, &definitions)?;
+        view.stored.retain(|key| !key.starts_with("server:"));
         let rows: BTreeMap<_, _> = view
             .rows
             .into_iter()
+            .filter(|row| !row.definition.key.starts_with("server:"))
             .map(|row| (row.definition.key, (row.custom_title, row.enabled)))
             .collect();
         let switches = (settings.show_catalog_type, settings.hide_unreleased_content);

@@ -299,6 +299,13 @@ impl Watched {
         }
     }
 
+    /// The watched marks on posters.
+    pub fn show(&self, link: &Link) {
+        if let Ok(state) = stored_marks(link) {
+            link.data.show_watched_posters(&state);
+        }
+    }
+
     pub(super) async fn snapshot(&mut self, link: &Link) -> Step {
         let profile = link.data.profile;
         let (cursor, records) = link

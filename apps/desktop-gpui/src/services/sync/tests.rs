@@ -630,6 +630,50 @@ async fn a_home_layout_edit_is_sent_and_what_stays_here_is_not() {
 }
 
 #[tokio::test]
+async fn rows_of_media_servers_stay_on_this_computer() {
+    use crate::services::catalog_settings::Edit;
+    let rig = Rig::new(used).await;
+    rig.server().collections = None;
+    rig.catalogs(&["one", "two"]);
+    let server = json!({"id": "c1", "providerId": "jellyfin", "name": "Home", "address": "http://192.168.1.2:8096",
+        "remoteServerId": "s", "remoteUserId": "u", "userName": "u", "credentialRef": "k1",
+        "libraries": [{"id": "l1", "name": "Films", "kind": "movie", "selected": true}]});
+    let server = serde_json::from_value(server).unwrap();
+    rig.data.persist_server_list(&[server]).unwrap();
+    let mut session = rig.opened().await;
+    let edit = |change: Edit| {
+        let before = rig.data.native_catalog_settings().unwrap();
+        rig.data.edit_native_catalog_settings(&before, change).unwrap();
+    };
+    edit(Edit::Title("server:c1:l1".into(), "Films here".into()));
+    edit(Edit::Step {
+        source: "server:c1:l1".into(),
+        earlier: true,
+    });
+    session.send().await.unwrap();
+    assert_eq!(rig.server().sent(), NOTHING);
+    edit(Edit::Enabled("fixture:movie:two".into(), false));
+    session.send().await.unwrap();
+    assert_eq!(rig.server().sent(), ["sync_push_home_catalog_settings"]);
+    assert!(!rig.server().home.clone().unwrap().to_string().contains("server:"));
+    // Reading the account again keeps their names and places.
+    let before = rig.data.native_home_settings().unwrap();
+    rig.opened().await;
+    let after = rig.data.native_home_settings().unwrap();
+    let library = |layout: &nuvio_core::home_catalog::HomeCatalogSettings| {
+        // A catalog this computer does not offer has no place here.
+        let offered = |key: &str| key != "fixture:movie:elsewhere";
+        let mut rows: Vec<_> = layout.items.iter().filter(|row| offered(&row.key)).collect();
+        rows.sort_by_key(|row| row.order);
+        let keys: Vec<_> = rows.iter().map(|row| row.key.clone()).collect();
+        let row = rows.into_iter().find(|row| row.key == "server:c1:l1").unwrap();
+        (keys, row.custom_title.clone())
+    };
+    assert_eq!(library(&before).1, "Films here");
+    assert_eq!(library(&before), library(&after));
+}
+
+#[tokio::test]
 async fn an_account_without_a_home_layout_gets_one_only_from_a_real_edit() {
     use crate::services::{catalog_settings::Edit, settings::HomeSetting};
     let rig = Rig::new(|_| {}).await;
