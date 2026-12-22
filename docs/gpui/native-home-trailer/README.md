@@ -1,23 +1,28 @@
-# Native Home hero trailer
+# Trailers behind Home and the page of a title
 
-When **Home Layout → Hero trailers** is enabled, the active visible hero can
-start a supported preview after the release’s 800 ms delay. It begins muted;
-the banner exposes its own sound control without affecting movie playback.
-The video sits behind the native backdrop masks and does not become the main
-player or write watch/resume progress. Losing visibility, changing a card or
-route/profile, or opening foreground playback ends that preview.
+One small player (`desktop/trailer.rs`) serves both places, and the sheet of a title's
+[trailers](../native-details-trailer/README.md). It never writes to the watch history, and the film's
+own player closes it.
 
-This implementation intentionally accepts only bounded MP4 media advertised by
-an already enabled addon on its own origin, with no authentication header,
-credentials, query, redirects, separate platform audio, HLS or DRM. The decoder
-opens a private temporary file, not a remote player URL. A YouTube watch page
-remains available as an explicitly selected browser link, not an extracted or
-embedded stream. Other unsupported sources do not autoplay.
+- **Home:** with **Home Layout → Hero trailers** on, the trailer of the featured title starts 800 ms
+  after the banner rests. The banner waits for its end. Scrolling 35 % of the banner away, turning it or
+  leaving Home stops it.
+- **Page of a title:** with **Hero Trailer Playback** on, it plays over the picture and waits while the
+  page is scrolled past it. The shades fall to 30 % meanwhile, as in the release.
 
-For Linux offscreen testing, run `apps/desktop-gpui/tools/verify-desktop.sh`.
-`real_desktop_home_hero_direct_trailer` uses installed loopback fixture metadata
-and generated video. It verifies independently advancing, muted native frames
-behind the actual Home UI, cancellation and re-entry, foreground handoff and
-unchanged profile watch progress. It does not certify external providers,
-cross-platform runtime behavior, renderer-level pixel parity or audio-device
-playback.
+Both start without sound. The choice of sound is kept for each of the two places until the app closes.
+
+`services/trailer.rs` finds the video. An MP4 on the host of the addon that names it is fetched whole, up
+to 24 MB, without anything that tells who asked. Any other trailer goes through the release's
+`TrailerPlaybackResolver`, as one address with picture and sound, because the player takes no second
+address for the sound. Addresses are kept for 30 minutes.
+
+## Checks
+
+On 2026-12-22 the Windows app was used with a made-up video site: start, sound button, end, the next
+title, scrolling away and coming back. No real site was used, so what YouTube answers today is not
+covered here; `crates/nuvio-metadata/src/trailer/tests.rs` covers the resolver.
+
+`real_desktop_home_hero_direct_trailer` (`tools/verify-desktop.sh`, Linux) plays a generated MP4 of an
+addon behind Home, and checks turning the banner, leaving, coming back and opening a film. It was
+adapted to this version and not run yet.

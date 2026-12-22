@@ -183,7 +183,11 @@ fn card(
         };
     }
     cover = cover
-        .children(poster_card::depth(a, radius))
+        .children(poster_card::depth(
+            a,
+            radius,
+            a.data.as_ref().is_some_and(|d| d.card_depth.posters_enabled),
+        ))
         .child(
             a.spatial
                 .ring(key.clone(), radius, palette.focus_ring.to_rgb_u32()),

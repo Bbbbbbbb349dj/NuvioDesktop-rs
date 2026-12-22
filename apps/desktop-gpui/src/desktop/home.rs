@@ -3,10 +3,7 @@ use super::{
     view::{button, col, row},
     *,
 };
-use gpui::{
-    Div, FontWeight, MouseButton, ObjectFit, Role, div, linear_color_stop, linear_gradient, point, px, rgb,
-    rgba,
-};
+use gpui::{Div, FontWeight, MouseButton, Role, div, linear_color_stop, linear_gradient, px, rgb, rgba};
 use nuvio_core::home_catalog::HomeCatalogSettings;
 use std::collections::HashSet;
 mod feed;
@@ -15,14 +12,14 @@ mod hero_meta;
 pub(super) use hero_meta::capitalized;
 mod pager;
 mod progress;
-pub(super) use hero::{hero, persistent_background, round_button, shows_hero_slot};
+pub(super) use hero::{banner_height, hero, persistent_background, round_button, shows_hero_slot};
 
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 pub(super) use hero::hero_background_color;
 
 #[derive(Default)]
 pub(super) struct Home {
-    pub(super) trailer_preview: TrailerPreview,
+    pub(super) trailer_preview: trailer::TrailerPreview,
     pub(super) detail_trailer: Option<super::detail_trailer::Modal>,
     pub(super) continue_rows: services::continue_watching::Rows,
     progress: progress::Progress,
@@ -50,10 +47,10 @@ pub(super) struct Home {
     pub(super) feed: feed::Feed,
     hero_rails: Vec<Arc<Rail>>,
     pub(super) trailers: bool,
-    /// The sound of the trailers behind the featured titles stays as it was last chosen.
-    trailer_sound: bool,
-    trailer_pending: Option<String>,
-    trailer_link_lookup: Option<tokio::task::AbortHandle>,
+    /// The sound of the trailers behind the featured titles, and of those behind the page of a
+    /// title, stays as it was last chosen.
+    pub(super) trailer_sound: bool,
+    pub(super) page_sound: bool,
     pub(super) complete: bool,
     has_catalog_sources: bool,
     setup_failed: bool,
@@ -67,30 +64,31 @@ impl Home {
     pub(super) fn cancel_trailers(&mut self) {
         self.detail_trailer = None;
         self.trailer_preview.cancel();
-        self.cancel_trailer_link();
     }
     fn fail_setup(&mut self) {
         self.setup_failed = true;
         self.feed.loading = false;
     }
-    fn featured(&self) -> Option<&MetaPreview> {
+    pub(super) fn featured(&self) -> Option<&MetaPreview> {
         self.slides.get(self.pager.index(self.slides.len()))
+    }
+    pub(super) fn after_featured(&self) -> Option<&MetaPreview> {
+        let next = self.pager.index(self.slides.len()) + 1;
+        self.slides.get(next % self.slides.len().max(1))
+    }
+    /// How far the page is from its top, while the banner is at rest in the window in use.
+    pub(super) fn rests(&self) -> f32 {
+        let still = self.in_front.get() && self.pager.settled(Instant::now());
+        if still { self.scrolled() } else { f32::INFINITY }
     }
     /// How far the page is from its top.
     fn scrolled(&self) -> f32 {
         (-f32::from(self.scroll.offset().y)).max(0.)
     }
-    pub(super) fn cancel_trailer_link(&mut self) {
-        self.trailer_pending = None;
-        if let Some(task) = self.trailer_link_lookup.take() {
-            task.abort();
-        }
-    }
 }
 impl Drop for Home {
     fn drop(&mut self) {
         self.shelf_scroll.reset();
-        self.cancel_trailer_link()
     }
 }
 
@@ -105,295 +103,10 @@ fn update_shelves(a: &mut Desktop) {
     );
 }
 
-const PREVIEW_DELAY: Duration = Duration::from_millis(800);
-const PREVIEW_MAX: Duration = Duration::from_secs(90);
-/// The player's volume goes from 0 to 2, and 1 is the sound as it was recorded.
-const FULL_VOLUME: f64 = 1.;
 static PREVIEW_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-fn preview_epoch() -> u64 {
+pub(super) fn preview_epoch() -> u64 {
     PREVIEW_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-pub(super) struct TrailerPreview {
-    key: Option<String>,
-    epoch: u64,
-    request: Option<tokio::task::AbortHandle>,
-    listener: Option<gpui::Task<()>>,
-    commands: Option<crate::player::Connection>,
-    pub(super) file: Option<tempfile::NamedTempFile>,
-    pub(super) frame: Option<Arc<gpui::RenderImage>>,
-    pub(super) muted: bool,
-    pub(super) paused: bool,
-    #[cfg(test)]
-    pub(super) playback: Option<Arc<nuvio_core::PlayerPlaybackSnapshot>>,
-}
-impl Default for TrailerPreview {
-    fn default() -> Self {
-        Self {
-            key: None,
-            epoch: 0,
-            request: None,
-            listener: None,
-            commands: None,
-            file: None,
-            frame: None,
-            muted: true,
-            paused: true,
-            #[cfg(test)]
-            playback: None,
-        }
-    }
-}
-impl TrailerPreview {
-    pub(super) fn cancel(&mut self) {
-        self.epoch = preview_epoch();
-        self.key = None;
-        if let Some(request) = self.request.take() {
-            request.abort();
-        }
-        self.listener = None;
-        self.commands = None;
-        self.file = None;
-        #[cfg(test)]
-        {
-            self.playback = None;
-        }
-    }
-    fn drop_frame(&mut self, cx: &mut Context<Player>) {
-        if let Some(frame) = self.frame.take() {
-            cx.drop_image(frame, None);
-        }
-    }
-}
-impl Drop for TrailerPreview {
-    fn drop(&mut self) {
-        if let Some(request) = self.request.take() {
-            request.abort();
-        }
-    }
-}
-
-impl Player {
-    pub(crate) fn end_home_preview(&mut self, cx: &mut Context<Self>) {
-        if let Some(a) = self.desktop.as_mut() {
-            a.home.detail_trailer = None;
-            if a.home.trailer_preview.key.is_some() {
-                a.home.trailer_preview.cancel();
-            }
-            a.home.trailer_preview.drop_frame(cx);
-        }
-    }
-
-    pub(super) fn sync_home_preview(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.follow_window(window, cx);
-        let Some(a) = self.desktop.as_ref() else { return };
-        if let Some(modal) = &a.home.detail_trailer {
-            if !window.is_window_active() || self.commands.is_some() || !modal.matches(&a.page) {
-                self.end_home_preview(cx);
-            }
-            return;
-        }
-        let viewport = window.viewport_size();
-        let height = hero::dimensions(viewport.width.into(), viewport.height.into()).0;
-        let active = window.is_window_active()
-            && self.commands.is_none()
-            && matches!(a.page, Page::Section(Section::Home))
-            && a.home.trailers
-            && a.home.settings.hero_enabled
-            && a.home.pager.settled(Instant::now())
-            && a.home.scrolled() < height * 0.35;
-        let choice = active.then(|| a.home.featured()).flatten();
-        let Some((item, data)) = choice.zip(a.data.as_ref()) else {
-            self.end_home_preview(cx);
-            return;
-        };
-        let key = item.stable_key();
-        if a.home.trailer_preview.key.as_deref() == Some(key.as_str()) {
-            return;
-        }
-        let item = item.clone();
-        let data = data.clone();
-        self.end_home_preview(cx);
-        self.request_trailer(key, item, data, None, cx);
-    }
-
-    pub(super) fn request_trailer(
-        &mut self,
-        key: String,
-        item: MetaPreview,
-        data: services::Data,
-        selected: Option<nuvio_core::meta::MetaTrailer>,
-        cx: &mut Context<Self>,
-    ) {
-        let detail = selected.is_some();
-        let home = &mut self.app().home;
-        let muted = detail || !home.trailer_sound;
-        let preview = &mut home.trailer_preview;
-        preview.muted = muted;
-        preview.paused = true;
-        preview.key = Some(key);
-        preview.epoch = preview_epoch();
-        let epoch = preview.epoch;
-        let request = rt().spawn(async move {
-            if !detail {
-                tokio::time::sleep(PREVIEW_DELAY).await;
-            }
-            tokio::time::timeout(Duration::from_secs(9), async {
-                match selected.as_ref() {
-                    Some(selected) => data.direct_trailer(&item, Some(selected)).await,
-                    None => data.home_preview(&item).await,
-                }
-            })
-            .await
-            .ok()?
-            .ok()?
-        });
-        preview.request = Some(request.abort_handle());
-        cx.spawn(async move |entity, cx| {
-            let file = request.await.ok().flatten();
-            let _ = entity.update(cx, |v, cx| {
-                if v.commands.is_some() {
-                    return;
-                }
-                let Some(a) = v.desktop.as_mut().filter(|a| active_preview(a, epoch)) else {
-                    return;
-                };
-                a.home.trailer_preview.request = None;
-                if let Some(file) = file {
-                    v.start_home_preview(epoch, file, cx);
-                } else if let Some(modal) = a.home.detail_trailer.as_mut() {
-                    modal.unavailable = true;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn start_home_preview(&mut self, epoch: u64, file: tempfile::NamedTempFile, cx: &mut Context<Self>) {
-        use crate::player::{Command, open_config};
-        let Some(source) = file.path().to_str() else {
-            self.preview_open_failed(cx);
-            return;
-        };
-        let Ok((commands, mut output)) = open_config(nuvio_core::PlayerInitConfig {
-            source_url: source.to_owned(),
-            play_when_ready: false,
-            decoder_priority: nuvio_core::DecoderPriority::Software,
-            ..Default::default()
-        }) else {
-            self.preview_open_failed(cx);
-            return;
-        };
-        // Always start paused. The decoder sees volume before its first resume command.
-        let preview = &mut self.app().home.trailer_preview;
-        let volume = if preview.muted { 0. } else { FULL_VOLUME };
-        if commands.try_send(Command::Volume(volume)).is_err() {
-            self.preview_open_failed(cx);
-            return;
-        }
-        if let Some(viewport) = crate::presentation::Viewport::new([640., 360.], 1., false) {
-            commands.set_viewport(viewport);
-        }
-        preview.commands = Some(commands);
-        preview.file = Some(file);
-        let started = Instant::now();
-        preview.listener = Some(cx.spawn(async move |entity, cx| {
-            let mut resumed = false;
-            while output.changed().await.is_ok() {
-                let latest = output.borrow_and_update().clone();
-                let more = entity
-                    .update(cx, |v, cx| {
-                        if v.commands.is_some() {
-                            return false;
-                        }
-                        let Some(a) = v.desktop.as_mut().filter(|a| active_preview(a, epoch)) else {
-                            return false;
-                        };
-                        let preview = &mut a.home.trailer_preview;
-                        preview.paused = latest.playback.paused;
-                        #[cfg(test)]
-                        {
-                            preview.playback = Some(latest.playback.clone());
-                        }
-                        if latest.error.is_some() || latest.playback.ended || started.elapsed() > PREVIEW_MAX
-                        {
-                            if let Some(modal) = a.home.detail_trailer.as_mut() {
-                                modal.unavailable = latest.error.is_some();
-                                modal.ended = !modal.unavailable;
-                            }
-                            preview.commands = None;
-                            preview.file = None;
-                            preview.drop_frame(cx);
-                            cx.notify();
-                            return false;
-                        }
-                        if !resumed && latest.playback.duration_ms > 0 && !latest.playback.loading {
-                            resumed = preview
-                                .commands
-                                .as_ref()
-                                .is_some_and(|c| c.try_send(Command::SetPaused(false)).is_ok());
-                        }
-                        if let Some(frame) = latest.frame
-                            && preview.frame.as_ref().is_none_or(|old| old.id != frame.id)
-                        {
-                            preview.drop_frame(cx);
-                            preview.frame = Some(frame);
-                            cx.notify();
-                        }
-                        true
-                    })
-                    .unwrap_or(false);
-                if !more {
-                    break;
-                }
-            }
-        }));
-    }
-
-    fn preview_open_failed(&mut self, cx: &mut Context<Self>) {
-        if let Some(modal) = self.app().home.detail_trailer.as_mut() {
-            modal.unavailable = true;
-            cx.notify();
-        }
-    }
-
-    pub(super) fn pause_detail_trailer(&mut self, paused: bool, cx: &mut Context<Self>) {
-        let preview = &mut self.app().home.trailer_preview;
-        if let Some(commands) = &preview.commands
-            && commands
-                .try_send(crate::player::Command::SetPaused(paused))
-                .is_ok()
-        {
-            preview.paused = paused;
-            cx.notify();
-        }
-    }
-
-    pub(super) fn toggle_preview_audio(&mut self, cx: &mut Context<Self>) {
-        let home = &mut self.app().home;
-        let preview = &mut home.trailer_preview;
-        let volume = if preview.muted { FULL_VOLUME } else { 0. };
-        if let Some(commands) = &preview.commands
-            && commands.try_send(crate::player::Command::Volume(volume)).is_ok()
-        {
-            preview.muted = !preview.muted;
-            if home.detail_trailer.is_none() {
-                home.trailer_sound = !preview.muted;
-            }
-            cx.notify();
-        }
-    }
-}
-
-fn active_preview(a: &Desktop, epoch: u64) -> bool {
-    a.home.trailer_preview.epoch == epoch
-        && (matches!(a.page, Page::Section(Section::Home))
-            || a.home
-                .detail_trailer
-                .as_ref()
-                .is_some_and(|modal| modal.matches(&a.page)))
 }
 
 // Kotlin Random(seed), used for the upstream deterministic catalog presentation order only.
@@ -669,60 +382,8 @@ impl Player {
         if old != new {
             let place = new.iter().position(|key| Some(key) == shown.as_ref());
             home.pager.place(place.unwrap_or(0));
-            if place.is_none() {
-                home.cancel_trailer_link();
-            }
         }
         self.load_hero_details(cx);
-    }
-
-    fn open_home_trailer(&mut self, item: MetaPreview, cx: &mut Context<Self>) {
-        let a = self.app();
-        let k = item.stable_key();
-        if !a.home.trailers
-            || a.home.trailer_pending.is_some()
-            || !matches!(a.page, Page::Section(Section::Home))
-        {
-            return;
-        }
-        let Some(data) = a.data.clone() else { return };
-        a.home.trailer_pending = Some(k.clone());
-        let route = a.generation;
-        let work = rt().spawn(async move {
-            let result = tokio::time::timeout(Duration::from_secs(8), data.meta(&item.kind, &item.id))
-                .await
-                .ok()?
-                .ok()?;
-            services::home::public_trailer_url(&result.trailers)
-        });
-        self.app().home.trailer_link_lookup = Some(work.abort_handle());
-        cx.spawn(async move |weak, cx| {
-            let Ok(url) = work.await else { return };
-            let _ = weak.update(cx, |v, cx| {
-                let Some(a) = v
-                    .desktop
-                    .as_mut()
-                    .filter(|a| a.generation == route && matches!(a.page, Page::Section(Section::Home)))
-                else {
-                    return;
-                };
-                if a.home.trailer_pending.as_deref() != Some(&k) {
-                    return;
-                }
-                a.home.trailer_pending = None;
-                a.home.trailer_link_lookup = None;
-                if a.home.featured().is_some_and(|m| m.stable_key() == k) {
-                    if let Some(url) = url {
-                        cx.open_url(&url)
-                    } else {
-                        a.notice = Some("No public trailer link is available for this title.".into());
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
     }
 }
 pub(super) fn background_mode(raw: &str) -> nuvio_core::meta_screen::MetaScreenBackgroundMode {
@@ -956,19 +617,16 @@ mod native_fixture {
                             a.home.trailer_preview.key.is_some(),
                             a.home.trailer_preview.commands.is_some(),
                             a.home.trailer_preview.frame.is_some(),
-                            a.home
-                                .trailer_preview
-                                .playback
-                                .as_ref()
-                                .map(|p| (p.position_ms, p.volume_level)),
+                            (
+                                a.home.trailer_preview.playback.position_ms,
+                                a.home.trailer_preview.playback.volume_level,
+                            ),
                         )
                     })
                     .unwrap();
-                if state.4
-                    && state
-                        .5
-                        .is_some_and(|(position, volume)| position > 300 && volume == 0.)
-                {
+                // Only a trailer that was asked for has its sound.
+                let volume = if details { 1. } else { 0. };
+                if state.4 && state.5.0 > 300 && state.5.1 == volume {
                     break;
                 }
                 assert!(
@@ -983,7 +641,7 @@ mod native_fixture {
             assert!(p.commands.is_none());
             assert!(p.output.frame.is_none());
             let preview = &p.app().home.trailer_preview;
-            assert!(preview.muted && preview.file.is_some());
+            assert!(preview.muted != details && preview.file.is_some());
         };
         action(&mut app, win, verify);
         if details {
@@ -1195,7 +853,7 @@ mod native_fixture {
             }
         };
         let click = |app: &mut HeadlessAppContext, b: gpui::Bounds<gpui::Pixels>| {
-            let position = point(b.left() + b.size.width * 0.5, b.top() + b.size.height * 0.5);
+            let position = gpui::point(b.left() + b.size.width * 0.5, b.top() + b.size.height * 0.5);
             app.update_window(win.into(), |_, w, cx| {
                 w.simulate_mouse_move(position, cx);
                 w.draw(cx).clear(cx);
@@ -1225,7 +883,7 @@ mod native_fixture {
             !a.home.feed.loading && a.home.feed.failed.len() == 1 && a.rails.is_empty()
         });
         app.update_window(win.into(), |_, w, cx| {
-            w.simulate_mouse_move(point(px(1000.), px(703.)), cx);
+            w.simulate_mouse_move(gpui::point(px(1000.), px(703.)), cx);
             w.draw(cx).clear(cx);
         })
         .unwrap();
@@ -1293,7 +951,7 @@ mod native_fixture {
             .unwrap();
         app.simulate_window_scale_factor_change(win.into(), 1.0);
         app.update_window(win.into(), |_, w, cx| {
-            w.simulate_mouse_move(point(px(990.), px(550.)), cx)
+            w.simulate_mouse_move(gpui::point(px(990.), px(550.)), cx)
         })
         .unwrap();
         let start = Instant::now();

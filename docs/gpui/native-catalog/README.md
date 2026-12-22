@@ -2,7 +2,10 @@
 
 Catalog has separate profile-local in-memory scroll and paging states for the
 catalog, query and genre. Opening Details and going back keeps the existing
-viewport and data. Discover does not share the Catalog scroll handle. The
+viewport and data. The cards have the size, the shape and the labels of the
+user's poster style, and static tiles stand in for them while the first page
+loads. Discover is part of the Search page, scrolls with it and has its own rows
+(`desktop/poster_grid.rs`). The
 upstream 3-duplicate cutoff lets a provider overlap pages without fetching an
 unchanging feed forever. Render-driven paging checks the current route,
 generation and raw cursor before starting a request; failures need an explicit

@@ -281,7 +281,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                 }
                 return;
             }
-            if v.detail_trailer_key(event, cx) {
+            if v.detail_trailer_key(event, window, cx) {
                 return;
             }
             if v.resume_launch_escape(event, cx) {
@@ -295,13 +295,6 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                 v.desktop_key(event, window, cx);
             }
         }));
-    if let Some(sheet) = super::detail_trailer::sheet(a, width, height, cx) {
-        let backdrop = match &a.page {
-            Page::Details(m) => super::details::backdrop(m, a, (width, height), window, cx),
-            _ => div(),
-        };
-        return root.relative().child(backdrop).child(sheet);
-    }
     let person_page = matches!(a.page, Page::People(_));
     let mut page = match &a.page {
         Page::Calendar(alerts) => super::calendar::render(*alerts, a, width, height, cx),
@@ -662,6 +655,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         r.relative().child(sheet)
     });
     let root = root.children(super::shuffle::overlay(a, height, window, cx));
+    let root = root.children(super::detail_trailer::overlay(a, width, height, window, cx));
     root.relative()
         .when_some(super::poster_preview::overlay(a, width, height, cx), |r, p| {
             r.child(p)

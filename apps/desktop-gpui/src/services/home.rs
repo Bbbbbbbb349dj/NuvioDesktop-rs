@@ -2,10 +2,7 @@
 use super::{Catalog, Data, Rail, Result, err, now, settings};
 use futures::{StreamExt, stream};
 use nuvio_core::{
-    collections::Collection,
-    home_catalog::HomeCatalogSettings,
-    meta::{MetaPreview, MetaTrailer},
-    poster::PosterCardStyle,
+    collections::Collection, home_catalog::HomeCatalogSettings, meta::MetaPreview, poster::PosterCardStyle,
 };
 use std::{collections::HashSet, hash::Hasher, sync::Arc};
 use tokio::sync::mpsc::Sender;
@@ -301,26 +298,6 @@ impl Data {
     }
 }
 
-/// Construct the public, first-party watch URL from a valid provider-advertised video ID.
-/// Do not open a metadata-supplied arbitrary URL or perform any extraction/authentication.
-pub(crate) fn public_trailer_url(trailers: &[MetaTrailer]) -> Option<String> {
-    let mut eligible = Vec::new();
-    for t in trailers {
-        if t.site.trim().eq_ignore_ascii_case("youtube")
-            && t.key.len() == 11
-            && t.key
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        {
-            let mut c = t.clone();
-            c.url = None;
-            eligible.push(c);
-        }
-    }
-    let trailer = nuvio_core::hero_trailer::select_hero_trailer(&eligible)?;
-    Some(format!("https://www.youtube.com/watch?v={}", trailer.key))
-}
-
 #[cfg(test)]
 pub(crate) mod fixture {
     use super::*;
@@ -453,7 +430,7 @@ pub(crate) mod fixture {
         reply.join().unwrap();
     }
     #[test]
-    fn home_limits_trailer_links_to_first_party_watch_urls_and_preserves_poster_storage() {
+    fn the_switch_of_home_trailers_keeps_the_rest_of_the_poster_style() {
         let data = Data::new(Arc::new(nuvio_storage::Database::open_in_memory().unwrap()), 2, 1).unwrap();
         let key = nuvio_storage::profile_setting_key("poster_card_style", 2);
         data.db
@@ -471,23 +448,6 @@ pub(crate) mod fixture {
                 .unwrap()
                 .unwrap()
                 .contains("futureSettings")
-        );
-        let malicious = MetaTrailer {
-            key: "https://other.invalid/video".into(),
-            site: "YouTube".into(),
-            ..Default::default()
-        };
-        assert!(public_trailer_url(&[malicious]).is_none());
-        let legit = MetaTrailer {
-            key: "aB_4-56cdEf".into(),
-            site: "YouTube".into(),
-            kind: "Trailer".into(),
-            url: Some("https://other.invalid/video".into()),
-            ..Default::default()
-        };
-        assert_eq!(
-            public_trailer_url(&[legit]).as_deref(),
-            Some("https://www.youtube.com/watch?v=aB_4-56cdEf")
         );
     }
 }

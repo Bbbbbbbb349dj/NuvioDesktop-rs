@@ -227,7 +227,6 @@ impl Player {
         } else {
             home.pager.turn(page, length, Instant::now());
         }
-        home.cancel_trailer_link();
         cx.notify();
     }
 
@@ -261,9 +260,7 @@ impl Player {
                         a.home.rotation == token && matches!(a.page, Page::Section(Section::Home))
                     })?;
                     let (now, home) = (Instant::now(), &mut a.home);
-                    let preview = &home.trailer_preview;
-                    let trailer = preview.request.is_some() || preview.commands.is_some();
-                    let held = trailer || home.trailer_pending.is_some() || !home.in_front.get();
+                    let held = home.trailer_preview.busy() || !home.in_front.get();
                     if held || home.slides.len() < 2 {
                         home.pager.stay(now);
                         return Some(TURN);
@@ -317,7 +314,6 @@ pub(super) fn swipes(a: &Desktop, width: f32, cx: &Context<Player>) -> Canvas<Hi
                     let held = home.pager.dragging();
                     let follows = home.pager.drag(at, Instant::now());
                     if held || follows {
-                        home.cancel_trailer_link();
                         cx.notify();
                     }
                     follows
@@ -353,7 +349,7 @@ mod tests {
     use super::*;
 
     fn at(x: f32, y: f32) -> Point<Pixels> {
-        point(px(x), px(y))
+        gpui::point(px(x), px(y))
     }
 
     #[test]

@@ -56,6 +56,8 @@ compose_tracking_list_picker_loading
 compose_tracking_list_picker_subtitle
 continue_watching_up_next
 continue_watching_up_next_episode
+detail_tab_trailer
+detail_trailer_category_count
 details_comments_trakt_load_failed_with_code
 floating_prompt_continue_where_left_off
 home_view_details
@@ -134,6 +136,7 @@ pin_incorrect
 pin_locked_try_again
 play_manually
 player_next_episode
+player_seek_position
 player_skip_intro
 profile_already_active
 profile_edit_add_title
@@ -501,6 +504,11 @@ tracking_lists_update_failed
 tracking_removal_impact_history_and_rating
 tracking_remove_confirmation_message
 tracking_remove_confirmation_title
+trailer_close
+trailer_enter_fullscreen
+trailer_exit_fullscreen
+trailer_no_playable_stream
+trailer_unable_to_play
 trakt_authorization_denied
 trakt_authorization_expired_reconnect
 trakt_connected_status

@@ -89,6 +89,7 @@ mod text_field;
 mod toast;
 mod tooltip;
 mod topbar;
+mod trailer;
 mod usenet;
 mod view;
 mod zoom_menu;
@@ -965,7 +966,10 @@ impl Player {
             return;
         }
         if key == "escape" {
-            if a.details_menu {
+            if a.details_ui.trailer_menu {
+                a.details_ui.trailer_menu = false;
+                cx.stop_propagation();
+            } else if a.details_menu {
                 a.details_menu = false;
                 cx.stop_propagation();
             } else if a.fields.focus.take().is_none() {
