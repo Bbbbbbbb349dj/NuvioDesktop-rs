@@ -319,6 +319,12 @@ pub(super) fn layout(content: Div, a: &Desktop, available_width: f32, cx: &Conte
         Page::Section(Section::Addons) => "settings-scroll-addons".into(),
         _ => format!("settings-scroll-{}", selected.label()),
     };
+    // Catalogs scrolls its own pane while a row is dragged.
+    let scroll = if matches!(&a.page, Page::Setting(name) if name == catalogs::ROUTE) {
+        a.native_settings.catalog_scroll.clone()
+    } else {
+        a.panes.handle(&scroll_id)
+    };
     let pane = col()
         .id(scroll_id)
         .flex_1()
@@ -330,6 +336,7 @@ pub(super) fn layout(content: Div, a: &Desktop, available_width: f32, cx: &Conte
         .pt(px(if wide { top } else { 12. }))
         .pb(px(40.))
         .overflow_y_scroll()
+        .track_scroll(&scroll)
         .when(wide, |pane| {
             pane.tab_group()
                 .tab_stop(false)
@@ -351,6 +358,17 @@ pub(super) fn layout(content: Div, a: &Desktop, available_width: f32, cx: &Conte
     } else {
         pane
     };
+    // `topOffset`: the wide pane starts below the page heading.
+    let bar = super::scrollbar::vertical("settings-scrollbar", &scroll, super::scrollbar::Tone::themed(a));
+    let pane = div()
+        .relative()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .h_full()
+        .child(pane)
+        .child(bar.top(if wide { 112. } else { 8. }));
     if !wide {
         return div().size_full().min_h_0().flex().child(pane);
     }

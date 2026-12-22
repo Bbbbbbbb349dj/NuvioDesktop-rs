@@ -48,6 +48,7 @@ mod poster_preview;
 mod poster_style;
 mod resume_launch;
 mod profile_picker;
+mod scrollbar;
 mod series;
 mod settings;
 mod shell;
@@ -274,6 +275,10 @@ pub struct Desktop {
     usenet_settings: usenet::Ui,
     poster_width_options: bool,
     stream_filter: Option<String>,
+    /// The page scroller of the screens that keep no position of their own.
+    page_scroll: gpui::ScrollHandle,
+    /// Settings panes, by page.
+    panes: scrollbar::Panes,
     stream_results: streams::Results,
     stream_groups: Vec<services::stream_search::Group>,
     stream_search: Option<gpui::Task<()>>,
@@ -381,6 +386,8 @@ impl Desktop {
             home_collections: vec![],
             poster_width_options: false,
             stream_filter: None,
+            page_scroll: gpui::ScrollHandle::new(),
+            panes: Default::default(),
             stream_results: Default::default(),
             stream_groups: Vec::new(),
             stream_search: None,
@@ -527,6 +534,7 @@ impl Desktop {
         self.series_ui.menu = None;
         self.series_ui.season_menu = None;
         self.notice = None;
+        self.panes.clear();
         self.stream_results.invalidate();
         self.stream_groups.clear();
         self.stream_search = None;

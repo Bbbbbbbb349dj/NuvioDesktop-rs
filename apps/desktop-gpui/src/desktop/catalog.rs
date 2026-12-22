@@ -254,7 +254,14 @@ fn grid(a: &Desktop, kind: Grid, width: f32, height: f32, cx: &Context<Player>) 
     })
     .track_scroll(&scroll)
     .size_full();
-    div().h(px(height.max(130.))).min_h(px(100.)).w_full().child(list)
+    let bar = super::scrollbar::vertical("catalog-scrollbar", &scroll, super::scrollbar::Tone::themed(a));
+    div()
+        .relative()
+        .h(px(height.max(130.)))
+        .min_h(px(100.))
+        .w_full()
+        .child(list)
+        .child(bar)
 }
 
 pub(in crate::desktop) fn header(title: String, subtitle: Option<String>, cx: &Context<Player>) -> Div {

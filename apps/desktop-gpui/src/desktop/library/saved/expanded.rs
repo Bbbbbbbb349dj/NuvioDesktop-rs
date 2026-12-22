@@ -358,14 +358,21 @@ pub(in crate::desktop) fn render_section(
     })
     .track_scroll(&scroll)
     .size_full();
+    let bar = crate::desktop::scrollbar::vertical(
+        "saved-section-scrollbar",
+        &scroll,
+        crate::desktop::scrollbar::Tone::themed(app),
+    );
     surface = surface.child(
         div()
+            .relative()
             .px(px(layout.pad))
             .pt(px(12.))
             .flex_1()
             .min_h_0()
             .w_full()
-            .child(list),
+            .child(list)
+            .child(bar),
     );
     surface
 }

@@ -7,6 +7,16 @@ use gpui::{Div, FontWeight, ObjectFit, Role, div, linear_color_stop, linear_grad
 use nuvio_core::meta_screen::{MetaScreenBackgroundMode as BackMode, MetaScreenSectionKey as SectionKey};
 const TEXT: u32 = 0xf5f7f8;
 
+/// Over a backdrop the page's scrollbar contrasts with its color, not with the theme.
+pub(super) fn scrollbar_tone(m: &MetaDetails, a: &Desktop) -> Option<super::scrollbar::Tone> {
+    a.data.as_ref()?.images.as_ref()?;
+    let url = m.background.as_ref().or(m.poster.as_ref())?;
+    let backdrop = a.artwork.detail_swatch(url);
+    Some(super::scrollbar::Tone::over(backdrop.unwrap_or_else(|| {
+        super::shell::colors(a).background.to_rgb_u32()
+    })))
+}
+
 pub(super) fn backdrop_tint(swatch: Option<u32>, base: u32) -> u32 {
     let Some(swatch) = swatch else { return base };
     let blend = |shift: u32| {

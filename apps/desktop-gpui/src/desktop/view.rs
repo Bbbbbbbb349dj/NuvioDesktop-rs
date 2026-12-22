@@ -387,7 +387,7 @@ mod addons_shell_tests {
     }
 }
 
-fn addons_standalone(content: Div, cx: &Context<Player>) -> Div {
+fn addons_standalone(content: Div, a: &Desktop, cx: &Context<Player>) -> Div {
     let rtl = crate::locale::is_rtl(cx);
     let back = crate::locale::tr(cx, "action_back", "Back");
     let fullscreen = crate::locale::tr(cx, "action_fullscreen", "Fullscreen");
@@ -468,17 +468,29 @@ fn addons_standalone(content: Div, cx: &Context<Player>) -> Div {
                     }
                 }),
         );
+    let scroll = a.panes.handle("addons-standalone");
+    let bar = super::scrollbar::vertical(
+        "addons-standalone-scrollbar",
+        &scroll,
+        super::scrollbar::Tone::themed(a),
+    );
+    let list = div()
+        .id("addons-standalone-scroll")
+        .size_full()
+        .px(px(16.))
+        .pt(px(6.))
+        .pb(px(24.))
+        .overflow_y_scroll()
+        .track_scroll(&scroll)
+        .child(content);
     col().size_full().min_h_0().gap_0().child(header).child(
         div()
-            .id("addons-standalone-scroll")
+            .relative()
             .w_full()
             .flex_1()
             .min_h_0()
-            .px(px(16.))
-            .pt(px(6.))
-            .pb(px(24.))
-            .overflow_y_scroll()
-            .child(content),
+            .child(list)
+            .child(bar),
     )
 }
 
@@ -669,7 +681,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     if inline_addons {
                         content
                     } else {
-                        addons_standalone(content, cx)
+                        addons_standalone(content, a, cx)
                     }
                 }
                 Section::Settings => super::settings::root(
@@ -832,44 +844,51 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             .flatten(),
         |r, backdrop| r.relative().child(backdrop),
     );
+    let scrolls = !settings
+        && (!full_calendar || width <= height)
+        && !full_editor
+        && !expanded_saved
+        && !person_page
+        && !matches!(a.page, Page::Catalog(_));
+    let position = match &a.page {
+        Page::Section(Section::Home) => &a.home.scroll,
+        Page::Details(_) => &a.series_ui.page_scroll,
+        Page::LibraryExtras(super::library::Screen::Folder(folder)) => &folder.scroll,
+        _ => &a.page_scroll,
+    };
+    let locked = !std::ptr::eq(position, &a.page_scroll);
+    let scroller = div()
+        .id("page-scroll")
+        .size_full()
+        .when(scrolls, |e| e.overflow_y_scroll().track_scroll(position))
+        .when(scrolls && locked, |e| e.restrict_scroll_to_axis())
+        .when(settings && side, |e| e.pl(px(super::shell::reserved(a))))
+        .when(matches!(a.page, Page::Section(Section::Home)), |e| {
+            e.on_scroll(cx.listener(|v, event, _, cx| {
+                let home = &mut v.app().home;
+                home.shelf_scroll.observe_page_scroll(event);
+                home.continue_hold = None;
+                cx.notify();
+            }))
+        })
+        .child(page);
+    // The streams list and the wide panes carry their own bar.
+    let bar = (scrolls && !matches!(a.page, Page::Streams { .. })).then(|| {
+        let tone = match &a.page {
+            Page::Details(m) => super::details::scrollbar_tone(m, a),
+            _ => None,
+        };
+        let tone = tone.unwrap_or_else(|| super::scrollbar::Tone::themed(a));
+        super::scrollbar::vertical("page-scrollbar", position, tone)
+    });
     let root = root.child(
         div()
-            .id("page-scroll")
+            .relative()
             .flex_1()
             .min_h_0()
-            .size_full()
-            .when(
-                !settings
-                    && (!full_calendar || width <= height)
-                    && !full_editor
-                    && !expanded_saved
-                    && !person_page
-                    && !matches!(a.page, Page::Catalog(_)),
-                |e| e.overflow_y_scroll(),
-            )
-            .when(settings && side, |e| e.pl(px(super::shell::reserved(a))))
-            .when(matches!(a.page, Page::Section(Section::Home)), |e| {
-                e.track_scroll(&a.home.scroll).restrict_scroll_to_axis()
-            })
-            .when_some(
-                match &a.page {
-                    Page::LibraryExtras(super::library::Screen::Folder(folder)) => Some(&folder.scroll),
-                    _ => None,
-                },
-                |e, scroll| e.track_scroll(scroll).restrict_scroll_to_axis(),
-            )
-            .when(matches!(a.page, Page::Details(_)), |e| {
-                e.track_scroll(&a.series_ui.page_scroll).restrict_scroll_to_axis()
-            })
-            .when(matches!(a.page, Page::Section(Section::Home)), |e| {
-                e.on_scroll(cx.listener(|v, event, _, cx| {
-                    let home = &mut v.app().home;
-                    home.shelf_scroll.observe_page_scroll(event);
-                    home.continue_hold = None;
-                    cx.notify();
-                }))
-            })
-            .child(page),
+            .w_full()
+            .child(scroller)
+            .children(bar),
     );
     let root = root.when(matches!(a.page, Page::Details(_) | Page::Streams { .. }), |r| {
         r.relative()

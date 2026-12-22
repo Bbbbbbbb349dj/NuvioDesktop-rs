@@ -218,6 +218,8 @@ mod desktop {
             div()
         }
     }
+    #[allow(dead_code, reason = "This screen uses one kind of scroll container")]
+    mod scrollbar;
     mod shell {
         pub struct Color;
         impl Color {
@@ -227,10 +229,12 @@ mod desktop {
         }
         pub struct Palette {
             pub background_card: Color,
+            pub secondary: Color,
         }
         pub fn colors(_: &super::Desktop) -> Palette {
             Palette {
                 background_card: Color,
+                secondary: Color,
             }
         }
     }

@@ -1,6 +1,7 @@
 //! Native responsive Person presentation. Data and credit targets remain owned
 //! by the existing metadata route and selected profile.
 use super::super::home_scroll::{HomeScroll, ShelfKey};
+use super::super::scrollbar;
 use super::credits::{Credit, CreditProjection};
 use super::{BrowsePage, Data, Desktop, MetaPreview, PersonDetail, Player, Status};
 use gpui::{
@@ -41,11 +42,6 @@ impl State {
             shelves: Default::default(),
             focus: Default::default(),
         }
-    }
-    #[cfg(test)]
-    #[allow(dead_code)] // Read by the isolated renderer verification adapter.
-    pub(super) fn expanded(&self) -> bool {
-        self.expanded.get()
     }
     #[cfg(test)]
     #[allow(dead_code)] // Read by the isolated renderer verification adapter.
@@ -907,46 +903,60 @@ pub(super) fn render(
                     || loading_rails(a, wide, width),
                     |p| rails(p, state, a, &state.results, width - 433., true, cx),
                 );
+                let sidebar = bar("person-sidebar-scrollbar", &state.sidebar, a);
+                let results_bar = bar("person-results-scrollbar", &state.results, a);
                 div()
                     .flex()
                     .size_full()
                     .pt(px(34.))
                     .child(
                         div()
-                            .id("person-sidebar")
+                            .relative()
                             .flex_none()
                             .w(px(392.))
                             .h_full()
-                            .overflow_y_scroll()
-                            .restrict_scroll_to_axis()
-                            .track_scroll(&state.sidebar)
                             .child(
-                                column()
-                                    .pl(px(40.))
-                                    .pr(px(36.))
-                                    .pt(px(if ready.is_some() { 72. } else { 40. }))
-                                    .pb(px(42.))
-                                    .child(ident),
-                            ),
+                                div()
+                                    .id("person-sidebar")
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .restrict_scroll_to_axis()
+                                    .track_scroll(&state.sidebar)
+                                    .child(
+                                        column()
+                                            .pl(px(40.))
+                                            .pr(px(36.))
+                                            .pt(px(if ready.is_some() { 72. } else { 40. }))
+                                            .pb(px(42.))
+                                            .child(ident),
+                                    ),
+                            )
+                            .child(sidebar),
                     )
                     .child(div().flex_none().w(px(1.)).h_full().bg(rgba(0xffffff20)))
                     .child(
                         div()
-                            .id("person-results")
+                            .relative()
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .overflow_y_scroll()
-                            .restrict_scroll_to_axis()
-                            .track_scroll(&state.results)
-                            .on_scroll({
-                                let st = state.clone();
-                                move |e, w, _| {
-                                    st.shelves.observe_page_scroll(e);
-                                    w.refresh();
-                                }
-                            })
-                            .child(column().pl(px(40.)).pb(px(40.)).child(results)),
+                            .child(
+                                div()
+                                    .id("person-results")
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .restrict_scroll_to_axis()
+                                    .track_scroll(&state.results)
+                                    .on_scroll({
+                                        let st = state.clone();
+                                        move |e, w, _| {
+                                            st.shelves.observe_page_scroll(e);
+                                            w.refresh();
+                                        }
+                                    })
+                                    .child(column().pl(px(40.)).pb(px(40.)).child(results)),
+                            )
+                            .child(results_bar),
                     )
             } else {
                 let ident = ready.map_or_else(
@@ -957,29 +967,34 @@ pub(super) fn render(
                     || loading_rails(a, wide, width),
                     |p| rails(p, state, a, &state.compact, width, false, cx),
                 );
-                div().size_full().child(
-                    div()
-                        .id("person-compact")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .restrict_scroll_to_axis()
-                        .track_scroll(&state.compact)
-                        .on_scroll({
-                            let st = state.clone();
-                            move |e, w, _| {
-                                st.shelves.observe_page_scroll(e);
-                                w.refresh();
-                            }
-                        })
-                        .child(
-                            column()
-                                .pt(px(48.))
-                                .pb(px(40.))
-                                .gap(px(24.))
-                                .child(ident.px(px(20.)))
-                                .child(results),
-                        ),
-                )
+                let compact = bar("person-compact-scrollbar", &state.compact, a);
+                div()
+                    .relative()
+                    .size_full()
+                    .child(
+                        div()
+                            .id("person-compact")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .restrict_scroll_to_axis()
+                            .track_scroll(&state.compact)
+                            .on_scroll({
+                                let st = state.clone();
+                                move |e, w, _| {
+                                    st.shelves.observe_page_scroll(e);
+                                    w.refresh();
+                                }
+                            })
+                            .child(
+                                column()
+                                    .pt(px(48.))
+                                    .pb(px(40.))
+                                    .gap(px(24.))
+                                    .child(ident.px(px(20.)))
+                                    .child(results),
+                            ),
+                    )
+                    .child(compact)
             }
         }
     });
@@ -1016,6 +1031,11 @@ pub(super) fn render(
         ),
     )
 }
+
+fn bar(id: &'static str, scroll: &ScrollHandle, a: &Desktop) -> scrollbar::Scrollbar {
+    scrollbar::vertical(id, scroll, scrollbar::Tone::themed(a))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -198,6 +198,8 @@ struct Viewport {
     row_order: Vec<usize>,
     row_positions: HashMap<usize, (usize, usize)>,
     list: Option<gpui::ListState>,
+    /// The width the rows not drawn yet were last estimated for.
+    estimated: Rc<std::cell::Cell<f32>>,
     measurement: std::cell::Cell<(u32, u32, Option<usize>)>,
 }
 impl Viewport {
@@ -211,16 +213,15 @@ impl Viewport {
                 row_order.push(source);
             }
         }
-        let list = (row_order.len() > VIRTUAL_THRESHOLD).then(|| {
-            gpui::ListState::new(entries.len(), gpui::ListAlignment::Top, px(120.))
-                .with_uniform_item_height(px(73.))
-        });
+        let list = (row_order.len() > VIRTUAL_THRESHOLD)
+            .then(|| gpui::ListState::new(entries.len(), gpui::ListAlignment::Top, px(120.)));
         Self {
             selected,
             entries,
             row_order,
             row_positions,
             list,
+            estimated: Default::default(),
             measurement: Default::default(),
         }
     }
@@ -232,6 +233,7 @@ impl Viewport {
         let Some(list) = &self.list else { return };
         if old.0 != width.to_bits() || old.1 != height.to_bits() {
             list.remeasure();
+            self.estimated.set(0.);
         } else if old.2 != menu {
             for source in [old.2, menu].into_iter().flatten() {
                 if let Some((index, _)) = self.row_positions.get(&source) {
@@ -714,6 +716,7 @@ pub(super) fn screen(
         )
     }
     pane = pane.child(chips).children(active_scrapers(&groups, cx));
+    let tone = super::scrollbar::Tone::themed(a);
     if let Some(list_state) = viewport.list.as_ref() {
         let weak = cx.weak_entity();
         let results = viewport.clone();
@@ -754,17 +757,24 @@ pub(super) fn screen(
             })
             .unwrap_or_else(|_| div().into_any_element())
         })
-        .flex_1()
-        .min_h_0()
-        .w_full()
+        .size_full()
         .px(px(12.));
-        return scene.child(pane.child(virtual_list));
+        let bar = super::scrollbar::vertical(
+            "streams-scrollbar",
+            super::scrollbar::Target::Rows {
+                list: list_state.clone(),
+                estimated: viewport.estimated.clone(),
+            },
+            tone,
+        );
+        return scene.child(pane.child(framed(virtual_list, bar)));
     }
+    let scroll = a.panes.handle("streams");
     let mut list = col()
         .id("stream-list")
-        .flex_1()
-        .min_h_0()
+        .size_full()
         .overflow_y_scroll()
+        .track_scroll(&scroll)
         .restrict_scroll_to_axis()
         .px(px(12.))
         .pt(px(12.))
@@ -799,7 +809,19 @@ pub(super) fn screen(
             }
         }
     }
-    scene.child(pane.child(list))
+    let bar = super::scrollbar::vertical("streams-scrollbar", &scroll, tone);
+    scene.child(pane.child(framed(list, bar)))
+}
+
+/// The list with its scrollbar over its right edge.
+fn framed(list: impl IntoElement, bar: super::scrollbar::Scrollbar) -> Div {
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .child(list)
+        .child(bar)
 }
 
 fn refresh_icon(spinning: bool) -> gpui::AnyElement {
