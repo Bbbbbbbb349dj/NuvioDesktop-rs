@@ -4,6 +4,7 @@
 // No existing application source or runtime profile/account data is copied here.
 extern crate self as nuvio_core;
 extern crate self as nuvio_storage;
+extern crate self as nuvio_trackers;
 use std::{
     collections::BTreeMap,
     sync::{
@@ -12,12 +13,17 @@ use std::{
     },
 };
 pub mod library {
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, Default, PartialEq)]
     pub struct LibraryItem {
         pub kind: String,
         pub id: String,
         pub name: String,
         pub media_category: Option<String>,
+        pub poster: Option<String>,
+        pub release_info: Option<String>,
+        pub tracking_provider_id: Option<String>,
+        pub tracking_provider_item_id: Option<String>,
+        pub tracking_source_url: Option<String>,
     }
     impl LibraryItem {
         pub fn key(&self) -> String {
@@ -26,15 +32,37 @@ pub mod library {
     }
 }
 use library::LibraryItem;
+// The original four tests use synthetic route/membership adapters only.
+// Actual new watched/storage mutations are exercised in saved_section_actions.rs.
+#[derive(Default)]
+pub struct WatchedState;
+impl WatchedState {
+    pub fn decode(_: Option<&str>) -> Self {
+        Self
+    }
+    pub fn is_poster_watched(&self, _: &str, _: &str) -> bool {
+        false
+    }
+    pub fn active_source(&self) -> Option<&str> {
+        None
+    }
+}
+
 #[derive(Default)]
 pub struct Database {
     entries: Mutex<BTreeMap<i32, Vec<LibraryItem>>>,
     snapshots: AtomicUsize,
     point_reads: AtomicUsize,
 }
+type SavedActionSnapshot = ([Option<String>; 2], Option<String>);
 impl Database {
     fn insert(&self, p: i32, item: LibraryItem) {
-        self.entries.lock().unwrap().entry(p).or_default().push(item)
+        self.entries
+            .lock()
+            .unwrap()
+            .entry(p)
+            .or_default()
+            .push(item)
     }
     fn remove(&self, p: i32, k: &str, id: &str) {
         self.entries
@@ -44,11 +72,53 @@ impl Database {
             .or_default()
             .retain(|r| r.kind != k || r.id != id);
     }
+    pub fn watched_payload(&self, _: i32) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    pub fn saved_local_sources(&self, _: &[Option<String>; 2]) -> (bool, bool) {
+        (true, true)
+    }
+    pub fn saved_action_snapshot(
+        &self,
+        p: i32,
+        expected: &LibraryItem,
+    ) -> Result<Option<SavedActionSnapshot>, String> {
+        Ok((self
+            .load_library_item(p, &expected.kind, &expected.id)?
+            .as_ref()
+            == Some(expected))
+        .then_some(([None, None], None)))
+    }
+    pub fn remove_saved_item_if_current(
+        &self,
+        p: i32,
+        expected: &LibraryItem,
+        _: &[Option<String>; 2],
+    ) -> Result<bool, String> {
+        let mut map = self.entries.lock().unwrap();
+        let rows = map.entry(p).or_default();
+        let Some(index) = rows.iter().position(|x| x == expected) else {
+            return Ok(false);
+        };
+        rows.remove(index);
+        Ok(true)
+    }
     pub fn load_library(&self, p: i32) -> Result<Vec<LibraryItem>, String> {
         self.snapshots.fetch_add(1, Ordering::Relaxed);
-        Ok(self.entries.lock().unwrap().get(&p).cloned().unwrap_or_default())
+        Ok(self
+            .entries
+            .lock()
+            .unwrap()
+            .get(&p)
+            .cloned()
+            .unwrap_or_default())
     }
-    pub fn load_library_item(&self, p: i32, k: &str, id: &str) -> Result<Option<LibraryItem>, String> {
+    pub fn load_library_item(
+        &self,
+        p: i32,
+        k: &str,
+        id: &str,
+    ) -> Result<Option<LibraryItem>, String> {
         self.point_reads.fetch_add(1, Ordering::Relaxed);
         Ok(self
             .entries
@@ -80,8 +150,35 @@ pub mod services {
         pub db: Arc<Database>,
         pub profile: i32,
         pub poster: Poster,
+        pub images: Option<Arc<()>>,
+    }
+    pub mod saved_movie_watch {
+        pub fn checked_local_watched(_: Option<&str>) -> Option<crate::WatchedState> {
+            Some(crate::WatchedState)
+        }
+        pub fn is_local_saved_target(item: &crate::LibraryItem) -> bool {
+            !item.id.starts_with("srv1:")
+                && item.tracking_provider_id.is_none()
+                && item.tracking_provider_item_id.is_none()
+                && item.tracking_source_url.is_none()
+        }
     }
     impl Data {
+        pub fn library_watch_flags(
+            &self,
+            _: &[LibraryItem],
+        ) -> Result<std::collections::BTreeSet<String>> {
+            Ok(Default::default())
+        }
+        pub fn set_saved_movie_watched(
+            &self,
+            _: &LibraryItem,
+            _: &[Option<String>; 2],
+            _: bool,
+            _: bool,
+        ) -> Result<()> {
+            Err("Original grid harness has no watched writer; see real synthetic SQLite action suite.".into())
+        }
         pub fn library(&self) -> Result<Vec<LibraryItem>> {
             self.db.load_library(self.profile)
         }
@@ -106,10 +203,45 @@ mod desktop {
         Library,
     }
     #[derive(Clone)]
+    #[allow(
+        clippy::large_enum_variant,
+        reason = "Synthetic adapter preserves the production Page::LibraryExtras shape used by real included modules"
+    )]
     enum Page {
         Section(Section),
         LibraryExtras(library::Screen),
         Details(String, String),
+    }
+    struct Artwork;
+    impl Artwork {
+        fn panel(&self, _: Arc<()>, _: String, _: u32, _: f32) -> Div {
+            div()
+        }
+    }
+    mod shell {
+        pub struct Color;
+        impl Color {
+            pub fn to_rgb_u32(&self) -> u32 {
+                0x222222
+            }
+        }
+        pub struct Palette {
+            pub background_card: Color,
+        }
+        pub fn colors(_: &super::Desktop) -> Palette {
+            Palette {
+                background_card: Color,
+            }
+        }
+    }
+    fn rt() -> &'static tokio::runtime::Runtime {
+        static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+        RT.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        })
     }
     struct Desktop {
         page: Page,
@@ -118,9 +250,14 @@ mod desktop {
         lib: Vec<LibraryItem>,
         library_display: library::saved::Display,
         loading: bool,
+        artwork: Artwork,
+        notice: Option<String>,
     }
     impl Desktop {
         fn navigate(&mut self, new: Page, push: bool) {
+            if let Page::LibraryExtras(library::Screen::SavedSection(s)) = &mut self.page {
+                s.reset_actions();
+            }
             if push {
                 self.back.push(self.page.clone());
             }
@@ -161,6 +298,9 @@ mod desktop {
             }
         }
         fn back_screen(&mut self, cx: &mut Context<Self>) {
+            if self.dismiss_saved_section_actions(cx) {
+                return;
+            }
             if let Some(p) = self.desktop.as_mut().unwrap().back.pop() {
                 self.desktop.as_mut().unwrap().page = p;
                 if matches!(
@@ -172,8 +312,12 @@ mod desktop {
             }
             cx.notify();
         }
+        fn open_details(&mut self, k: String, id: String, cx: &mut Context<Self>) {
+            self.fake_details(k, id, cx)
+        }
         fn fake_details(&mut self, k: String, id: String, cx: &mut Context<Self>) {
-            let Page::LibraryExtras(library::Screen::SavedSection(s)) = &self.desktop.as_ref().unwrap().page
+            let Page::LibraryExtras(library::Screen::SavedSection(s)) =
+                &self.desktop.as_ref().unwrap().page
             else {
                 return;
             };
@@ -209,13 +353,33 @@ mod desktop {
                 .flex()
                 .flex_col()
                 .size_full()
+                .on_mouse_move(cx.listener(|v, e: &gpui::MouseMoveEvent, _, cx| {
+                    v.move_saved_card_press(e.position, cx)
+                }))
+                .on_mouse_up(
+                    gpui::MouseButton::Left,
+                    cx.listener(|v, _, _, cx| {
+                        v.saved_card_up(None, library::saved::card_intent::Input::Primary, cx)
+                    }),
+                )
+                .on_mouse_up(
+                    gpui::MouseButton::Right,
+                    cx.listener(|v, _, _, cx| {
+                        v.saved_card_up(None, library::saved::card_intent::Input::Secondary, cx)
+                    }),
+                )
+                .on_scroll(cx.listener(|v, _, _, cx| v.cancel_saved_card_press(cx)))
                 .on_key_down(cx.listener(|v, e: &KeyDownEvent, _, cx| {
-                    v.saved_section_key(None, e, cx);
+                    if !v.saved_section_action_key(e, cx) {
+                        v.saved_section_key(None, e, cx);
+                    }
                 }));
-            match &self.desktop.as_ref().unwrap().page {
-                Page::Section(_) => root.child(view::button("shelf-preview", "View All", cx, |v, cx| {
-                    v.open_saved_section("movie".into(), cx)
-                })),
+            let root = match &self.desktop.as_ref().unwrap().page {
+                Page::Section(_) => {
+                    root.child(view::button("shelf-preview", "View All", cx, |v, cx| {
+                        v.open_saved_section("movie".into(), cx)
+                    }))
+                }
                 Page::LibraryExtras(library::Screen::SavedSection(s)) => {
                     root.child(library::saved::expanded::render_section(
                         s,
@@ -231,7 +395,16 @@ mod desktop {
                     cx,
                     Player::back_screen,
                 )),
-            }
+            };
+            root.relative().when_some(
+                library::saved::expanded::actions::overlay(
+                    self.desktop.as_ref().unwrap(),
+                    width,
+                    height,
+                    cx,
+                ),
+                |r, p| r.child(p),
+            )
         }
     }
     mod view {
@@ -323,6 +496,12 @@ mod desktop {
                 favorites: BTreeSet<String>,
                 sort: Sort,
                 pub(in crate::desktop) menu: Option<()>,
+                watched_titles: BTreeSet<String>,
+            }
+            impl Display {
+                pub(in crate::desktop) fn set_watched_titles(&mut self, flags: BTreeSet<String>) {
+                    self.watched_titles = flags;
+                }
             }
             fn effective_kind<'a>(p: &'a Display, rows: &[LibraryItem]) -> Option<&'a str> {
                 p.kind
@@ -346,6 +525,10 @@ mod desktop {
                 let key = i.key();
                 let click = (i.kind.clone(), i.id.clone());
                 let keyboard = click.clone();
+                let right = click.clone();
+                let left_up = click.clone();
+                let right_up = click.clone();
+                use card_intent::Input;
                 div()
                     .id(gpui::SharedString::from(key.clone()))
                     .tab_index(0)
@@ -366,10 +549,47 @@ mod desktop {
                         .inset_0(),
                     )
                     .child(i.name.clone())
-                    .on_click(
-                        cx.listener(move |v, _, _, cx| v.fake_details(click.0.clone(), click.1.clone(), cx)),
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |v, e: &gpui::MouseDownEvent, _, cx| {
+                            v.saved_card_down(&click.0, &click.1, Input::Primary, e.position, cx);
+                            cx.stop_propagation()
+                        }),
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |v, e: &gpui::MouseDownEvent, _, cx| {
+                            v.saved_card_down(&right.0, &right.1, Input::Secondary, e.position, cx);
+                            cx.stop_propagation()
+                        }),
+                    )
+                    .on_mouse_up(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |v, _, _, cx| {
+                            v.saved_card_up(Some((&left_up.0, &left_up.1)), Input::Primary, cx);
+                            cx.stop_propagation()
+                        }),
+                    )
+                    .on_mouse_up(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |v, _, _, cx| {
+                            v.saved_card_up(Some((&right_up.0, &right_up.1)), Input::Secondary, cx);
+                            cx.stop_propagation()
+                        }),
                     )
                     .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
+                        if v.saved_section_action_key(e, cx) {
+                            return;
+                        }
+                        if !e.is_held && e.keystroke.key == "f10" && e.keystroke.modifiers.shift {
+                            v.open_saved_section_actions(
+                                keyboard.0.clone(),
+                                keyboard.1.clone(),
+                                cx,
+                            );
+                            cx.stop_propagation();
+                            return;
+                        }
                         if v.saved_section_key(Some((&keyboard.0, &keyboard.1)), e, cx) {
                             return;
                         }
@@ -382,17 +602,25 @@ mod desktop {
                         }
                     }))
             }
+            mod action_gate;
+            pub(in crate::desktop) mod card_intent;
             pub(in crate::desktop) mod expanded;
+            mod expanded_overlay;
         }
     }
     #[cfg(test)]
     mod native_tests {
         use super::*;
         use gpui::{
-            AppContext, HeadlessAppContext, InputEvent, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
-            MouseUpEvent, ScrollDelta, ScrollEvent, TouchPhase, WindowHandle, point, size,
+            AppContext, HeadlessAppContext, InputEvent, KeyDownEvent, Keystroke, MouseButton,
+            MouseDownEvent, MouseUpEvent, ScrollDelta, ScrollEvent, TouchPhase, WindowHandle,
+            point, size,
         };
-        fn click_at(app: &mut HeadlessAppContext, w: WindowHandle<Player>, at: gpui::Point<gpui::Pixels>) {
+        fn click_at(
+            app: &mut HeadlessAppContext,
+            w: WindowHandle<Player>,
+            at: gpui::Point<gpui::Pixels>,
+        ) {
             app.update_window(w.into(), |_, win, cx| {
                 win.dispatch_event(
                     MouseDownEvent {
@@ -420,7 +648,8 @@ mod desktop {
             app.run_until_parked();
         }
         fn click(app: &mut HeadlessAppContext, w: WindowHandle<Player>, label: &str) {
-            let at = BUTTON_BOUNDS.with_borrow(|m| m.get(label).expect("observed rendered button").center());
+            let at = BUTTON_BOUNDS
+                .with_borrow(|m| m.get(label).expect("observed rendered button").center());
             click_at(app, w, at)
         }
         fn check(
@@ -460,6 +689,7 @@ mod desktop {
                         id: format!("m{n:04}"),
                         name: format!("Movie {n:04}"),
                         media_category: None,
+                        ..Default::default()
                     },
                 );
             }
@@ -471,6 +701,7 @@ mod desktop {
                         id: format!("s{n:04}"),
                         name: format!("Series {n:04}"),
                         media_category: None,
+                        ..Default::default()
                     },
                 );
             }
@@ -482,6 +713,7 @@ mod desktop {
                         id: format!("a{n:04}"),
                         name: format!("Anime {n:04}"),
                         media_category: None,
+                        ..Default::default()
                     },
                 );
             }
@@ -492,12 +724,14 @@ mod desktop {
                     id: "sibling".into(),
                     name: "Sibling".into(),
                     media_category: None,
+                    ..Default::default()
                 },
             );
             let d = services::Data {
                 db,
                 profile: 1,
                 poster: Default::default(),
+                images: None,
             };
             let mut app = HeadlessAppContext::with_platform(
                 gpui_platform::current_platform(true).text_system(),
@@ -515,6 +749,8 @@ mod desktop {
                             lib: d0.library().unwrap(),
                             library_display: Default::default(),
                             loading: false,
+                            artwork: Artwork,
+                            notice: None,
                         }),
                         delay: false,
                         pending: Vec::new(),
@@ -528,7 +764,9 @@ mod desktop {
         #[test]
         fn native_virtual_grid_wheel_keyboard_focus_return_and_membership() {
             let (mut app, win, d) = seed();
-            check(&mut app, win, |v, cx| v.open_saved_section("series".into(), cx));
+            check(&mut app, win, |v, cx| {
+                v.open_saved_section("series".into(), cx)
+            });
             check(&mut app, win, |v, _| {
                 assert!(matches!(v.desktop.as_ref().unwrap().page, Page::Section(_)))
             });
@@ -542,7 +780,8 @@ mod desktop {
                 CARD_BOUNDS.with_borrow(|m| m.len())
             );
             check(&mut app, win, |v, _| {
-                let Page::LibraryExtras(library::Screen::SavedSection(s)) = &v.desktop.as_ref().unwrap().page
+                let Page::LibraryExtras(library::Screen::SavedSection(s)) =
+                    &v.desktop.as_ref().unwrap().page
                 else {
                     panic!("mouse click failed")
                 };
@@ -570,7 +809,8 @@ mod desktop {
                             &services::Data {
                                 db: d.db.clone(),
                                 profile: 2,
-                                poster: Default::default()
+                                poster: Default::default(),
+                                images: None,
                             },
                             "movie",
                             "m0999"
@@ -583,7 +823,8 @@ mod desktop {
                             &services::Data {
                                 db: Arc::new(Database::default()),
                                 profile: 1,
-                                poster: Default::default()
+                                poster: Default::default(),
+                                images: None,
                             },
                             "movie",
                             "m0999"
@@ -617,7 +858,8 @@ mod desktop {
             })
             .unwrap();
             check(&mut app, win, |v, _| {
-                let Page::LibraryExtras(library::Screen::SavedSection(s)) = &v.desktop.as_ref().unwrap().page
+                let Page::LibraryExtras(library::Screen::SavedSection(s)) =
+                    &v.desktop.as_ref().unwrap().page
                 else {
                     panic!()
                 };
@@ -627,9 +869,10 @@ mod desktop {
                     "wheel leaves first row"
                 );
                 let any = CARD_BOUNDS.with_borrow(|m| {
-                    m.keys()
-                        .filter_map(|k| k.strip_prefix("movie:"))
-                        .any(|id| s.card_owner(v.desktop.as_ref().unwrap(), "movie", id).is_some())
+                    m.keys().filter_map(|k| k.strip_prefix("movie:")).any(|id| {
+                        s.card_owner(v.desktop.as_ref().unwrap(), "movie", id)
+                            .is_some()
+                    })
                 });
                 assert!(any, "later actual rows materialized");
             });
@@ -657,7 +900,9 @@ mod desktop {
             let (selected_id, selected_bounds) = selected.expect("measured clickable later card");
             click_at(&mut app, win, selected_bounds.center());
             check(&mut app, win, |v, _| {
-                assert!(matches!(&v.desktop.as_ref().unwrap().page,Page::Details(_,id) if id==&selected_id))
+                assert!(
+                    matches!(&v.desktop.as_ref().unwrap().page,Page::Details(_,id) if id==&selected_id)
+                )
             });
             click(&mut app, win, "Details Back");
             check(&mut app, win, |v, _| {
@@ -686,7 +931,8 @@ mod desktop {
             .unwrap();
             keyboard(&mut app, win, "end");
             check(&mut app, win, |v, _| {
-                let Page::LibraryExtras(library::Screen::SavedSection(s)) = &v.desktop.as_ref().unwrap().page
+                let Page::LibraryExtras(library::Screen::SavedSection(s)) =
+                    &v.desktop.as_ref().unwrap().page
                 else {
                     panic!()
                 };
@@ -697,7 +943,8 @@ mod desktop {
                 );
             });
             assert_eq!(
-                app.update_window(win.into(), |_, w, cx| w.focused(cx)).unwrap(),
+                app.update_window(win.into(), |_, w, cx| w.focused(cx))
+                    .unwrap(),
                 Some(initial_focus.clone())
             );
             let prior_bounds =
@@ -711,7 +958,8 @@ mod desktop {
             });
             click(&mut app, win, "Details Back");
             check(&mut app, win, |v, _| {
-                let Page::LibraryExtras(library::Screen::SavedSection(s)) = &v.desktop.as_ref().unwrap().page
+                let Page::LibraryExtras(library::Screen::SavedSection(s)) =
+                    &v.desktop.as_ref().unwrap().page
                 else {
                     panic!()
                 };
@@ -722,7 +970,8 @@ mod desktop {
                 );
             });
             assert_eq!(
-                app.update_window(win.into(), |_, w, cx| w.focused(cx)).unwrap(),
+                app.update_window(win.into(), |_, w, cx| w.focused(cx))
+                    .unwrap(),
                 Some(initial_focus.clone())
             );
             let restored_bounds =
@@ -734,7 +983,9 @@ mod desktop {
             println!("return cell bounds unchanged: {:?}", restored_bounds);
             keyboard(&mut app, win, "enter");
             check(&mut app, win, |v, _| {
-                assert!(matches!(&v.desktop.as_ref().unwrap().page,Page::Details(_,id) if id=="m0000"))
+                assert!(
+                    matches!(&v.desktop.as_ref().unwrap().page,Page::Details(_,id) if id=="m0000")
+                )
             });
             // Headless Window::resize changes logical bounds; the platform's scale
             // callback delivers the resize, as in a native window size change.
@@ -742,7 +993,9 @@ mod desktop {
                 .unwrap();
             app.simulate_window_scale_factor_change(win.into(), 1.);
             check(&mut app, win, |v, _| {
-                assert!(matches!(&v.desktop.as_ref().unwrap().page,Page::Details(_,id) if id=="m0000"))
+                assert!(
+                    matches!(&v.desktop.as_ref().unwrap().page,Page::Details(_,id) if id=="m0000")
+                )
             });
             assert_eq!(
                 app.update_window(win.into(), |_, w, _| w.viewport_size())
@@ -762,10 +1015,12 @@ mod desktop {
                 );
             });
             assert_eq!(
-                app.update_window(win.into(), |_, w, cx| w.focused(cx)).unwrap(),
+                app.update_window(win.into(), |_, w, cx| w.focused(cx))
+                    .unwrap(),
                 Some(initial_focus.clone())
             );
-            let resized = CARD_BOUNDS.with_borrow(|m| *m.get("movie:m0000").expect("resized final card"));
+            let resized =
+                CARD_BOUNDS.with_borrow(|m| *m.get("movie:m0000").expect("resized final card"));
             assert!(resized.origin.x >= px(24.) && resized.bottom_right().x <= px(876.));
             assert_ne!(resized.origin.x, restored_bounds.origin.x);
             assert_eq!(BUTTON_BOUNDS.with_borrow(|m| m["Back"].origin.x), px(24.));
@@ -775,12 +1030,15 @@ mod desktop {
             );
             keyboard(&mut app, win, "enter");
             check(&mut app, win, |v, _| {
-                assert!(matches!(&v.desktop.as_ref().unwrap().page,Page::Details(_,id) if id=="m0000"))
+                assert!(
+                    matches!(&v.desktop.as_ref().unwrap().page,Page::Details(_,id) if id=="m0000")
+                )
             });
             d.db.remove(1, "movie", "m0000");
             click(&mut app, win, "Details Back");
             check(&mut app, win, |v, _| {
-                let Page::LibraryExtras(library::Screen::SavedSection(s)) = &v.desktop.as_ref().unwrap().page
+                let Page::LibraryExtras(library::Screen::SavedSection(s)) =
+                    &v.desktop.as_ref().unwrap().page
                 else {
                     panic!()
                 };
@@ -800,11 +1058,14 @@ mod desktop {
                 w.draw(cx).clear(cx);
             })
             .unwrap();
-            let chosen = app.update_window(win.into(), |_, w, cx| w.focused(cx)).unwrap();
+            let chosen = app
+                .update_window(win.into(), |_, w, cx| w.focused(cx))
+                .unwrap();
             assert_ne!(chosen, Some(initial_focus));
             check(&mut app, win, |_, _| {});
             assert_eq!(
-                app.update_window(win.into(), |_, w, cx| w.focused(cx)).unwrap(),
+                app.update_window(win.into(), |_, w, cx| w.focused(cx))
+                    .unwrap(),
                 chosen
             );
             click(&mut app, win, "Back");
@@ -827,7 +1088,8 @@ mod desktop {
                 v.open_saved_section("anime".into(), cx);
             });
             check(&mut app, win, |v, _| {
-                let Page::LibraryExtras(library::Screen::SavedSection(s)) = &v.desktop.as_ref().unwrap().page
+                let Page::LibraryExtras(library::Screen::SavedSection(s)) =
+                    &v.desktop.as_ref().unwrap().page
                 else {
                     panic!()
                 };
@@ -838,7 +1100,8 @@ mod desktop {
             });
             check(&mut app, win, |v, cx| (v.pending.remove(0))(v, cx));
             check(&mut app, win, |v, _| {
-                let Page::LibraryExtras(library::Screen::SavedSection(s)) = &v.desktop.as_ref().unwrap().page
+                let Page::LibraryExtras(library::Screen::SavedSection(s)) =
+                    &v.desktop.as_ref().unwrap().page
                 else {
                     panic!()
                 };
@@ -881,11 +1144,13 @@ mod desktop {
                     db: d.db.clone(),
                     profile: 2,
                     poster: Default::default(),
+                    images: None,
                 });
                 (v.pending.remove(0))(v, cx);
             });
             check(&mut app, win, |v, _| {
-                let Page::LibraryExtras(library::Screen::SavedSection(s)) = &v.desktop.as_ref().unwrap().page
+                let Page::LibraryExtras(library::Screen::SavedSection(s)) =
+                    &v.desktop.as_ref().unwrap().page
                 else {
                     panic!()
                 };

@@ -363,7 +363,13 @@ pub(super) fn cards(rail: &Arc<Rail>, i: usize, a: &Desktop, cx: &Context<Player
 pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> Stateful<Div> {
     v.sync_home_preview(window, cx);
     super::controller::sync(v, window, cx);
+    if !window.is_window_active() {
+        v.cancel_saved_card_press(cx);
+    }
     v.apply_saved_section_focus(window, cx);
+    if v.saved_section_menu_open() {
+        v.app().preview.clear();
+    }
     let state = v.desktop.as_mut().unwrap();
     state.input_focus = Some(v.focus.clone());
     if state.input_handles.is_none() {
@@ -389,6 +395,19 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .tab_group()
         .tab_stop(false)
         .track_focus(&v.focus)
+        .when(matches!(&a.page, Page::LibraryExtras(super::library::Screen::SavedSection(_))), |r| {
+            use super::library::saved::SavedInput;
+            r.on_mouse_move(cx.listener(|v, e: &gpui::MouseMoveEvent, _, cx| {
+                v.move_saved_card_press(e.position, cx);
+            }))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|v, _, _, cx| {
+                v.saved_card_up(None, SavedInput::Primary, cx);
+            }))
+            .on_mouse_up(gpui::MouseButton::Right, cx.listener(|v, _, _, cx| {
+                v.saved_card_up(None, SavedInput::Secondary, cx);
+            }))
+            .on_scroll(cx.listener(|v, _, _, cx| v.cancel_saved_card_press(cx)))
+        })
         .on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, window, cx| {
             if v.addon_removal_key(event, window, cx) {
                 return;
@@ -404,7 +423,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             if v.detail_trailer_key(event, cx) {
                 return;
             }
-            if v.saved_section_key(None, event, cx) {
+            if v.saved_section_action_key(event, cx) || v.saved_section_key(None, event, cx) {
                 return;
             }
             let size = window.viewport_size();
@@ -726,4 +745,5 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .when_some(super::continue_watching::actions(a, window, cx), |r, p| {
             r.child(div().absolute().inset_0().child(p))
         })
+        .when_some(super::library::saved::expanded_actions_overlay(a, width, height, cx), |r, sheet| r.child(sheet))
 }

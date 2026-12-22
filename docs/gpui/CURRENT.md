@@ -1,0 +1,24 @@
+# Native desktop migration: current acceptance status
+
+**Not release-ready.** Launching the GPUI executable without arguments enters the application, not the standalone player. There is a native shell, profile flow and working paths across Home, Details, Streams, Player, Library and Settings. Reachability is not full feature or visual parity. The Tauri client remains separate.
+
+| Area | Evidence to use | Not established |
+| --- | --- | --- |
+| Windows x64 | An earlier [account-enabled executable](windows-build-variants.md) linked 16 D3D shaders, started in a real window with no attached console, and exposed Sign In. It is an older development artifact, **not** a package of current main. | That EXE lacks the libmpv runtime. Complete sign-in automation, clean extract-and-play, ordinary codec/sidecar/HDR/GPU and current application behavior are not verified. |
+| macOS ARM64 | Earlier [native build](https://github.com/haaihond/nuvio-gpui/actions/runs/51035945962) and [native GUI probe](https://github.com/haaihond/nuvio-gpui/actions/runs/51032069906) succeeded for the pinned earlier revisions. | Not a current signed installer, hardware proof, accessibility signoff or complete native journey. |
+| Linux | Native GPUI development and isolated rendering/SQLite/media tests exist; [the most recent integrated journey run](https://github.com/haaihond/nuvio-gpui/actions/runs/51038792525) and [the packaged settings check](https://github.com/haaihond/nuvio-gpui/actions/runs/51035945837) did not pass. | No full green run of current main, physical X11/Wayland, production input, GPU/HDR or package acceptance. |
+| Home / catalog settings | [Active hero loading states, direction-aware rails](dedicated-home-and-portable.md); [editable Catalogs, real ordering and Reset](dedicated-catalogs.md). | The fixes are in source and isolated native interaction tests, not in the older Windows EXE. Physical precision touchpad and original/native visual pairs still matter. |
+| Details → Streams → Player | [Four native loading cards, distinct provider outcomes, guarded playback/download/party controls](native-stream-status.md). | Current full-app, native back/retry/autoplay and all release visual/transition states remain open. |
+| Library / Saved | [Continuous virtualized Saved catalog](dedicated-expanded-saved.md), with category/sort/owner checks; [native right-click/hold actions](native-expanded-saved-actions.md) support local removal and movie watch state. | Provider-specific library behavior, all multi-episode actions, transition animations and full runtime need verification. |
+| Self-contained Windows playback | [Source-built DLL and media evidence](windows-source-built-components.md), [portable run design](portable-native-diagnostic.md). Static PE imports and local Linux media decoding are independently checkable. | Shipping DLL/source correspondence, actual Windows packaged playback, bundled P2P/Usenet, release/source review and clean setup remain separate gates. |
+| All other screens / feature domains | Use the [domain map](native-coverage/README.md) and [parity ledger](../../PARITY_LEDGER.md); some original/native paired visual states already have measured anchors. | Do not extrapolate a passing state, mock service or earlier release capture across a whole screen, all three systems, production accounts or the whole app. |
+
+## Next gates
+
+1. Build and exercise **current main**, including offline startup and the opt-in public-client account flow. Use a disposable profile for functional tests; don't use real account credentials to demonstrate login UI.
+2. Run connected end-to-end startup → profile → Home → Details → Streams → Player → Home on the actual native executable. Check state restoration, clicks/keys/touchpad, error and cancellation paths; rerun the previously failing suites, not just component checks.
+3. Produce the self-contained Windows package, replay its exact bytes on clean Windows and validate generated media, loader paths, no extra console and ordinary shutdown. Verify other engines independently. No production service traffic is necessary for the media proof.
+4. Work through every remaining [ledger](../../PARITY_LEDGER.md) feature. Compare the actual 0.1.44-beta interface with native frames at the same viewport, scale and state, including responsive behavior and transitions. Document the optional installed-font fallback, not fictitious exact typography.
+5. Verify native platforms and performance as labeled. Only after no required area remains missing, request a fresh independent critical review. A score below 8/10 or any missing requirement sends the work back for correction. **No final score has been issued.**
+
+The historical M1–M17 notes in the migration plan describe the earlier source branch. M17 is the import baseline, not the latest dedicated-repository status. Use commit-appropriate evidence; never infer verification of newer source from an older artifact.

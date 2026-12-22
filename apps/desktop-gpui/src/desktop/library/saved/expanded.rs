@@ -1,4 +1,5 @@
-//! Read-only, virtualized expansion of one exact local Saved section.
+//! Virtualized expansion and explicit actions for one exact local Saved section.
+pub(in crate::desktop) mod actions;
 use super::{Display, Sort, category, category_name, effective_kind, poster_with_height};
 use crate::desktop::{
     Desktop, Page, Player, Section, catalog,
@@ -170,6 +171,7 @@ pub(in crate::desktop) struct SavedSection {
     cursor: Option<CardKey>,
     activated: Option<CardKey>,
     focus_pending: bool,
+    actions: actions::Actions,
 }
 
 impl SavedSection {
@@ -419,6 +421,7 @@ impl Player {
                         cursor,
                         activated: None,
                         focus_pending: true,
+                        actions: actions::Actions::new(cx),
                     })),
                     true,
                 );
@@ -436,6 +439,7 @@ impl Player {
         if section.owner.check_binding(&data).is_err() {
             return;
         }
+        section.reset_actions();
         let owner = section.owner.clone();
         let ticket = section.route.issue();
         let prior_offset = section.scroll.0.borrow().base_handle.offset();
@@ -471,12 +475,16 @@ impl Player {
             .as_ref()
             .is_some_and(|d| s.owner.check_binding(d).is_ok())
         {
+            s.reset_actions();
             s.focus_pending = false;
             s.cursor = None;
             s.activated = None;
             if window.focused(cx).as_ref() == Some(&s.focus) {
                 window.blur(cx);
             }
+            return;
+        }
+        if s.set_menu_focus(window, cx) {
             return;
         }
         if !app.loading && std::mem::take(&mut s.focus_pending) && s.cursor.is_some() {
@@ -502,7 +510,10 @@ impl Player {
         event: &KeyDownEvent,
         cx: &mut Context<Self>,
     ) -> bool {
-        if event.keystroke.modifiers.modified() {
+        let modifiers = event.keystroke.modifiers;
+        let options = !event.is_held && event.keystroke.key == "f10" && modifiers.shift
+            && !modifiers.control && !modifiers.alt && !modifiers.platform;
+        if modifiers.modified() && !options {
             return false;
         }
         let app = self.app();
@@ -536,6 +547,13 @@ impl Player {
                 .and_then(|key| s.visible_index(&key.0, &key.1))
                 .unwrap_or(visible.start),
         };
+        if options {
+            let item = &s.rows[start];
+            let (kind, id) = (item.kind.clone(), item.id.clone());
+            self.open_saved_section_actions(kind, id, cx);
+            cx.stop_propagation();
+            return true;
+        }
         let max = s.rows.len() - 1;
         let page_rows = (visible.len() / layout.columns).max(1);
         let index = match event.keystroke.key.as_str() {

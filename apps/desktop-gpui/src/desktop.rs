@@ -498,6 +498,9 @@ impl Desktop {
             self.fields.usenet_value.clear();
         }
 
+        if let Page::LibraryExtras(library::Screen::SavedSection(section)) = &mut self.page {
+            section.reset_actions();
+        }
         if push {
             if self.back.len() >= 16 {
                 self.back.remove(0);
@@ -1089,6 +1092,9 @@ impl Player {
         )
     }
     fn back_screen(&mut self, cx: &mut Context<Self>) {
+        if self.dismiss_saved_section_actions(cx) {
+            return;
+        }
         self.collection_draft_before_back();
         let a = self.app();
         if let Some(p) = a.back.pop() {

@@ -1,4 +1,9 @@
+mod action_gate;
+mod card_intent;
 mod expanded;
+mod expanded_overlay;
+pub(in crate::desktop) use card_intent::Input as SavedInput;
+pub(in crate::desktop) use expanded::actions::overlay as expanded_actions_overlay;
 use expanded::PREVIEW_LIMIT;
 pub(in crate::desktop) use expanded::{SavedSection, render_section};
 use super::*;
@@ -1079,6 +1084,10 @@ fn poster_with_height(
     let info = item.clone();
     let keys = info.clone();
     let (kind, id) = (item.kind.clone(), item.id.clone());
+    let left_down = (kind.clone(), id.clone());
+    let right_down = left_down.clone();
+    let left_up = left_down.clone();
+    let right_up = left_down.clone();
     let mut art = div()
         .w_full()
         .h(px(art_height.unwrap_or_else(|| grid.map(|w| (w * 1.47).round()).unwrap_or(261.))))
@@ -1139,9 +1148,27 @@ fn poster_with_height(
                     .child(year.to_string()),
             )
         })
-        .on_click(cx.listener(move |v, _, _, cx| v.open_details(kind.clone(), id.clone(), cx)))
+        .when(expanded, |p| {
+            p.on_mouse_down(gpui::MouseButton::Left, cx.listener(move |v, e: &gpui::MouseDownEvent, _, cx| {
+                v.saved_card_down(&left_down.0, &left_down.1, SavedInput::Primary, e.position, cx);
+                cx.stop_propagation();
+            }))
+            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |v, e: &gpui::MouseDownEvent, _, cx| {
+                v.saved_card_down(&right_down.0, &right_down.1, SavedInput::Secondary, e.position, cx);
+                cx.stop_propagation();
+            }))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(move |v, _, _, cx| {
+                v.saved_card_up(Some((&left_up.0, &left_up.1)), SavedInput::Primary, cx);
+                cx.stop_propagation();
+            }))
+            .on_mouse_up(gpui::MouseButton::Right, cx.listener(move |v, _, _, cx| {
+                v.saved_card_up(Some((&right_up.0, &right_up.1)), SavedInput::Secondary, cx);
+                cx.stop_propagation();
+            }))
+        })
         .when(!expanded, |p| {
-            p.on_mouse_down(
+            p.on_click(cx.listener(move |v, _, _, cx| v.open_details(kind.clone(), id.clone(), cx)))
+            .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(move |v, _, _, cx| {
                     v.app().library_display.menu = Some(Menu::Title(Arc::new(info.clone())));
@@ -1150,7 +1177,7 @@ fn poster_with_height(
             )
         })
         .on_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, _, cx| {
-            if expanded && v.saved_section_key(Some((&keys.kind, &keys.id)), e, cx) {
+            if expanded && (v.saved_section_action_key(e, cx) || v.saved_section_key(Some((&keys.kind, &keys.id)), e, cx)) {
                 return;
             }
             if !e.is_held && !e.keystroke.modifiers.modified()

@@ -1,6 +1,7 @@
 //! SQLite database (`nuvio.db`): WAL journal, foreign keys on, migrations tracked with
 //! `PRAGMA user_version`.
 
+mod saved_actions_guarded;
 mod saved_lookup;
 
 use std::path::Path;
