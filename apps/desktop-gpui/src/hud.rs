@@ -7,9 +7,9 @@ pub(crate) use panels::track_fixture_bounds;
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
-    ClickEvent, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    NavigationDirection, ObjectFit, Role, Stateful, Window, div, img, linear_color_stop, linear_gradient,
-    prelude::*, px, relative, rgb, rgba, svg,
+    AnimationExt as _, ClickEvent, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, NavigationDirection, ObjectFit, Role, Stateful, Window, div, img, linear_color_stop,
+    linear_gradient, prelude::*, px, relative, rgb, rgba, svg,
 };
 use nuvio_core::{AppTheme, theme};
 
@@ -20,6 +20,9 @@ struct Metrics {
     pad: f32,
     bottom: f32,
     title: f32,
+    /// The episode's line and the source's.
+    episode: f32,
+    meta: f32,
     header: f32,
     header_icon: f32,
 }
@@ -31,10 +34,17 @@ fn metrics(width: f32) -> Metrics {
         w if w >= 768. => [20., 20., 22., 38., 22.],
         _ => [20., 16., 18., 38., 22.],
     };
+    let (episode, meta) = match width {
+        w if w >= 1440. => (16., 14.),
+        w if w >= 1024. => (15., 13.),
+        _ => (14., 12.),
+    };
     Metrics {
         pad,
         bottom,
         title,
+        episode,
+        meta,
         header,
         header_icon,
     }
@@ -183,6 +193,7 @@ impl Player {
     fn playback_error(&self, message: &'static str, width: f32, cx: &Context<Self>) -> Div {
         let heading = (width * 0.04).clamp(32., 42.);
         let available = (width - 64.).max(0.);
+        let back = crate::locale::tr(cx, "compose_player_go_back", "Go back");
         div()
             .absolute()
             .size_full()
@@ -204,7 +215,11 @@ impl Player {
                             .line_height(px(heading * 1.1))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(0xffffff))
-                            .child("Playback error"),
+                            .child(crate::locale::tr(
+                                cx,
+                                "compose_player_playback_error",
+                                "Playback error",
+                            )),
                     )
                     .child(
                         div()
@@ -216,7 +231,7 @@ impl Player {
                             .child(message),
                     )
                     .child(
-                        button("error-back", "Go back", cx, |view, _, cx| view.dismiss_player(cx))
+                        button("error-back", back, cx, |view, _, cx| view.dismiss_player(cx))
                             .w(px(available.clamp(180., 260.)))
                             .h(px(48.))
                             .mt(px(4.))
@@ -227,13 +242,14 @@ impl Player {
                             .text_size(px(18.))
                             .line_height(px(24.))
                             .font_weight(FontWeight::BOLD)
-                            .child("Go back"),
+                            .child(back),
                     ),
             )
     }
 
     fn header(&self, m: Metrics, window: &Window, cx: &Context<Self>) -> Div {
         let full = window.is_fullscreen();
+        let close = crate::locale::tr(cx, "compose_player_close", "Close player");
         let inset = if self.pip.is_some() { 10. } else { 0. };
         let circle = |item: Stateful<Div>, glyph| {
             item.size(px(m.header))
@@ -262,15 +278,18 @@ impl Player {
                     "icon-lock",
                 ))
             })
-            .child(circle(
-                button(
-                    "pip",
-                    "Floating video (not always on top)",
-                    cx,
-                    |v, window, cx| v.toggle_pip(window, cx),
-                ),
-                "icon-pip",
-            ))
+            // The opening screen keeps only the two after it.
+            .when(self.output.frame.is_some() || self.pip.is_some(), |row| {
+                row.child(circle(
+                    button(
+                        "pip",
+                        "Floating video (not always on top)",
+                        cx,
+                        |v, window, cx| v.toggle_pip(window, cx),
+                    ),
+                    "icon-pip",
+                ))
+            })
             .when(self.pip.is_none(), |row| {
                 row.child(circle(
                     button(
@@ -290,7 +309,7 @@ impl Player {
                     },
                 ))
                 .child(circle(
-                    button("close", "Close player", cx, |v, _, cx| v.dismiss_player(cx)),
+                    button("close", close, cx, |v, _, cx| v.dismiss_player(cx)),
                     "icon-close",
                 ))
             })
@@ -375,8 +394,30 @@ impl Player {
         let pip = self.pip.is_some();
         let wide = width >= DESKTOP;
         let (glyph, action) = self.play_button();
-        let fit = self.resize_mode.label();
+        let fit = match self.resize_mode {
+            nuvio_core::ResizeMode::Fit => crate::locale::tr(cx, "compose_player_resize_fit", "Fit"),
+            nuvio_core::ResizeMode::Zoom => crate::locale::tr(cx, "compose_player_resize_zoom", "Zoom"),
+            nuvio_core::ResizeMode::Fill => crate::locale::tr(cx, "compose_player_resize_fill", "Fill"),
+            nuvio_core::ResizeMode::Stretch => {
+                crate::locale::tr(cx, "compose_player_resize_stretch", "Stretch")
+            }
+        };
         let speed = format!("{}x", self.output.playback.speed);
+        let text = |key, fallback: &'static str| crate::locale::tr(cx, key, fallback);
+        let (speed_label, subs, audio) = (
+            text("compose_player_speed", "Playback speed"),
+            text("compose_player_subs", "Subs"),
+            text("compose_player_audio", "Audio"),
+        );
+        let action = match action {
+            "Play" => text("detail_btn_play", "Play"),
+            "Pause" => text("compose_action_pause", "Pause"),
+            other => other,
+        };
+        let (chapters, info) = (
+            text("compose_player_chapters", "Chapters"),
+            text("cd_stream_info", "Stream info"),
+        );
         let item = |button: Stateful<Div>, glyph, label: String, primary: bool| {
             let color = if primary { 0x0d0d0d } else { 0xffffff };
             let size = if wide { 24. } else { 18. };
@@ -434,6 +475,15 @@ impl Player {
                 action.into(),
                 true,
             ))
+            .when(!pip && self.next_episode_ready(), |row| {
+                let next = text("player_next_episode", "Next Episode");
+                row.child(item(
+                    button("next-episode", next, cx, |v, _, cx| v.play_next_episode(cx)),
+                    "icon-skip-next",
+                    next.into(),
+                    false,
+                ))
+            })
             .when(!pip, |row| {
                 row.child(item(
                     button("fit", fit, cx, |v, _, cx| v.cycle_resize_mode(cx)),
@@ -442,43 +492,61 @@ impl Player {
                     false,
                 ))
                 .child(item(
-                    button("speed", "Playback speed", cx, |v, _, _| {
-                        v.toggle_panel(Panel::Speed)
-                    }),
+                    button("speed", speed_label, cx, |v, _, _| v.toggle_panel(Panel::Speed)),
                     "icon-speed",
                     speed,
                     false,
                 ))
             })
             .child(item(
-                button("subs", "Subtitles", cx, |v, _, _| {
-                    v.toggle_panel(Panel::Subtitles)
-                }),
+                button("subs", subs, cx, |v, _, _| v.toggle_panel(Panel::Subtitles)),
                 "icon-subs",
-                "Subs".into(),
+                subs.into(),
                 false,
             ))
             .child(item(
-                button("audio", "Audio", cx, |v, _, _| v.toggle_panel(Panel::Audio)),
+                button("audio", audio, cx, |v, _, _| v.toggle_panel(Panel::Audio)),
                 "icon-audio",
-                "Audio".into(),
+                audio.into(),
                 false,
             ))
+            .when(!pip && self.integrated_playback(), |row| {
+                let sources = text("compose_player_sources", "Sources");
+                row.child(item(
+                    button("playback-source-drawer", sources, cx, |v, _, _| {
+                        v.show_playback_sources()
+                    }),
+                    "icon-source",
+                    sources.into(),
+                    false,
+                ))
+            })
+            .when(!pip && self.can_show_episodes(), |row| {
+                let episodes = text("compose_player_episodes", "Episodes");
+                row.child(item(
+                    button("playback-episodes-drawer", episodes, cx, |v, _, _| {
+                        v.show_playback_episodes()
+                    }),
+                    "icon-episodes",
+                    episodes.into(),
+                    false,
+                ))
+            })
             .when(!pip && self.has_playback_chapters(), |row| {
                 row.child(item(
-                    button("chapters", "Chapters", cx, |v, _, _| {
+                    button("chapters", chapters, cx, |v, _, _| {
                         v.toggle_panel(Panel::Chapters)
                     }),
                     "icon-chapters",
-                    "Chapters".into(),
+                    chapters.into(),
                     false,
                 ))
             })
             .when(wide, |row| {
                 row.child(item(
-                    button("info", "Stream info", cx, |v, _, _| v.toggle_panel(Panel::Info)),
+                    button("info", info, cx, |v, _, _| v.toggle_panel(Panel::Info)),
                     "icon-info",
-                    "Info".into(),
+                    info.into(),
                     false,
                 ))
             })
@@ -578,6 +646,7 @@ impl Player {
             self.remaining,
         );
         let muted = state.volume_level == 0.;
+        let text = |key, fallback: &'static str| crate::locale::tr(cx, key, fallback);
         let wide = width >= DESKTOP;
         let pip = self.pip.is_some();
         let slider = if pip {
@@ -610,45 +679,20 @@ impl Player {
             .right(px(m.pad))
             .bottom(px(m.bottom))
             .when(height > 210. && !pip, |progress| {
-                progress.child(
-                    div()
-                        .max_w(px(760.))
-                        .text_size(px(m.title))
-                        .line_height(px(m.title * 1.16))
-                        .relative()
-                        .top(px(-1.))
-                        .font_weight(FontWeight::BOLD)
-                        .line_clamp(2)
-                        .mb(px(10.))
-                        .child(self.title.clone()),
-                )
-            })
-            .when(!pip && self.integrated_playback(), |progress| {
-                progress.child(
-                    row()
-                        .pb_2()
-                        .gap_2()
-                        .child(
-                            button("playback-source-drawer", "Sources", cx, |v, _, _| {
-                                v.show_playback_sources()
-                            })
-                            .px_3()
-                            .h(px(32.))
-                            .bg(rgba(0xffffff21))
-                            .child("Sources"),
-                        )
-                        .when(self.can_show_episodes(), |r| {
-                            r.child(
-                                button("playback-episodes-drawer", "Episodes", cx, |v, _, _| {
-                                    v.show_playback_episodes()
-                                })
-                                .px_3()
-                                .h(px(32.))
-                                .bg(rgba(0xffffff21))
-                                .child("Episodes"),
-                            )
-                        }),
-                )
+                progress
+                    .child(
+                        div()
+                            .max_w(px(760.))
+                            .text_size(px(m.title))
+                            .line_height(px(m.title * 1.16))
+                            .relative()
+                            .top(px(-1.))
+                            .font_weight(FontWeight::BOLD)
+                            .line_clamp(2)
+                            .child(self.title.clone()),
+                    )
+                    .children(self.playing_lines(m.episode, m.meta, cx))
+                    .child(div().h(px(10.)))
             })
             .child(self.timeline(cx))
             .child(
@@ -673,7 +717,11 @@ impl Player {
                                     .child(
                                         button(
                                             "mute",
-                                            if muted { "Unmute" } else { "Mute" },
+                                            if muted {
+                                                text("compose_player_unmute", "Unmute")
+                                            } else {
+                                                text("compose_player_mute", "Mute")
+                                            },
                                             cx,
                                             |v, _, cx| v.mute(cx),
                                         )
@@ -823,10 +871,22 @@ impl Render for Player {
         let visible = self.last_input.elapsed() < Duration::from_millis(3500)
             || self.panel.is_some()
             || self.playback_panel_open()
-            || !self.output.playback.is_playing()
+            || (self.output.playback.loading && self.output.frame.is_none())
+            || self.output.playback.ended
             || self.volume_drag.is_some()
             || self.scrub_ms.is_some();
         let m = metrics(width);
+        if self.output.frame.is_none()
+            && self.output.playback.loading
+            && self.interface.loading_overlay
+            && self.pip.is_none()
+            && let Some(opening) = self.opening_overlay(width, height, cx)
+        {
+            return root
+                .on_mouse_move(cx.listener(Self::pointer_move))
+                .child(opening)
+                .child(self.header(m, window, cx));
+        }
         let root = root
             .on_mouse_move(cx.listener(Self::pointer_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
@@ -946,31 +1006,20 @@ impl Render for Player {
             && self.output.frame.is_some()
             && self.output.playback.paused
             && !self.output.playback.ended
-            && self.last_input.elapsed() >= Duration::from_secs(2)
+            && !self.output.playback.loading
+            && self.last_input.elapsed() >= Duration::from_secs(5)
             && self.panel.is_none()
             && !self.playback_panel_open()
             && !self.still_watching_open();
         let root = root
             .when(show_pause, |root| {
-                root.child(
-                    div()
-                        .id("native-pause-overlay")
-                        .absolute()
-                        .left(px(24.))
-                        .bottom(px(130.))
-                        .max_w(px(width * 0.75))
-                        .p_3()
-                        .rounded_md()
-                        .bg(rgba(0x000000a6))
-                        .child(div().text_sm().child("Paused"))
-                        .child(
-                            div()
-                                .text_xl()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .line_clamp(1)
-                                .child(self.title.clone()),
-                        ),
-                )
+                root.children(self.pause_overlay(m.pad, width, height, cx).map(|overlay| {
+                    overlay.id("pause-overlay").with_animation(
+                        "pause-overlay",
+                        gpui::Animation::new(Duration::from_millis(220)),
+                        |overlay, shown| overlay.opacity(shown),
+                    )
+                }))
             })
             .when_some(chapter_title, |root, title| {
                 root.child(

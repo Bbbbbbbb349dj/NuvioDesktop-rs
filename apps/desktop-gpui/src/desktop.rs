@@ -47,6 +47,7 @@ pub(crate) use party::PlaybackDock;
 mod people;
 pub(crate) mod playback_navigation;
 pub(crate) mod playback_subtitles;
+mod player_overlays;
 mod poster_preview;
 mod poster_style;
 mod resume_launch;

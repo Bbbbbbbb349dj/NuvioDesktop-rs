@@ -267,6 +267,13 @@ impl Player {
         cx.notify();
     }
 
+    /// `nextEpisodePlayable`.
+    pub(crate) fn next_episode_ready(&self) -> bool {
+        self.playback_route()
+            .and_then(|(meta, current, _)| next_episode(meta, current))
+            .is_some_and(|next| has_aired(next, now_epoch_ms()))
+    }
+
     /// `playNextEpisode()`: the card's button, Shift+N, or yes to the question.
     pub(crate) fn play_next_episode(&mut self, cx: &mut Context<Self>) {
         let Some(a) = self.desktop.as_mut() else { return };
@@ -461,7 +468,7 @@ impl Player {
         } else {
             text("player_next_episode", "Next Episode")
         };
-        let title: SharedString = episode_title(next, cx).into();
+        let title: SharedString = super::player_overlays::episode_title(next, cx).into();
         // `controls.css` changes every measure at 768 px and grows some with the width.
         let wide = width >= 768.;
         let scale = |low: f32, share: f32, high: f32| (width * share).clamp(low, high);
@@ -606,26 +613,6 @@ fn source_name(row: &StreamItem) -> String {
         .unwrap_or(&row.addon_name)
         .trim()
         .replace('\n', " ")
-}
-
-/// `compose_player_episode_title_format`: the code, then the title.
-fn episode_title(video: &MetaVideo, cx: &gpui::App) -> String {
-    use crate::locale_format::Arg;
-    match (video.season, video.episode) {
-        (Some(season), Some(episode)) if !video.title.trim().is_empty() => crate::locale_format::text(
-            cx,
-            "compose_player_episode_title_format",
-            "S%1$d E%2$d • %3$s",
-            &[Arg::Number(season), Arg::Number(episode), Arg::Text(&video.title)],
-        ),
-        (Some(season), Some(episode)) => crate::locale_format::text(
-            cx,
-            "compose_player_episode_code_full",
-            "S%1$d E%2$d",
-            &[Arg::Number(season), Arg::Number(episode)],
-        ),
-        _ => video.title.clone(),
-    }
 }
 
 #[cfg(test)]

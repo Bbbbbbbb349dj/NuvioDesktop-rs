@@ -8,7 +8,9 @@ use gpui::{Div, FontWeight, MouseButton, div, px, rgb, rgba};
 use nuvio_core::meta::MetaVideo;
 use nuvio_core::release_date::now_epoch_ms;
 use nuvio_player::next_episode::{SkipInterval, UpNextSettings};
-use nuvio_player::skip_intro::{SkipSegmentsSettings, active_skip_interval, skip_prompt_label};
+use nuvio_player::skip_intro::{
+    SkipSegmentsSettings, active_skip_interval, skip_prompt_label, skip_prompt_label_key,
+};
 
 pub(super) struct Preferences {
     skip_enabled: bool,
@@ -575,6 +577,7 @@ impl Player {
                 active_skip_interval(&intervals, playback.position_ms, playback.duration_ms)
         {
             any = true;
+            let label = crate::locale::tr(cx, skip_prompt_label_key(i, action), skip_prompt_label(i, action));
             let position = playback.position_ms as f64 / 1000.0;
             let fraction = ((position - i.start_time) / (i.end_time - i.start_time)).clamp(0., 1.) as f32;
             layer = layer.child(
@@ -583,8 +586,8 @@ impl Player {
                     .role(gpui::Role::Button)
                     .tab_stop(true)
                     .cursor_pointer()
-                    .aria_label(skip_prompt_label(i, action))
-                    .child(skip_prompt_label(i, action))
+                    .aria_label(label)
+                    .child(label)
                     .on_click(cx.listener(move |v, _, window, cx| {
                         cx.stop_propagation();
                         if v.skip_target() == Some(action.target_ms) {

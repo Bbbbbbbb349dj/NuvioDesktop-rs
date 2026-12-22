@@ -229,7 +229,7 @@ impl Player {
                     .find(|key| visible(key))
             });
         let mut languages = vec![Choice {
-            label: "Off".into(),
+            label: crate::locale::tr(cx, "compose_action_off", "Off").into(),
             selected: selected.is_none(),
             selection: Selection::Command(Command::Subtitle(-1)),
         }];
@@ -292,6 +292,7 @@ impl Player {
                 .child(crate::locale::tr(cx, key, fallback))
         };
         let inner = (list_height - 20.).max(42.);
+        let none = crate::locale::tr(cx, "compose_player_none", "None");
         let style = selected.and_then(|_| self.caption_style(inner, cx));
         div()
             .id("subtitle-rails")
@@ -304,14 +305,14 @@ impl Player {
                     .flex_none()
                     .w(px(left))
                     .child(title("compose_player_languages", "Languages"))
-                    .child(list("Languages", languages, inner, "None", cx)),
+                    .child(list("Languages", languages, inner, none, cx)),
             )
             .child(
                 div()
                     .flex_none()
                     .w(px(right))
                     .child(title("compose_player_subtitles", "Subtitles"))
-                    .child(list("Subtitles", lines, inner, "None", cx))
+                    .child(list("Subtitles", lines, inner, none, cx))
                     .when_some(self.addon_subtitle_status(), |d, status| {
                         d.child(div().text_sm().text_color(rgba(0xffffff99)).child(status))
                     })
@@ -506,10 +507,10 @@ impl Player {
         }
         let state = &self.output.playback;
         let title = match panel {
-            Panel::Audio => "Audio Tracks",
-            Panel::Speed => "Playback Speed",
-            Panel::Subtitles => "Subtitles",
-            Panel::Chapters => "Chapters",
+            Panel::Audio => crate::locale::tr(cx, "compose_player_audio_tracks", "Audio Tracks"),
+            Panel::Speed => crate::locale::tr(cx, "compose_player_speed", "Playback speed"),
+            Panel::Subtitles => crate::locale::tr(cx, "compose_player_subtitles", "Subtitles"),
+            Panel::Chapters => crate::locale::tr(cx, "compose_player_chapters", "Chapters"),
             Panel::Info => unreachable!(),
         };
         let narrow = width < DESKTOP;

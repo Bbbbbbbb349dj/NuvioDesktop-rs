@@ -17,6 +17,7 @@ mod shimmer;
 pub(super) mod status;
 
 pub(super) use actions::{Consent, overlay};
+pub(super) use badges::row as badge_row;
 
 pub(super) type Route = status::RouteStamp<MetaDetails, nuvio_storage::Database>;
 
@@ -198,12 +199,14 @@ fn opening_message(a: &Desktop) -> Option<(&'static str, &'static str)> {
 
 /// `OpeningOverlay` as `StreamLoadingScreen` shows it: the artwork under a black gradient and the
 /// title's logo or name, pulsing, with the status below. The page's own Back button stays on top.
-fn opening_screen(
+///
+/// `entering` waits before the logo appears, as it does over the list: a quick start never shows it.
+pub(super) fn opening_scene(
     m: &MetaDetails,
     a: &Desktop,
-    width: f32,
-    height: f32,
-    message: (&'static str, &'static str),
+    (width, height): (f32, f32),
+    message: Option<(&'static str, &'static str)>,
+    entering: bool,
     cx: &Context<Player>,
 ) -> Div {
     let images = a.data.as_ref().and_then(|d| d.images.as_ref());
@@ -264,14 +267,22 @@ fn opening_screen(
                 .text_color(rgb(0xffffff))
                 .child(m.name.clone())
         });
-    // Fades in after 400 ms, over 700 ms. GPUI cannot scale an element, so it breathes in place.
+    // Over the list it fades in after 400 ms, over 700 ms. Then it breathes: GPUI cannot scale an
+    // element, so the opacity does it.
     let art = if still {
         art.into_any_element()
-    } else {
+    } else if entering {
         art.with_animation(
             "stream-opening-art",
             gpui::Animation::new(Duration::from_millis(1100)),
             |art, elapsed| art.opacity(((elapsed * 1100. - 400.) / 700.).clamp(0., 1.)),
+        )
+        .into_any_element()
+    } else {
+        art.with_animation(
+            "player-opening-art",
+            gpui::Animation::new(Duration::from_millis(4000)).repeat(),
+            |art, turn| art.opacity(1. - 0.25 * (1. - (2. * turn - 1.).abs())),
         )
         .into_any_element()
     };
@@ -296,7 +307,7 @@ fn opening_screen(
                     .line_height(px(16.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgba(0xffffffb8))
-                    .child(crate::locale::tr(cx, message.0, message.1)),
+                    .children(message.map(|(key, fallback)| crate::locale::tr(cx, key, fallback))),
             ),
     )
 }
@@ -627,7 +638,7 @@ pub(super) fn screen(
         status::Layout::Wide { pane_left } => (false, pane_left, 0.),
     };
     if let Some(message) = opening_message(a) {
-        return opening_screen(m, a, width, height, message, cx);
+        return opening_scene(m, a, (width, height), Some(message), true, cx);
     }
     let mut scene = div()
         .relative()

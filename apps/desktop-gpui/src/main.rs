@@ -27,7 +27,7 @@ use gpui::{
     WindowBounds, WindowKind, WindowOptions, prelude::*, px, size,
 };
 use player::{Command, Output};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 fn main() -> std::process::ExitCode {
     let launch = match launch::parse(std::env::args_os().skip(1)) {
@@ -278,6 +278,7 @@ struct Player {
     control_notice: Option<(&'static str, Instant)>,
     landing_notice: Option<&'static str>,
     last_input: Instant,
+    idle: Option<Task<()>>,
     scrub_ms: Option<i64>,
     volume_drag: Option<(f32, f32, f64)>,
     remaining: bool,
@@ -394,6 +395,7 @@ impl Player {
             landing_notice: None,
             control_notice: None,
             last_input: Instant::now(),
+            idle: None,
             scrub_ms: None,
             volume_drag: None,
             remaining: false,
@@ -417,6 +419,18 @@ impl Player {
     fn interact(&mut self, cx: &mut Context<Self>) {
         self.last_input = Instant::now();
         cx.notify();
+        if self.commands.is_none() {
+            return;
+        }
+        // While paused nothing else draws again: the controls hide, then the pause screen shows.
+        self.idle = Some(cx.spawn(async move |this, cx| {
+            for wait in [3_510, 1_500] {
+                cx.background_executor().timer(Duration::from_millis(wait)).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        }));
     }
 
     fn replace(&mut self, next: Output, cx: &mut Context<Self>) {

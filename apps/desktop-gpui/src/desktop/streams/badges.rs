@@ -92,7 +92,12 @@ fn chip() -> Div {
         .font_weight(FontWeight::BOLD)
 }
 
-pub(super) fn row(stream: &StreamItem, prefs: StreamAppearance, a: &Desktop, cx: &gpui::App) -> Option<Div> {
+pub(in crate::desktop) fn row(
+    stream: &StreamItem,
+    prefs: StreamAppearance,
+    a: &Desktop,
+    cx: &gpui::App,
+) -> Option<Div> {
     let card = rgb(super::super::shell::colors(a).background_card.to_rgb_u32());
     let mut chips: Vec<Div> = Vec::new();
     for badge in shown(&stream.badges) {
