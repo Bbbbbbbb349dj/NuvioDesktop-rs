@@ -1,0 +1,42 @@
+// Writes src/calendar_dates.json: how each interface language names days and months and orders
+// them, for the patterns of the calendar. Run it with Node, which has the same data as the
+// fallback app's `formatDateSkeleton`:  node tools/calendar-dates.mjs
+import { readdirSync, writeFileSync } from "node:fs";
+
+const here = new URL(".", import.meta.url);
+const codes = readdirSync(new URL("../../desktop/ui/public/i18n", here)).map((file) => file.replace(".json", ""));
+const range = (count) => Array.from({ length: count }, (_, n) => n);
+const date = (month, day) => new Date(Date.UTC(2026, month, day));
+// 5 January 2026 is a Monday.
+const weekdays = range(7).map((n) => date(0, 5 + n));
+
+function language(code) {
+  const parts = (options, at) => new Intl.DateTimeFormat(code, { timeZone: "UTC", ...options }).formatToParts(at);
+  const part = (options, at, type) => parts(options, at).find((one) => one.type === type).value;
+  const alone = (options, at) => new Intl.DateTimeFormat(code, { timeZone: "UTC", ...options }).format(at);
+  // The pattern of each month, with the numbers and the weekday left open.
+  const patterns = (options) =>
+    range(12).map((month) =>
+      parts(options, date(month, 15))
+        .map(({ type, value }) => ({ weekday: "{E}", day: "{d}", year: "{y}" })[type] ?? value)
+        .join(""),
+    );
+  const long = { weekday: "long", month: "long", day: "numeric" };
+  const short = { weekday: "short", month: "short", day: "numeric" };
+  const digits = new Intl.NumberFormat(code, { useGrouping: false }).format(1234567890);
+  const locale = new Intl.Locale(code);
+  return {
+    first: code.startsWith("pt") ? 1 : ((locale.weekInfo ?? locale.getWeekInfo()).firstDay ?? 1),
+    digits: /[0-9]/.test(part({ day: "numeric" }, date(0, 1), "day")) ? "" : digits.slice(-1) + digits.slice(0, 9),
+    weekdays: weekdays.map((at) => alone({ weekday: "short" }, at)),
+    months: range(12).map((month) => alone({ month: "short" }, date(month, 1))),
+    month_year: patterns({ month: "long", year: "numeric" }),
+    long_weekdays: weekdays.map((at) => part(long, at, "weekday")),
+    long: patterns(long),
+    short_weekdays: weekdays.map((at) => part(short, at, "weekday")),
+    short: patterns(short),
+  };
+}
+
+const lines = codes.sort().map((code) => `  ${JSON.stringify(code)}: ${JSON.stringify(language(code))}`);
+writeFileSync(new URL("../src/calendar_dates.json", here), `{\n${lines.join(",\n")}\n}\n`);

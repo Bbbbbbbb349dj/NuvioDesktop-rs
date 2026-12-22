@@ -12,6 +12,8 @@ mod host;
 pub use host::{AppHandle, Emitter, Event, Host, Listener, Manager, State, async_runtime};
 mod library;
 pub use library::{LISTS_CHANGED, Library, Lists, Saved, Section};
+mod schedule;
+pub use schedule::Schedule;
 mod title;
 pub use title::{EpisodeScope, EpisodeWatched, TitleWatched};
 pub use nuvio_gpui_tracking_macros::command;
@@ -26,6 +28,7 @@ macro_rules! fallback {
     };
 }
 fallback! {
+    calendar "../../../desktop/src-tauri/src/calendar.rs",
     library_membership "../../../desktop/src-tauri/src/library_membership.rs",
     library_status "../../../desktop/src-tauri/src/library_status.rs",
     mdblist "../../../desktop/src-tauri/src/mdblist.rs",
@@ -52,6 +55,8 @@ fallback! {
 
 pub(crate) mod auth {
     pub use crate::host::{ActiveApi, Shell};
+    /// The account belongs to the native sync (`Shell::accounts`), so there is no session to end.
+    pub(crate) async fn sign_out_if_session_invalid(_: &crate::AppHandle, _: &nuvio_sync::AuthError) {}
 }
 
 pub(crate) mod api {
@@ -74,6 +79,10 @@ pub(crate) mod api {
 
     pub async fn fetch_meta(state: &ApiState, kind: &str, id: &str) -> Result<MetaDetails, String> {
         state.host.details(kind.to_owned(), id.to_owned()).await
+    }
+    /// The dates of a series are read past every cache.
+    pub async fn fetch_meta_uncached(state: &ApiState, kind: &str, id: &str) -> Result<MetaDetails, String> {
+        fetch_meta(state, kind, id).await
     }
     pub(crate) fn emit_library_changed(app: &crate::AppHandle) {
         use crate::Emitter;
@@ -179,19 +188,13 @@ pub(crate) mod servers_watched {
     }
 }
 
-/// The native calendar keeps its own schedules (`services/calendar.rs`).
-pub(crate) mod calendar {
-    use crate::{api::ApiState, auth::ActiveApi};
-    use std::sync::Arc;
-
-    pub(crate) fn premiere_series(
-        _: &crate::AppHandle,
-        _: &Arc<ApiState>,
-        _: i32,
-    ) -> Vec<nuvio_trackers::calendar::CalendarSeries> {
-        Vec::new()
+/// Whether another device of the account asked for alerts of new episodes. The calendar then keeps
+/// its dates fresh although it is closed, as it does in the fallback app.
+pub(crate) mod notifications {
+    pub(crate) fn alerts_enabled(api: &crate::api::ApiState) -> bool {
+        let saved = api.get_setting("episode_release_alerts_enabled").ok().flatten();
+        saved.is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
     }
-    pub(crate) async fn expire_all(_: &ActiveApi) {}
 }
 
 pub(crate) mod logging {

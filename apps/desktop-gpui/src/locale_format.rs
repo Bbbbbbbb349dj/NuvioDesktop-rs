@@ -2,6 +2,10 @@
 use gpui::App;
 use std::fmt::Write as _;
 
+#[path = "locale_dates.rs"]
+mod dates;
+pub(crate) use dates::{Skeleton, date_text, first_weekday};
+
 pub(crate) enum Arg<'a> {
     Number(i32),
     Text(&'a str),

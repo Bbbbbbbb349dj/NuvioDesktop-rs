@@ -91,12 +91,8 @@ fn premiere(item: &Item, cx: &App) -> Option<String> {
 }
 
 /// When the episode airs; a poster has room for the short form only.
-fn air_date(item: &Item, short: bool, cx: &App) -> Option<String> {
-    let released = item
-        .released
-        .as_deref()
-        .map(str::trim)
-        .filter(|raw| !raw.is_empty())?;
+pub(in crate::desktop) fn air_date(released: &str, short: bool, cx: &App) -> Option<String> {
+    let released = Some(released.trim()).filter(|raw| !raw.is_empty())?;
     Some(match away(released, crate::services::now())? {
         Away::Out => return None,
         Away::Today if short => tr(cx, "cw_airs_today_short", "Today").into(),
@@ -131,7 +127,7 @@ pub(super) fn card_date(item: &Item, cx: &App) -> Option<String> {
     if item.is_premiere {
         premiere(item, cx)
     } else if item.progress_fraction <= 0. && episode_code(item, cx).is_some() {
-        air_date(item, false, cx)
+        air_date(item.released.as_deref()?, false, cx)
     } else {
         None
     }
@@ -206,7 +202,7 @@ pub(super) fn status_badge(item: &Item, short: bool, cx: &App) -> Option<String>
         premiere(item, cx).unwrap_or_else(|| tr(cx, "cw_premiere", "Premiere").into())
     } else {
         alert(item, cx)
-            .or_else(|| air_date(item, short, cx))
+            .or_else(|| air_date(item.released.as_deref()?, short, cx))
             .unwrap_or_else(|| tr(cx, "home_continue_watching_up_next", "Next Up").into())
     })
 }

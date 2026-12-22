@@ -20,6 +20,8 @@ pub(crate) enum Event {
     Accounts,
     /// The user's own ratings are different.
     Ratings,
+    /// The dates of the calendar are being read, or some are there. The flag says that it is done.
+    Calendar(bool),
 }
 
 type Listener = Arc<Mutex<Option<UnboundedSender<Event>>>>;
@@ -73,6 +75,7 @@ fn event(name: &str, payload: &serde_json::Value) -> Option<Event> {
             return Some(Event::Accounts);
         }
         "tracking-ratings" => return Some(Event::Ratings),
+        "calendar-changed" => return Some(Event::Calendar(!flag("isRefreshing"))),
         _ => return None,
     };
     (changed != none).then_some(Event::Changed(changed))

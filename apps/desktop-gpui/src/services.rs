@@ -292,7 +292,7 @@ pub struct Data {
     debrid: debrid::Debrid,
     searches: stream_search::Sessions,
     tracking: Arc<tracking::Slot>,
-    shuffle: shuffle::Shuffles,
+    title_visit: shuffle::Visit,
 }
 #[derive(Clone)]
 pub struct Catalog {
@@ -392,7 +392,7 @@ impl Data {
             debrid: debrid::Debrid::new().map_err(err)?,
             searches: Default::default(),
             tracking: Default::default(),
-            shuffle: Default::default(),
+            title_visit: Default::default(),
         })
     }
     /// The same open profile with its saved preferences read again.

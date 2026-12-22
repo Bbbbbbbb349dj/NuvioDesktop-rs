@@ -277,7 +277,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         }));
     let person_page = matches!(a.page, Page::People(_));
     let mut page = match &a.page {
-        Page::Calendar(alerts) => super::calendar::render(*alerts, a, width, height, cx),
+        Page::Calendar(alerts) => super::calendar::render(*alerts, a, (width, height), window, cx),
         Page::Party => super::party::render(a, cx),
         Page::LibraryExtras(s) => super::library::view(s, a, width, cx),
         Page::Starting => super::startup::screen(a, cx),
@@ -532,7 +532,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         _ => root,
     };
     let scrolls = !settings
-        && (!full_calendar || width <= height)
+        && !full_calendar
         && !full_editor
         && !person_page
         && !matches!(

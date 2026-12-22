@@ -121,7 +121,7 @@ impl Player {
         for event in news {
             match event {
                 Event::Changed(more) => changed = changed.and(*more),
-                Event::Accounts | Event::Ratings => {}
+                Event::Accounts | Event::Ratings | Event::Calendar(_) => {}
             }
         }
         if changed.library
@@ -130,6 +130,9 @@ impl Player {
             data.show_saved_posters();
         }
         let open = self.synced(opening, changed, cx);
+        if open {
+            self.calendar_news(news, changed, cx);
+        }
         if open && news.contains(&Event::Accounts) {
             self.read_trackers(cx);
         }
@@ -199,7 +202,13 @@ impl Player {
     fn show_synced(&mut self, news: Pulled, cx: &mut Context<Self>) {
         let titles = news.settings || news.library || news.progress || news.watched;
         match self.app().page.clone() {
-            Page::Section(Section::Home) => self.refresh_home(false, cx),
+            Page::Section(Section::Home) => {
+                self.refresh_home(false, cx);
+                if titles {
+                    self.check_premieres(Duration::from_millis(500), cx);
+                }
+            }
+            Page::Calendar(_) if titles => self.check_calendar(cx),
             Page::Section(Section::Search) if news.home => self.resume_search(cx),
             page if titles && library::saved::shown_on(&page) => {
                 self.refresh_library(cx);

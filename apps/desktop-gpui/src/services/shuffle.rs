@@ -1,28 +1,23 @@
 //! Random episodes of a series (`EpisodeShuffleRepository`). The choice of what to shuffle is saved
-//! in the profile, on this computer; the rules are in `nuvio_trackers::shuffle`.
-use super::{Data, MetaDetails, Result, err, now};
+//! in the profile, on this computer; the rules are in `nuvio_trackers::shuffle`. What was picked is
+//! kept with the tracking, where Continue Watching finds the same episode.
+use super::{Data, MetaDetails, Result, now};
 use nuvio_core::meta::MetaVideo;
-use nuvio_storage::profile_setting_key;
 use nuvio_trackers::{
     WatchProgressEntry, WatchedState,
     primary_action::SeriesPrimaryAction,
     shuffle::{
-        EpisodeShuffle, EpisodeShuffleProfile, EpisodeShuffleSettings, RandomEpisodePicker, ShuffleSurface,
-        shuffle_episode_progress, shuffle_primary_action, watched_shuffle_episodes,
+        EpisodeShuffleSettings, RandomEpisodePicker, shuffle_episode_progress, shuffle_primary_action,
+        watched_shuffle_episodes,
     },
 };
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{
+    Arc,
+    atomic::{AtomicI64, Ordering},
+};
 
-const STORAGE: &str = "episode_shuffle";
-
-/// What was picked while this profile is open.
-#[derive(Default)]
-pub(crate) struct Sessions {
-    picks: EpisodeShuffle,
-    /// When a title's page was opened last. A new visit picks again.
-    title: i64,
-}
-pub(crate) type Shuffles = Arc<Mutex<Sessions>>;
+/// When a title's page was opened last. A new visit picks again.
+pub(crate) type Visit = Arc<AtomicI64>;
 
 /// What the sheet offers for one series.
 pub(crate) struct Offer {
@@ -60,20 +55,9 @@ impl Offer {
 }
 
 impl Data {
-    fn shuffles(&self) -> MutexGuard<'_, Sessions> {
-        self.shuffle.lock().unwrap_or_else(|broken| broken.into_inner())
-    }
-
-    fn shuffle_profile(&self) -> EpisodeShuffleProfile {
-        let saved = self.preference(STORAGE).ok().flatten();
-        saved
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default()
-    }
-
     /// How the episodes of this title are shuffled, or `None` where that is not offered.
     pub(crate) fn shuffle_settings(&self, m: &MetaDetails) -> Option<EpisodeShuffleSettings> {
-        let profile = self.shuffle_profile();
+        let profile = self.tracking().shuffles();
         let kind = m.kind.to_lowercase();
         if !profile.available || !matches!(kind.as_str(), "series" | "tv" | "show" | "tvshow") {
             return None;
@@ -91,26 +75,16 @@ impl Data {
         if id.trim().is_empty() {
             return Err("This series cannot be shuffled.".into());
         }
-        let mut profile = self.shuffle_profile();
-        profile.shows.insert(id.to_owned(), settings);
-        let raw = serde_json::to_string(&profile).map_err(err)?;
-        self.db
-            .set_setting(&profile_setting_key(STORAGE, self.profile), &raw)
-            .map_err(err)?;
-        let mut sessions = self.shuffles();
-        for surface in [
-            ShuffleSurface::Detail,
-            ShuffleSurface::Home,
-            ShuffleSurface::Playback,
-        ] {
-            sessions.picks.clear_selection(self.profile, id, surface);
+        if self.tracking().save_shuffle(id, settings) {
+            Ok(())
+        } else {
+            Err("The choice could not be saved.".into())
         }
-        Ok(())
     }
 
     /// The title's page was opened, which picks another episode for its play button.
     pub(crate) fn visit_title(&self) {
-        self.shuffles().title = now();
+        self.title_visit.store(now(), Ordering::Relaxed);
     }
 
     /// What the play button does while the series is shuffled.
@@ -121,23 +95,17 @@ impl Data {
         entries: &[WatchProgressEntry],
         seen: &WatchedState,
     ) -> Option<SeriesPrimaryAction> {
-        let mut sessions = self.shuffles();
-        let visit = sessions.title;
-        shuffle_primary_action(
-            m,
-            self.profile,
-            settings,
-            entries,
-            |v| seen.is_watched(&m.id, &m.kind, v.season, v.episode),
-            visit,
-            &mut sessions.picks,
-        )
+        let visit = self.title_visit.load(Ordering::Relaxed);
+        let watched = |v: &MetaVideo| seen.is_watched(&m.id, &m.kind, v.season, v.episode);
+        self.tracking().with_shuffled(|picks| {
+            shuffle_primary_action(m, self.profile, settings, entries, watched, visit, picks)
+        })
     }
 
     /// The episodes the sheet can pick from.
     pub(crate) fn shuffle_offer(&self, m: &MetaDetails) -> Result<Offer> {
-        let entries = self.progress()?.entries();
-        let seen = WatchedState::decode(self.db.watched_payload(self.profile).map_err(err)?.as_deref());
+        let entries = self.shown_progress()?;
+        let seen = self.shown_history()?;
         let watched = watched_shuffle_episodes(&m.videos, |v| {
             seen.is_watched(&m.id, &m.kind, v.season, v.episode)
         });
@@ -167,6 +135,7 @@ impl Data {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const STORAGE: &str = "episode_shuffle";
     fn series() -> MetaDetails {
         let video = |episode: i32| MetaVideo {
             id: format!("tt1:1:{episode}"),
@@ -212,6 +181,9 @@ mod tests {
 
     #[test]
     fn a_shuffled_series_plays_a_random_episode_and_keeps_it_for_the_visit() {
+        // Every test in the process shares the picks.
+        let mut series = series();
+        series.id = "tt2".into();
         let data = data();
         data.put_preference(STORAGE, Some(r#"{"available":true}"#))
             .unwrap();
@@ -219,20 +191,20 @@ mod tests {
             enabled: true,
             include_watched: false,
         };
-        data.save_shuffle("tt1", on).unwrap();
+        data.save_shuffle("tt2", on).unwrap();
         data.visit_title();
-        let first = data.details_state(&series()).unwrap();
+        let first = data.details_state(&series).unwrap();
         let action = first.series_action.clone().unwrap();
         assert!(first.shuffle.unwrap().enabled);
         assert_eq!(
-            data.details_state(&series())
+            data.details_state(&series)
                 .unwrap()
                 .series_action
                 .unwrap()
                 .video_id,
             action.video_id
         );
-        let mut offer = data.shuffle_offer(&series()).unwrap();
+        let mut offer = data.shuffle_offer(&series).unwrap();
         assert_eq!((offer.all, offer.unwatched), (4, 4));
         let picks: std::collections::HashSet<_> =
             (0..4).map(|_| offer.pick(true).unwrap().video.id).collect();

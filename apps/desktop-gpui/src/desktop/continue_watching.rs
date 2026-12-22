@@ -10,6 +10,7 @@ use nuvio_trackers::{
 
 mod card;
 mod text;
+pub(super) use text::air_date;
 
 type Item = ContinueWatchingItem;
 

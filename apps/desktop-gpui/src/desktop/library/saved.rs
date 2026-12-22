@@ -418,7 +418,7 @@ fn words(size: f32, line: f32) -> Div {
 }
 
 /// An icon of the page's header.
-pub(super) fn icon_button(
+pub(in crate::desktop) fn icon_button(
     id: &'static str,
     label: &'static str,
     icon: impl IntoElement,
@@ -444,7 +444,7 @@ pub(super) fn icon_button(
         .child(icon);
     spatial::target(button, id.into(), a, cx, run)
 }
-pub(super) fn icon(path: &'static str, color: u32) -> gpui::Svg {
+pub(in crate::desktop) fn icon(path: &'static str, color: u32) -> gpui::Svg {
     svg().path(path).size(px(24.)).text_color(rgb(color))
 }
 

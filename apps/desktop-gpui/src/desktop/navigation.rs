@@ -104,6 +104,7 @@ impl Player {
         self.refresh_home(false, cx);
         self.schedule_home_rotation(cx);
         self.follow_tracking_source();
+        self.check_premieres(Duration::from_secs(5), cx);
     }
     pub(super) fn section(&mut self, s: Section, cx: &mut Context<Self>) {
         self.end_home_preview(cx);
