@@ -25,6 +25,32 @@ LD_LIBRARY_PATH="$P/lib" ./verify-media-native tools/windows-portable/fixtures/p
   tools/windows-portable/source-build/synthetic.srt
 ```
 
+## Subsequent checkpoint: libmpv links; nothing shipped
+
+The narrow source-build trial now includes **libmpv 0.42.0** itself. The actual x86-64 Windows DLL is 3,163,342 bytes, SHA-256 `ec48a0d005cfc6ded9505e9f8d1fe9beb0015aaad26793b486f94b98080d5867`. The library was compiled with the software render API, WASAPI and Win32 threads, and a distinct maintained, source-built subtitle stack: FreeType 2.15.0, FriBidi 1.0.18, HarfBuzz 15.2.0 and libass 0.17.5 with DirectWrite. No font files are required as build evidence here. The earlier exploratory versions were not used. No binaries are in this commit.
+
+| Observed in the exact cross-build | Result |
+| --- | --- |
+| DLLs reachable through declared imports from libmpv | 13; 16,942,945 bytes combined |
+| Internal dependency edges / imported names verified against actual exports | 23 / 1,231 |
+| libmpv named exports present | 54, including all 24 client/render symbols checked by the probe |
+| Additional delayed imports unique to these files | None observed |
+| External Windows/API-set import names | 31 recorded, not certified on a clean Windows system |
+| Dedicated diagnostic clients | Actual software-render and subtitle clients cross-linked; neither Windows program was executed |
+
+[PE observations](../../tools/windows-portable/source-build/mpv-narrow-stack-static-receipt.json), [actual configured feature headers](../../tools/windows-portable/source-build/narrow-five-header-config-receipt.json), [mpv configure and final relink recipe](../../tools/windows-portable/source-build/mpv-actual-recipe.json), [matching mpv component record](../../tools/windows-portable/source-build/mpv-component-receipt.json), [subtitle source/ABI evidence](../../tools/windows-portable/source-build/subtitle/maintained/maintained-build-receipt.json), [software render client](../../tools/windows-portable/source-build/verify_mpv_sw.c) and [subtitle diagnostic source](../../tools/windows-portable/source-build/subtitle/maintained/subtitle_abi_smoke.c).
+
+A second read-only verifier replayed the same import/symbol checks on all 13 files and obtained the exact recorded result. It checks the fixed receipt, exact expected DLL hashes and the host objdump identity before parsing; it never loads a target DLL. From an ordinary checkout:
+
+```sh
+# No filesystem/target inspection beyond bundled receipt, no network:
+python3 -B tools/windows-portable/source-build/verify_narrow_stack.py
+# For an authorized builder with precisely the narrow private prefixes:
+python3 -B tools/windows-portable/source-build/verify_narrow_stack.py --build-root /path/to/isolated-narrow-build
+```
+
+These checks do **not** show that Windows resolves the external system libraries, that the app finds the adjacent DLL, that WASAPI produces audible output, that an ASS subtitle actually rasterizes in Windows, or that dynamically loaded dependencies and source/notices are complete. The narrow build intentionally has no D3D11 renderer/hardware decoder. Matching static GCC compiler-runtime source/build provenance, release terms, source companion, ordinary formats, native package replay and separate torrent/Usenet gates remain open. No Actions dispatch.
+
 ## Remaining before a downloadable replacement
 
-The narrow source-build trial is not ordinary codec coverage. Complete the matching libmpv ABI2/software-render/WASAPI and subtitle stack; bind each actual DLL to reproducible build/source/notice evidence; enumerate dynamic and delay-loaded dependencies, including compiler support; then test the exact packaged app, not just FFmpeg or a standalone probe. Preserve clean, console-free sign-in startup. Test real synthetic playback, seeking and shutdown in Windows without ambient mpv or modified PATH. HEVC/VP9/software AV1, audio output, D3D11 hardware decode/presentation, HDR and real hardware remain unverified. A compiled native AV1 codec symbol alone does not demonstrate a working software decoder. The engine-complete package must independently verify P2P and Usenet, not infer them from local-file success. Full application visual parity, macOS and final independent review remain open. No Actions dispatch at this checkpoint.
+The narrow source-build trial is not ordinary codec coverage. With the narrow stack now cross-linked, bind each actual DLL to reproducible build/source/notice evidence; enumerate dynamic and delay-loaded dependencies, including compiler support; then test the exact packaged app, not just FFmpeg or a standalone probe. Preserve clean, console-free sign-in startup. Test real synthetic playback, seeking and shutdown in Windows without ambient mpv or modified PATH. HEVC/VP9/software AV1, audio output, D3D11 hardware decode/presentation, HDR and real hardware remain unverified. A compiled native AV1 codec symbol alone does not demonstrate a working software decoder. The engine-complete package must independently verify P2P and Usenet, not infer them from local-file success. Full application visual parity, macOS and final independent review remain open. No Actions dispatch at this checkpoint.

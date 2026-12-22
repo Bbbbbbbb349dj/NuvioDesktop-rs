@@ -1,0 +1,55 @@
+{
+  "records": [
+    {
+      "debian_version": "7.387.0-2",
+      "exact_scoped_upstream_file_sha256": {
+        "meson.build": "4f750f843e14e5eb1ba0e4db68cb926ffa14c4bd8a7c0ee55738181bc20e9449",
+        "meson_options.txt": "c3e83797d567108e89f4c76c1ca5fc8124da4c4e27a686230570056d0aedeed5",
+        "src/meson.build": "b7037f210631b5667564ab34a5658802dd7bc55aa868d59a37d4509a088d5f83"
+      },
+      "member_count": 286,
+      "notice_sha256": {
+        "LICENSE": "b3aa400aca6d2ba1f0bd03bd98d03d1fe7489a3bbb26969d72016360af8a5c9d"
+      },
+      "orig": {
+        "bytes": 973910,
+        "filename": "libplacebo_7.387.0.orig.tar.gz",
+        "sha256": "b61470b0909ad36c6d75be8f4cebd6fa1e96d6f302ac8bf7b001791470305f07",
+        "url": "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/libp/libplacebo/libplacebo_7.387.0.orig.tar.gz"
+      },
+      "package": "libplacebo",
+      "source_root_name": "libplacebo-v7.387.0-275f7dea27924cdd34ab2e6c20e448b6bc4fab65",
+      "upstream_version": "7.387.0",
+      "validated_snapshot_redirect": "https://snapshot.debian.org/file/5877467af7850bc51b494e54dba0314f92fde1a8/libplacebo_7.387.0.orig.tar.gz"
+    },
+    {
+      "debian_version": "0.42.0-3",
+      "exact_scoped_upstream_file_sha256": {
+        "include/mpv/client.h": "3da9b8c61c3fb4e2d76bd248cebf72f3ee830331411b71a76adbd5e05660cc50",
+        "include/mpv/render.h": "f2550aa29b2e9b20988bd954b4383e9fa05fd9e40d1669fbc6edf2afac603f15",
+        "meson.build": "04754acaf772220d3fbba3a8415167c6d923b81cc9fc95ef47e1811d43a875db",
+        "meson.options": "d12225f7d84f7bef3c35a4a91f839604934cf48a6d94b34a302b08a1cd53117e",
+        "video/out/libmpv_sw.c": "746f788716621bc7b0de3d2e02b015de459f8870404f7c8b87a62d987b99c0fc"
+      },
+      "member_count": 963,
+      "notice_sha256": {
+        "Copyright": "bfe9ee4cceabcb8ecbfadf208d04156f73d801e6a57369a5606bb8341e204a23",
+        "LICENSE.GPL": "edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6",
+        "LICENSE.LGPL": "72b672113d642cbb8ef5dcc76938db801983c56e50b1400ab930f1a64d6dc8d9"
+      },
+      "orig": {
+        "bytes": 7515781,
+        "filename": "mpv_0.42.0.orig.tar.gz",
+        "sha256": "8e5f930836acbc702c0057cbe0674d821ad0bc9bedb31b05eb034c4e4af13cdc",
+        "url": "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mpv/mpv_0.42.0.orig.tar.gz"
+      },
+      "package": "mpv",
+      "source_root_name": "mpv-player-mpv-b985c36",
+      "upstream_version": "0.42.0",
+      "validated_snapshot_redirect": "https://snapshot.debian.org/file/20afbf3ac3122e2d06bcb94b8531f51f54e1f233/mpv_0.42.0.orig.tar.gz"
+    }
+  ],
+  "scope": "Debian signed source-index authenticated exact upstream orig archives only; no Debian patches or binary artifacts",
+  "signed_source_index_sha256": "1fafdc935826d936071904d9a7343233ad85fc6b4e1c551fb61ac9fa837fd72e",
+  "total_bytes": 8489691
+}

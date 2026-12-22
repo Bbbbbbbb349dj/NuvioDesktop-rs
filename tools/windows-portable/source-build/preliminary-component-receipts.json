@@ -1,0 +1,308 @@
+{
+  "compiler_version": "x86_64-w64-mingw32ucrt-gcc (GCC) 14",
+  "records": [
+    {
+      "build_argv": [
+        "/usr/bin/make",
+        "-j3"
+      ],
+      "build_recipe_sha256": "ffdc46a287cede590dc82970b69c20835cb613988b346449a64708e31ccda19d",
+      "compiler_sha256": "8b175ad166df4d48e13fe2c2326ee06e945a7e86854ad51134de2eda0f8e8b46",
+      "configure_argv": [
+        "<BUILD_ROOT>/source/ffmpeg-8.1.4/configure",
+        "--prefix=<BUILD_ROOT>/ucrt-prefix",
+        "--arch=x86_64",
+        "--target-os=mingw32",
+        "--enable-cross-compile",
+        "--cross-prefix=x86_64-w64-mingw32ucrt-",
+        "--cc=x86_64-w64-mingw32ucrt-gcc",
+        "--x86asmexe=nasm",
+        "--disable-autodetect",
+        "--disable-gpl",
+        "--disable-nonfree",
+        "--disable-version3",
+        "--enable-shared",
+        "--disable-static",
+        "--disable-programs",
+        "--disable-doc",
+        "--disable-debug",
+        "--disable-avdevice",
+        "--disable-pthreads",
+        "--enable-w32threads",
+        "--disable-d3d11va",
+        "--disable-d3d12va",
+        "--disable-dxva2",
+        "--enable-network",
+        "--enable-schannel",
+        "--disable-everything",
+        "--enable-decoder=h264,aac,rawvideo,mpeg4,ass,ssa,subrip,movtext,webvtt",
+        "--enable-demuxer=mov,matroska,avi,ass,srt,webvtt,aac,mpegts,hls",
+        "--enable-parser=h264,aac,mpeg4video",
+        "--enable-protocol=file,pipe,http,httpproxy,https,tcp,tls,crypto,data",
+        "--enable-filter=aresample,atempo,scale,format,aformat,volume,anull,null",
+        "--enable-bsf=h264_mp4toannexb,aac_adtstoasc,extract_extradata"
+      ],
+      "dlls": [
+        {
+          "bytes": 2874880,
+          "imports": [
+            "api-ms-win-crt-convert-l1-1-0.dll",
+            "api-ms-win-crt-environment-l1-1-0.dll",
+            "api-ms-win-crt-heap-l1-1-0.dll",
+            "api-ms-win-crt-locale-l1-1-0.dll",
+            "api-ms-win-crt-math-l1-1-0.dll",
+            "api-ms-win-crt-private-l1-1-0.dll",
+            "api-ms-win-crt-runtime-l1-1-0.dll",
+            "api-ms-win-crt-stdio-l1-1-0.dll",
+            "api-ms-win-crt-string-l1-1-0.dll",
+            "api-ms-win-crt-time-l1-1-0.dll",
+            "api-ms-win-crt-utility-l1-1-0.dll",
+            "avutil-60.dll",
+            "kernel32.dll"
+          ],
+          "linked_components": [],
+          "name": "avcodec-62.dll",
+          "sha256": "43aaefd299725fce76d052cc87047ac10cb945e2776d8146853229be4593c491"
+        },
+        {
+          "bytes": 227840,
+          "imports": [
+            "api-ms-win-crt-convert-l1-1-0.dll",
+            "api-ms-win-crt-environment-l1-1-0.dll",
+            "api-ms-win-crt-heap-l1-1-0.dll",
+            "api-ms-win-crt-locale-l1-1-0.dll",
+            "api-ms-win-crt-math-l1-1-0.dll",
+            "api-ms-win-crt-private-l1-1-0.dll",
+            "api-ms-win-crt-runtime-l1-1-0.dll",
+            "api-ms-win-crt-stdio-l1-1-0.dll",
+            "api-ms-win-crt-string-l1-1-0.dll",
+            "api-ms-win-crt-time-l1-1-0.dll",
+            "avutil-60.dll",
+            "kernel32.dll",
+            "swresample-6.dll",
+            "swscale-9.dll"
+          ],
+          "linked_components": [],
+          "name": "avfilter-11.dll",
+          "sha256": "b9d23dc03b1c91701df3882b51f104efc230383050de25bff7646c5b4c5c32e4"
+        },
+        {
+          "bytes": 796672,
+          "imports": [
+            "api-ms-win-crt-convert-l1-1-0.dll",
+            "api-ms-win-crt-environment-l1-1-0.dll",
+            "api-ms-win-crt-filesystem-l1-1-0.dll",
+            "api-ms-win-crt-heap-l1-1-0.dll",
+            "api-ms-win-crt-locale-l1-1-0.dll",
+            "api-ms-win-crt-math-l1-1-0.dll",
+            "api-ms-win-crt-private-l1-1-0.dll",
+            "api-ms-win-crt-runtime-l1-1-0.dll",
+            "api-ms-win-crt-stdio-l1-1-0.dll",
+            "api-ms-win-crt-string-l1-1-0.dll",
+            "api-ms-win-crt-time-l1-1-0.dll",
+            "api-ms-win-crt-utility-l1-1-0.dll",
+            "avcodec-62.dll",
+            "avutil-60.dll",
+            "crypt32.dll",
+            "kernel32.dll",
+            "ncrypt.dll",
+            "secur32.dll",
+            "ws2_32.dll"
+          ],
+          "linked_components": [],
+          "name": "avformat-62.dll",
+          "sha256": "2a183fc45badd8ac129c614a21ce48228acf761d262fa6817941e31b41aec3cf"
+        },
+        {
+          "bytes": 1030144,
+          "imports": [
+            "api-ms-win-crt-convert-l1-1-0.dll",
+            "api-ms-win-crt-environment-l1-1-0.dll",
+            "api-ms-win-crt-filesystem-l1-1-0.dll",
+            "api-ms-win-crt-heap-l1-1-0.dll",
+            "api-ms-win-crt-locale-l1-1-0.dll",
+            "api-ms-win-crt-math-l1-1-0.dll",
+            "api-ms-win-crt-private-l1-1-0.dll",
+            "api-ms-win-crt-runtime-l1-1-0.dll",
+            "api-ms-win-crt-stdio-l1-1-0.dll",
+            "api-ms-win-crt-string-l1-1-0.dll",
+            "api-ms-win-crt-time-l1-1-0.dll",
+            "api-ms-win-crt-utility-l1-1-0.dll",
+            "bcrypt.dll",
+            "kernel32.dll",
+            "libwinpthread-1.dll"
+          ],
+          "linked_components": [],
+          "name": "avutil-60.dll",
+          "sha256": "7e5c9f86beeec60aec0684ec3462eaaf55fee5a529637ade69c7282232785c19"
+        },
+        {
+          "bytes": 141824,
+          "imports": [
+            "api-ms-win-crt-environment-l1-1-0.dll",
+            "api-ms-win-crt-heap-l1-1-0.dll",
+            "api-ms-win-crt-math-l1-1-0.dll",
+            "api-ms-win-crt-private-l1-1-0.dll",
+            "api-ms-win-crt-runtime-l1-1-0.dll",
+            "api-ms-win-crt-stdio-l1-1-0.dll",
+            "api-ms-win-crt-string-l1-1-0.dll",
+            "api-ms-win-crt-time-l1-1-0.dll",
+            "avutil-60.dll",
+            "kernel32.dll"
+          ],
+          "linked_components": [],
+          "name": "swresample-6.dll",
+          "sha256": "7de4b1faca3fa9c6fcc714601b1c2aefd54e7174cc91b9e9d6328ca4ed1ed49a"
+        },
+        {
+          "bytes": 2113536,
+          "imports": [
+            "api-ms-win-crt-convert-l1-1-0.dll",
+            "api-ms-win-crt-environment-l1-1-0.dll",
+            "api-ms-win-crt-heap-l1-1-0.dll",
+            "api-ms-win-crt-locale-l1-1-0.dll",
+            "api-ms-win-crt-math-l1-1-0.dll",
+            "api-ms-win-crt-private-l1-1-0.dll",
+            "api-ms-win-crt-runtime-l1-1-0.dll",
+            "api-ms-win-crt-stdio-l1-1-0.dll",
+            "api-ms-win-crt-string-l1-1-0.dll",
+            "api-ms-win-crt-time-l1-1-0.dll",
+            "api-ms-win-crt-utility-l1-1-0.dll",
+            "avutil-60.dll",
+            "kernel32.dll"
+          ],
+          "linked_components": [],
+          "name": "swscale-9.dll",
+          "sha256": "55f9d2c5ed008605f888b953db5bf4ba7a68e32aad5cb9f733ca513e78d6832d"
+        }
+      ],
+      "id": "ffmpeg",
+      "schema": 1,
+      "source_sha256": "8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac",
+      "target": "x86_64-w64-mingw32ucrt",
+      "version": "8.1.4"
+    },
+    {
+      "build_argv": [
+        "make",
+        "-j2"
+      ],
+      "build_recipe_sha256": "2956ef66a76a7bb52c76f75fe918dc65c1c61ef81bf0863404678cff8412e8f9",
+      "compiler_sha256": "8b175ad166df4d48e13fe2c2326ee06e945a7e86854ad51134de2eda0f8e8b46",
+      "configure_argv": [
+        "<BUILD_ROOT>/source/mingw-w64-support/mingw-w64-v12.0.0/mingw-w64-libraries/winpthreads/configure",
+        "--build=x86_64-linux-gnu",
+        "--host=x86_64-w64-mingw32",
+        "--prefix=<BUILD_ROOT>/winpthreads-ucrt-prefix",
+        "--enable-shared",
+        "--disable-static",
+        "build_alias=x86_64-linux-gnu",
+        "host_alias=x86_64-w64-mingw32",
+        "CC=x86_64-w64-mingw32ucrt-gcc"
+      ],
+      "dlls": [
+        {
+          "bytes": 353840,
+          "imports": [
+            "api-ms-win-crt-environment-l1-1-0.dll",
+            "api-ms-win-crt-heap-l1-1-0.dll",
+            "api-ms-win-crt-private-l1-1-0.dll",
+            "api-ms-win-crt-runtime-l1-1-0.dll",
+            "api-ms-win-crt-stdio-l1-1-0.dll",
+            "api-ms-win-crt-string-l1-1-0.dll",
+            "api-ms-win-crt-time-l1-1-0.dll",
+            "kernel32.dll"
+          ],
+          "linked_components": [],
+          "name": "libwinpthread-1.dll",
+          "sha256": "e0d314da22d5ba56065df7fa25ff2a9cef5f3fc5efbc313a8e016aa8e2ae8df5"
+        }
+      ],
+      "id": "winpthreads",
+      "schema": 1,
+      "source_sha256": "cc41898aac4b6e8dd5cffd7331b9d9515b912df4420a3a612b5ea2955bbeed2f",
+      "target": "x86_64-w64-mingw32ucrt",
+      "version": "12.0.0"
+    },
+    {
+      "build_argv": [
+        "python3",
+        "<BUILD_ROOT>/compiler-verify/build-tools/usr/bin/meson",
+        "compile",
+        "-C",
+        "<BUILD_ROOT>/placebo-ucrt-build",
+        "-j2"
+      ],
+      "build_recipe_sha256": "5a9918e03b3bebbd677c3102b829327b17f6f1e6863fc0aba5b1a0a274af7cc0",
+      "compiler_sha256": "8b175ad166df4d48e13fe2c2326ee06e945a7e86854ad51134de2eda0f8e8b46",
+      "configure_argv": [
+        "python3",
+        "<BUILD_ROOT>/compiler-verify/build-tools/usr/bin/meson",
+        "setup",
+        "<BUILD_ROOT>/placebo-ucrt-build",
+        "<BUILD_ROOT>/source/libplacebo-orig/libplacebo-v7.387.0-275f7dea27924cdd34ab2e6c20e448b6bc4fab65",
+        "--cross-file",
+        "<BUILD_ROOT>/placebo-cross.ini",
+        "-Dc_args=-I<BUILD_ROOT>/source/vulkan-loader-support/vulkan-loader-1.4.363.0/vulkan-headers/include",
+        "-Dcpp_args=-I<BUILD_ROOT>/source/vulkan-loader-support/vulkan-loader-1.4.363.0/vulkan-headers/include",
+        "-Dc_link_args=-static-libgcc",
+        "-Dcpp_link_args=-static-libgcc -static-libstdc++",
+        "-Dauto_features=disabled",
+        "-Dvulkan=disabled",
+        "-Dopengl=disabled",
+        "-Dd3d11=disabled",
+        "-Dglslang=disabled",
+        "-Dshaderc=disabled",
+        "-Dlcms=disabled",
+        "-Ddovi=disabled",
+        "-Dlibdovi=disabled",
+        "-Dunwind=disabled",
+        "-Dxxhash=disabled",
+        "-Ddemos=false",
+        "-Dtests=false",
+        "-Dbench=false",
+        "-Dfuzz=false",
+        "-Dprefix=<BUILD_ROOT>/placebo-ucrt-prefix",
+        "-Dbindir=bin",
+        "-Dlibdir=lib",
+        "-Dbuildtype=release",
+        "-Ddefault_library=shared",
+        "-Dwrap_mode=nofallback"
+      ],
+      "dlls": [
+        {
+          "bytes": 1629426,
+          "imports": [
+            "api-ms-win-crt-convert-l1-1-0.dll",
+            "api-ms-win-crt-environment-l1-1-0.dll",
+            "api-ms-win-crt-filesystem-l1-1-0.dll",
+            "api-ms-win-crt-heap-l1-1-0.dll",
+            "api-ms-win-crt-locale-l1-1-0.dll",
+            "api-ms-win-crt-math-l1-1-0.dll",
+            "api-ms-win-crt-private-l1-1-0.dll",
+            "api-ms-win-crt-runtime-l1-1-0.dll",
+            "api-ms-win-crt-stdio-l1-1-0.dll",
+            "api-ms-win-crt-string-l1-1-0.dll",
+            "api-ms-win-crt-time-l1-1-0.dll",
+            "api-ms-win-crt-utility-l1-1-0.dll",
+            "kernel32.dll",
+            "libwinpthread-1.dll",
+            "shlwapi.dll"
+          ],
+          "linked_components": [
+            "gcc-runtime"
+          ],
+          "name": "libplacebo-387.dll",
+          "sha256": "10f23f7d29e1e02966a77c13bd7a5007479f4ffc787635b71aa0d259ab11e7ac"
+        }
+      ],
+      "id": "libplacebo",
+      "schema": 1,
+      "source_sha256": "b61470b0909ad36c6d75be8f4cebd6fa1e96d6f302ac8bf7b001791470305f07",
+      "target": "x86_64-w64-mingw32ucrt",
+      "version": "7.387.0"
+    }
+  ],
+  "scope": "Preliminary exact output/config metadata only. Static GCC-runtime flagged by actual linker options; exact static compiler source/notice and all linked components not established, not final manifest or rights/runtime assertion.",
+  "target": "x86_64-w64-mingw32ucrt"
+}

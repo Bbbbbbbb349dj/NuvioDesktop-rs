@@ -1,5 +1,7 @@
 # Parity Ledger
 
+The narrow Windows software libmpv stack now cross-links from source: 13 reachable DLLs and 1,231 named imports checked; separate subtitle and renderer clients linked. No Windows playback, audible output, rights clearance or distributable package is inferred from this result. [Static evidence and recheck command](docs/gpui/windows-source-built-components.md#subsequent-checkpoint-libmpv-links-nothing-shipped).
+
 Stream selection now opens immediately from Details, with four native loading cards and distinct empty, unavailable and failed states. Keyboard, pointer, download and party actions bind to the current title, episode, row and profile; refresh can cancel a pending lookup. Four isolated native tests passed. Actual full-app navigation/playback and paired reference-screen measurements remain unverified. [Implementation and evidence](docs/gpui/native-stream-status.md).
 
 Windows portable playback: source-built provider and non-approving draft generator verified (81/81 local tests). Authenticated FFmpeg sources produced six Windows x64 DLLs and six Linux libraries that actually decoded the exact synthetic video, stereo audio and subtitle. No target Windows run, downloadable portable app or distribution clearance yet. [Evidence, reproducible component smoke and remaining gates](docs/gpui/windows-source-built-components.md).

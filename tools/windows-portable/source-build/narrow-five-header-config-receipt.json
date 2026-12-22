@@ -1,0 +1,119 @@
+{
+  "headers": {
+    "ass": {
+      "sha256": "ab5a87a6c398d87901c51b3dc0e51aee8bc0e98ab88ee8f92ada9da046b56a34",
+      "verified_macros": {
+        "CONFIG_CORETEXT": 0,
+        "CONFIG_DIRECTWRITE": 1,
+        "CONFIG_FONTCONFIG": 0,
+        "CONFIG_UNIBREAK": 0
+      }
+    },
+    "components": {
+      "sha256": "1543a9e74593ecf495014f431ecc2d7cb1c6f6b80ab335eeabeb5ff3afc449d1",
+      "verified_macros": {
+        "CONFIG_AAC_DECODER": 1,
+        "CONFIG_ARESAMPLE_FILTER": 1,
+        "CONFIG_ASS_DECODER": 1,
+        "CONFIG_ATEMPO_FILTER": 1,
+        "CONFIG_AVI_DEMUXER": 1,
+        "CONFIG_FILE_PROTOCOL": 1,
+        "CONFIG_H264_DECODER": 1,
+        "CONFIG_HLS_DEMUXER": 1,
+        "CONFIG_HTTPS_PROTOCOL": 1,
+        "CONFIG_HTTP_PROTOCOL": 1,
+        "CONFIG_MATROSKA_DEMUXER": 1,
+        "CONFIG_MOVTEXT_DECODER": 1,
+        "CONFIG_MOV_DEMUXER": 1,
+        "CONFIG_MPEG4_DECODER": 1,
+        "CONFIG_RAWVIDEO_DECODER": 1,
+        "CONFIG_SCALE_FILTER": 1,
+        "CONFIG_SUBRIP_DECODER": 1,
+        "CONFIG_TCP_PROTOCOL": 1,
+        "CONFIG_TLS_PROTOCOL": 1,
+        "CONFIG_WEBVTT_DECODER": 1
+      }
+    },
+    "ffmpeg": {
+      "sha256": "02f93016c65f8d3656f43e0e44510255e161f5a60fcae87133ded8ce062b87a2",
+      "verified_macros": {
+        "ARCH_X86_64": 1,
+        "CONFIG_AUTODETECT": 0,
+        "CONFIG_AVCODEC": 1,
+        "CONFIG_AVDEVICE": 0,
+        "CONFIG_AVFILTER": 1,
+        "CONFIG_AVFORMAT": 1,
+        "CONFIG_AVUTIL": 1,
+        "CONFIG_BZLIB": 0,
+        "CONFIG_D3D11VA": 0,
+        "CONFIG_D3D12VA": 0,
+        "CONFIG_DXVA2": 0,
+        "CONFIG_FFMPEG": 0,
+        "CONFIG_FFPLAY": 0,
+        "CONFIG_FFPROBE": 0,
+        "CONFIG_GNUTLS": 0,
+        "CONFIG_GPL": 0,
+        "CONFIG_LIBASS": 0,
+        "CONFIG_LIBFDK_AAC": 0,
+        "CONFIG_LIBPLACEBO": 0,
+        "CONFIG_LIBX264": 0,
+        "CONFIG_LIBX265": 0,
+        "CONFIG_LZMA": 0,
+        "CONFIG_NETWORK": 1,
+        "CONFIG_NONFREE": 0,
+        "CONFIG_OPENSSL": 0,
+        "CONFIG_SCHANNEL": 1,
+        "CONFIG_SHARED": 1,
+        "CONFIG_STATIC": 0,
+        "CONFIG_SWRESAMPLE": 1,
+        "CONFIG_SWSCALE": 1,
+        "CONFIG_VERSION3": 0,
+        "CONFIG_ZLIB": 0,
+        "HAVE_PTHREADS": 0,
+        "HAVE_W32THREADS": 1
+      }
+    },
+    "mpv": {
+      "sha256": "9b16a228efa352954a11a4fb57ffbaf076502a83e0488a8589d031b4f4b6ef6d",
+      "verified_macros": {
+        "HAVE_CPLUGINS": 0,
+        "HAVE_D3D11": 0,
+        "HAVE_D3D9_HWACCEL": 0,
+        "HAVE_D3D_HWACCEL": 0,
+        "HAVE_GL": 0,
+        "HAVE_GPL": 0,
+        "HAVE_JAVASCRIPT": 0,
+        "HAVE_LIBARCHIVE": 0,
+        "HAVE_LIBASS": 1,
+        "HAVE_LIBAVDEVICE": 0,
+        "HAVE_LIBBLURAY": 0,
+        "HAVE_LIBCURL": 0,
+        "HAVE_LIBPLACEBO": 1,
+        "HAVE_LUA": 0,
+        "HAVE_SUBRANDR": 0,
+        "HAVE_VULKAN": 0,
+        "HAVE_WASAPI": 1,
+        "HAVE_WIN32_DESKTOP": 1,
+        "HAVE_WIN32_THREADS": 1,
+        "HAVE_ZIMG": 0,
+        "HAVE_ZLIB": 0
+      }
+    },
+    "placebo": {
+      "sha256": "34081007cd4bf13c286c313dfdb7651858b4c4ce75225087ecaa47bc56f2b5e3",
+      "verified_macros": {
+        "PL_HAVE_D3D11": 0,
+        "PL_HAVE_DOVI": 0,
+        "PL_HAVE_GLSLANG": 0,
+        "PL_HAVE_LCMS": 0,
+        "PL_HAVE_LIBDOVI": 0,
+        "PL_HAVE_OPENGL": 0,
+        "PL_HAVE_SHADERC": 0,
+        "PL_HAVE_VULKAN": 0,
+        "PL_HAVE_XXHASH": 0
+      }
+    }
+  },
+  "scope": "configured macro policy only; no linkage/runtime/redistribution proof",
+  "verified": true
+}

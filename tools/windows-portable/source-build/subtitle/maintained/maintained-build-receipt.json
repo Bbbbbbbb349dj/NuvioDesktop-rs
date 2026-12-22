@@ -1,0 +1,426 @@
+{
+  "build_log_sha256": {
+    "freetype-build": "14c66cb12ab3c090d0697cfe6d37bba68e9a9a35ed5587604a54e15c56fb19f5",
+    "freetype-configure": "f49ef8ced4f15de4f831e9ad18503bab5f7bd1ad1d5ee679ba03b7c3d236265a",
+    "freetype-install": "83f53e04f3b7c7076fb3466a33e71fbd52167f3d81de4496938ff33bfe4f5f4d",
+    "fribidi-build": "4373595e6519de02b7ad8c91495d3d3e16aefb197e1f0a2f399250f6f0e71ca7",
+    "fribidi-configure": "130e9cba607bdad46be65c042580cbfdcb7ec8188275ae2514013edd06c9f851",
+    "fribidi-install": "72be28dd6ef65def51d19ea3fd09e481427fc18b6c58aa42026fe08fb25d0ec8",
+    "harfbuzz-build": "b1442f425dbd6153d4ef922d9ace132d2f057f8cd51679649208306dcc875820",
+    "harfbuzz-configure": "6809cd170b0c141849662632a7a8c203ec1c60b9d95e0ffab0a9c370c415d93c",
+    "harfbuzz-install": "6c2f921a1eff1c8aadd134995dde38fd6a3f35606a1fba9da3bfff6d56467c21",
+    "libass-build": "cc5dbd480beef9fbe90149e5f0c60404d2f4d47765678f07c8a13b00714abb0f",
+    "libass-configure": "eb12d0a27fe3a09cc9ba7a5764759b16b81b3ba04c708d9d08be13347c7ea5bb",
+    "libass-install": "c473ef5b2a055e2ad148e685048301b310d5bf1197449d184c25510f7c9b1f2e"
+  },
+  "compiler_static_support_source_review_required": true,
+  "cross_file_sha256": "0b4dd8209b112c487c25401e3ce2c1fe5ce28a0d02d6879fc5770c395801237e",
+  "exact_internal_named_import_edges": [
+    {
+      "consumer": "libharfbuzz-0.dll",
+      "named_imports": [
+        "FT_Add_Default_Modules",
+        "FT_Done_Face",
+        "FT_Done_Library",
+        "FT_Done_MM_Var",
+        "FT_Face_GetCharVariantIndex",
+        "FT_Get_Advance",
+        "FT_Get_Char_Index",
+        "FT_Get_Color_Glyph_ClipBox",
+        "FT_Get_Color_Glyph_Layer",
+        "FT_Get_Color_Glyph_Paint",
+        "FT_Get_Colorline_Stops",
+        "FT_Get_Glyph_Name",
+        "FT_Get_Kerning",
+        "FT_Get_MM_Var",
+        "FT_Get_Name_Index",
+        "FT_Get_Paint",
+        "FT_Get_Paint_Layers",
+        "FT_Get_Transform",
+        "FT_Get_Var_Blend_Coordinates",
+        "FT_Load_Glyph",
+        "FT_Load_Sfnt_Table",
+        "FT_MulFix",
+        "FT_New_Face",
+        "FT_New_Library",
+        "FT_New_Memory_Face",
+        "FT_Outline_Decompose",
+        "FT_Palette_Data_Get",
+        "FT_Palette_Select",
+        "FT_Reference_Face",
+        "FT_Reference_Library",
+        "FT_Select_Charmap",
+        "FT_Set_Char_Size",
+        "FT_Set_Default_Properties",
+        "FT_Set_Transform",
+        "FT_Set_Var_Design_Coordinates",
+        "FT_Sfnt_Table_Info"
+      ],
+      "named_symbol_count": 36,
+      "provider": "libfreetype-6.dll"
+    },
+    {
+      "consumer": "libass-9.dll",
+      "named_imports": [
+        "FT_Done_Face",
+        "FT_Done_FreeType",
+        "FT_Face_GetCharVariantIndex",
+        "FT_Get_Char_Index",
+        "FT_Get_Kerning",
+        "FT_Get_PS_Font_Info",
+        "FT_Get_Postscript_Name",
+        "FT_Get_Sfnt_Name",
+        "FT_Get_Sfnt_Name_Count",
+        "FT_Get_Sfnt_Table",
+        "FT_Init_FreeType",
+        "FT_Library_Version",
+        "FT_Load_Glyph",
+        "FT_Load_Sfnt_Table",
+        "FT_MulFix",
+        "FT_New_Face",
+        "FT_New_Memory_Face",
+        "FT_Open_Face",
+        "FT_Outline_Embolden",
+        "FT_Outline_Get_Orientation",
+        "FT_Outline_Transform",
+        "FT_Request_Size",
+        "FT_Set_Charmap"
+      ],
+      "named_symbol_count": 23,
+      "provider": "libfreetype-6.dll"
+    },
+    {
+      "consumer": "libass-9.dll",
+      "named_imports": [
+        "fribidi_get_bidi_types",
+        "fribidi_get_bracket_types",
+        "fribidi_get_joining_types",
+        "fribidi_get_par_embedding_levels_ex",
+        "fribidi_join_arabic",
+        "fribidi_reorder_line",
+        "fribidi_shape"
+      ],
+      "named_symbol_count": 7,
+      "provider": "libfribidi-0.dll"
+    },
+    {
+      "consumer": "libass-9.dll",
+      "named_imports": [
+        "hb_blob_create",
+        "hb_blob_is_immutable",
+        "hb_buffer_add_utf32",
+        "hb_buffer_allocation_successful",
+        "hb_buffer_create",
+        "hb_buffer_destroy",
+        "hb_buffer_get_glyph_infos",
+        "hb_buffer_get_glyph_positions",
+        "hb_buffer_get_length",
+        "hb_buffer_pre_allocate",
+        "hb_buffer_reset",
+        "hb_buffer_set_segment_properties",
+        "hb_face_create_for_tables",
+        "hb_face_destroy",
+        "hb_face_is_immutable",
+        "hb_face_set_index",
+        "hb_face_set_upem",
+        "hb_font_create",
+        "hb_font_create_sub_font",
+        "hb_font_destroy",
+        "hb_font_funcs_create",
+        "hb_font_funcs_destroy",
+        "hb_font_funcs_is_immutable",
+        "hb_font_funcs_make_immutable",
+        "hb_font_funcs_set_glyph_contour_point_func",
+        "hb_font_funcs_set_glyph_extents_func",
+        "hb_font_funcs_set_glyph_h_advance_func",
+        "hb_font_funcs_set_glyph_h_kerning_func",
+        "hb_font_funcs_set_glyph_h_origin_func",
+        "hb_font_funcs_set_glyph_v_advance_func",
+        "hb_font_funcs_set_glyph_v_kerning_func",
+        "hb_font_funcs_set_glyph_v_origin_func",
+        "hb_font_funcs_set_nominal_glyph_func",
+        "hb_font_funcs_set_variation_glyph_func",
+        "hb_font_is_immutable",
+        "hb_font_set_funcs",
+        "hb_font_set_ppem",
+        "hb_font_set_scale",
+        "hb_language_from_string",
+        "hb_language_get_default",
+        "hb_shape",
+        "hb_unicode_funcs_get_default",
+        "hb_unicode_script",
+        "hb_version_string"
+      ],
+      "named_symbol_count": 44,
+      "provider": "libharfbuzz-0.dll"
+    },
+    {
+      "consumer": "subtitle_abi_smoke.exe",
+      "named_imports": [
+        "ass_free_track",
+        "ass_library_done",
+        "ass_library_init",
+        "ass_library_version",
+        "ass_read_memory",
+        "ass_render_frame",
+        "ass_renderer_done",
+        "ass_renderer_init",
+        "ass_set_fonts",
+        "ass_set_frame_size"
+      ],
+      "named_symbol_count": 10,
+      "provider": "libass-9.dll"
+    },
+    {
+      "consumer": "subtitle_abi_smoke.exe",
+      "named_imports": [
+        "FT_Done_FreeType",
+        "FT_Init_FreeType",
+        "FT_Library_Version"
+      ],
+      "named_symbol_count": 3,
+      "provider": "libfreetype-6.dll"
+    },
+    {
+      "consumer": "subtitle_abi_smoke.exe",
+      "named_imports": [
+        "fribidi_log2vis",
+        "fribidi_version_info"
+      ],
+      "named_symbol_count": 2,
+      "provider": "libfribidi-0.dll"
+    },
+    {
+      "consumer": "subtitle_abi_smoke.exe",
+      "named_imports": [
+        "hb_buffer_add_utf8",
+        "hb_buffer_create",
+        "hb_buffer_destroy",
+        "hb_buffer_get_length",
+        "hb_buffer_guess_segment_properties",
+        "hb_version"
+      ],
+      "named_symbol_count": 6,
+      "provider": "libharfbuzz-0.dll"
+    }
+  ],
+  "exploratory_prefix_excluded": true,
+  "freetype_source_signature_status_sha256": "5bed6115ecdfa240e37d5948dead57bcadcdb65d156c3dcd236088fc9fcfdd49",
+  "libass_config_h_sha256": "ab5a87a6c398d87901c51b3dc0e51aee8bc0e98ab88ee8f92ada9da046b56a34",
+  "libass_configuration": {
+    "ASM": true,
+    "CoreText": false,
+    "DirectWrite": true,
+    "Fontconfig": false,
+    "libunibreak": false
+  },
+  "license_review_complete": false,
+  "notice_candidates": [
+    {
+      "bytes": 2149,
+      "file": "LICENSE.TXT",
+      "sha256": "bd36c8b474855fa294c2ec5c184544478ef3720aad37d65a6296a4f264fd2d3b",
+      "source": "freetype-2.15.0"
+    },
+    {
+      "bytes": 6743,
+      "file": "docs/FTL.TXT",
+      "sha256": "5a5ee54c5001bbad1cdc1a57cc3dd4c42199b2da09d39c7ee41fab002d02967f",
+      "source": "freetype-2.15.0"
+    },
+    {
+      "bytes": 17994,
+      "file": "docs/GPLv2.TXT",
+      "sha256": "c4120c6752c910c299e3bd9cb3a46ff262c268303ca2069b61f92f10a5656c18",
+      "source": "freetype-2.15.0"
+    },
+    {
+      "bytes": 832,
+      "file": "src/gzip/README.freetype",
+      "sha256": "fb2a1da128b97bb1de624b640335c22bf04fdee46a0f8166a8128fdfc97d2730",
+      "source": "freetype-2.15.0"
+    },
+    {
+      "bytes": 97555,
+      "file": "src/gzip/zlib.h",
+      "sha256": "5d2ff8b7083eec4ffc13d7c542b53f9771060449973d55d347f044fb2c45dfb8",
+      "source": "freetype-2.15.0"
+    },
+    {
+      "bytes": 26419,
+      "file": "COPYING",
+      "sha256": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95",
+      "source": "fribidi-1.0.18"
+    },
+    {
+      "bytes": 1971,
+      "file": "COPYING",
+      "sha256": "ba8f810f2455c2f08e2d56bb49b72f37fcf68f1f4fade38977cfd7372050ad64",
+      "source": "harfbuzz-15.2.0"
+    },
+    {
+      "bytes": 1141,
+      "file": "src/ms-use/COPYING",
+      "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+      "source": "harfbuzz-15.2.0"
+    },
+    {
+      "bytes": 7347,
+      "file": "src/hb-ucd.cc",
+      "sha256": "becfbe951e8fb0b1a582f1a106ea94ea4c74bad4805f855b1ef2412a6e7afb85",
+      "source": "harfbuzz-15.2.0"
+    },
+    {
+      "bytes": 4370,
+      "file": "test/COPYING",
+      "sha256": "9b35b8485f69cd298fccbb3c40a827dc06cf1185553bef827903497d2944a8d7",
+      "source": "harfbuzz-15.2.0"
+    },
+    {
+      "bytes": 755,
+      "file": "COPYING",
+      "sha256": "f7e30699d02798351e7f839e3d3bfeb29ce65e44efa7735c225464c4fd7dfe9c",
+      "source": "libass-0.17.5"
+    }
+  ],
+  "rows": [
+    {
+      "component": "libass",
+      "delay_imports": [],
+      "name": "libass-9.dll",
+      "normal_imports": [
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-private-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "gdi32.dll",
+        "kernel32.dll",
+        "libfreetype-6.dll",
+        "libfribidi-0.dll",
+        "libharfbuzz-0.dll",
+        "user32.dll"
+      ],
+      "original_bytes": 745154,
+      "original_relative": "prefix/bin/libass-9.dll",
+      "original_sha256": "bc03e21ec6ada80d48b46fdd8e5e0576efe5e1fb38f1d47152fdc27cabd9e0df",
+      "public_export_count": 50,
+      "source_archive": "libass-0.17.5.tar.xz",
+      "source_archive_bytes": 460148,
+      "source_archive_sha256": "2dca25c0e0c837ddf00b52011b3f82cac1e4ddd3ad018227806b0c2288864acc",
+      "static_metadata_receipt_sha256": "1cc76663b6bcaf8f8187449a49dfda882f8ffe371b4f0e5b063788e75db9d243",
+      "stripped_bytes": 324725,
+      "stripped_relative": "derived-stripped/libass-9.dll",
+      "stripped_sha256": "1cd20dcd90aefba96ffea9462bdd1945aa0dcec7720192212594b0156a0b12d2",
+      "version": "0.17.5"
+    },
+    {
+      "component": "freetype",
+      "delay_imports": [],
+      "name": "libfreetype-6.dll",
+      "normal_imports": [
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-private-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "kernel32.dll"
+      ],
+      "original_bytes": 883742,
+      "original_relative": "prefix/bin/libfreetype-6.dll",
+      "original_sha256": "ebc8ab4a41686723a6e9e9d2d9266924e653b5100f3afd8e0d9971a4edace2cf",
+      "public_export_count": 220,
+      "source_archive": "freetype-2.15.0.tar.xz",
+      "source_archive_bytes": 2716928,
+      "source_archive_sha256": "93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5",
+      "static_metadata_receipt_sha256": "9f6fdf3f07c5cab82d48f72241000909c6dd6e7038d6a53f1fb286b8aab66d21",
+      "stripped_bytes": 708804,
+      "stripped_relative": "derived-stripped/libfreetype-6.dll",
+      "stripped_sha256": "c6c454ebdf0c1f993f34aa56ef0684c30f2fcb20717dbf376990ce6a90884a1f",
+      "version": "2.15.0"
+    },
+    {
+      "component": "fribidi",
+      "delay_imports": [],
+      "name": "libfribidi-0.dll",
+      "normal_imports": [
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-private-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "kernel32.dll"
+      ],
+      "original_bytes": 233719,
+      "original_relative": "prefix/bin/libfribidi-0.dll",
+      "original_sha256": "57f3b829755a8d538769bbe3b02f9436801c614ce15840a1440834ea38952e42",
+      "public_export_count": 59,
+      "source_archive": "fribidi-1.0.18.tar.xz",
+      "source_archive_bytes": 1222656,
+      "source_archive_sha256": "1de5e8073d035388b71d0b2d452b1da1f8caeea8a7702997b401fe1b6250727f",
+      "static_metadata_receipt_sha256": "605973166676ca7a5b48df0c53e920da0a023d34e872d9d6eed972243089f7c4",
+      "stripped_bytes": 133972,
+      "stripped_relative": "derived-stripped/libfribidi-0.dll",
+      "stripped_sha256": "73c22749b2becc9c83b1b50784055990642b169e7271db30fe29d53ed45d461c",
+      "version": "1.0.18"
+    },
+    {
+      "component": "harfbuzz",
+      "delay_imports": [],
+      "name": "libharfbuzz-0.dll",
+      "normal_imports": [
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-private-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "kernel32.dll",
+        "libfreetype-6.dll"
+      ],
+      "original_bytes": 2748826,
+      "original_relative": "prefix/bin/libharfbuzz-0.dll",
+      "original_sha256": "a3031ee1c7410f3241835fa982be372ec2047ce682a6e39e77ffb83b6be11f8d",
+      "public_export_count": 1361,
+      "source_archive": "harfbuzz-15.2.0.tar.xz",
+      "source_archive_bytes": 20761992,
+      "source_archive_sha256": "e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb",
+      "static_metadata_receipt_sha256": "61ec7a2bfe3c400e5539acf8b08957ce680a043ab297aae16b8cb0ba10156449",
+      "stripped_bytes": 2113620,
+      "stripped_relative": "derived-stripped/libharfbuzz-0.dll",
+      "stripped_sha256": "a42d451bc12c60ee4988790037086490c214bc0eead597ab530dbc7ca32ee2e6",
+      "version": "15.2.0"
+    }
+  ],
+  "schema": 1,
+  "scope": "maintained local source-build only; no target execution, native raster, package, rights clearance or redistribution",
+  "source_auth_receipt_sha256": "93b9243fd851f52563a0036ac065a2e1af2fb85f6bc48c4b81e18d2e787519a5",
+  "subtitle_smoke": {
+    "cross_linked": true,
+    "native_executed": false,
+    "native_raster_verified": false,
+    "source_sha256": "8fbdd6dfc9a1456c4b0908dd18647e4ed3494fdc10ec72a3ff55f31884b0c088",
+    "x64_exe_sha256": "16668e13587e60f92dcb53e42bf6f4ad49354c0facad68d5f24fe25fb961e039"
+  },
+  "total_stripped_bytes": 3281121
+}
