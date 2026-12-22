@@ -7,9 +7,69 @@ use crate::services::settings::{StreamAppearance, StreamBadgePlacement};
 use gpui::{Div, FontWeight, ObjectFit, Role, div, linear_color_stop, linear_gradient, px, rgb, rgba};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
+pub(super) mod status;
+
+pub(super) type Route = status::RouteStamp<MetaDetails, nuvio_storage::Database>;
+
+fn route_stamp(a: &Desktop, meta: &Arc<MetaDetails>, video: &str) -> Option<Route> {
+    let d = a.data.as_ref()?;
+    Some(Route::new(a.generation, meta, video, &d.db, d.profile))
+}
+
+pub(super) fn route_matches(a: &Desktop, stamp: &Route) -> bool {
+    let Some(d) = a.data.as_ref() else { return false };
+    let Page::Streams { meta, video, .. } = &a.page else {
+        return false;
+    };
+    stamp.matches(a.generation, meta, video, &d.db, d.profile)
+}
+
+fn action_stamp(a: &Desktop, meta: &Arc<MetaDetails>, video: &str) -> Option<Route> {
+    if a.loading {
+        return None;
+    }
+    route_stamp(a, meta, video)
+}
+
+#[derive(Clone)]
+pub(super) struct BoundRow {
+    route: Route,
+    witness: status::RowWitness<StreamItem>,
+}
+
+impl BoundRow {
+    fn new(
+        a: &Desktop,
+        meta: &Arc<MetaDetails>,
+        video: &str,
+        index: usize,
+        stream: &StreamItem,
+    ) -> Option<Self> {
+        Some(Self {
+            route: action_stamp(a, meta, video)?,
+            witness: status::RowWitness::new(index, stream.clone()),
+        })
+    }
+
+    pub(super) fn current<'a>(
+        &self,
+        a: &'a Desktop,
+        require_menu: bool,
+    ) -> Option<(&'a Arc<MetaDetails>, &'a str, &'a StreamItem)> {
+        if !route_matches(a, &self.route) {
+            return None;
+        }
+        let Page::Streams { meta, video, rows } = &a.page else {
+            return None;
+        };
+        let row = self.witness.current(rows, a.loading, a.stream_menu, require_menu)?;
+        Some((meta, video, row))
+    }
+}
+
 const VIRTUAL_THRESHOLD: usize = 40;
 
-fn provider(result: &StreamItem) -> &str {
+pub(super) fn provider(result: &StreamItem) -> &str {
     result
         .source_name
         .as_deref()
@@ -258,8 +318,12 @@ pub(super) fn screen(
     cx: &Context<Player>,
 ) -> Div {
     let appearance = a.native_settings.stream_appearance.unwrap_or_default();
-    let narrow = width < 690.;
-    let left = if narrow { 0. } else { width * 0.4 };
+    let ep = m.videos.iter().find(|e| e.id == vid);
+    let is_episode = m.kind != "movie" && ep.is_some();
+    let (narrow, left, hero_height) = match status::layout(width, height, is_episode) {
+        status::Layout::Compact { hero_height } => (true, 0., hero_height),
+        status::Layout::Wide { pane_left } => (false, pane_left, 0.),
+    };
     let mut scene = div()
         .relative()
         .w_full()
@@ -285,7 +349,6 @@ pub(super) fn screen(
         linear_color_stop(rgba(0x00000033), 0.),
         linear_color_stop(rgba(0x00000099), 1.),
     )));
-    let ep = m.videos.iter().find(|e| e.id == vid);
     if !narrow {
         let mut identity = col()
             .absolute()
@@ -338,18 +401,69 @@ pub(super) fn screen(
             identity = identity.child(muted(caption))
         }
         scene = scene.child(identity)
+    } else {
+        let header = col().absolute().top_0().left_0().w_full().h(px(hero_height));
+        let header = if let Some(e) = ep.filter(|_| is_episode) {
+            let caption = match (e.season, e.episode) {
+                (Some(s), Some(n)) => crate::locale_format::text(
+                    cx,
+                    "streams_episode_badge",
+                    "S%1$d E%2$d",
+                    &[
+                        crate::locale_format::Arg::Number(s),
+                        crate::locale_format::Arg::Number(n),
+                    ],
+                ),
+                _ => String::new(),
+            };
+            header
+                .justify_end()
+                .px(px(16.))
+                .pb(px(12.))
+                .gap(px(2.))
+                .child(div().text_size(px(14.)).font_weight(FontWeight::BOLD).child(caption))
+                .child(div().text_size(px(24.)).font_weight(FontWeight::BOLD).line_clamp(2).child(e.title.clone()))
+                .child(muted(m.name.clone()).text_size(px(13.)).line_clamp(1))
+        } else {
+            let movie = header.items_center().justify_center().text_center();
+            if let Some((cache, url)) = a
+                .data
+                .as_ref()
+                .and_then(|d| d.images.as_ref())
+                .zip(m.logo.as_ref())
+            {
+                movie.child(
+                    a.artwork
+                        .fitted(cache.clone(), url.clone(), 560, 0., ObjectFit::Contain)
+                        .w(px(width * 0.85))
+                        .h(px(80.)),
+                )
+            } else {
+                movie.child(
+                    div().px(px(20.)).font_weight(FontWeight::EXTRA_BOLD)
+                        .text_size(px(28.)).line_clamp(2).child(m.name.clone()),
+                )
+            }
+        };
+        scene = scene.child(header);
     }
     let mut pane = col()
         .absolute()
-        .left(px(left + if narrow { 12. } else { 0. }))
-        .right(px(12.))
-        .top(px(60.))
-        .bottom(px(12.))
-        .p(px(16.))
+        .left(px(left))
+        .right(px(if narrow { 0. } else { 12. }))
+        .top(px(if narrow { hero_height } else { 60. }))
+        .bottom(px(if narrow { 0. } else { 12. }))
+        .p(px(if narrow { 0. } else { 16. }))
         .gap_0()
-        .rounded(px(24.))
         .overflow_hidden()
-        .bg(rgba(0x10121866));
+        .when(!narrow, |node| node.rounded(px(24.)).bg(rgba(0x10121866)));
+    if a.stream_opening && a.loading && a.auto_stream.is_none() {
+        pane = pane.child(row().px(px(12.)).pb_2().child(muted(crate::locale::tr(
+            cx,
+            "player_loading_preparing",
+            "Preparing playback…",
+        ))));
+    }
     if a.auto_stream.is_some() {
         pane = pane.child(
             row()
@@ -375,55 +489,80 @@ pub(super) fn screen(
         .h(px(52.))
         .gap(px(8.))
         .overflow_x_scroll()
+        .restrict_scroll_to_axis()
         .flex_none();
-    let mref = m.clone();
-    let cur = vid.to_owned();
-    chips = chips.child(
-        div()
-            .id("refresh-streams")
-            .role(Role::Button)
-            .aria_label(crate::locale::tr(cx, "streams_refresh", "Refresh streams"))
-            .tab_index(0)
-            .cursor_pointer()
-            .w(px(48.))
-            .h(px(36.))
-            .rounded_full()
-            .bg(rgba(0xffffff17))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                gpui::svg()
-                    .path("nav-refresh")
-                    .size(px(20.))
-                    .text_color(rgb(0xf5f5f5)),
-            )
-            .on_click(cx.listener(move |v, _, _, cx| v.streams(mref.clone(), cur.clone(), cx))),
-    );
+    let refresh_stamp = route_stamp(a, m, vid);
+    let refresh_key = refresh_stamp.clone();
+    let refresh = div()
+        .id("refresh-streams")
+        .role(Role::Button)
+        .aria_label(crate::locale::tr(cx, "streams_refresh", "Refresh streams"))
+        .tab_index(0)
+        .cursor_pointer()
+        .w(px(48.))
+        .h(px(36.))
+        .rounded_full()
+        .bg(rgba(0xffffff17))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            gpui::svg()
+                .path("nav-refresh")
+                .size(px(20.))
+                .text_color(rgb(0xf5f5f5)),
+        )
+        .on_click(cx.listener(move |v, _, _, cx| {
+            if let Some(stamp) = &refresh_stamp {
+                v.refresh_visible_streams(stamp, cx);
+            }
+        }));
+    let refresh = if refresh_key.is_some() {
+        super::spatial::target(refresh, "streams:refresh".into(), a, cx, move |v, cx| {
+            if let Some(stamp) = &refresh_key {
+                v.refresh_visible_streams(stamp, cx);
+            }
+        })
+    } else {
+        refresh
+    };
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-    {
+    let refresh = {
         let caption = crate::locale::tr(cx, "streams_refresh", "Refresh streams");
-        chips = chips.relative().child(
+        refresh.relative().child(
             gpui::canvas(
                 |_, _, _| (),
                 move |bounds, _, _, _| super::localized_stream_details_fixture::record(caption, bounds),
             )
             .absolute()
             .inset_0(),
-        );
-    }
+        )
+    };
+    chips = chips.child(refresh);
+    let filter_stamp = action_stamp(a, m, vid);
     for (i, key) in std::iter::once(None)
         .chain(groups.names.iter().map(Some))
         .enumerate()
     {
-        let label = key.cloned().unwrap_or_else(|| "All".into());
+        let label = key.cloned().unwrap_or_else(|| {
+            crate::locale::tr(cx, "collections_tab_all", "All").to_owned()
+        });
         let key = key.cloned();
+        let stamp = filter_stamp.clone();
         let selected = viewport.selected == i.checked_sub(1);
         #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
         let caption = label.clone();
         chips = chips.child(
             button(("stream-tab", i), label, cx, move |v, cx| {
+                let Some(stamp) = &stamp else { return };
                 let a = v.app();
+                if !route_matches(a, stamp) {
+                    return;
+                }
+                let Page::Streams { rows, .. } = &a.page else { return };
+                if !status::filter_present(key.as_deref(), rows.iter().map(provider), a.loading) {
+                    return;
+                }
                 a.stream_filter = key.clone();
                 a.stream_menu = None;
                 cx.notify()
@@ -502,14 +641,24 @@ pub(super) fn screen(
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
+        .restrict_scroll_to_axis()
         .px(px(12.))
+        .pt(px(12.))
         .gap(px(5.));
     if streams.is_empty() {
-        list = list.child(muted(crate::locale::tr(
-            cx,
-            "streams_empty_no_streams_message",
-            "No streams available for this title.",
-        )));
+        let state = if a.stream_fetch == status::FetchState::Loading && !a.loading {
+            status::FetchState::Failed
+        } else {
+            a.stream_fetch.visible(0)
+        };
+        list = list.children(status::block(
+            state,
+            status::Palette {
+                accent: rgb(0xf5f5f5),
+                muted: rgb(0xc3c5cd),
+            },
+            |key, fallback| crate::locale::tr(cx, key, fallback).to_owned().into(),
+        ));
     }
     for entry in &viewport.entries {
         match *entry {
@@ -557,9 +706,9 @@ fn result_row(
         .filter(|t| t.as_str() != label)
         .or(stream.description.as_ref())
         .cloned();
-    let source = stream.clone();
-    let parent = m.clone();
-    let id = vid.to_owned();
+    let binding = BoundRow::new(a, m, vid, i, stream);
+    let pointer_stamp = binding.clone();
+    let keyboard_stamp = binding.clone();
     let tags = row_tags(stream, appearance);
     let mut desc = col().gap(px(4.)).flex_1().min_w_0();
     if !tags.is_empty() && appearance.placement == StreamBadgePlacement::Top {
@@ -608,10 +757,15 @@ fn result_row(
         .gap(px(10.))
         .children(logo)
         .child(desc)
-        .on_click(cx.listener(move |v, _, _, cx| v.play_row(parent.clone(), id.clone(), source.clone(), cx)));
-    let (source, parent, id) = (stream.clone(), m.clone(), vid.to_owned());
+        .on_click(cx.listener(move |v, _, _, cx| {
+            if let Some(stamp) = &pointer_stamp {
+                v.play_visible_stream(stamp, cx);
+            }
+        }));
     let main = super::spatial::target(main, format!("stream:{i}"), a, cx, move |v, cx| {
-        v.play_row(parent.clone(), id.clone(), source.clone(), cx)
+        if let Some(stamp) = &keyboard_stamp {
+            v.play_visible_stream(stamp, cx);
+        }
     });
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     let main = if crate::services::media_servers::Access::recognizes(stream) {
@@ -622,9 +776,15 @@ fn result_row(
     } else {
         main
     };
+    let more_binding = binding.clone();
     let more = button(("stream-options", i), "⋯", cx, move |v, cx| {
+        let Some(binding) = &more_binding else { return };
         let s = v.app();
-        s.stream_menu = (s.stream_menu != Some(i)).then_some(i);
+        if binding.current(s, false).is_none() {
+            return;
+        }
+        let index = binding.witness.index();
+        s.stream_menu = (s.stream_menu != Some(index)).then_some(index);
         cx.notify()
     })
     .aria_label(crate::locale::tr(
@@ -653,7 +813,7 @@ fn result_row(
         .child(main)
         .child(more);
     let menu = (a.stream_menu == Some(i)).then(|| {
-        let download = super::library::stream_download(m.clone(), vid.to_string(), stream.clone(), i, a, cx);
+        let download = super::library::stream_download(stream, i, binding.clone(), a, cx);
         #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
         let download = download.map(|button| {
             if crate::services::media_servers::Access::recognizes(stream) {
@@ -672,7 +832,7 @@ fn result_row(
         row()
             .flex_wrap()
             .children(download)
-            .child(super::party::stream_action(m, vid, cx))
+            .child(super::party::stream_action(m, vid, binding, cx))
     });
     (result, menu)
 }

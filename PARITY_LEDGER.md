@@ -1,5 +1,7 @@
 # Parity Ledger
 
+Stream selection now opens immediately from Details, with four native loading cards and distinct empty, unavailable and failed states. Keyboard, pointer, download and party actions bind to the current title, episode, row and profile; refresh can cancel a pending lookup. Four isolated native tests passed. Actual full-app navigation/playback and paired reference-screen measurements remain unverified. [Implementation and evidence](docs/gpui/native-stream-status.md).
+
 Windows portable playback: source-built provider and non-approving draft generator verified (81/81 local tests). Authenticated FFmpeg sources produced six Windows x64 DLLs and six Linux libraries that actually decoded the exact synthetic video, stereo audio and subtitle. No target Windows run, downloadable portable app or distribution clearance yet. [Evidence, reproducible component smoke and remaining gates](docs/gpui/windows-source-built-components.md).
 
 Catalogs is a real native route distinct from Home Layout: profile-scoped live edits, Reset, grouping and drag/keyboard ordering feed Home. Component interactions and SQLite are verified in isolation; real full-app/native-host builds and measured reference parity are not claimed. [Details](docs/gpui/dedicated-catalogs.md).

@@ -272,6 +272,8 @@ pub struct Desktop {
     poster_width_options: bool,
     stream_filter: Option<String>,
     stream_results: streams::Results,
+    stream_fetch: streams::status::FetchState,
+    stream_opening: bool,
     auto_stream: Option<source_policy::Run>,
     stream_menu: Option<usize>,
     details_menu: bool,
@@ -371,6 +373,8 @@ impl Desktop {
             poster_width_options: false,
             stream_filter: None,
             stream_results: Default::default(),
+            stream_fetch: Default::default(),
+            stream_opening: false,
             auto_stream: None,
             stream_menu: None,
             details_menu: false,
@@ -425,7 +429,11 @@ impl Desktop {
         if let Some(task) = self.job.take() {
             task.abort()
         }
-        self.loading = false
+        self.loading = false;
+        self.stream_opening = false;
+        if self.stream_fetch == streams::status::FetchState::Loading {
+            self.stream_fetch = streams::status::FetchState::Failed;
+        }
     }
     fn navigate(&mut self, page: Page, push: bool) {
         if !matches!(&page, Page::LibraryExtras(library::Screen::Editor(_))) {
@@ -507,6 +515,7 @@ impl Desktop {
         self.series_ui.season_menu = None;
         self.notice = None;
         self.stream_results.invalidate();
+        self.stream_fetch = Default::default();
         self.page = page
     }
 }
@@ -822,38 +831,103 @@ impl Player {
         let Some(d) = self.app().data.clone() else { return };
         let refresh = matches!(&self.app().page,Page::Streams{meta,video:playing,..} if meta.id==m.id && meta.kind==m.kind && playing==&video);
         self.clear_auto_stream();
+        let a = self.app();
+        // Keep the same screen when retrying, and let Back cancel even before providers settle.
+        a.navigate(
+            Page::Streams {
+                meta: m.clone(),
+                video: video.clone(),
+                rows: Vec::new(),
+            },
+            !refresh,
+        );
+        a.stream_menu = None;
+        if !refresh {
+            a.stream_filter = None;
+        }
+        // job() advances the generation exactly once. Bind completion to this target and owner
+        // in addition to the generic job cancellation check.
+        let stamp = streams::status::RouteStamp::new(
+            a.generation.wrapping_add(1),
+            &m,
+            &video,
+            &d.db,
+            d.profile,
+        );
         self.job(
             async move {
-                let (rows, fail) = d.streams(&m, &video).await?;
-                let appearance = d.stream_appearance().ok();
-                let auto = (!refresh).then(|| d.auto_streams(&rows).ok()).flatten();
-                Ok((m, video, rows, fail, appearance, auto))
+                let setup = async move {
+                    let (rows, failed, attempted) = d.streams_with_stats(&m, &video).await?;
+                    let appearance = d.stream_appearance().ok();
+                    let auto = (!refresh).then(|| d.auto_streams(&rows).ok()).flatten();
+                    Ok::<_, String>((m, video, rows, failed, attempted, appearance, auto))
+                }
+                .await;
+                Ok(setup)
             },
             cx,
-            move |v, (meta, video, rows, n, appearance, auto), cx| {
+            move |v, setup, cx| {
                 let a = v.app();
+                if !streams::route_matches(a, &stamp) {
+                    return;
+                }
+                let (meta, video, rows, failed, attempted, appearance, auto) = match setup {
+                    Ok(value) => value,
+                    Err(error) => {
+                        a.stream_fetch = streams::status::FetchState::Failed;
+                        a.stream_filter = None;
+                        a.notice = Some(error);
+                        return;
+                    }
+                };
                 a.native_settings.stream_appearance = appearance;
-                a.stream_menu = None;
-                if !refresh {
+                a.stream_fetch = streams::status::FetchState::completed(rows.len(), attempted, failed);
+                if a.stream_filter.as_deref().is_some_and(|filter| {
+                    !rows.iter().any(|row| streams::provider(row) == filter)
+                }) {
                     a.stream_filter = None;
                 }
-                a.navigate(
-                    Page::Streams {
-                        meta: meta.clone(),
-                        video: video.clone(),
-                        rows,
-                    },
-                    !refresh,
-                );
-                if n != 0 {
-                    a.notice = Some(format!("{n} stream providers could not be reached."))
+                a.stream_results.invalidate();
+                a.page = Page::Streams {
+                    meta: meta.clone(),
+                    video: video.clone(),
+                    rows,
+                };
+                if failed != 0 && a.stream_fetch == streams::status::FetchState::Settled {
+                    a.notice = Some(format!("{failed} stream providers could not be reached."))
                 }
                 if let Some((policy, rows)) = auto {
                     v.schedule_auto_stream(meta, video, policy, rows, cx);
                 }
             },
-        )
+        );
+        self.app().stream_fetch = streams::status::FetchState::Loading;
     }
+
+    fn refresh_visible_streams(&mut self, stamp: &streams::Route, cx: &mut Context<Self>) {
+        let a = self.app();
+        // Reload is explicitly allowed to restart this same in-flight fetch,
+        // but must not interrupt a different action (opening, download, etc.).
+        if !streams::route_matches(a, stamp)
+            || (a.loading && a.stream_fetch != streams::status::FetchState::Loading)
+        {
+            return;
+        }
+        let Page::Streams { meta, video, .. } = &a.page else {
+            return;
+        };
+        let (meta, video) = (meta.clone(), video.clone());
+        self.streams(meta, video, cx);
+    }
+
+    fn play_visible_stream(&mut self, binding: &streams::BoundRow, cx: &mut Context<Self>) {
+        let Some((meta, video, row)) = binding.current(self.app(), false) else {
+            return;
+        };
+        let (meta, video, row) = (meta.clone(), video.to_owned(), row.clone());
+        self.play_row(meta, video, row, cx);
+    }
+
     fn set_title_watched(&mut self, m: Arc<MetaDetails>, episode: Option<String>, cx: &mut Context<Self>) {
         let Some(d) = self.app().data.clone() else { return };
         self.job(
@@ -1170,6 +1244,8 @@ impl Player {
             ..Default::default()
         };
         let title = m.name.clone();
+        let preparing_from_streams = matches!(&self.app().page, Page::Streams {meta, video, ..}
+            if meta.id == m.id && meta.kind == m.kind && *video == vid);
         let writes = self.app().finishing.clone();
         self.job(
             async move {
@@ -1306,6 +1382,7 @@ impl Player {
                 }
             },
         );
+        self.app().stream_opening = preparing_from_streams;
     }
     pub(crate) fn record_snapshot(&mut self, closing: bool) {
         let p = &self.output.playback;

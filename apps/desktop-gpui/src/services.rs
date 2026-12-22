@@ -450,11 +450,21 @@ impl Data {
             .ok_or_else(|| "No enabled source returned details for this title.".into())
     }
     pub async fn streams(&self, m: &MetaDetails, v: &str) -> Result<(Vec<StreamItem>, usize)> {
+        let (rows, failed, _) = self.streams_with_stats(m, v).await?;
+        Ok((rows, failed))
+    }
+
+    /// The count describes requests actually eligible for this title, not all installed addons.
+    pub(crate) async fn streams_with_stats(
+        &self,
+        m: &MetaDetails,
+        v: &str,
+    ) -> Result<(Vec<StreamItem>, usize, usize)> {
         if nuvio_engines::servers::models::ServerItemRef::is_server_id(Some(&m.id))
             || nuvio_engines::servers::models::ServerItemRef::is_server_id(Some(v))
         {
             // A private server id is never sent as lookup input to remote addons.
-            return self.media_server_streams(m, v).await.map(|rows| (rows, 0));
+            return self.media_server_streams(m, v).await.map(|rows| (rows, 0, 1));
         }
 
         let mut rows = m
@@ -471,10 +481,11 @@ impl Data {
                 requests.push(self.client.fetch_streams(m, kind, v, None))
             }
         }
+        let attempted = requests.len();
         let results: Vec<_> = stream::iter(requests).buffered(4).collect().await;
         let failed = results.iter().filter(|r| r.is_err()).count();
         rows.extend(results.into_iter().flatten().flatten());
-        Ok((rows, failed))
+        Ok((rows, failed, attempted))
     }
     pub fn library(&self) -> Result<Vec<LibraryItem>> {
         let items = self.db.load_library(self.profile).map_err(err)?;

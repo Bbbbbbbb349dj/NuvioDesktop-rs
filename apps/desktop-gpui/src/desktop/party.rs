@@ -773,14 +773,21 @@ impl Player {
     }
 }
 
-pub(super) fn stream_action(m: &Arc<MetaDetails>, video: &str, cx: &Context<Player>) -> impl IntoElement {
-    div_control(media(m, Some(video)), cx)
-}
-
-fn div_control(candidate: Option<PartyMedia>, cx: &Context<Player>) -> Div {
-    col().when_some(candidate, |c, target| {
+pub(super) fn stream_action(
+    m: &Arc<MetaDetails>,
+    video: &str,
+    binding: Option<super::streams::BoundRow>,
+    cx: &Context<Player>,
+) -> impl IntoElement {
+    col().when_some(media(m, Some(video)), |c, _| {
         c.child(button("party-with-title", "Watch Party", cx, move |v, cx| {
-            v.open_party(Some(target.clone()), cx)
+            let Some(binding) = &binding else { return };
+            let Some((meta, video, _)) = binding.current(v.app(), true) else {
+                return;
+            };
+            if let Some(target) = media(meta, Some(video)) {
+                v.open_party(Some(target), cx)
+            }
         }))
     })
 }

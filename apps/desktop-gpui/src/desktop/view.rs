@@ -638,6 +638,8 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             || !a.home.continue_rows.items.is_empty()
             || !a.home.continue_rows.upcoming.is_empty());
     if a.loading
+        && !(matches!(a.page, Page::Streams { .. })
+            && (a.stream_fetch == super::streams::status::FetchState::Loading || a.stream_opening))
         && !loaded_home
         && !full_calendar
         && !full_editor

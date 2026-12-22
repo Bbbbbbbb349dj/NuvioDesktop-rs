@@ -1065,35 +1065,42 @@ thread_local! {
     static TEST_DIRECT_DOWNLOAD: std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>> = const { std::cell::Cell::new(None) };
 }
 
-pub(super) fn stream_download(
-    meta: Arc<nuvio_core::meta::MetaDetails>,
-    video: String,
-    stream: nuvio_core::streams::StreamItem,
-    index: usize,
-    a: &Desktop,
-    cx: &Context<Player>,
-) -> Option<gpui::Stateful<Div>> {
+fn stream_download_offer(stream: &nuvio_core::streams::StreamItem, a: &Desktop) -> Option<&'static str> {
     let original = a
         .data
         .as_ref()
-        .is_some_and(|d| d.engines.servers.can_play(&stream))
+        .is_some_and(|d| d.engines.servers.can_play(stream))
         && stream.behavior_hints.clear_keys.is_none();
-    if !original {
-        if crate::services::media_servers::Access::recognizes(&stream) {
-            return None;
-        }
-        crate::services::library::transfer_url(&stream)?;
+    if original {
+        return Some("Download original file");
     }
-    let control = button(
-        ("download-stream", index),
-        if original {
-            "Download original file"
-        } else {
-            "Download"
-        },
-        cx,
-        move |v, cx| v.queue_download(meta.clone(), video.clone(), stream.clone(), cx),
-    );
+    if crate::services::media_servers::Access::recognizes(stream) {
+        return None;
+    }
+    crate::services::library::transfer_url(stream)?;
+    Some("Download")
+}
+
+pub(super) fn stream_download(
+    stream: &nuvio_core::streams::StreamItem,
+    index: usize,
+    binding: Option<super::streams::BoundRow>,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Option<gpui::Stateful<Div>> {
+    let label = stream_download_offer(stream, a)?;
+    let control = button(("download-stream", index), label, cx, move |v, cx| {
+        let Some(binding) = &binding else { return };
+        let a = v.app();
+        let Some((meta, video, stream)) = binding.current(a, true) else {
+            return;
+        };
+        if stream_download_offer(stream, a).is_none() {
+            return;
+        }
+        let (meta, video, stream) = (meta.clone(), video.to_owned(), stream.clone());
+        v.queue_download(meta, video, stream, cx);
+    });
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     let control = control.relative().child(
         gpui::canvas(|_, _, _| (), |b, _, _, _| TEST_DIRECT_DOWNLOAD.set(Some(b)))
