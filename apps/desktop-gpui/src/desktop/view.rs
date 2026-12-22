@@ -795,13 +795,11 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     | Page::ConfirmLogout
             )
         {
+            let title = super::library::page_title(&a.page, cx);
+            let pad = super::home::padding(width);
             root = root.child(
-                row()
-                    .px_4()
-                    .when(side && matches!(a.page, Page::Section(Section::History)), |r| {
-                        r.ml(px(super::shell::reserved(a) + 16.))
-                    })
-                    .child(button("back", "Back", cx, |v, cx| v.back_screen(cx))),
+                super::shell::page_header(title, a, pad, cx)
+                    .when(side, |header| header.ml(px(super::shell::reserved(a)))),
             )
         }
         if !expanded_saved
@@ -818,7 +816,11 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     | Page::ConfirmLogout
             )
         {
-            page = page.p(px(if narrow { 16. } else { 32. }));
+            page = if super::library::page_title(&a.page, cx).is_some() {
+                page.px(px(super::home::padding(width))).pt(px(8.)).pb(px(18.))
+            } else {
+                page.p(px(if narrow { 16. } else { 32. }))
+            };
         }
         if side && !settings {
             page = page.ml(px(super::shell::reserved(a)))
