@@ -9,18 +9,21 @@ mod hold_speed;
 mod hud;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod hud_capture;
+mod keep_awake;
 mod launch;
 mod locale;
 mod locale_format;
 mod main_window_state;
 mod player;
+mod player_volume;
 mod presentation;
 mod render_metrics;
 mod services;
+mod shortcuts;
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, ExternalPaths, FocusHandle, KeyDownEvent, PathPromptOptions, Task,
-    Window, WindowBounds, WindowKind, WindowOptions, prelude::*, px, size,
+    AnyWindowHandle, App, Bounds, Context, ExternalPaths, FocusHandle, PathPromptOptions, Task, Window,
+    WindowBounds, WindowKind, WindowOptions, prelude::*, px, size,
 };
 use player::{Command, Output};
 use std::time::Instant;
@@ -221,6 +224,7 @@ where
                 match launch {
                     launch::Launch::App(link) => {
                         player.pending_link = link;
+                        player.volume = player_volume::RememberedVolume::new(services::app_data_root().ok());
                         player.start_host(open_host, cx);
                     }
                     launch::Launch::Media(media) => player.open(&media, cx),
@@ -271,6 +275,8 @@ struct Player {
     local_sync: desktop::caption_sync::LocalSync,
     cloud_file_lease: Option<nuvio_engines::servers::relay::Lease>,
     restore_volume: f64,
+    volume: player_volume::RememberedVolume,
+    shortcuts: shortcuts::Shortcuts,
     resize_mode: nuvio_core::ResizeMode,
     hold_speed: hold_speed::HoldSpeed,
     playback_dock: desktop::PlaybackDock,
@@ -317,7 +323,7 @@ impl Player {
         .detach();
         cx.observe_window_activation(window, |v, window, cx| {
             if !window.is_window_active() {
-                v.cancel_hold_speed();
+                v.release_space();
                 v.end_home_preview(cx);
             }
             cx.notify();
@@ -377,6 +383,8 @@ impl Player {
             local_sync: Default::default(),
             cloud_file_lease: None,
             restore_volume: 1.0,
+            volume: player_volume::RememberedVolume::new(None),
+            shortcuts: Default::default(),
             resize_mode: nuvio_core::ResizeMode::Fit,
             hold_speed: Default::default(),
             playback_dock: desktop::PlaybackDock::new(cx),
@@ -396,6 +404,10 @@ impl Player {
             cx.drop_image(old, None);
         }
         self.output = next;
+        let playback = &self.output.playback;
+        keep_awake::set(
+            self.commands.is_some() && self.output.error.is_none() && !playback.paused && !playback.ended,
+        );
         if self.output.error.is_some() || !self.output.playback.is_playing() || self.party_room_active() {
             self.cancel_hold_speed();
         }
@@ -417,6 +429,7 @@ impl Player {
     fn stop(&mut self, cx: &mut Context<Self>) {
         self.cancel_hold_speed();
         self.hold_speed = Default::default();
+        self.shortcuts = Default::default();
         self.interface = Default::default();
         self.normal_player_departure();
         self.record_snapshot(true);
@@ -497,6 +510,10 @@ impl Player {
         };
         match started {
             Ok((commands, mut updates)) => {
+                let volume = self.volume.level();
+                if volume != 1. {
+                    let _ = commands.try_send(Command::Volume(volume));
+                }
                 self.commands = Some(commands);
                 self.local_sync.media = sync_media;
                 self.interact(cx);
@@ -557,7 +574,6 @@ impl Player {
         if matches!(
             command,
             Command::Speed(_)
-                | Command::StepSpeed(_)
                 | Command::Toggle
                 | Command::SetPaused(true)
                 | Command::SeekBy(_)
@@ -585,18 +601,9 @@ impl Player {
         }
     }
 
-    fn mute(&mut self) {
-        let volume = self.output.playback.volume_level;
-        if volume > 0. {
-            self.restore_volume = volume;
-            self.send(Command::Volume(0.));
-        } else {
-            self.send(Command::Volume(self.restore_volume));
-        }
-    }
-
     fn toggle_panel(&mut self, panel: Panel) {
         self.cancel_hold_speed();
+        self.clear_playback_panel();
         self.panel = (self.panel != Some(panel)).then_some(panel);
         self.subtitle_language = None;
     }
@@ -746,65 +753,6 @@ impl Player {
                 }
             });
         }));
-    }
-
-    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.party_dock_key(event, window, cx) {
-            return;
-        }
-        let key = event.keystroke.key.as_str();
-        let mods = &event.keystroke.modifiers;
-        let mac_fullscreen =
-            cfg!(target_os = "macos") && key == "f" && mods.control && mods.platform && !mods.alt;
-        if mods.control || mods.platform || mods.alt {
-            if mac_fullscreen && !event.is_held && !self.pip_locked {
-                self.embedded_fullscreen(window, cx);
-            }
-            return;
-        }
-        if event.is_held && !matches!(key, "left" | "right" | "up" | "down" | "g" | "h") {
-            return;
-        }
-        self.interact(cx);
-        match key {
-            "escape" if self.pip_locked => self.pip_locked = false,
-            _ if self.pip_locked => {}
-            "escape" if self.still_watching_open() => self.exit_still_watching(cx),
-            // Let Tab and Enter reach the two guard actions, not the player shortcuts.
-            _ if self.still_watching_open() => {}
-            "escape" if self.cancel_active_auto_next() => {}
-            "escape" if self.playback_panel_open() => self.clear_playback_panel(),
-            // Tabs/Enter must reach GPUI's focusable drawer controls, not transport shortcuts.
-            _ if self.playback_panel_open() => {}
-            "escape" if self.panel.is_some() => self.panel = None,
-            "escape" if self.pip.is_some() || self.opening_pip => self.close_pip(cx),
-            "escape" if window.is_fullscreen() => self.embedded_fullscreen(window, cx),
-            "escape" if self.commands.is_some() || self.output.error.is_some() => self.dismiss_player(cx),
-            "escape" => window.remove_window(),
-            "o" if self.desktop.is_none() => self.pick(cx),
-            "f11" | "f" => self.embedded_fullscreen(window, cx),
-            _ if self.commands.is_none() || self.output.error.is_some() => {}
-            "`" => self.toggle_panel(Panel::Speed),
-            "up" | "down" if self.panel == Some(Panel::Audio) => self.send(Command::StepAudio(key == "down")),
-            "up" | "down" if self.panel == Some(Panel::Speed) => self.send(Command::StepSpeed(key == "down")),
-            // Modal arrow presses must not change playback position or volume.
-            "up" | "down" | "left" | "right" if self.panel.is_some() => {}
-            "b" => self.send(Command::StepAudio(true)),
-            "v" => self.send(Command::ToggleSubtitleVisibility),
-            "g" | "h" => self.send(Command::SubtitleDelayBy(if key == "g" { -100 } else { 100 })),
-            "space" => self.send(Command::Toggle),
-            "left" => self.send(Command::SeekBy(-10_000)),
-            "right" => self.send(Command::SeekBy(10_000)),
-            "up" => self.send(Command::AdjustVolume(10.)),
-            "down" => self.send(Command::AdjustVolume(-10.)),
-            "m" => self.mute(),
-            "s" => self.toggle_panel(Panel::Subtitles),
-            "a" => self.toggle_panel(Panel::Audio),
-            "c" if self.has_playback_chapters() => self.toggle_panel(Panel::Chapters),
-            "p" => self.toggle_pip(window, cx),
-            "i" => self.toggle_panel(Panel::Info),
-            _ => {}
-        }
     }
 }
 

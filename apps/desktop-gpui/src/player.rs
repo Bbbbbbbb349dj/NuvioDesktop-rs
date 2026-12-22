@@ -27,7 +27,6 @@ use tokio::sync::{mpsc as signal, watch};
 #[derive(Clone, Copy, Debug)]
 pub enum Command {
     StepAudio(bool),
-    StepSpeed(bool),
     ToggleSubtitleVisibility,
     SubtitleDelayBy(i32),
     ResetSubtitleDelay,
@@ -38,7 +37,6 @@ pub enum Command {
     SeekBy(i64),
     SeekTo(i64),
     Volume(f64),
-    AdjustVolume(f64),
     Speed(f64),
     Audio(i32),
     Subtitle(i32),
@@ -49,7 +47,7 @@ pub enum Command {
 pub const SPEEDS: [f64; 8] = [0.25, 0.5, 0.75, 1., 1.25, 1.5, 1.75, 2.];
 
 /// Arrow keys wrap through the real selectable rows. Empty lists are inert.
-fn step_index(current: Option<usize>, len: usize, forward: bool) -> Option<usize> {
+pub fn step_index(current: Option<usize>, len: usize, forward: bool) -> Option<usize> {
     if len == 0 {
         return None;
     }
@@ -169,7 +167,6 @@ impl Command {
             Self::SeekBy(ms) => session.seek_by_ms(ms),
             Self::SeekTo(ms) => session.seek_to_ms(ms),
             Self::Volume(level) => session.set_volume(level),
-            Self::AdjustVolume(points) => session.adjust_volume(points),
             Self::Speed(speed) => session.set_speed(speed),
             Self::Audio(id) => {
                 session.select_audio_track(id);
@@ -226,14 +223,6 @@ impl Command {
                     if let Some(store) = choice_store {
                         store.remember_audio(session, id);
                     }
-                }
-            }
-            Self::StepSpeed(forward) => {
-                let speed = session.speed();
-                if let Some(i) = SPEEDS.iter().position(|&s| (speed - s).abs() < 0.0001)
-                    && let Some(next) = step_index(Some(i), SPEEDS.len(), forward)
-                {
-                    session.set_speed(SPEEDS[next]);
                 }
             }
             Self::ToggleSubtitleVisibility => {
@@ -911,7 +900,7 @@ fn play(
                         }
                     };
                     let Some(command) = next else { break };
-                    if matches!(command, Command::Speed(_) | Command::StepSpeed(_)) {
+                    if matches!(command, Command::Speed(_)) {
                         if let Some(base) = base_speed.take() {
                             session.set_speed(base);
                         }
@@ -1759,7 +1748,7 @@ mod tests {
                         .any(|t| t.id == "1" && t.selected)
             });
             commands.tx.send(Command::Speed(2.)).unwrap();
-            commands.tx.send(Command::StepSpeed(true)).unwrap();
+            commands.tx.send(Command::Speed(0.25)).unwrap();
             wait_for(&updates, |out| out.playback.speed == 0.25);
             commands.tx.send(Command::SeekTo(5_000)).unwrap();
             wait_for(&updates, |out| {

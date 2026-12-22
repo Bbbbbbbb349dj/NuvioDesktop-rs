@@ -8,6 +8,8 @@ const HOLD: Duration = Duration::from_millis(220);
 #[derive(Default)]
 pub(crate) struct HoldSpeed {
     origin: Option<Point<Pixels>>,
+    /// Started with the space bar: the pointer does not end it.
+    keyboard: bool,
     timer: Option<Task<()>>,
     pub(crate) active: bool,
     swallow_click: bool,
@@ -56,11 +58,30 @@ impl Player {
         {
             return;
         }
+        self.arm_hold_speed(e.position, false, window, cx);
+    }
+
+    /// Holding the space bar does the same as holding the button.
+    pub(crate) fn hold_speed_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_hold_speed();
+        if self.can_hold_speed(window) {
+            self.arm_hold_speed(Point::default(), true, window, cx);
+        }
+    }
+
+    fn arm_hold_speed(
+        &mut self,
+        origin: Point<Pixels>,
+        keyboard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let target = f64::from(self.interface.hold_speed);
         if (f64::from(self.output.playback.speed) - target).abs() < 0.0001 {
             return;
         }
-        self.hold_speed.origin = Some(e.position);
+        self.hold_speed.origin = Some(origin);
+        self.hold_speed.keyboard = keyboard;
         self.hold_speed.timer = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(HOLD).await;
             let _ = this.update_in(cx, |v, w, cx| {
@@ -70,7 +91,7 @@ impl Player {
                 {
                     connection.set_speed_hold(Some(target));
                     v.hold_speed.active = true;
-                    v.hold_speed.swallow_click = true;
+                    v.hold_speed.swallow_click = !keyboard;
                     v.interact(cx);
                 }
             });
@@ -81,6 +102,9 @@ impl Player {
         let Some(origin) = self.hold_speed.origin else {
             return;
         };
+        if self.hold_speed.keyboard {
+            return;
+        }
         let viewport = window.viewport_size();
         let outside = e.position.x < px(0.)
             || e.position.x >= viewport.width

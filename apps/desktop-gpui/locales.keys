@@ -339,3 +339,5 @@ addons_badge_configurable
 addons_loading_manifest_details
 addons_summary_id_rules
 addons_version_format
+compose_player_volume_level
+compose_player_muted

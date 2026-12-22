@@ -140,7 +140,7 @@ impl Player {
         }
         let mode = self.resize_mode.next_on_desktop();
         self.resize_mode = mode;
-        self.control_notice = Some((mode.label(), Instant::now()));
+        self.toast(mode.label(), Some("icon-aspect"), cx);
         if let Some(a) = self.desktop.as_mut()
             && let Some(data) = a.data.clone()
         {
@@ -500,6 +500,30 @@ impl Player {
             .as_ref()
             .is_some_and(|a| a.playback_navigation.panel.is_some())
     }
+    fn drawer(&self) -> Option<&Drawer> {
+        self.desktop.as_ref()?.playback_navigation.panel.as_ref()
+    }
+    pub(crate) fn episodes_drawer_open(&self) -> bool {
+        matches!(
+            self.drawer(),
+            Some(
+                Drawer::Episodes(_)
+                    | Drawer::Sources(Sources {
+                        from_episodes: true,
+                        ..
+                    })
+            )
+        )
+    }
+    pub(crate) fn sources_drawer_open(&self) -> bool {
+        matches!(
+            self.drawer(),
+            Some(Drawer::Sources(Sources {
+                from_episodes: false,
+                ..
+            }))
+        )
+    }
     pub(crate) fn clear_playback_panel(&mut self) {
         if let Some(a) = self.desktop.as_mut()
             && a.playback_navigation.panel.take().is_some()
@@ -823,6 +847,36 @@ impl Player {
         )
     }
 
+    /// Where the visible skip prompt goes.
+    fn skip_target(&self) -> Option<i64> {
+        let playback = &self.output.playback;
+        if self.party_timeline_locked() || self.playback_route().is_none() {
+            return None;
+        }
+        active_skip_interval(&self.skip_intervals(), playback.position_ms, playback.duration_ms)
+            .map(|(_, action)| action.target_ms)
+            .filter(|target| (playback.position_ms + 1..=playback.duration_ms).contains(target))
+    }
+
+    pub(crate) fn skip_segment(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let Some(target) = self.skip_target() else { return };
+        // The button disappears after seeking. Return focus to the persistent player root
+        // instead of leaving keyboard shortcuts on a dead hit target.
+        self.focus.focus(window, cx);
+        self.send(Command::SeekTo(target));
+        self.interact(cx)
+    }
+
+    pub(crate) fn play_next_episode(&mut self, cx: &mut Context<Self>) {
+        let next = self
+            .playback_route()
+            .and_then(|(meta, video, _)| next_episode(meta, video))
+            .map(|next| next.id.clone());
+        if let Some(next) = next {
+            self.find_playback_sources(next, true, cx);
+        }
+    }
+
     pub(crate) fn playback_prompts(
         &self,
         pad: f32,
@@ -837,11 +891,9 @@ impl Player {
         let intervals = self.skip_intervals();
         let mut layer = div().absolute().inset_0();
         let mut any = false;
-        if !self.party_timeline_locked()
+        if self.skip_target().is_some()
             && let Some((i, action)) =
                 active_skip_interval(&intervals, playback.position_ms, playback.duration_ms)
-            && action.target_ms > playback.position_ms
-            && action.target_ms <= playback.duration_ms
         {
             any = true;
             let position = playback.position_ms as f64 / 1000.0;
@@ -856,21 +908,9 @@ impl Player {
                     .child(skip_prompt_label(i, action))
                     .on_click(cx.listener(move |v, _, window, cx| {
                         cx.stop_propagation();
-                        let p = &v.output.playback;
-                        if !active_skip_interval(&v.skip_intervals(), p.position_ms, p.duration_ms)
-                            .is_some_and(|(_, next)| {
-                                next == action
-                                    && next.target_ms > p.position_ms
-                                    && next.target_ms <= p.duration_ms
-                            })
-                        {
-                            return;
+                        if v.skip_target() == Some(action.target_ms) {
+                            v.skip_segment(window, cx);
                         }
-                        // This button disappears after seeking. Return focus to the persistent
-                        // player root instead of leaving keyboard shortcuts on a dead hit target.
-                        v.focus.focus(window, cx);
-                        v.send(Command::SeekTo(action.target_ms));
-                        v.interact(cx)
                     }))
                     .occlude()
                     .absolute()

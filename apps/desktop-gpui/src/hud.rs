@@ -6,8 +6,9 @@ pub(crate) use panels::{cue_button_center, track_fixture_bounds};
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
-    ClickEvent, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Role,
-    Stateful, Window, div, img, linear_color_stop, linear_gradient, prelude::*, px, relative, rgb, rgba, svg,
+    ClickEvent, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    NavigationDirection, ObjectFit, Role, Stateful, Window, div, img, linear_color_stop, linear_gradient,
+    prelude::*, px, relative, rgb, rgba, svg,
 };
 use nuvio_core::{AppTheme, theme};
 
@@ -102,7 +103,7 @@ fn button(
         }))
 }
 
-fn icon(name: &'static str, size: f32) -> gpui::Svg {
+pub(crate) fn icon(name: &'static str, size: f32) -> gpui::Svg {
     // GPUI only paints a monochrome SVG when the element has an explicit tint.
     svg()
         .path(name)
@@ -349,6 +350,10 @@ impl Player {
                     })
                 }))
             })
+            .on_scroll(cx.listener(|v, e, _, cx| {
+                cx.stop_propagation();
+                v.wheel(e, true, cx)
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, e: &MouseDownEvent, window, cx| {
@@ -558,8 +563,7 @@ impl Player {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, event: &MouseDownEvent, _, cx| {
-                    let left = left.get();
-                    view.volume_drag = Some((left, width, volume_at(event.position.x.into(), left, width)));
+                    view.drag_volume(event.position.x.into(), left.get(), width, cx);
                     view.interact(cx);
                 }),
             )
@@ -670,7 +674,7 @@ impl Player {
                                             "mute",
                                             if muted { "Unmute" } else { "Mute" },
                                             cx,
-                                            |v, _, _| v.mute(),
+                                            |v, _, cx| v.mute(cx),
                                         )
                                         .size(px(if wide { 48. } else { 42. }))
                                         .m(px(if wide { -7. } else { -6. }))
@@ -705,11 +709,27 @@ impl Player {
             )
     }
 
+    /// The sound follows the thumb, one point at a time.
+    fn drag_volume(&mut self, x: f32, left: f32, width: f32, cx: &mut Context<Self>) {
+        let level = (volume_at(x, left, width) * 100.).round() / 100.;
+        if self
+            .volume_drag
+            .replace((left, width, level))
+            .map(|(_, _, last)| last)
+            != Some(level)
+        {
+            self.set_volume(level, cx);
+        }
+    }
+
     fn pointer_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.hold_speed_motion(e, window);
         if let Some((left, width, _)) = self.volume_drag {
-            self.volume_drag = (e.pressed_button == Some(MouseButton::Left))
-                .then(|| (left, width, volume_at(e.position.x.into(), left, width)));
+            if e.pressed_button == Some(MouseButton::Left) {
+                self.drag_volume(e.position.x.into(), left, width, cx);
+            } else {
+                self.volume_drag = None;
+            }
         }
         if self.scrub_ms.is_some() {
             self.scrub_ms = (e.pressed_button == Some(MouseButton::Left)).then(|| {
@@ -725,8 +745,9 @@ impl Player {
 
     fn release(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_hold_speed();
-        if let Some((left, width, _)) = self.volume_drag.take() {
-            self.send(Command::Volume(volume_at(e.position.x.into(), left, width)));
+        if let Some((left, width, _)) = self.volume_drag {
+            self.drag_volume(e.position.x.into(), left, width, cx);
+            self.volume_drag = None;
             self.interact(cx);
         }
         if self.scrub_ms.take().is_some() {
@@ -768,6 +789,7 @@ impl Render for Player {
             .text_color(rgb(0xffffff))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .on_key_up(cx.listener(Self::key_up))
             .on_drop(cx.listener(Self::drop_files));
         let mode = nuvio_player::mpv_session::effective_resize_mode(self.resize_mode, self.pip.is_some());
         // Keep decoder samples aspect-correct. GPUI alone crops (Zoom) or
@@ -808,6 +830,15 @@ impl Render for Player {
             .on_mouse_move(cx.listener(Self::pointer_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|v, _, _, cx| v.seek_ten(false, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|v, _, _, cx| v.seek_ten(true, cx)),
+            )
+            .on_scroll(cx.listener(|v, e, _, cx| v.wheel(e, false, cx)))
             .when_some(self.output.frame.clone(), |root, frame| {
                 root.child(img(frame).absolute().size_full().object_fit(fit))
             })
@@ -840,18 +871,7 @@ impl Render for Player {
                     .absolute()
                     .size_full()
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::hold_speed_press))
-                    .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                        if view.consume_hold_click() {
-                            view.interact(cx);
-                            return;
-                        }
-                        if view.playback_panel_open() {
-                            view.clear_playback_panel();
-                        } else if view.panel.take().is_none() {
-                            view.send(Command::Toggle);
-                        }
-                        view.interact(cx);
-                    })),
+                    .on_click(cx.listener(Self::backdrop_click)),
             );
         if let Some(panel) = self.party_dock_overlay(width, cx) {
             return root.child(panel);
@@ -883,20 +903,22 @@ impl Render for Player {
                     .rounded(px(8.)),
             )
         });
-        let root = root.when(
-            visible && !self.playback_panel_open() && !self.still_watching_open(),
-            |root| {
-                root.child(gradient(true))
-                    .child(gradient(false))
-                    .when(self.panel.is_none(), |root| {
-                        root.child(self.header(m, window, cx))
-                            .when_some(self.party_pill(width, cx), |root, pill| root.child(pill))
-                    })
-                    .when(self.panel != Some(Panel::Info), |root| {
-                        root.child(self.progress(m, width, height, cx))
-                    })
-            },
-        );
+        let transport = visible && !self.playback_panel_open() && !self.still_watching_open();
+        let party_pill = (transport && self.panel.is_none())
+            .then(|| self.party_pill(width, cx))
+            .flatten();
+        let below_pill = party_pill.is_some();
+        let root = root.when(transport, |root| {
+            root.child(gradient(true))
+                .child(gradient(false))
+                .when(self.panel.is_none(), |root| {
+                    root.child(self.header(m, window, cx))
+                        .when_some(party_pill, |root, pill| root.child(pill))
+                })
+                .when(self.panel != Some(Panel::Info), |root| {
+                    root.child(self.progress(m, width, height, cx))
+                })
+        });
         let chapter_title = (visible
             && self.interface.chapter_title
             && self.has_playback_chapters()
@@ -965,20 +987,6 @@ impl Render for Player {
                         .bg(rgba(0x000000a6))
                         .child(title),
                 )
-            })
-            .when(self.hold_speed.active, |root| {
-                root.child(
-                    div()
-                        .id("native-speed-hold")
-                        .absolute()
-                        .top(px(62.))
-                        .left(px(16.))
-                        .rounded_md()
-                        .px_3()
-                        .py_2()
-                        .bg(rgba(0x16161ee8))
-                        .child(format!("{}×", self.interface.hold_speed)),
-                )
             });
         let root = root
             .when_some(
@@ -1006,23 +1014,9 @@ impl Render for Player {
         root.when_some(self.panel, |root, panel| {
             root.child(self.choices(panel, width, height, cx))
         })
-        .when_some(
-            self.control_notice
-                .filter(|(_, when)| when.elapsed() < Duration::from_secs(4)),
-            |root, (text, _)| {
-                root.child(
-                    div()
-                        .absolute()
-                        .top(px(62.))
-                        .left(px(16.))
-                        .rounded_md()
-                        .px_3()
-                        .py_2()
-                        .bg(rgba(0x16161ee8))
-                        .child(text),
-                )
-            },
-        )
+        .when_some(self.toast_layer(m.bottom, below_pill), |root, toast| {
+            root.child(toast)
+        })
     }
 }
 

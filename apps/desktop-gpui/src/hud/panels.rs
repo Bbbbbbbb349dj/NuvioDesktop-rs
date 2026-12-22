@@ -179,7 +179,11 @@ fn list(
                             if matches!(cmd, Command::Subtitle(_)) {
                                 view.cancel_subtitle_request();
                             }
-                            view.send(*cmd);
+                            if let Command::Speed(speed) = cmd {
+                                view.set_speed(*speed, cx);
+                            } else {
+                                view.send(*cmd);
+                            }
                             view.panel = None;
                         }
                     }

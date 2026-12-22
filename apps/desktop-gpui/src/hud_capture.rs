@@ -72,7 +72,7 @@ fn capture_release_hud_states() {
             press("escape");
             press("`");
             press("up");
-            assert!(matches!(commands.try_recv(), Ok(Command::StepSpeed(false))));
+            assert!(matches!(commands.try_recv(), Ok(Command::Speed(speed)) if speed == 0.75));
             press("escape");
             press("ctrl-h");
             assert!(commands.try_recv().is_err());
@@ -86,6 +86,13 @@ fn capture_release_hud_states() {
             assert!(matches!(commands.try_recv(), Ok(Command::SubtitleDelayBy(-100))));
             assert!(matches!(commands.try_recv(), Ok(Command::SubtitleDelayBy(100))));
             assert!(matches!(commands.try_recv(), Ok(Command::StepAudio(true))));
+            for key in ["j", "shift-l", "up", "down"] {
+                press(key);
+            }
+            assert!(matches!(commands.try_recv(), Ok(Command::SeekBy(-10_000))));
+            assert!(matches!(commands.try_recv(), Ok(Command::SeekTo(6_000))));
+            // At 100 % the up key sends nothing: only the slider goes above it.
+            assert!(matches!(commands.try_recv(), Ok(Command::Volume(level)) if level == 0.95));
         }
         if matches!(width, 1024 | 640) {
             fixture.update(|cx| {
