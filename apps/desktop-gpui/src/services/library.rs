@@ -391,6 +391,7 @@ mod tests {
                         Err(e)=>panic!("missing transfer request: {e}")
                     }
                 };
+                conn.set_nonblocking(false).unwrap();
                 conn.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 let mut line=String::new();
                 BufReader::new(&conn).read_line(&mut line).unwrap();
@@ -541,6 +542,7 @@ mod tests {
                         Err(e) => panic!("missing collection request {expected}: {e}"),
                     }
                 };
+                conn.set_nonblocking(false).unwrap();
                 conn.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 let mut line = String::new();
                 BufReader::new(&conn).read_line(&mut line).unwrap();

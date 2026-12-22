@@ -300,6 +300,7 @@ mod tests {
                         Err(err) => panic!("missing fixture release request: {err}"),
                     }
                 };
+                socket.set_nonblocking(false).unwrap();
                 socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 let mut reader = BufReader::new(&socket);
                 let mut line = String::new();

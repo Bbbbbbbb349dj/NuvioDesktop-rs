@@ -293,6 +293,7 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(5));
                     continue;
                 };
+                stream.set_nonblocking(false).unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
                 let mut input = Vec::new();
                 while !input.ends_with(b"\r\n\r\n") && input.len() < 8192 {

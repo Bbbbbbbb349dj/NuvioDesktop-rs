@@ -997,6 +997,7 @@ pub(crate) mod tests {
                     std::thread::sleep(Duration::from_millis(4));
                     continue;
                 };
+                stream.set_nonblocking(false).unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 let mut reader = BufReader::new(&stream);
                 let mut line = String::new();

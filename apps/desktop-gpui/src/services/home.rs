@@ -302,6 +302,7 @@ pub(crate) mod fixture {
                     Err(_) => return,
                 }
             };
+            client.set_nonblocking(false).unwrap();
             client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
             let mut reader = BufReader::new(&client);
             let mut line = String::new();
