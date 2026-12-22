@@ -93,6 +93,10 @@ recognize(){
     # Precisely the confirmed 192px expanded sidebar, not a crop of content.
     ocr_width=192
     convert "$base/client.png" -crop "${ocr_width}x${height}+0+0" +repage "$base/region.png"
+  elif [[ "$region" == settings-category ]]; then
+    # Settings header and category list fit the leading quarter.
+    ocr_width=$((width/4))
+    convert "$base/client.png" -crop "${ocr_width}x${height}+0+0" +repage "$base/region.png"
   elif [[ "$region" == sidebar ]]; then
     # Hover-expanded navigation is entirely in the leading quarter.
     # Require unique paired navigation labels before using its coordinates.
@@ -113,6 +117,7 @@ locate(){
   local label=$1 mode=${2:-exact} region=body xy psm i status first second ax ay bx by conflict
   [[ "$mode" != sidebar ]] || region=sidebar
   [[ "$mode" != settings-row ]] || region=settings-row
+  [[ "$mode" != settings-category ]] || region=settings-category
   for ((i=0;i<20;i++)); do
     capture
     # Missing in one OCR mode is acceptable. Contradictory matches, including
@@ -128,7 +133,21 @@ locate(){
         if ((status != 1)); then conflict=1; fi
       fi
     done
-    if [[ -n "$first" && -n "$second" ]]; then
+    if [[ "$mode" == settings-category ]]; then
+      # Category results encode (x,y,exact,header-x,header-y) per mode.
+      # Require both unique observed words and matching header AND category
+      # geometry; at least one mode must recognize both exact lines.
+      if [[ -n "$first" && -n "$second" ]]; then
+        local -a category_first category_second
+        read -r -a category_first <<<"$first"
+        read -r -a category_second <<<"$second"
+        if ! first=$(python3 "$helper" --agree-category "${category_first[@]}" "${category_second[@]}"); then
+          conflict=1
+        fi
+      else
+        conflict=1
+      fi
+    elif [[ -n "$first" && -n "$second" ]]; then
       read -r ax ay <<<"$first"; read -r bx by <<<"$second"
       if (( (ax-bx)*(ax-bx) > 100 || (ay-by)*(ay-by) > 100 )); then conflict=1; fi
     fi
@@ -188,8 +207,13 @@ else
   xdotool mousemove --window "$win" 30 180
   click 'Settings' sidebar
 fi
-expect 'Search settings...'
+# The search placeholder is a substantive positive state marker, not a
+# clickable target; OCR merges the icon/neighbour into its line. Settings
+# initially opens Look; the Account route requires an actual click on You.
+expect 'Search settings...' phrase
+click 'You' settings-category
 expect 'Account and sync status'
+expect 'Account'
 click 'Account'
 expect 'Account'
 expect 'This installation uses local storage.' phrase
@@ -205,7 +229,7 @@ expect 'This installation uses local storage.' phrase
 expect 'Edit profile'
 # The Settings Account page is dismissed by Escape; verify real root body returns.
 xdotool key Escape
-expect 'Search settings...'
+expect 'Search settings...' phrase
 if [[ "$route" == --settings-route ]]; then
   # The focused route ends at the actual Settings root, not an assumed Home.
   expect 'Account and sync status'

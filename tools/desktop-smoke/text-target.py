@@ -83,11 +83,58 @@ def settings_row(rows, width, height):
     return x, y
 
 
+def settings_category(rows, width, height, require_exact=True):
+    """Recognize the You category only beneath the actual Settings header.
+
+    Each mode must positively identify a unique header and a unique category,
+    even if an OCR line includes the icon. Return exactness alongside the
+    observed center for cross-mode agreement when require_exact=False.
+    """
+    if not 300 <= width <= 400 or not 750 <= height <= 1000:
+        raise ValueError("unexpected Settings category crop")
+    header = find(rows, words("Settings"), False, width, height)
+    category = find(rows, words("You"), False, width, height)
+    if len(header) > 1 or len(category) > 1:
+        raise ValueError("ambiguous Settings category or header")
+    if not header or not category:
+        return None
+    hx, hy = header[0]
+    x, y = category[0]
+    if not (68 <= hx < width and 68 <= x < width and 75 <= hy <= 190
+            and 35 <= y-hy <= 160 and abs(x-hx) <= 120):
+        raise ValueError("You is not within the expected Settings category area")
+    exact_header = find(rows, words("Settings"), True, width, height)
+    exact_category = find(rows, words("You"), True, width, height)
+    exact = exact_header == header and exact_category == category
+    if require_exact:
+        return (x,y) if exact else None
+    return x,y,int(exact),hx,hy
+
+
+def matching_settings_categories(first, second):
+    """Require both modes to agree on header/category and one to be exact."""
+    if first is None or second is None:
+        return False
+    x,y,exact,hx,hy = first
+    u,v,other,hu,hv = second
+    return (exact == 1 or other == 1) and all(abs(a-b)<=10 for a,b in (
+        (x,u),(y,v),(hx,hu),(hy,hv)))
+
+
 def main():
+    if len(sys.argv) == 12 and sys.argv[1] == "--agree-category":
+        try:
+            vals = list(map(int,sys.argv[2:]))
+        except ValueError:
+            return 2
+        if matching_settings_categories(vals[:5],vals[5:]):
+            print(*vals[:2])
+            return 0
+        return 2
     parser = argparse.ArgumentParser()
     parser.add_argument('tsv')
     parser.add_argument('label')
-    parser.add_argument('--mode', choices=('exact','phrase','sidebar','settings-row'), default='exact')
+    parser.add_argument('--mode', choices=('exact','phrase','sidebar','settings-row','settings-category'), default='exact')
     parser.add_argument('--width', type=int, required=True)
     parser.add_argument('--height', type=int, required=True)
     args = parser.parse_args()
@@ -104,6 +151,17 @@ def main():
         return 0
     if words(args.label) not in [words(label) for label in LABELS]:
         return 2
+    if args.mode == 'settings-category':
+        if args.label != 'You':
+            return 2
+        try:
+            found = settings_category(rows,args.width,args.height,require_exact=False)
+        except ValueError:
+            return 2
+        if found is None:
+            return 1
+        print(*found)
+        return 0
     if args.mode == 'settings-row':
         if args.label != 'Settings':
             return 2

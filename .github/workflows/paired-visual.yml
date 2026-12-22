@@ -9,6 +9,7 @@ on:
       - "apps/desktop-gpui/src/desktop/startup.rs"
       - "apps/desktop-gpui/tools/verify-paired-ci.sh"
       - "apps/desktop-gpui/tools/reference-app/check-paired-ci.py"
+      - "tools/paired-observation/**"
 permissions:
   contents: read
 jobs:
@@ -33,20 +34,28 @@ jobs:
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libx11-xcb-dev \
             libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev \
             libvulkan1 libvulkan-dev mesa-vulkan-drivers libmpv2 \
-            ffmpeg python3-pil iproute2 util-linux
+            ffmpeg python3-pil iproute2 util-linux tesseract-ocr tesseract-ocr-eng
           rustup toolchain install 1.100.1 --profile minimal
       - name: Reproduce originals and strictly measure five paired fixture states
         run: bash tools/verify-paired-ci.sh
+      - name: Observe the additional public typed-result state without changing the strict gate
+        if: always()
+        run: bash ../../tools/paired-observation/verify-typed-results.sh
       - name: Record synthetic fixture measurements only
         if: always()
         run: |
           if [[ -f "$RUNNER_TEMP/nuvio-paired-receipt.json" ]]; then
             cat "$RUNNER_TEMP/nuvio-paired-receipt.json"
           fi
+          if [[ -f "$RUNNER_TEMP/nuvio-public-search-results.json" ]]; then
+            cat "$RUNNER_TEMP/nuvio-public-search-results.json"
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: scoped-visual-numeric-receipt-${{ github.sha }}
-          path: ${{ runner.temp }}/nuvio-paired-receipt.json
+          path: |
+            ${{ runner.temp }}/nuvio-paired-receipt.json
+            ${{ runner.temp }}/nuvio-public-search-results.json
           retention-days: 7
           if-no-files-found: error

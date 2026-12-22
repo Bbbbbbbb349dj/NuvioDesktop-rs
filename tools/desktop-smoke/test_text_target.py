@@ -60,5 +60,56 @@ class SettingsRoute(unittest.TestCase):
         self.assertIn('Something went wrong',m.DIAGNOSTIC_LABELS)
         self.assertNotIn('Something went wrong',m.LABELS)
 
+class YouCategory(unittest.TestCase):
+    def test_confirmed_look_to_you_category(self):
+        rows=[row('Settings',136,129,w=72),row('You',132,210,2,w=40)]
+        self.assertEqual(m.settings_category(rows,400,981),(152,220))
+    def test_requires_actual_settings_header(self):
+        self.assertIsNone(m.settings_category([row('You',132,210,w=40)],400,981))
+    def test_duplicate_you_rejected(self):
+        rows=[row('Settings',136,129,w=72),row('You',132,210,2,w=40),row('You',120,350,3,w=40)]
+        with self.assertRaises(ValueError): m.settings_category(rows,400,981)
+    def test_duplicate_header_rejected(self):
+        rows=[row('Settings',136,129,w=72),row('You',132,210,2,w=40),row('Settings',60,565,3,w=72)]
+        with self.assertRaises(ValueError): m.settings_category(rows,400,981)
+    def test_you_outside_actual_category_row_rejected(self):
+        rows=[row('Settings',136,129,w=72),row('You',132,500,2,w=40)]
+        with self.assertRaises(ValueError): m.settings_category(rows,400,981)
+    def test_fused_you_not_exact_category(self):
+        rows=[row('Settings',136,129,w=72),row('You',132,210,2,w=40),row('other',190,210,2)]
+        self.assertIsNone(m.settings_category(rows,400,981))
+    def test_fused_placeholder_is_positive_phrase_not_click(self):
+        rows=[row('Search',400,182,w=55),row('settings...',460,182,w=80),row('icon',550,182)]
+        self.assertEqual(m.find(rows,m.words('Search settings...'),True,1600,981),[])
+        self.assertEqual(m.find(rows,m.words('Search settings...'),False,1600,981),[(470,192)])
+    def test_duplicate_placeholder_fails_unique(self):
+        rows=[row('Search',400,182,w=55),row('settings...',460,182,w=80),row('Search',400,282,2,w=55),row('settings...',460,282,2,w=80)]
+        self.assertEqual(len(m.find(rows,m.words('Search settings...'),False,1600,981)),2)
+
+class MixedModes(unittest.TestCase):
+    def exact(self):
+        return [row('Settings',136,129,w=72),row('You',132,210,2,w=40)]
+    def fused(self):
+        return self.exact() + [row('icon',95,129),row('icon',100,210,2)]
+    def result(self,rows):
+        return m.settings_category(rows,400,981,require_exact=False)
+    def test_exact_11_and_fused_6_at_observed_anchors(self):
+        self.assertEqual(self.result(self.exact()),(152,220,1,172,139))
+        self.assertEqual(self.result(self.fused()),(152,220,0,172,139))
+        self.assertTrue(m.matching_settings_categories(self.result(self.exact()),self.result(self.fused())))
+    def test_neither_mode_exact_refused(self):
+        self.assertFalse(m.matching_settings_categories(self.result(self.fused()),self.result(self.fused())))
+    def test_single_mode_refused(self):
+        self.assertFalse(m.matching_settings_categories(self.result(self.exact()),None))
+    def test_conflicting_category_geometry(self):
+        other=[row('Settings',136,129,w=72),row('You',132,235,2,w=40)]
+        self.assertFalse(m.matching_settings_categories(self.result(self.exact()),self.result(other)))
+    def test_conflicting_header_geometry(self):
+        other=[row('Settings',136,150,w=72),row('You',132,210,2,w=40)]
+        self.assertFalse(m.matching_settings_categories(self.result(self.exact()),self.result(other)))
+    def test_duplicate_fused_words_not_hidden_by_exact_match(self):
+        rows=self.exact()+[row('You',150,300,3,w=40),row('icon',100,300,3)]
+        with self.assertRaises(ValueError): self.result(rows)
+
 if __name__ == '__main__':
     unittest.main()
