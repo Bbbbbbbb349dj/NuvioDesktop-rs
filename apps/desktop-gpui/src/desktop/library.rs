@@ -907,10 +907,11 @@ impl Player {
                 let root = crate::services::app_data_root()?.join("downloads");
                 let (path, session) = d.downloaded_playback(&id, &root)?;
                 let cfg = download_config(&path, &root, d.resume(&session)?)?;
-                Ok((d, session, cfg))
+                let tracking = d.watch_playback(&session);
+                Ok((d, session, cfg, tracking))
             },
             cx,
-            |v, (d, s, cfg), cx| {
+            |v, (d, s, cfg, tracking), cx| {
                 let title = s.title.clone();
                 v.open_config(cfg, title, cx);
                 if v.commands.is_some() {
@@ -928,7 +929,7 @@ impl Player {
                     v.app().active = Some(ActivePlayback {
                         writer,
                         sink: tx,
-                        tracking: None,
+                        tracking: Some(tracking),
                         last: Instant::now(),
                         paused: false,
                         _torrent: None,

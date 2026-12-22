@@ -10,7 +10,6 @@
 //!
 //! Addons, plugins and media servers are not part of this yet.
 mod documents;
-mod names;
 mod rows;
 mod settings;
 
@@ -182,7 +181,8 @@ struct Session {
     watched: rows::Watched,
     home: documents::Home,
     collections: documents::Collections,
-    names: names::Names,
+    /// Whether the rows read at the start were handed on.
+    named: bool,
     events: mpsc::UnboundedSender<Pulled>,
     pace: Pace,
     /// `Database::change_count` at the last look, and how many turns a change has waited.
@@ -209,7 +209,7 @@ impl Session {
             watched: rows::Watched::open(&link)?,
             home: documents::Home::open(&link)?,
             collections: documents::Collections::open(&link)?,
-            names: Default::default(),
+            named: false,
             seen: link.data.db.change_count()?,
             waited: 0,
             reads: Retry::new(),
@@ -277,7 +277,9 @@ impl Session {
         self.still_open()?;
         let mut result = Ok(());
         if !self.settings.ready {
+            let sources = self.link.data.tracking().settings();
             result = note(result, "settings", self.settings.sync(&self.link).await)?;
+            self.link.data.tracking().settings_changed(&sources);
         }
         if !self.credentials.ready {
             result = note(result, "keys", self.credentials.sync(&self.link).await)?;
@@ -305,7 +307,6 @@ impl Session {
     /// `runActivityProfileSync`: the library, the progress and the watched history.
     async fn activity(&mut self) -> Step {
         self.still_open()?;
-        self.names.retry();
         let link = &self.link;
         let (library, progress, watched) = tokio::join!(
             self.library.sync(link),
@@ -350,10 +351,7 @@ impl Session {
         if self.waited == 0 {
             return Ok(());
         }
-        if self.names.has_new_addons(&self.link.data) {
-            self.names.retry();
-            self.names.look_up(&self.link.data, &self.events);
-        }
+        self.link.data.tracking().addons_changed();
         self.send().await?;
         self.waited = 0;
         Ok(())
@@ -393,8 +391,9 @@ impl Session {
         if pulled != Pulled::default() {
             let _ = self.events.send(pulled);
         }
-        if self.progress.ready && (pulled.progress || !self.names.started()) {
-            self.names.look_up(&self.link.data, &self.events);
+        // The account keeps no titles or artwork with the progress. The tracking services find them.
+        if self.progress.ready && (pulled.progress || !std::mem::replace(&mut self.named, true)) {
+            self.link.data.tracking().progress_pulled();
         }
     }
 }
@@ -477,6 +476,8 @@ async fn run(
         return;
     };
     let link = Link { accounts, user, data };
+    // Reading them moves the sources an old version kept elsewhere, which is no change of the user.
+    let _ = link.data.tracking().settings();
     let mut session = match Session::open(link, events, pace) {
         Ok(session) => session,
         Err(why) => {

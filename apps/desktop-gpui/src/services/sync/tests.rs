@@ -808,14 +808,14 @@ async fn collections_changed_while_closed_are_sent_if_the_account_did_not_change
     assert_eq!(rig.server().collections.clone().unwrap(), theirs);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_addon_that_arrives_later_names_the_titles_in_progress() {
     let rig = Rig::new(used).await;
     let mut session = rig.opened().await;
     session.report();
-    // Longer than the search keeps trying without an addon.
+    // Home asks for its rows, and nothing can name them.
+    rig.data.continue_watching(false).unwrap();
     tokio::time::sleep(Duration::from_millis(2_600)).await;
-    assert!(!session.names.has_new_addons(&rig.data));
     rig.movie_details();
     session.waited = MAX_WAIT;
     session.local_changes().await.unwrap();
@@ -824,7 +824,6 @@ async fn an_addon_that_arrives_later_names_the_titles_in_progress() {
         entries.iter().all(|row| row.title.starts_with("Title of "))
     })
     .await;
-    assert!(!session.names.has_new_addons(&rig.data));
 }
 
 #[tokio::test]

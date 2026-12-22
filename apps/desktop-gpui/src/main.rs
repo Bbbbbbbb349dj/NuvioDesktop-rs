@@ -268,6 +268,7 @@ struct Player {
     title: String,
     panel: Option<Panel>,
     main_window: AnyWindowHandle,
+    minimised: bool,
     pip: Option<AnyWindowHandle>,
     opening_pip: bool,
     closing_pip: bool,
@@ -305,6 +306,17 @@ impl Player {
         self.desktop.is_some() && self.commands.is_none() && self.output.error.is_none()
     }
 
+    /// Stores what is playing and tells the services outside, which closing the app waits for.
+    fn leave(&mut self) {
+        if let Some(desktop) = self.desktop.as_mut() {
+            desktop.library_events.reset();
+        }
+        self.record_snapshot(true);
+        self.reset_party();
+        self.commands = None;
+        self.finish_app();
+    }
+
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -320,29 +332,17 @@ impl Player {
         })
         .detach();
         cx.on_app_quit(|view, _| {
-            if let Some(desktop) = view.desktop.as_mut() {
-                desktop.library_events.reset();
-            }
-            view.record_snapshot(true);
-            view.reset_party();
-            view.commands = None;
-            view.finish_account();
+            view.leave();
             let updates = view.updates.take();
-            let writers = view.finish_writes();
-            let discord = view.finish_discord_presence();
             async move {
-                if let Some(discord) = discord {
-                    let _ = discord.await;
-                }
                 if let Some(task) = updates {
                     task.await;
-                }
-                for writer in writers {
-                    writer.await;
                 }
             }
         })
         .detach();
+        // Closing the window releases the view before the app quits.
+        cx.on_release(|view, _| view.leave()).detach();
         cx.observe_window_activation(window, |v, window, cx| {
             if window.is_window_active() {
                 v.window_returned();
@@ -353,6 +353,15 @@ impl Player {
             cx.notify();
         })
         .detach();
+        let weak = cx.weak_entity();
+        window
+            .observe_window_visibility(move |shown, _, cx| {
+                let _ = weak.update(cx, |v, _| {
+                    v.minimised = !shown.is_visible();
+                    v.record_snapshot(false);
+                });
+            })
+            .detach();
         let main = window.window_handle();
         let weak = cx.weak_entity();
         cx.on_window_closed(move |cx, id| {
@@ -388,6 +397,7 @@ impl Player {
             title: String::new(),
             panel: None,
             main_window: main,
+            minimised: false,
             pip: None,
             opening_pip: false,
             closing_pip: false,

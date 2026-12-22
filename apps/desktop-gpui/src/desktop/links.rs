@@ -17,6 +17,7 @@ impl Player {
     }
     pub(super) fn profile_ready(&mut self, cx: &mut Context<Self>) {
         self.start_sync(cx);
+        self.start_tracking(cx);
         if self.pending_link.is_some() {
             self.app().navigate(Page::Section(Section::Home), false);
             if self.dispatch_app_link(cx) {

@@ -28,6 +28,7 @@ mod membership;
 mod meta_layout;
 #[path = "release_check.rs"]
 mod release_check;
+pub(super) mod trackers;
 
 #[path = "plugin_inventory.rs"]
 mod plugin_inventory;
@@ -45,10 +46,7 @@ pub(super) struct Screen {
     pub(super) stream_appearance: Option<StreamAppearance>,
     storage: Option<service::Diagnostics>,
     discord_allowed: Option<bool>,
-    tracking: Option<service::TrackingStatus>,
-    offline_tracking: Option<crate::services::tracking_cache::OfflineTracking>,
-    playback_activity: Option<crate::services::tracking_playback::Status>,
-    confirm_activity_send: bool,
+    pub(super) trackers: trackers::Ui,
     home: Option<HomeSettingsView>,
     catalogs: Option<crate::services::catalog_settings::Snapshot>,
     catalog_writer: Option<catalogs::WriteLane>,
@@ -60,7 +58,6 @@ pub(super) struct Screen {
     continue_prefs: Option<nuvio_trackers::preferences::ContinueWatchingPreferences>,
     account: Option<(User, bool)>,
     pub(super) membership: crate::services::membership::Summary,
-    addons: Vec<ManagedAddon>,
     languages: Option<LanguageField>,
     playback_picker: Option<PlaybackPicker>,
 }
@@ -554,7 +551,6 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
     let host = a.host.clone();
     a.native_settings.languages = None;
     a.native_settings.playback_picker = None;
-    a.native_settings.confirm_activity_send = false;
     a.native_settings.category = category_for(page);
     a.navigate(Page::Setting(page.into()), true);
     match page {
@@ -603,39 +599,7 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
                 v.app().native_settings.continue_prefs = Some(p)
             });
         }
-        page @ ("Integrations" | "Tracking") => {
-            a.native_settings.addons.clear();
-            a.native_settings.tracking = None;
-            a.native_settings.offline_tracking = None;
-            a.native_settings.playback_activity = None;
-            let offline = page == "Tracking";
-            view.job(
-                async move {
-                    Ok((
-                        data.addon_list()?,
-                        data.saved_tracking_status()?,
-                        if offline {
-                            Some(data.offline_tracking()?)
-                        } else {
-                            None
-                        },
-                        if offline {
-                            Some(data.playback_activity_status()?)
-                        } else {
-                            None
-                        },
-                    ))
-                },
-                cx,
-                |v, (p, status, offline, activity), _| {
-                    let setting = &mut v.app().native_settings;
-                    setting.addons = p;
-                    setting.tracking = Some(status);
-                    setting.offline_tracking = offline;
-                    setting.playback_activity = activity;
-                },
-            );
-        }
+        "Tracking" => view.load_trackers(cx),
         "Advanced" => {
             a.native_settings.storage = None;
             a.native_settings.discord_allowed = None;
@@ -878,55 +842,6 @@ impl Player {
             a.native_settings.storage = Some(stats);
             a.notice = Some("Artwork cache trimmed to its normal storage budget.".into());
         });
-    }
-
-    fn change_playback_activity(&mut self, enabled: Option<bool>, cx: &mut Context<Self>) {
-        if self.app().loading {
-            return;
-        }
-        let Some(data) = self.app().data.clone() else {
-            return;
-        };
-        self.app().native_settings.confirm_activity_send = false;
-        self.job(
-            async move {
-                if let Some(on) = enabled {
-                    data.set_playback_activity(on)
-                } else {
-                    data.clear_playback_activity()
-                }
-            },
-            cx,
-            |v, status, _| {
-                v.app().native_settings.playback_activity = Some(status);
-            },
-        );
-    }
-
-    fn send_playback_activity(&mut self, cx: &mut Context<Self>) {
-        if self.app().loading || !self.app().native_settings.confirm_activity_send {
-            return;
-        }
-        let Some(data) = self.app().data.clone() else {
-            return;
-        };
-        self.app().native_settings.confirm_activity_send = false;
-        self.job(
-            async move {
-                let result = data.send_trakt_activity().await;
-                let status = data.playback_activity_status()?;
-                Ok((result, status))
-            },
-            cx,
-            |v, (result, status), _| {
-                let a = v.app();
-                a.native_settings.playback_activity = Some(status);
-                a.notice = Some(match result {
-                    Ok(sent) => format!("Sent {sent} movie activity item(s) to Trakt."),
-                    Err(message) => message,
-                });
-            },
-        );
     }
 }
 
@@ -1762,7 +1677,7 @@ pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context
         "Usenet statistics" => p.child(super::usenet::render_statistics(a, cx)),
         "Usenet diagnostics" => p.child(super::usenet::render_diagnostics(a)),
         "Media servers" => p.child(super::media_servers::render(a, cx)),
-        "Tracking" => tracking(p, a, cx),
+        "Tracking" => trackers::screen(p, a, cx),
 
         "Content discovery" => p
             .child(link(
@@ -2495,7 +2410,7 @@ fn update_continue(
     v.job(
         async move {
             let prefs = data.set_continue_preference(setting)?;
-            let rows = data.continue_watching()?;
+            let rows = data.continue_watching(false)?;
             Ok((prefs, rows))
         },
         cx,
@@ -3324,151 +3239,6 @@ fn integrations(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
     ))
 }
 
-fn tracking(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    if let Some(activity) = &a.native_settings.playback_activity {
-        p = p.child(section("Playback activity"))
-            .child(muted("Optional capture for this profile’s catalog playback. Saves public IMDb IDs, progress and playback actions on this device. Nothing is sent automatically."))
-            .child(toggle("capture-playback-activity", "Capture playback activity",
-                "Turning this off clears the playback activity queue", activity.enabled, cx, |on, v, cx| {
-                    v.change_playback_activity(Some(on), cx)
-                }))
-            .child(muted(format!("Recent activity queued on this device: {}", activity.queued)));
-        if activity.queued > 0 {
-            p = p.child(settings_row(
-                "clear-playback-activity",
-                "Clear queued activity",
-                "Remove captured events on this device",
-                "",
-                cx,
-                |v, cx| v.change_playback_activity(None, cx),
-            ));
-        }
-        if activity.can_send && !a.loading {
-            if a.native_settings.confirm_activity_send {
-                p = p.child(muted("Send recent movie start, pause and stop actions with IMDb ID and progress to the same connected Trakt account. Trakt records their receipt now."))
-                    .child(settings_row("confirm-trakt-activity", "Send movie activity", "Up to 12 items per request", "›", cx, Player::send_playback_activity))
-                    .child(settings_row("cancel-trakt-activity", "Cancel", "", "", cx, |v, cx| {
-                        v.app().native_settings.confirm_activity_send = false;
-                        cx.notify();
-                    }));
-            } else {
-                p = p.child(settings_row(
-                    "send-trakt-activity",
-                    "Send queued movie activity to Trakt",
-                    "Only sends events captured for this same connection",
-                    "›",
-                    cx,
-                    |v, cx| {
-                        v.app().native_settings.confirm_activity_send = true;
-                        cx.notify();
-                    },
-                ));
-            }
-        }
-    }
-    if let Some(status) = a.native_settings.tracking {
-        let mut providers = section("Tracking providers");
-        for (name, saved) in [
-            ("Trakt", status.trakt),
-            ("Simkl", status.simkl),
-            ("MDBList", status.mdblist),
-        ] {
-            providers = providers.child(
-                row()
-                    .justify_between()
-                    .px_4()
-                    .py_2()
-                    .rounded(px(10.))
-                    .bg(rgb(shell::colors(a).background_card.to_rgb_u32()))
-                    .child(name)
-                    .child(muted(if saved {
-                        "Saved connection"
-                    } else {
-                        "No saved connection"
-                    })),
-            );
-        }
-        p=p.child(providers.child(muted("Status reflects this profile’s saved connections. Provider sign-in, automatic scrobbling and provider sync are not available in the native client.")));
-    }
-    if let Some(snapshot) = &a.native_settings.offline_tracking {
-        use crate::services::tracking_cache::{CacheStatus, Cached};
-        fn records<T>(
-            title: &'static str,
-            source: Option<&Cached<T>>,
-            local: &'static str,
-            name: impl Fn(&T) -> String,
-        ) -> Div {
-            let group = section(title);
-            let Some(source) = source else {
-                return group.child(muted(local));
-            };
-            let description = match source.status {
-                CacheStatus::Disconnected => "No saved connection. Private cached records are hidden.",
-                CacheStatus::Unavailable => {
-                    "No compatible saved snapshot is available. Remote data may still exist."
-                }
-                CacheStatus::Unverified => "The saved snapshot could not be tied to the saved connection.",
-                CacheStatus::Cached if source.rows.is_empty() => {
-                    "No matching records in the saved snapshot. It has not been refreshed here."
-                }
-                CacheStatus::Cached => "Saved snapshot. It may be out of date.",
-            };
-            let mut group = group.child(muted(format!(
-                "{} • {description}",
-                source.provider.display_name()
-            )));
-            for value in source.rows.iter().take(100) {
-                group = group.child(div().py_2().px_4().child(name(value)));
-            }
-            if source.rows.len() > 100 {
-                group = group.child(muted(format!(
-                    "Showing 100 of {} saved records.",
-                    source.rows.len()
-                )));
-            }
-            group
-        }
-        p = p
-            .child(records(
-                "Continue Watching source",
-                snapshot.progress.as_ref(),
-                "Nuvio progress. See Home.",
-                |entry| entry.title.clone(),
-            ))
-            .child(records(
-                "Watched history source",
-                snapshot.watched.as_ref(),
-                "Nuvio progress. See History.",
-                |entry| match (entry.season, entry.episode) {
-                    (Some(season), Some(episode)) => format!("{} · S{season:02}E{episode:02}", entry.name),
-                    _ => entry.name.clone(),
-                },
-            ))
-            .child(records(
-                "Library source",
-                snapshot.library.as_ref(),
-                "Local library. See Library.",
-                |entry| entry.name.clone(),
-            ));
-    }
-    let mut tracking = section("Tracking addons");
-    let mut available = false;
-    for addon in &a.native_settings.addons {
-        if addon.manifest.as_ref().is_some_and(|m| m.is_tracking_addon()) {
-            available = true;
-            tracking = tracking.child(row().child(addon.display_title()).child(muted(if addon.enabled {
-                "Enabled"
-            } else {
-                "Disabled"
-            })));
-        }
-    }
-    if !available {
-        tracking = tracking.child(muted("No tracking addon is installed."))
-    }
-    p.child(tracking)
-}
-
 #[cfg(test)]
 #[test]
 fn settings_search_ranks_actual_pages_and_respects_profile_availability() {
@@ -4274,33 +4044,9 @@ pub(super) mod fixture {
 
     #[test]
     #[ignore = "run tools/verify-desktop.sh with Vulkan/real fonts"]
-    fn real_desktop_tracking_shows_selected_offline_snapshot() {
+    fn real_desktop_tracking_page_offers_the_three_services() {
         let scratch = PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
-        let root = scratch.join("tracking-cache-ui");
-        let fixture = rt()
-            .block_on(Host::configured(&root, "", "").unwrap().select(1, ""))
-            .unwrap();
-        let write = |key, value| {
-            fixture
-                .db
-                .set_setting(&nuvio_storage::profile_setting_key(key, fixture.profile), value)
-                .unwrap()
-        };
-        write(
-            "trakt_settings",
-            r#"{"watchProgressSource":"NUVIO_SYNC","librarySourceMode":"TRAKT"}"#,
-        );
-        write(
-            "trakt_auth_state",
-            r#"{"accessToken":"fake","refreshToken":"fake"}"#,
-        );
-        let tab = nuvio_trackers::trakt_library::watchlist_tab();
-        let bucket = tab.key.clone();
-        let payload = serde_json::json!({"listTabs":[tab],"entriesByList":{(bucket):[{
-            "id": "tt1234567", "type": "movie", "name": "Private Trakt Fixture"
-        }]}});
-        write("trakt_library", &payload.to_string());
-
+        let root = scratch.join("tracking-ui");
         let mut app = HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
             Arc::new(crate::assets::Assets),
@@ -4318,26 +4064,12 @@ pub(super) mod fixture {
             .unwrap();
         app.simulate_window_scale_factor_change(win.into(), 1.0);
         wait(&mut app, win, |a| !a.loading && a.data.is_some());
-        // Tracking caches are not loaded by startup.
-        assert!(update(&mut app, win, |v, _| v
-            .app()
-            .native_settings
-            .offline_tracking
-            .is_none()));
         update(&mut app, win, |v, cx| v.open_setting("Tracking", cx));
-        wait(&mut app, win, |a| a.native_settings.offline_tracking.is_some());
-        update(&mut app, win, |v, _| {
-            let cache = v.app().native_settings.offline_tracking.as_ref().unwrap();
-            assert!(cache.progress.is_none());
-            assert_eq!(
-                cache.library.as_ref().unwrap().rows[0].name,
-                "Private Trakt Fixture"
-            );
-        });
+        wait(&mut app, win, |a| a.native_settings.trackers.loaded());
         draw(&mut app, win);
         app.capture_screenshot(win.into())
             .unwrap()
-            .save(scratch.join("tracking-cache.png"))
+            .save(scratch.join("tracking.png"))
             .unwrap();
     }
     #[test]

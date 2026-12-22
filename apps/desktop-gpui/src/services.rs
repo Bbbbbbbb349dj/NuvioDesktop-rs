@@ -30,13 +30,11 @@ pub(crate) mod settings;
 pub(crate) mod stream_policy;
 pub(crate) mod stream_search;
 pub(crate) mod sync;
-pub(crate) mod tracking_cache;
-pub(crate) mod tracking_playback;
+pub(crate) mod tracking;
 pub(crate) mod usenet;
 use futures::{StreamExt, stream};
 use nuvio_addons::{AddonClient, AddonRepository, CatalogRequest};
 use nuvio_core::{
-    PlayerPlaybackSnapshot,
     addons::{AddonCatalog, AddonManifest, ManagedAddon},
     library::LibraryItem,
     meta::{MetaDetails, MetaPreview},
@@ -293,6 +291,7 @@ pub struct Data {
     pub(crate) card_depth: poster::CardDepth,
     debrid: debrid::Debrid,
     searches: stream_search::Sessions,
+    tracking: Arc<tracking::Slot>,
 }
 #[derive(Clone)]
 pub struct Catalog {
@@ -360,6 +359,7 @@ impl Data {
             client: AddonClient::new(HttpClient::new(NetConfig::default()).map_err(err)?),
             debrid: debrid::Debrid::new().map_err(err)?,
             searches: Default::default(),
+            tracking: Default::default(),
         })
     }
     /// The same open profile with its saved preferences read again.
@@ -569,7 +569,8 @@ impl Data {
             .map_err(err)
     }
     pub fn resume(&self, s: &WatchProgressPlaybackSession) -> Result<StreamResumeState> {
-        let p = self.progress()?.progress_for_video(
+        let p = nuvio_trackers::identity::resolve_progress_for_video(
+            &self.shown_progress()?,
             &s.video_id,
             Some(&s.parent_meta_id),
             s.season_number,
@@ -577,39 +578,15 @@ impl Data {
         );
         Ok(resolve_stream_resume_state(p.as_ref(), None, None, false))
     }
-    pub fn record(&self, s: &WatchProgressPlaybackSession, p: &PlayerPlaybackSnapshot) -> Result<()> {
+    /// Keeps where a playback is, in the profile and in the service that has its progress
+    /// (`record_playback`).
+    pub(crate) fn record(&self, s: &WatchProgressPlaybackSession, look: &tracking::Look) -> Result<()> {
         if s.profile_id != self.profile {
             return Err("Profile changed.".into());
         }
-        let Some(row) = s.entry_at(p.position_ms, p.duration_ms, p.ended, now()) else {
-            return Ok(());
-        };
-        // A service that owns the finished history records the watched mark itself.
-        let marks_watched = !self.watch_progress_source()?.owns_completed_history_projection();
-        let row = self
-            .db
-            .update_watched_with_progress(self.profile, |watched, progress| {
-                let mut state = WatchProgressState::decode(progress);
-                let before = state.encode();
-                let row = state.resolve_identity(row.clone());
-                state.apply_playback(row.clone(), false);
-                let after = state.encode();
-                let seen = marks_watched
-                    .then(|| {
-                        nuvio_trackers::watched::watched_item_from_progress(&row.normalized_completion())
-                    })
-                    .flatten()
-                    .map(|item| {
-                        let mut watched = WatchedState::decode(watched);
-                        watched.mark(std::slice::from_ref(&item), now());
-                        watched.encode()
-                    });
-                (seen, (before != after).then_some(after), row)
-            })
-            .map_err(err)?;
-        if row.clears_next_up_dismissals() {
-            self.clear_next_up_dismissal(&row.parent_meta_id)?;
-        }
+        self.db.watch_progress_payload(self.profile).map_err(err)?;
+        self.tracking()
+            .record_playback(s, &look.playback, true, look.content_end);
         Ok(())
     }
     pub fn recent_enabled(&self) -> Result<bool> {

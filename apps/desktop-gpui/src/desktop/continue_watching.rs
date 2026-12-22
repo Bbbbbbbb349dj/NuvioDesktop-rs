@@ -100,7 +100,7 @@ impl Player {
         if !matches!(a.page, Page::Section(Section::Home)) {
             return;
         }
-        let removal = data.continue_removal(&item).ok().flatten();
+        let shown = data.has_card(&item);
         let cloud = text::is_cloud(&item);
         let upcoming = preferences::is_upcoming(&item, services::now());
         let mut rows = Vec::new();
@@ -128,15 +128,15 @@ impl Player {
                 move |v, cx| v.launch_continue_item(item.clone(), true, false, cx),
             ));
         }
-        if let Some(removal) = removal {
+        if shown {
             if !item.is_watched && !upcoming {
-                let (item, removal) = (item.clone(), removal.clone());
+                let item = item.clone();
                 rows.push(Row::new(
                     "material:checkCircle",
                     tr(cx, "hero_mark_watched", "Mark as watched"),
                     move |v, cx| {
-                        let (item, removal) = (item.clone(), removal.clone());
-                        v.change_continue_rows(move |data| data.mark_continue_watched(&item, &removal), cx)
+                        let item = item.clone();
+                        v.change_continue_rows(async move |data| data.mark_continue_watched(&item).await, cx)
                     },
                 ));
             }
@@ -146,8 +146,8 @@ impl Player {
                     "material:deleteOutline",
                     tr(cx, "cw_action_remove", "Remove"),
                     move |v, cx| {
-                        let (item, removal) = (gone.clone(), removal.clone());
-                        v.change_continue_rows(move |data| data.remove_continue_item(&item, &removal), cx)
+                        let item = gone.clone();
+                        v.change_continue_rows(async move |data| data.remove_continue_item(&item).await, cx)
                     },
                 )
                 .burning(),
@@ -157,17 +157,14 @@ impl Player {
         self.open_zoom_menu(source, item.title, subtitle, rows, cx);
     }
 
-    fn change_continue_rows(
-        &mut self,
-        change: impl FnOnce(&Data) -> Result<services::continue_watching::Rows> + Send + 'static,
-        cx: &mut Context<Self>,
-    ) {
+    fn change_continue_rows<F>(&mut self, change: impl FnOnce(Data) -> F, cx: &mut Context<Self>)
+    where
+        F: Future<Output = Result<services::continue_watching::Rows>> + Send + 'static,
+    {
         let Some(data) = self.app().data.clone() else {
             return;
         };
-        self.job(async move { change(&data) }, cx, |v, rows, cx| {
-            v.show_continue_rows(rows, false, cx)
-        });
+        self.job(change(data), cx, |v, rows, cx| v.show_continue_rows(rows, cx));
     }
 
     fn continue_from_home(&mut self, item: Item, cx: &mut Context<Self>) {

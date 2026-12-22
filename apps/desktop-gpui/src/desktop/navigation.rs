@@ -109,6 +109,11 @@ pub(super) fn read_library(d: &Data) -> Result<LibraryRows> {
 }
 
 impl Player {
+    fn show_home(&mut self, cx: &mut Context<Self>) {
+        self.refresh_home(false, cx);
+        self.schedule_home_rotation(cx);
+        self.follow_tracking_source();
+    }
     pub(super) fn section(&mut self, s: Section, cx: &mut Context<Self>) {
         self.end_home_preview(cx);
         let a = self.app();
@@ -120,10 +125,7 @@ impl Player {
         a.addon_remove = None;
         // A tab keeps what it showed; only what changed since then is read again.
         match s {
-            Section::Home => {
-                self.refresh_home(false, cx);
-                self.schedule_home_rotation(cx);
-            }
+            Section::Home => self.show_home(cx),
             Section::Search => self.resume_search(cx),
             Section::Library => self.refresh_library(cx),
             Section::History => self.load_local_history(d, cx),
@@ -237,8 +239,7 @@ impl Player {
                     });
                 }
             } else if home {
-                self.refresh_home(false, cx);
-                self.schedule_home_rotation(cx);
+                self.show_home(cx);
             } else if let Some(data) = history {
                 self.refresh_local_history(data, cx)
             } else if matches!(

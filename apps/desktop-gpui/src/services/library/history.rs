@@ -81,17 +81,7 @@ impl Data {
         &self,
         rows: &[nuvio_core::library::LibraryItem],
     ) -> Result<BTreeSet<String>> {
-        let mut watched = self.local_watched_state()?;
-        if let Ok(cache) = self.offline_tracking()
-            && let Some(source) = cache
-                .watched
-                .filter(|s| s.status == crate::services::tracking_cache::CacheStatus::Cached)
-        {
-            let provider = source.provider.storage_id();
-            let aliases = watched.provider_extra_watched_keys(provider);
-            watched.apply_provider_snapshot(provider, &source.rows, None, aliases);
-            watched.set_active_source(Some(provider));
-        }
+        let watched = self.shown_history()?;
         Ok(rows
             .iter()
             .filter(|item| watched.is_poster_watched(&item.kind, &item.id))

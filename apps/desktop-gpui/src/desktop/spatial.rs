@@ -240,6 +240,7 @@ fn scope_with_season_sheet(a: &Desktop, keep_season_sheet: bool) -> Option<Strin
                 || (!keep_season_sheet && a.series_ui.season_menu.is_some())
                 || a.comments.modal_open())
         || a.stream_modal()
+        || a.native_settings.trackers.modal()
     {
         return None;
     }
