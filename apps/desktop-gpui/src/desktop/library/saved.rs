@@ -1,3 +1,6 @@
+mod expanded;
+use expanded::PREVIEW_LIMIT;
+pub(in crate::desktop) use expanded::{SavedSection, render_section};
 use super::*;
 use gpui::{FontWeight, SharedString, Stateful};
 use nuvio_core::library::LibraryItem;
@@ -13,6 +16,21 @@ enum Sort {
     TitleDescending,
 }
 impl Sort {
+    fn compare(self, a: &LibraryItem, b: &LibraryItem) -> std::cmp::Ordering {
+        let alpha = || {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        };
+        match self {
+            Sort::AddedDescending => b.saved_at_epoch_ms.cmp(&a.saved_at_epoch_ms).then_with(alpha),
+            Sort::AddedAscending => a.saved_at_epoch_ms.cmp(&b.saved_at_epoch_ms).then_with(alpha),
+            Sort::TitleAscending => alpha(),
+            Sort::TitleDescending => alpha().reverse(),
+        }
+    }
+
     const ALL: [Self; 4] = [
         Self::AddedDescending,
         Self::AddedAscending,
@@ -252,20 +270,7 @@ impl Display {
         sections
     }
     fn sort_rows(&self, rows: &mut [&LibraryItem]) {
-        rows.sort_by(|a, b| {
-            let alpha = || {
-                a.name
-                    .to_lowercase()
-                    .cmp(&b.name.to_lowercase())
-                    .then_with(|| a.id.cmp(&b.id))
-            };
-            match self.sort {
-                Sort::AddedDescending => b.saved_at_epoch_ms.cmp(&a.saved_at_epoch_ms).then_with(alpha),
-                Sort::AddedAscending => a.saved_at_epoch_ms.cmp(&b.saved_at_epoch_ms).then_with(alpha),
-                Sort::TitleAscending => alpha(),
-                Sort::TitleDescending => alpha().reverse(),
-            }
-        });
+        rows.sort_by(|a, b| self.sort.compare(a, b));
     }
 }
 
@@ -1001,19 +1006,13 @@ pub(in crate::desktop) fn render(a: &Desktop, width: f32, narrow: bool, cx: &Con
         return div().child(surface);
     }
     for (i, (kind, items)) in sections.into_iter().enumerate() {
-        let start = p
-            .batches
-            .get(&kind)
-            .copied()
-            .unwrap_or_default()
-            .min(items.len().saturating_sub(1) / BATCH * BATCH);
         let mut shelf = row()
             .id(("library-shelf", i))
             .items_start()
             .gap(px(14.))
             .when(p.vertical, |s| s.flex_wrap())
             .when(!p.vertical, |s| s.overflow_x_scroll());
-        for item in items.iter().skip(start).take(BATCH) {
+        for item in items.iter().take(PREVIEW_LIMIT) {
             shelf = shelf.child(poster(a, item, None, cx));
         }
         let heading = div()
@@ -1022,22 +1021,42 @@ pub(in crate::desktop) fn render(a: &Desktop, width: f32, narrow: bool, cx: &Con
             .font_weight(FontWeight::SEMIBOLD)
             .child(category_name(&kind, a, cx));
         let mut header = row().justify_between().child(heading);
-        if items.len() > BATCH {
-            let previous = kind.clone();
-            let next = kind.clone();
-            let end = (start + BATCH).min(items.len());
-            let mut paging = row().child(muted(format!("{}–{} of {}", start + 1, end, items.len())));
-            if start > 0 {
-                paging = paging.child(button(("library-prev", i), "Previous", cx, move |v, cx| {
-                    v.saved_page(previous.clone(), start.saturating_sub(BATCH), cx)
+        if items.len() > PREVIEW_LIMIT {
+            let click_kind = kind.clone();
+            let key_kind = kind.clone();
+            let theme = crate::desktop::shell::colors(a);
+            let ring = rgb(theme.focus_ring.to_rgb_u32());
+            let name = crate::locale::tr(cx, "home_view_all", "View All");
+            let pill = div()
+                .id(("saved-view-all", i))
+                .role(Role::Button)
+                .aria_label(format!("{name}: {}", category_name(&kind, a, cx)))
+                .tab_index(0)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(32.))
+                .rounded_full()
+                .bg(rgb(theme.background_card.to_rgb_u32()))
+                .focus_visible(move |s| s.border_2().border_color(ring))
+                .cursor_pointer()
+                .child(
+                    gpui::svg()
+                        .path(if crate::locale::is_rtl(cx) { "saved-chevron-left" } else { "saved-chevron-right" })
+                        .size(px(16.))
+                        .text_color(rgb(0x9ca0a6)),
+                )
+                .on_click(cx.listener(move |v, _, _, cx| v.open_saved_section(click_kind.clone(), cx)))
+                .on_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, _, cx| {
+                    if !e.is_held && !e.keystroke.modifiers.modified()
+                        && matches!(e.keystroke.key.as_str(), "enter" | "space")
+                    {
+                        cx.stop_propagation();
+                        v.open_saved_section(key_kind.clone(), cx);
+                    }
                 }));
-            }
-            if end < items.len() {
-                paging = paging.child(button(("library-next", i), "Next", cx, move |v, cx| {
-                    v.saved_page(next.clone(), end, cx)
-                }));
-            }
-            header = header.child(paging);
+            header = header.child(pill);
         }
         surface = surface.child(col().gap(px(12.)).mt(px(16.)).child(header).child(shelf));
     }
@@ -1046,12 +1065,23 @@ pub(in crate::desktop) fn render(a: &Desktop, width: f32, narrow: bool, cx: &Con
 const BATCH: usize = 36;
 
 fn poster(a: &Desktop, item: &LibraryItem, grid: Option<f32>, cx: &Context<Player>) -> Stateful<Div> {
+    poster_with_height(a, item, grid, None, cx)
+}
+
+fn poster_with_height(
+    a: &Desktop,
+    item: &LibraryItem,
+    grid: Option<f32>,
+    art_height: Option<f32>,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
+    let expanded = matches!(a.page, Page::LibraryExtras(super::Screen::SavedSection(_)));
     let info = item.clone();
     let keys = info.clone();
     let (kind, id) = (item.kind.clone(), item.id.clone());
     let mut art = div()
         .w_full()
-        .h(px(grid.map(|w| (w * 1.47).round()).unwrap_or(261.)))
+        .h(px(art_height.unwrap_or_else(|| grid.map(|w| (w * 1.47).round()).unwrap_or(261.))))
         .relative()
         .rounded(px(12.))
         .overflow_hidden()
@@ -1110,15 +1140,25 @@ fn poster(a: &Desktop, item: &LibraryItem, grid: Option<f32>, cx: &Context<Playe
             )
         })
         .on_click(cx.listener(move |v, _, _, cx| v.open_details(kind.clone(), id.clone(), cx)))
-        .on_mouse_down(
-            gpui::MouseButton::Right,
-            cx.listener(move |v, _, _, cx| {
-                v.app().library_display.menu = Some(Menu::Title(Arc::new(info.clone())));
-                cx.notify()
-            }),
-        )
+        .when(!expanded, |p| {
+            p.on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |v, _, _, cx| {
+                    v.app().library_display.menu = Some(Menu::Title(Arc::new(info.clone())));
+                    cx.notify()
+                }),
+            )
+        })
         .on_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, _, cx| {
-            if e.keystroke.key == "f10" && e.keystroke.modifiers.shift {
+            if expanded && v.saved_section_key(Some((&keys.kind, &keys.id)), e, cx) {
+                return;
+            }
+            if !e.is_held && !e.keystroke.modifiers.modified()
+                && matches!(e.keystroke.key.as_str(), "enter" | "space")
+            {
+                cx.stop_propagation();
+                v.open_details(keys.kind.clone(), keys.id.clone(), cx);
+            } else if !expanded && e.keystroke.key == "f10" && e.keystroke.modifiers.shift {
                 v.app().library_display.menu = Some(Menu::Title(Arc::new(keys.clone())));
                 cx.notify();
                 cx.stop_propagation();
@@ -2057,8 +2097,17 @@ mod tests {
         });
         assert!(read_setting(&data, PREFS).unwrap().unwrap().contains("ADDED_ASC"));
         click(&mut app, win, 978., 180.);
-        wait(&mut app, win, "second batch shown", |v| {
-            v.app().library_display.batches.get("movie") == Some(&BATCH)
+        wait(&mut app, win, "expanded local Saved movie catalog", |v| {
+            matches!(v.app().page, Page::LibraryExtras(super::super::Screen::SavedSection(_)))
+        });
+        app.update_window(win.into(), |_, w, cx| {
+            w.draw(cx).clear(cx);
+            w.dispatch_keystroke(gpui::Keystroke::parse("end").unwrap(), cx)
+        }).unwrap();
+        wait(&mut app, win, "keyboard reaches last sorted movie in virtual grid", |v| {
+            let a = v.app();
+            matches!(&a.page, Page::LibraryExtras(super::super::Screen::SavedSection(section))
+                if section.card_owner(a, "movie", "movie:078").is_some())
         });
         app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
             .unwrap();
@@ -2066,6 +2115,13 @@ mod tests {
             app.capture_screenshot(win.into()).unwrap().dimensions(),
             (1024, 576)
         );
+        app.update_window(win.into(), |_, w, cx| {
+            w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx)
+        }).unwrap();
+        wait(&mut app, win, "Back restores the Saved shelf sort", |v| {
+            matches!(v.app().page, Page::Section(super::super::super::Section::Library))
+                && v.app().library_display.sort == Sort::AddedAscending
+        });
         click(&mut app, win, 983., 34.);
         wait(
             &mut app,

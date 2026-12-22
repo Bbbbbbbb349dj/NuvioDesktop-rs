@@ -42,6 +42,7 @@ pub(super) enum Screen {
     DownloadSeries(Arc<Vec<DownloadRow>>, String, String, usize),
     DeleteDownload(DownloadRow, DownloadModalFocus),
     DownloadActions(DownloadRow, DownloadModalFocus),
+    SavedSection(saved::SavedSection),
     RemoveSaved(Arc<nuvio_core::library::LibraryItem>),
 }
 
@@ -442,7 +443,7 @@ pub(super) fn actions(cx: &Context<Player>) -> Div {
         ))
 }
 
-pub(super) fn view(screen: &Screen, a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
+pub(super) fn view(screen: &Screen, a: &Desktop, width: f32, height: f32, cx: &Context<Player>) -> Div {
     match screen {
         Screen::Editor(e) => editor::view(e, a, cx),
         Screen::Collections(list) => {
@@ -504,6 +505,7 @@ pub(super) fn view(screen: &Screen, a: &Desktop, width: f32, cx: &Context<Player
         }
 
         Screen::Folder(layout) => folder_contents(layout, a, width, cx),
+        Screen::SavedSection(section) => saved::render_section(section, a, width, height, cx),
         Screen::RemoveSaved(item) => {
             let selected = item.clone();
             col()

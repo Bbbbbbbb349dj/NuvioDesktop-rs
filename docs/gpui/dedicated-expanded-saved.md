@@ -1,0 +1,17 @@
+# Expanded local Saved library
+
+The 0.1.44-beta [library shelf](https://github.com/NuvioMedia/NuvioDesktop/blob/e0625970a7e5770780c90afb5daf435492607394/composeApp/src/commonMain/kotlin/com/nuvio/app/features/library/LibraryScreen.kt#L1286-L1304) exposes its compact View All control only **above** 18 titles, and sends the selected section and current sort to the [Library catalog destination](https://github.com/NuvioMedia/NuvioDesktop/blob/e0625970a7e5770780c90afb5daf435492607394/composeApp/src/commonMain/kotlin/com/nuvio/app/MainAppContent.kt#L1198-L1228). The actual [Catalog screen](https://github.com/NuvioMedia/NuvioDesktop/blob/e0625970a7e5770780c90afb5daf435492607394/composeApp/src/commonMain/kotlin/com/nuvio/app/features/catalog/CatalogScreen.kt#L280-L309) uses a continuous lazy grid. It does not expose a Next/Previous pager. The GPUI route follows that behavior, using real local Library data, one shared catalog header, and native virtual rows.
+
+* Preview: 18 existing Saved cards; above 18, a 32dp rounded control with a localized accessibility label and a 16dp direction-aware chevron. No change to the original vertical Saved view or its filters.
+* Expansion: the selected local category, sort and optional favorites projection remain fixed; watched/genre/year filters do not leak in from the separate vertical view. Grid width follows the profile’s poster width ×1.4, landscape width ×180/110 and landscape aspect 1.77; row gaps are 12dp across and 18dp down. Stable focus and scroll identity are per route and profile, including when returning from Details after a resize. The grid materializes visible rows instead of creating every poster.
+* Storage: selecting a card revalidates one SQLite payload by profile, composite key, kind and ID immediately before and after the existing Details metadata request. A malformed, removed or reclassified selection does not open a stale title. This new point read does not write or update sync state. The route itself adds no network service or account operation.
+
+## Verification
+
+Four component tests compile the **actual production grid module** under real GPUI 0.3.0 against synthetic data/controls; strict Clippy and Rust formatting passed. The 1,000-card fixture initially painted 14 distinct cards. Actual wheel input, pointer activation on a partly clipped card, keyboard End/Enter, Details-return focus/scroll and resize from 1500×640 to 900×540 were observed. Header/grid inset changed from 32 to 24 as expected. Tests also exercise stale completion and removed titles. Four separate in-memory **real rusqlite 0.44** point-read tests passed with strict Clippy. To rerun the component fixture from the GPUI workspace:
+
+```sh
+cargo test --locked --features offscreen-fixtures --test saved_section -- --test-threads=1
+```
+
+The existing real-database/full Desktop workflow for Saved sorting now opens the real expanded route, reaches the last sorted movie by keyboard, and returns to the shelf before its previous download checks. That updated **full-app** workflow has not yet been executed here. The component harness does not substitute for production backend integration, authentic full-screen reference/native captures or actual Windows/macOS input. The original catalog’s long-press action sheet, all theme/raster differences, and broader account/external library source modes remain separate parity items; no such feature is implied by the local route.

@@ -1,5 +1,7 @@
 # Parity Ledger
 
+Expanded local Saved shelves now open the release-style continuous virtualized catalog when a category has >18 titles. Four real GPUI component checks and four SQLite scope checks passed locally. Full-app workflow, matched release/native screens and the expanded long-press action sheet remain open. [Evidence, reference and limits](docs/gpui/dedicated-expanded-saved.md).
+
 Windows GPUI playback has distinct diagnostics for absent, conflicting, unloadable and incompatible runtime bundles. The selected adjacent libmpv must match the loaded path, export the required render functions, and report client ABI major 2. Eight isolated tests and Windows MSVC target checks passed; no new native Windows build or portable ZIP was produced. [Runtime receipts and verification limits](docs/gpui/windows-runtime-evidence/README.md).
 
 ## Dedicated GPUI customer feedback

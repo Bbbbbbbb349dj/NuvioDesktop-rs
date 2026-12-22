@@ -753,6 +753,19 @@ impl Player {
     fn open_details(&mut self, kind: String, id: String, cx: &mut Context<Self>) {
         let a = self.app();
         let Some(d) = a.data.clone() else { return };
+        let saved_owner = if let Page::LibraryExtras(library::Screen::SavedSection(s)) = &a.page {
+            let Some(owner) = s.card_owner(a, &kind, &id) else {
+                a.notice = Some("This title is no longer in this Saved section.".into());
+                cx.notify();
+                return;
+            };
+            if let Page::LibraryExtras(library::Screen::SavedSection(s)) = &mut a.page {
+                s.note_activation(&kind, &id);
+            }
+            Some(owner)
+        } else {
+            None
+        };
         let folder_owner = match &a.page {
             Page::LibraryExtras(library::Screen::Folder(folder)) if id.starts_with("tmdb:") => {
                 folder.tmdb_card_owner(&kind, &id)
@@ -764,7 +777,13 @@ impl Player {
                 if let Some(owner) = &folder_owner {
                     owner.check_card(&d)?;
                 }
+                if let Some(owner) = &saved_owner {
+                    owner.check_card(&d, &kind, &id)?;
+                }
                 let m = d.meta(&kind, &id).await?;
+                if let Some(owner) = &saved_owner {
+                    owner.check_card(&d, &kind, &id)?;
+                }
                 if let Some(owner) = &folder_owner {
                     owner.check_card(&d)?;
                 }
@@ -1036,6 +1055,8 @@ impl Player {
                     self.resume_home(cx)
                 } else if let Some(data) = history {
                     self.refresh_local_history(data, cx)
+                } else if matches!(self.app().page, Page::LibraryExtras(library::Screen::SavedSection(_))) {
+                    self.refresh_saved_section(cx)
                 } else if let Some((data, title)) = restored {
                     self.job(
                         async move {

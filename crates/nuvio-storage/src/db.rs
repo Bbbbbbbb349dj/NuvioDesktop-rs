@@ -1,6 +1,8 @@
 //! SQLite database (`nuvio.db`): WAL journal, foreign keys on, migrations tracked with
 //! `PRAGMA user_version`.
 
+mod saved_lookup;
+
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -525,6 +527,17 @@ impl Database {
             }
         }
         Ok(items)
+    }
+
+    /// Reads only the exact profile-local Saved document, without mutating sync or membership caches.
+    pub fn load_library_item(
+        &self,
+        profile_id: i32,
+        kind: &str,
+        id: &str,
+    ) -> Result<Option<LibraryItem>, StorageError> {
+        let connection = self.lock()?;
+        saved_lookup::read(&connection, profile_id, kind, id)
     }
 
     /// Saves an item and marks it for the next library push (`LibraryLocalState.upsert`).

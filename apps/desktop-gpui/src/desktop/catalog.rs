@@ -257,15 +257,11 @@ fn grid(a: &Desktop, kind: Grid, width: f32, height: f32, cx: &Context<Player>) 
     div().h(px(height.max(130.))).min_h(px(100.)).w_full().child(list)
 }
 
-pub(super) fn screen(a: &Desktop, rail: &Rail, width: f32, height: f32, cx: &Context<Player>) -> Div {
-    let (pad, _, _) = catalog_width(width);
-    let status = a.discovery.catalog_screen(rail);
-    let failed = status.is_some_and(|state| state.failed);
-    let title = status.map_or_else(|| rail.catalog.entry.name.clone(), |state| state.title.clone());
+pub(in crate::desktop) fn header(title: String, subtitle: Option<String>, cx: &Context<Player>) -> Div {
     let back = div()
         .id("catalog-back")
         .role(gpui::Role::Button)
-        .aria_label("Back")
+        .aria_label(crate::locale::tr(cx, "action_back", "Back"))
         .tab_index(0)
         .cursor_pointer()
         .flex()
@@ -281,8 +277,16 @@ pub(super) fn screen(a: &Desktop, rail: &Rail, width: f32, height: f32, cx: &Con
                 .size(px(24.))
                 .text_color(gpui::rgb(0xf5f7f8)),
         )
-        .on_click(cx.listener(|v, _, _, cx| v.back_screen(cx)));
-    let head = col()
+        .on_click(cx.listener(|v, _, _, cx| v.back_screen(cx)))
+        .on_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, _, cx| {
+            if !e.is_held && !e.keystroke.modifiers.modified()
+                && matches!(e.keystroke.key.as_str(), "enter" | "space")
+            {
+                cx.stop_propagation();
+                v.back_screen(cx);
+            }
+        }));
+    col()
         .gap_0()
         .flex_none()
         .pt(px(32.))
@@ -298,15 +302,25 @@ pub(super) fn screen(a: &Desktop, rail: &Rail, width: f32, height: f32, cx: &Con
                 .line_clamp(2)
                 .child(title),
         )
-        .child(
-            muted(rail.catalog.manifest.name.clone())
-                .mt(px(9.))
-                .font_family("DejaVu Sans")
-                .text_color(gpui::rgb(0x969ca3))
-                .text_size(px(14.))
-                .line_height(px(20.))
-                .font_weight(gpui::FontWeight::MEDIUM),
-        );
+        .when_some(subtitle.filter(|s| !s.trim().is_empty()), |head, subtitle| {
+            head.child(
+                muted(subtitle)
+                    .mt(px(9.))
+                    .font_family("DejaVu Sans")
+                    .text_color(gpui::rgb(0x969ca3))
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .font_weight(gpui::FontWeight::MEDIUM),
+            )
+        })
+}
+
+pub(super) fn screen(a: &Desktop, rail: &Rail, width: f32, height: f32, cx: &Context<Player>) -> Div {
+    let (pad, _, _) = catalog_width(width);
+    let status = a.discovery.catalog_screen(rail);
+    let failed = status.is_some_and(|state| state.failed);
+    let title = status.map_or_else(|| rail.catalog.entry.name.clone(), |state| state.title.clone());
+    let head = header(title, Some(rail.catalog.manifest.name.clone()), cx);
     let mut body = col().relative().gap_0().px(px(pad)).size_full().child(head);
     if rail.items.is_empty() {
         let text = if failed {

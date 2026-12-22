@@ -31,6 +31,7 @@ pub(super) fn main_tab(p: &Page) -> Option<Section> {
         } else {
             Section::Library
         }),
+        Page::LibraryExtras(library::Screen::SavedSection(_)) => None,
         Page::LibraryExtras(_) => Some(Section::Library),
         Page::Setting(_) => Some(Section::Settings),
         Page::Section(s) => Some(match s {

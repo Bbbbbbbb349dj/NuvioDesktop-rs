@@ -363,6 +363,7 @@ pub(super) fn cards(rail: &Arc<Rail>, i: usize, a: &Desktop, cx: &Context<Player
 pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> Stateful<Div> {
     v.sync_home_preview(window, cx);
     super::controller::sync(v, window, cx);
+    v.apply_saved_section_focus(window, cx);
     let state = v.desktop.as_mut().unwrap();
     state.input_focus = Some(v.focus.clone());
     if state.input_handles.is_none() {
@@ -403,6 +404,9 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             if v.detail_trailer_key(event, cx) {
                 return;
             }
+            if v.saved_section_key(None, event, cx) {
+                return;
+            }
             let size = window.viewport_size();
             if !v.catalog_key(event, size.width.into(), size.height.into(), cx) {
                 v.desktop_key(event, window, cx);
@@ -418,7 +422,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     let mut page = match &a.page {
         Page::Calendar(alerts) => super::calendar::render(*alerts, a, width, height, cx),
         Page::Party => super::party::render(a, cx),
-        Page::LibraryExtras(s) => super::library::view(s, a, width, cx),
+        Page::LibraryExtras(s) => super::library::view(s, a, width, height, cx),
         Page::Starting => super::startup::screen(a, cx),
         Page::Auth => super::auth::render(a, width, height, cx),
         Page::People(page) => super::people::render(page, a, cx),
@@ -577,8 +581,10 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     {
         root = root.child(div().h(px(super::topbar::CHROME)).flex_none());
     }
+    let expanded_saved = matches!(a.page, Page::LibraryExtras(super::library::Screen::SavedSection(_)));
     if a.data.is_some() {
         if !a.back.is_empty()
+            && !expanded_saved
             && !settings
             && !downloads_own_header
             && !matches!(
@@ -599,7 +605,8 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     .child(button("back", "Back", cx, |v, cx| v.back_screen(cx))),
             )
         }
-        if !settings
+        if !expanded_saved
+            && !settings
             && !downloads_own_header
             && !matches!(
                 a.page,
@@ -653,6 +660,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                 !settings
                     && (!full_calendar || width <= height)
                     && !full_editor
+                    && !expanded_saved
                     && !matches!(a.page, Page::Catalog(_)),
                 |e| e.overflow_y_scroll(),
             )

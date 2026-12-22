@@ -46,6 +46,8 @@ impl AssetSource for Assets {
             "auth-visibility" => Some(include_bytes!("../assets/auth/visibility.svg")),
             "auth-visibility-off" => Some(include_bytes!("../assets/auth/visibility-off.svg")),
             "nav-back" => Some(include_bytes!("../assets/nav/back.svg")),
+            "saved-chevron-left" => Some(include_bytes!("../assets/nav/saved-chevron-left.svg")),
+            "saved-chevron-right" => Some(include_bytes!("../assets/nav/saved-chevron-right.svg")),
             "settings-back-rtl" => Some(include_bytes!("../assets/settings/back-rtl.svg")),
             "settings-back" => Some(include_bytes!("../assets/settings/back.svg")),
             "hero-source-down" => Some(include_bytes!("../assets/settings/hero-source-down.svg")),
