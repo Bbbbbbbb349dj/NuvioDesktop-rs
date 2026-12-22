@@ -25,6 +25,7 @@ mod focus;
 mod hero_fade;
 mod hero_placeholder;
 mod home;
+mod home_index;
 mod home_layout;
 mod home_scroll;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
@@ -1503,11 +1504,14 @@ impl Player {
         if let Some(f) = a.fields.focus {
             let mods = event.keystroke.modifiers;
             let previous = (f == Field::Search).then(|| a.fields.search.clone());
+            let previous_catalog = (f == Field::HomeDisplayName).then(|| a.fields.home_display_name.clone());
             if a.fields
                 .command(f, key, mods.shift, mods.platform || mods.control, cx)
             {
                 if previous.is_some_and(|q| q != a.fields.search) {
                     self.on_query_edit(cx);
+                } else if previous_catalog.is_some_and(|old| old != a.fields.home_display_name) {
+                    self.catalog_name_edited(cx);
                 }
                 cx.stop_propagation();
                 cx.notify();

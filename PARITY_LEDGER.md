@@ -1,5 +1,7 @@
 # Parity Ledger
 
+Catalogs is a real native route distinct from Home Layout: profile-scoped live edits, Reset, grouping and drag/keyboard ordering feed Home. Component interactions and SQLite are verified in isolation; real full-app/native-host builds and measured reference parity are not claimed. [Details](docs/gpui/dedicated-catalogs.md).
+
 Windows portable distribution: a manual exact-revision three-launch diagnostic and generated compact H.264/AAC fixture are ready; 70 local tool tests pass. No Windows run or new package at this checkpoint. Torrent/Usenet, release/source clearance and official-equivalent packaging are not verified. [Scope and evidence](docs/gpui/portable-native-diagnostic.md).
 
 Expanded local Saved shelves now open the release-style continuous virtualized catalog when a category has >18 titles. Four real GPUI component checks and four SQLite scope checks passed locally. Full-app workflow, matched release/native screens and the expanded long-press action sheet remain open. [Evidence, reference and limits](docs/gpui/dedicated-expanded-saved.md).

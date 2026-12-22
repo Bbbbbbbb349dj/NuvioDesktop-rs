@@ -20,6 +20,7 @@ use std::cell::OnceCell;
 
 #[path = "attributions.rs"]
 mod attributions;
+mod catalogs;
 mod labels;
 #[path = "membership.rs"]
 mod membership;
@@ -49,6 +50,11 @@ pub(super) struct Screen {
     playback_activity: Option<crate::services::tracking_playback::Status>,
     confirm_activity_send: bool,
     home: Option<HomeSettingsView>,
+    catalogs: Option<crate::services::catalog_settings::Snapshot>,
+    catalog_writer: Option<catalogs::WriteLane>,
+    catalog_writer_seen: u64,
+    catalog_scroll: gpui::ScrollHandle,
+    catalog_drag: Option<catalogs::DragSession>,
     hero_sources_expanded: bool,
     pub(super) home_display_editor: Option<String>,
     continue_prefs: Option<nuvio_trackers::preferences::ContinueWatchingPreferences>,
@@ -329,6 +335,11 @@ pub(super) fn layout(content: Div, a: &Desktop, available_width: f32, cx: &Conte
             r.child(back_button(cx))
         })
         .child(content);
+    let pane = if matches!(&a.page, Page::Setting(name) if name == catalogs::ROUTE) {
+        catalogs::drag_scroll_pane(pane, a, cx)
+    } else {
+        pane
+    };
     if !wide {
         return div().size_full().min_h_0().flex().child(pane);
     }
@@ -444,6 +455,7 @@ pub(super) fn handles(page: &str) -> bool {
         page,
         "Account"
             | "Home Layout"
+            | catalogs::ROUTE
             | "Detail Page"
             | "Gamepad"
             | "Continue Watching"
@@ -540,6 +552,7 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
             a.fields.focus_on(Field::ThemeColor);
             cx.notify();
         }
+        catalogs::ROUTE => catalogs::load(view, cx),
         "Home Layout" => {
             a.native_settings.home = None;
             a.native_settings.hero_sources_expanded = false;
@@ -689,27 +702,10 @@ impl Player {
         )
     }
 
+    // Enter submits the current committed draft. Catalog title changes also persist
+    // directly as the person types; no additional Save action is required.
     pub(super) fn save_home_display_name(&mut self, cx: &mut Context<Self>) {
-        let a = self.app();
-        if a.loading || !matches!(&a.page, Page::Setting(page) if page == "Home Layout") {
-            return;
-        }
-        let Some(key) = a.native_settings.home_display_editor.clone() else {
-            return;
-        };
-        let Some(d) = a.data.clone() else { return };
-        let name = a.fields.home_display_name.clone();
-        self.job(
-            async move {
-                d.set_native_home(HomeSetting::CatalogDisplayName(key, name))?;
-                load_home(&d)
-            },
-            cx,
-            |v, values, cx| {
-                v.app().native_settings.home = Some(values);
-                v.cancel_home_display_name(cx);
-            },
-        );
+        self.save_catalog_name(cx);
     }
 
     pub(super) fn cancel_home_display_name(&mut self, cx: &mut Context<Self>) {
@@ -1128,7 +1124,8 @@ const SEARCH_INDEX: &[SettingsHit] = &[
         "Poster width, landscape, labels and corner radius",
     ),
     SettingsHit::page("Appearance", "AMOLED, navigation layout and navigation style"),
-    SettingsHit::page("Home Layout", "Hero, catalog visibility and order"),
+    SettingsHit::page("Home Layout", "Hero artwork, previews and layout"),
+    SettingsHit::page(catalogs::ROUTE, "Home catalogs, collection order, visibility and names"),
     SettingsHit::page(
         "Continue Watching",
         "Card style, thumbnails, spoilers, and what opens on click",
@@ -1697,6 +1694,7 @@ pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context
     match page {
         "Account" => account(p, a, cx),
         "Home Layout" => home(p, a, available_width >= 960., cx),
+        catalogs::ROUTE => catalogs::screen(p, a, cx),
         "Continue Watching" => continue_preferences(p, a, cx),
         "Detail Page" => meta_layout::screen(p, a, cx),
         "Streams" => stream_appearance(p, a, cx),
@@ -1716,7 +1714,7 @@ pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context
             .child(link(
                 "home-screen",
                 "Home Layout",
-                "Adjust featured titles and catalog visibility",
+                "Adjust featured titles and Home layout",
                 cx,
             ))
             .child(link(
@@ -1757,7 +1755,7 @@ pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context
             ))
             .child(link(
                 "home-catalogs",
-                "Home Layout",
+                catalogs::ROUTE,
                 "Catalogs enabled on Home",
                 cx,
             ))
@@ -2874,127 +2872,7 @@ fn home(mut p: Div, a: &Desktop, wide: bool, cx: &Context<Player>) -> Div {
             "Cards, progress, and next episodes",
             cx,
         ));
-    p = p.child(toggle(
-        "home-order",
-        "Follow addon order",
-        "Show catalogs in the order of the installed addons",
-        settings.follow_addons_order,
-        cx,
-        |on, v, cx| v.home_setting(HomeSetting::FollowAddons(on), cx),
-    ));
-    if catalogs.is_empty() {
-        return p.child(muted(
-            "No installed addon has a catalog that can be shown on Home.",
-        ));
-    }
-    let mut list = section("Catalogs shown on Home");
-    for (i, c) in catalogs.iter().enumerate() {
-        let key = service::catalog_key(c);
-        let on = settings
-            .items
-            .iter()
-            .find(|p| p.key == key)
-            .is_none_or(|p| p.enabled);
-        let title = if c.entry.name.trim().is_empty() {
-            c.manifest.name.clone()
-        } else {
-            c.entry.name.clone()
-        };
-        let desc = format!("{} · {}", c.manifest.name, c.entry.kind);
-        let apply_key = key.clone();
-        let tile = settings_row(
-            ("catalog", i),
-            title,
-            desc,
-            if on { "On" } else { "Off" },
-            cx,
-            move |v, cx| v.home_setting(HomeSetting::CatalogEnabled(apply_key.clone(), !on), cx),
-        )
-        .w_auto()
-        .flex_1()
-        .min_w_0();
-        let edit_key = key.clone();
-        let current_name = settings
-            .items
-            .iter()
-            .find(|p| p.key == key)
-            .map(|p| p.custom_title.clone())
-            .unwrap_or_default();
-        let name_label = if current_name.is_empty() {
-            "Display Name".into()
-        } else {
-            format!("Display Name: {current_name}")
-        };
-        let edit_button = button(("edit-catalog-name", i), name_label, cx, move |v, cx| {
-            let a = v.app();
-            if !a.loading {
-                a.native_settings.home_display_editor = Some(edit_key.clone());
-                a.fields.home_display_name = current_name.clone();
-                a.fields.focus_on(Field::HomeDisplayName);
-                cx.notify();
-            }
-        });
-        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-        let edit_button = edit_button.relative().child(
-            gpui::canvas(
-                |_, _, _| (),
-                move |bounds, _, _, _| {
-                    fixture::capture(&SharedString::from("Edit catalog display name"), bounds)
-                },
-            )
-            .absolute()
-            .inset_0(),
-        );
-        let mut line = row().child(tile).child(edit_button);
-        let editing = a.native_settings.home_display_editor.as_ref() == Some(&key);
-        if !settings.follow_addons_order {
-            let prev = key.clone();
-            if i > 0 {
-                line = line.child(
-                    button(("move-catalog-up", i), "↑", cx, move |v, cx| {
-                        v.home_setting(HomeSetting::MoveCatalog(prev.clone(), true), cx)
-                    })
-                    .aria_label("Move catalog earlier"),
-                );
-            }
-            if i + 1 < catalogs.len() {
-                line = line.child(
-                    button(("move-catalog-down", i), "↓", cx, move |v, cx| {
-                        v.home_setting(HomeSetting::MoveCatalog(key.clone(), false), cx)
-                    })
-                    .aria_label("Move catalog later"),
-                );
-            }
-        }
-        list = list.child(line).when(editing, |list| {
-            list.child(
-                row()
-                    .child(
-                        super::view::input(
-                            Field::HomeDisplayName,
-                            "home-display-name",
-                            "Default catalog name",
-                            a,
-                            cx,
-                        )
-                        .flex_1(),
-                    )
-                    .child(button(
-                        "save-home-display-name",
-                        "Save",
-                        cx,
-                        Player::save_home_display_name,
-                    ))
-                    .child(button(
-                        "cancel-home-display-name",
-                        "Cancel",
-                        cx,
-                        Player::cancel_home_display_name,
-                    )),
-            )
-        });
-    }
-    p.child(list)
+    p
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3674,6 +3552,7 @@ pub(super) mod fixture {
     }
     fn draw(app: &mut HeadlessAppContext, win: WindowHandle<Player>) {
         POSITIONS.with_borrow_mut(BTreeMap::clear);
+        super::catalogs::clear_observed_bounds();
         app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
             .unwrap();
     }
@@ -3684,11 +3563,10 @@ pub(super) mod fixture {
         let mut retries = 0;
         let position = loop {
             draw(app, win);
-            let b = POSITIONS.with_borrow(|seen| {
-                *seen
-                    .get(label)
-                    .unwrap_or_else(|| panic!("Missing settings row: {label}"))
-            });
+            let b = POSITIONS
+                .with_borrow(|seen| seen.get(label).copied())
+                .or_else(|| super::catalogs::observed_bounds(label))
+                .unwrap_or_else(|| panic!("Missing settings row: {label}"));
             let center = point(b.left() + b.size.width * 0.5, b.top() + b.size.height * 0.5);
             if center.y > px(4.) && center.y < viewport.height - px(4.) {
                 break center;
@@ -5786,29 +5664,42 @@ pub(super) mod fixture {
         press(&mut app, win, "Layout");
         press(&mut app, win, "Home Layout");
         wait(&mut app, win, |a| !a.loading && a.native_settings.home.is_some());
-        press(&mut app, win, "Fixture catalog");
-        wait(&mut app, win, |a| {
-            a.native_settings
-                .home
-                .as_ref()
-                .is_some_and(|(x, _, _, _)| x.items.iter().any(|p| !p.enabled))
-        });
-        assert!(data.home_catalogs(data.catalogs().unwrap()).unwrap().is_empty());
         draw(&mut app, win);
         app.capture_screenshot(win.into())
             .unwrap()
             .save(scratch.join("settings-home.png"))
             .unwrap();
-        press(&mut app, win, "Edit catalog display name");
+        update(&mut app, win, |v, cx| v.section(Section::Settings, cx));
+        press(&mut app, win, "Watch");
+        press(&mut app, win, "Content & Discovery");
+        press(&mut app, win, "Catalogs");
+        wait(&mut app, win, |a| !a.loading && a.native_settings.catalogs.is_some());
+        press(&mut app, win, "visibility:test.setting:movie:one");
+        wait(&mut app, win, |a| {
+            a.native_settings.catalogs.as_ref().is_some_and(|s| {
+                s.projection.rows.iter().any(|r| r.definition.key == "test.setting:movie:one" && !r.enabled)
+            })
+        });
+        assert!(data.home_catalogs(data.catalogs().unwrap()).unwrap().is_empty());
+        draw(&mut app, win);
+        app.capture_screenshot(win.into())
+            .unwrap()
+            .save(scratch.join("settings-catalogs.png"))
+            .unwrap();
+        press(&mut app, win, "title:test.setting:movie:one");
         draw(&mut app, win);
         app.update_window(win.into(), |_, w, cx| {
-            for key in ["f", "i", "l", "m", "enter"] {
+            for key in ["f", "i", "l", "m"] {
                 w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
             }
         })
         .unwrap();
         wait(&mut app, win, |a| {
-            !a.loading && a.native_settings.home_display_editor.is_none()
+            a.native_settings.catalogs.as_ref().is_some_and(|s| {
+                s.projection.rows.iter().any(|r| {
+                    r.definition.key == "test.setting:movie:one" && r.custom_title == "film" && !r.enabled
+                })
+            })
         });
         assert!(
             data.native_home_settings()

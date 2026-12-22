@@ -23,6 +23,7 @@ pub(crate) struct HomeSpec {
     pub has_catalog_sources: bool,
     pub settings: HomeCatalogSettings,
     pub collections: Vec<Collection>,
+    pub catalog_order: Vec<String>,
     pub collection_error: bool,
     pub trailers: bool,
     definitions: Vec<Definition>,
@@ -122,14 +123,18 @@ impl Data {
         let settings = self.native_home_settings()?;
         let mut catalogs = self.catalogs()?;
         let hero = self.native_home_hero_sources(&catalogs)?;
-        settings::order_catalogs(&settings, &mut catalogs);
-        let has_catalog_sources =
-            !catalogs.is_empty() || !self.addons().active_manifests().map_err(err)?.is_empty();
-        let definitions = configured(catalogs, &settings, &hero);
         let (mut collections, collection_error) = match self.collections() {
             Ok(rows) => (rows, false),
             Err(_) => (vec![], true),
         };
+        // Rank full real definitions before applying visibility/title filters. A malformed
+        // or ambiguous saved ordering must not prevent the existing Home feed from loading.
+        let catalog_order =
+            super::catalog_settings::home_order(&settings, &catalogs, &collections).unwrap_or_default();
+        settings::order_catalogs(&settings, &mut catalogs);
+        let has_catalog_sources =
+            !catalogs.is_empty() || !self.addons().active_manifests().map_err(err)?.is_empty();
+        let definitions = configured(catalogs, &settings, &hero);
         collections.retain(|c| {
             settings
                 .items
@@ -152,6 +157,7 @@ impl Data {
             has_catalog_sources,
             settings,
             collections,
+            catalog_order,
             collection_error,
             trailers: self.home_trailer_links()?,
             definitions,

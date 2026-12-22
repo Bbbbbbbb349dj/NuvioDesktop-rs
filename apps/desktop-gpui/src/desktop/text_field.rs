@@ -51,7 +51,7 @@ impl Layout {
 pub(super) fn input(
     f: Field,
     id: &'static str,
-    label: &'static str,
+    label: &str,
     a: &Desktop,
     cx: &Context<Player>,
 ) -> Stateful<Div> {
@@ -70,7 +70,7 @@ pub(super) fn auth_input(
 fn styled_input(
     f: Field,
     id: &'static str,
-    label: &'static str,
+    label: &str,
     a: &Desktop,
     auth: Option<f32>,
     cx: &Context<Player>,
@@ -207,7 +207,7 @@ fn styled_input(
     )
     .w_full()
     .h(px(24.));
-    let node = div().id(id).aria_label(label).tab_index(0);
+    let node = div().id(id).aria_label(label.to_owned()).tab_index(0);
     let node = match (auth.is_some(), f) {
         (true, Field::Email) => auth_semantics::input(node, AuthFieldKind::Email),
         (true, Field::Password) => auth_semantics::input(node, AuthFieldKind::Password),

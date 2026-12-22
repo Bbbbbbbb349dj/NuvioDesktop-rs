@@ -19,6 +19,8 @@ pub(super) struct Home {
     pub(super) continue_hold: Option<super::continue_watching::Hold>,
 
     pub(super) settings: HomeCatalogSettings,
+    catalog_order: Vec<String>,
+    pub(super) shelves: Vec<super::home_index::Shelf>,
     placeholder_since: std::cell::Cell<Option<Instant>>,
     metadata_fade: std::cell::RefCell<super::hero_fade::HeroFade>,
     pub(super) slides: Vec<MetaPreview>,
@@ -63,6 +65,17 @@ impl Drop for Home {
         self.shelf_scroll.reset();
         self.cancel_trailer_link()
     }
+}
+
+// Rebuild only when the feed's structure changes, not on paints, scroll or animation.
+fn update_shelves(a: &mut Desktop) {
+    a.home.shelves = super::home_index::project(
+        &a.home.catalog_order,
+        a.rails.iter().map(|r| services::settings::catalog_key(&r.catalog)),
+        a.home_collections
+            .iter()
+            .map(|c| (format!("collection_{}", c.id), c.pin_to_top, !c.folders.is_empty())),
+    );
 }
 
 const PREVIEW_DELAY: Duration = Duration::from_millis(800);
@@ -550,7 +563,7 @@ impl Player {
             cx,
             |v, result, cx| {
                 let a = v.app();
-                let Some((data, plan, continue_rows)) = result else {
+                let Some((data, mut plan, continue_rows)) = result else {
                     a.home.setup_failed = true;
                     return;
                 };
@@ -561,6 +574,8 @@ impl Player {
                 a.home.generation = a.home.generation.wrapping_add(1);
                 a.home.shelf_scroll.reset();
                 a.home_collections = plan.collections.clone();
+                a.home.catalog_order = std::mem::take(&mut plan.catalog_order);
+                update_shelves(a);
                 a.home.continue_rows = continue_rows;
                 if plan.collection_error {
                     a.notice = Some("Could not load your saved collections.".into())
@@ -646,6 +661,7 @@ impl Player {
                     let i = a.home.shelf_positions.partition_point(|p| *p < position);
                     a.home.shelf_positions.insert(i, position);
                     a.rails.insert(i, rail);
+                    update_shelves(a);
                 }
                 if hero {
                     let items = slides(&a.home.hero_rails, &a.home.settings);

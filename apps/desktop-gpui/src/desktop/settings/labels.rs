@@ -10,6 +10,7 @@ pub(super) fn page<'a>(cx: &App, route: &'a str) -> &'a str {
         "Appearance" => ("settings_appearance_title", "Appearance"),
         "Layout" => ("compose_settings_page_layout", "Layout"),
         "Home Layout" => ("compose_settings_page_homescreen", "Home Layout"),
+        "Catalogs" => ("compose_settings_page_catalogs", "Catalogs"),
         "Continue Watching" => ("compose_settings_page_continue_watching", "Continue Watching"),
         "Hover preview" => ("compose_settings_page_hover_preview", "Hover preview"),
         "Poster customization" => (

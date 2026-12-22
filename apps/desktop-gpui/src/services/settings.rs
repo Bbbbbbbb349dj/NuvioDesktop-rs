@@ -3,7 +3,7 @@
 use super::{Catalog, Data, Result, err};
 use nuvio_core::{
     DecoderPriority,
-    home_catalog::{HomeCatalogPreference, HomeCatalogSettings},
+    home_catalog::HomeCatalogSettings,
 };
 use nuvio_player::{
     languages::{self, audio_option, subtitle_option},
@@ -235,14 +235,10 @@ fn number(input: Option<String>, default: f32) -> f32 {
 }
 #[derive(Clone)]
 pub enum HomeSetting {
-    CatalogEnabled(String, bool),
-    FollowAddons(bool),
     HeroEnabled(bool),
     HeroSource(String, bool),
     ShowCatalogType(bool),
     HideUnreleased(bool),
-    MoveCatalog(String, bool),
-    CatalogDisplayName(String, String),
 }
 
 pub fn catalog_key(c: &Catalog) -> String {
@@ -552,116 +548,31 @@ impl Data {
     }
 
     pub fn set_native_home(&self, change: HomeSetting) -> Result<HomeCatalogSettings> {
-        let mut settings = self.native_home_settings()?;
-        match change {
-            HomeSetting::FollowAddons(value) => settings.follow_addons_order = value,
-            HomeSetting::HeroEnabled(value) => settings.hero_enabled = value,
+        use nuvio_storage::StorageError;
+        use serde_json::json;
+        let (field, value) = match change {
             HomeSetting::HeroSource(key, enabled) => return self.set_native_hero_source(&key, enabled),
-            HomeSetting::ShowCatalogType(value) => settings.show_catalog_type = value,
-            HomeSetting::HideUnreleased(value) => settings.hide_unreleased_content = value,
-            HomeSetting::MoveCatalog(key, earlier) => {
-                if settings.follow_addons_order {
-                    return Err("Turn off Follow addon order before moving catalogs.".into());
+            HomeSetting::HeroEnabled(value) => ("heroEnabled", value),
+            HomeSetting::ShowCatalogType(value) => ("showCatalogType", value),
+            HomeSetting::HideUnreleased(value) => ("hideUnreleasedContent", value),
+        };
+        // Home Layout and Catalogs share one profile payload. Never overwrite another
+        // screen's newly committed order/title (or unknown future fields) for a flag.
+        self.db
+            .update_native_home_catalog_payload(self.profile, |raw| {
+                if raw.is_null() {
+                    *raw = json!({});
+                } else if raw.is_array() {
+                    let items = std::mem::take(raw);
+                    *raw = json!({ "items": items });
                 }
-                let mut catalogs = self.catalogs()?;
-                catalogs.retain(|c| !c.entry.has_required_extra());
-                order_catalogs(&settings, &mut catalogs);
-                let keys: Vec<_> = catalogs.iter().map(catalog_key).collect();
-                let index = keys
-                    .iter()
-                    .position(|k| k == &key)
-                    .ok_or("This catalog is no longer available on Home.")?;
-                let swap = if earlier {
-                    index.checked_sub(1)
-                } else {
-                    (index + 1 < keys.len()).then_some(index + 1)
-                };
-                if let Some(swap) = swap {
-                    for key in &keys {
-                        if !settings.items.iter().any(|p| &p.key == key) {
-                            settings.items.push(HomeCatalogPreference {
-                                key: key.clone(),
-                                hero_source_enabled: false,
-                                ..Default::default()
-                            });
-                        }
-                    }
-                    let one = settings
-                        .items
-                        .iter()
-                        .position(|p| p.key == key)
-                        .expect("catalog preference added");
-                    let two = settings
-                        .items
-                        .iter()
-                        .position(|p| p.key == keys[swap])
-                        .expect("adjacent catalog preference added");
-                    settings.items.swap(one, two);
-                    for (i, p) in settings.items.iter_mut().enumerate() {
-                        p.order = i32::try_from(i).unwrap_or(i32::MAX);
-                    }
-                }
-            }
-            HomeSetting::CatalogDisplayName(key, name) => {
-                let name = name.trim();
-                if name.chars().count() > 80 || name.chars().any(char::is_control) {
-                    return Err("Use a display name of up to 80 characters without line breaks.".into());
-                }
-                if !self
-                    .catalogs()?
-                    .iter()
-                    .any(|c| catalog_key(c) == key && !c.entry.has_required_extra())
-                {
-                    return Err("This catalog is no longer available on Home.".into());
-                }
-                if let Some(item) = settings.items.iter_mut().find(|p| p.key == key) {
-                    item.custom_title = name.into();
-                } else if !name.is_empty() {
-                    let order = settings
-                        .items
-                        .iter()
-                        .map(|p| p.order)
-                        .max()
-                        .unwrap_or(-1)
-                        .saturating_add(1);
-                    settings.items.push(HomeCatalogPreference {
-                        key,
-                        order,
-                        custom_title: name.into(),
-                        hero_source_enabled: false,
-                        ..Default::default()
-                    });
-                }
-            }
-            HomeSetting::CatalogEnabled(key, enabled) => {
-                if !self
-                    .catalogs()?
-                    .iter()
-                    .any(|c| catalog_key(c) == key && !c.entry.has_required_extra())
-                {
-                    return Err("This catalog is no longer available on Home.".into());
-                }
-                if let Some(item) = settings.items.iter_mut().find(|x| x.key == key) {
-                    item.enabled = enabled;
-                } else {
-                    let order = settings
-                        .items
-                        .iter()
-                        .map(|p| p.order)
-                        .max()
-                        .unwrap_or(-1)
-                        .saturating_add(1);
-                    settings.items.push(HomeCatalogPreference {
-                        key,
-                        enabled,
-                        order,
-                        hero_source_enabled: false,
-                        ..Default::default()
-                    });
-                }
-            }
-        }
-        self.put_preference(HOME_CATALOG, Some(&settings.encode()))?;
+                let object = raw
+                    .as_object_mut()
+                    .ok_or_else(|| StorageError::Serde("Invalid Home layout.".into()))?;
+                object.insert(field.to_owned(), json!(value));
+                Ok(())
+            })
+            .map_err(err)?;
         self.native_home_settings()
     }
 
@@ -923,15 +834,35 @@ mod tests {
             ..Default::default()
         };
         a.put_preference(HOME_CATALOG, Some(&initial.encode())).unwrap();
-        let read = a.set_native_home(HomeSetting::FollowAddons(true)).unwrap();
+        use crate::services::catalog_settings::Edit;
+        let snapshot = a.native_catalog_settings().unwrap();
+        let followed = a.edit_native_catalog_settings(&snapshot, Edit::Follow(true)).unwrap();
+        let read = a.native_home_settings().unwrap();
         assert!(read.follow_addons_order);
         assert!(!read.hero_enabled);
         assert!(!read.show_catalog_type);
         assert!(
-            a.set_native_home(HomeSetting::CatalogEnabled("missing".into(), false))
+            a.edit_native_catalog_settings(&followed, Edit::Enabled("missing".into(), false))
                 .is_err()
         );
     }
+    #[test]
+    fn home_layout_flags_keep_unknown_and_catalog_fields_in_the_shared_payload() {
+        let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
+        let data = Data::new(db.clone(), 1, 1).unwrap();
+        let other = Data::new(db, 2, 1).unwrap();
+        let items = serde_json::json!([{"key":"sample:movie:one","customTitle":"Kept","futureRow":17}]);
+        let raw = serde_json::json!({"items":items.clone(),"futureRoot":{"keep":true}});
+        data.put_preference(HOME_CATALOG, Some(&raw.to_string())).unwrap();
+        data.set_native_home(HomeSetting::HeroEnabled(false)).unwrap();
+        let after: serde_json::Value =
+            serde_json::from_str(&data.preference(HOME_CATALOG).unwrap().unwrap()).unwrap();
+        assert_eq!(after["items"], items);
+        assert_eq!(after["futureRoot"], raw["futureRoot"]);
+        assert_eq!(after["heroEnabled"], false);
+        assert!(other.preference(HOME_CATALOG).unwrap().is_none());
+    }
+
     #[test]
     fn catalog_edits_apply_order_and_visibility_only_for_the_active_profile() {
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
@@ -950,7 +881,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let mut stored = main.native_home_settings().unwrap();
-        stored.items.push(HomeCatalogPreference {
+        stored.items.push(nuvio_core::home_catalog::HomeCatalogPreference {
             key: "offline:addon:keep".into(),
             custom_title: "Preserve".into(),
             hero_source_enabled: true,
@@ -958,19 +889,22 @@ mod tests {
             ..Default::default()
         });
         main.put_preference(HOME_CATALOG, Some(&stored.encode())).unwrap();
-        main.set_native_home(HomeSetting::MoveCatalog("test.catalogs:movie:three".into(), true))
-            .unwrap();
-        assert_eq!(home_ids(&main), ["one", "three", "two"]);
-        main.set_native_home(HomeSetting::CatalogEnabled(
-            "test.catalogs:movie:one".into(),
-            false,
-        ))
+        use crate::services::catalog_settings::Edit;
+        let edit = |change| {
+            let expected = main.native_catalog_settings()?;
+            main.edit_native_catalog_settings(&expected, change)
+        };
+        edit(Edit::Step {
+            source: "test.catalogs:movie:three".into(),
+            earlier: true,
+        })
         .unwrap();
+        assert_eq!(home_ids(&main), ["one", "three", "two"]);
+        edit(Edit::Enabled("test.catalogs:movie:one".into(), false)).unwrap();
         assert_eq!(home_ids(&main), ["three", "two"]);
         assert_eq!(home_ids(&other), ["one", "two", "three"]);
         let row_key = "test.catalogs:movie:three";
-        let rename =
-            |name: &str| main.set_native_home(HomeSetting::CatalogDisplayName(row_key.into(), name.into()));
+        let rename = |name: &str| edit(Edit::Title(row_key.into(), name.into()));
         assert!(rename("invalid\nname").is_err());
         assert!(rename(&"x".repeat(81)).is_err());
         rename("  Local title  ").unwrap();
@@ -987,7 +921,8 @@ mod tests {
         assert_eq!(scoped(&other), None);
         rename("").unwrap();
         assert_eq!(scoped(&main).as_deref(), Some(""));
-        let snapshots = main.set_native_home(HomeSetting::FollowAddons(true)).unwrap();
+        edit(Edit::Follow(true)).unwrap();
+        let snapshots = main.native_home_settings().unwrap();
         assert_eq!(home_ids(&main), ["two", "three"]);
         let missing = snapshots
             .items

@@ -1,5 +1,7 @@
 # Native GPUI migration checklist
 
+Native Catalogs now has its own Settings route, local live names, grouped drag with edge scrolling, immediate Reset and interleaved Home projection. Twelve real GPUI/SQLite component tests, seven projection checks and two reproducible native component frames; full app/host and matched original-frame verification remain open. [Evidence and remaining differences](docs/gpui/dedicated-catalogs.md).
+
 Single-run Windows portable diagnostic prepared, not run. An explicitly requested check can build this exact main revision and test real playback from an ephemeral self-contained candidate without distributing it. Combined local tools suite: 70/70. The distribution, complete engine/source and Windows runtime gates remain open. [Evidence, cost and limits](docs/gpui/portable-native-diagnostic.md).
 
 Expanded local Saved shelves now open the release-style continuous virtualized catalog when a category has >18 titles. Four real GPUI component checks and four SQLite scope checks passed locally. Full-app workflow, matched release/native screens and the expanded long-press action sheet remain open. [Evidence, reference and limits](docs/gpui/dedicated-expanded-saved.md).

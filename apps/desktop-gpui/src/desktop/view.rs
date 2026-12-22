@@ -468,14 +468,21 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     if is_home && let Some(empty) = super::home::empty_card(a, pad, cx) {
                         p = p.child(empty);
                     }
-                    if a.home_collections.iter().any(|c| c.pin_to_top) {
-                        p = p.child(super::library::home_rows(&a.home_collections, true, a, cx).px(px(pad)))
-                    }
-                    for (i, r) in a.rails.iter().enumerate() {
-                        p = p.child(cards(r, i, a, cx).px(px(if is_home { pad } else { 0. })))
-                    }
-                    if a.home_collections.iter().any(|c| !c.pin_to_top) {
-                        p = p.child(super::library::home_rows(&a.home_collections, false, a, cx).px(px(pad)))
+                    for shelf in &a.home.shelves {
+                        match *shelf {
+                            super::home_index::Shelf::Rail(i) => {
+                                if let Some(rail) = a.rails.get(i) {
+                                    p = p.child(cards(rail, i, a, cx).px(px(pad)));
+                                }
+                            }
+                            super::home_index::Shelf::Collection(i) => {
+                                if let Some(collection) = a.home_collections.get(i) {
+                                    p = p.child(
+                                        super::library::home_collection_row(collection, i, a, cx).px(px(pad)),
+                                    );
+                                }
+                            }
+                        }
                     }
                     p
                 }

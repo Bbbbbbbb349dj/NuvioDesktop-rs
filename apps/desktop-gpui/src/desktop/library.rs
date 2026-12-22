@@ -653,30 +653,20 @@ fn folder_cards(c: &Collection, key: usize, a: &Desktop, cx: &Context<Player>) -
     };
     div().child(cards)
 }
-pub(super) fn home_rows(list: &[Collection], pinned: bool, a: &Desktop, cx: &Context<Player>) -> Div {
-    let mut rows = col();
-    for (i, c) in list
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| c.pin_to_top == pinned && !c.folders.is_empty())
-    {
-        let collection = Arc::new(c.clone());
-        rows = rows.child(
-            col()
-                .child(row().child(div().text_xl().child(c.title.clone())).child(button(
-                    ("see-collection", i),
-                    "See all",
-                    cx,
-                    move |v, cx| {
-                        v.app()
-                            .navigate(Page::LibraryExtras(Screen::Collection(collection.clone())), true);
-                        cx.notify()
-                    },
-                )))
-                .child(folder_cards(c, i + 1, a, cx)),
-        );
-    }
-    rows
+pub(super) fn home_collection_row(c: &Collection, i: usize, a: &Desktop, cx: &Context<Player>) -> Div {
+    let collection = Arc::new(c.clone());
+    col()
+        .child(row().child(div().text_xl().child(c.title.clone())).child(button(
+            ("see-collection", i),
+            "See all",
+            cx,
+            move |v, cx| {
+                v.app()
+                    .navigate(Page::LibraryExtras(Screen::Collection(collection.clone())), true);
+                cx.notify()
+            },
+        )))
+        .child(folder_cards(c, i + 1, a, cx))
 }
 fn format_size(bytes: i64) -> String {
     let n = bytes.max(0) as f64;

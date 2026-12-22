@@ -196,9 +196,12 @@ impl EntityInputHandler for Player {
     }
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(a) = self.desktop.as_mut() {
-            let committed = a.fields.marked.take().is_some() && a.fields.focus == Some(Field::Search);
-            if committed {
+            let committed = a.fields.marked.take().is_some();
+            let field = a.fields.focus;
+            if committed && field == Some(Field::Search) {
                 self.on_query_edit(cx)
+            } else if committed && field == Some(Field::HomeDisplayName) {
+                self.catalog_name_edited(cx)
             }
             cx.notify();
         }
@@ -216,6 +219,8 @@ impl EntityInputHandler for Player {
             a.fields.edit(f, r, s, None);
             if f == Field::Search {
                 self.on_query_edit(cx)
+            } else if f == Field::HomeDisplayName {
+                self.catalog_name_edited(cx)
             }
             cx.notify()
         }
