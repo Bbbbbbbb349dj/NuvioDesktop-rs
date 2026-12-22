@@ -66,6 +66,16 @@ impl Artwork {
             }
         }
     }
+    /// Observe this profile's existing decoded variant without starting I/O or changing LRU order.
+    /// None denotes an unattempted/queued/in-flight variant, Some(false) a cached failure.
+    pub(super) fn variant_outcome(&self, url: &str, edge: u32) -> Option<bool> {
+        self.0
+            .borrow()
+            .ready
+            .iter()
+            .find(|e| !e.key.2 && e.key.1 == edge && e.key.0 == url)
+            .map(|e| e.image.is_some())
+    }
     /// Details uses an artwork swatch computed by the same guarded image
     /// decode that paints its backdrop. Reading it cannot start a second request.
     pub(super) fn detail_swatch(&self, url: &str) -> Option<u32> {

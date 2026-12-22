@@ -586,10 +586,7 @@ impl Player {
 }
 
 fn folder_cards(c: &Collection, key: usize, a: &Desktop, cx: &Context<Player>) -> Div {
-    let mut cards = row()
-        .id(("collection-shelf", key))
-        .items_start()
-        .overflow_x_scroll();
+    let mut cards = row().items_start();
     for (i, f) in c.folders.iter().enumerate() {
         let folder = f.clone();
         let collection = c.clone();
@@ -641,6 +638,17 @@ fn folder_cards(c: &Collection, key: usize, a: &Desktop, cx: &Context<Player>) -
         cards = cards.child(folder_card);
     }
 
+    let cards = if matches!(a.page, Page::Section(Section::Home)) {
+        super::view::home_shelf(
+            ("collection-shelf", key),
+            super::home_scroll::ShelfKey::Collection(c.id.clone()),
+            cards,
+            a,
+            cx,
+        )
+    } else {
+        cards.id(("collection-shelf", key)).overflow_x_scroll()
+    };
     div().child(cards)
 }
 pub(super) fn home_rows(list: &[Collection], pinned: bool, a: &Desktop, cx: &Context<Player>) -> Div {

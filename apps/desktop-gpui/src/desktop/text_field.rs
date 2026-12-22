@@ -1,5 +1,6 @@
 //! A shaped native line handles pointer selection, IME placement, marked text and caret.
 //! Only masked text ever reaches the operating system or glyph layout for protected fields.
+use super::auth_semantics::AuthFieldKind;
 use super::edit::normalized;
 use super::*;
 use gpui::{
@@ -206,11 +207,13 @@ fn styled_input(
     )
     .w_full()
     .h(px(24.));
-    div()
-        .id(id)
-        .aria_label(label)
-        .tab_index(0)
-        .when_some(input_handle, |b, h| b.track_focus(&h))
+    let node = div().id(id).aria_label(label).tab_index(0);
+    let node = match (auth.is_some(), f) {
+        (true, Field::Email) => auth_semantics::input(node, AuthFieldKind::Email),
+        (true, Field::Password) => auth_semantics::input(node, AuthFieldKind::Password),
+        _ => node,
+    };
+    node.when_some(input_handle, |b, h| b.track_focus(&h))
         .cursor_text()
         .w_full()
         .when(auth.is_none(), |s| {

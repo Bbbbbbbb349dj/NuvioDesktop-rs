@@ -269,6 +269,19 @@ fn card_body(
         v.open_details(spatial_kind.clone(), spatial_meta.clone(), cx)
     })
 }
+pub(super) fn home_shelf(
+    id: impl Into<ElementId>,
+    key: super::home_scroll::ShelfKey,
+    contents: Div,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
+    a.home.shelf_scroll.shelf(id, key, contents, &a.home.scroll, cx.listener(|v, _, _, cx| {
+        v.app().home.continue_hold = None;
+        cx.notify();
+    }))
+}
+
 pub(super) fn cards(rail: &Arc<Rail>, i: usize, a: &Desktop, cx: &Context<Player>) -> Div {
     let home = matches!(a.page, Page::Section(Section::Home));
     let search = matches!(a.page, Page::Section(Section::Search));
@@ -284,10 +297,25 @@ pub(super) fn cards(rail: &Arc<Rail>, i: usize, a: &Desktop, cx: &Context<Player
     } else {
         144.
     };
-    let mut items = row().id(("shelf", i)).overflow_x_scroll();
+    let mut items = row();
     for (j, m) in rail.items.iter().take(24).enumerate() {
         items = items.child(preview_card(("tile", i * 24 + j), m, edge, a, cx))
     }
+    let items = if home {
+        home_shelf(
+            ("shelf", i),
+            super::home_scroll::ShelfKey::Catalog {
+                provider: rail.catalog.manifest.id.clone(),
+                kind: rail.catalog.entry.kind.clone(),
+                id: rail.catalog.entry.id.clone(),
+            },
+            items,
+            a,
+            cx,
+        )
+    } else {
+        items.id(("shelf", i)).overflow_x_scroll()
+    };
     // A render can repeat every frame. Listeners capture this immutable snapshot, not copies of all titles.
     let c = Arc::clone(rail);
     let label = if matches!(a.page, Page::Section(Section::Home)) {
@@ -414,7 +442,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     .max(1.);
                     let pad = super::home::padding(content_width);
                     if is_home {
-                        let hero = super::home::hero(a, content_width, height, cx);
+                        let hero = super::home::hero(a, content_width, height, window.is_window_active(), cx);
                         p = col()
                             .when(hero.is_none(), |p| p.pt(px(10.)))
                             .gap(px(18.))
@@ -539,7 +567,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     }
     let top = main.filter(|_| !side);
     if top.is_some()
-        && !(top == Some(Section::Home) && a.home.settings.hero_enabled && !a.home.slides.is_empty())
+        && !(top == Some(Section::Home) && super::home::shows_hero_slot(a))
     {
         root = root.child(div().h(px(super::topbar::CHROME)).flex_none());
     }
@@ -584,7 +612,8 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         }
     }
     let loaded_home = matches!(a.page, Page::Section(Section::Home))
-        && (!a.rails.is_empty()
+        && (super::home::shows_hero_slot(a)
+            || !a.rails.is_empty()
             || !a.home.slides.is_empty()
             || !a.home.continue_rows.items.is_empty()
             || !a.home.continue_rows.upcoming.is_empty());
@@ -623,7 +652,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             )
             .when(settings && side, |e| e.pl(px(super::shell::reserved(a))))
             .when(matches!(a.page, Page::Section(Section::Home)), |e| {
-                e.track_scroll(&a.home.scroll)
+                e.track_scroll(&a.home.scroll).restrict_scroll_to_axis()
             })
             .when_some(
                 match &a.page {
@@ -635,9 +664,11 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             .when(matches!(a.page, Page::Details(_)), |e| {
                 e.track_scroll(&a.series_ui.page_scroll).restrict_scroll_to_axis()
             })
-            .when(top == Some(Section::Home), |e| {
-                e.on_scroll(cx.listener(|v, _, _, cx| {
-                    v.app().home.continue_hold = None;
+            .when(matches!(a.page, Page::Section(Section::Home)), |e| {
+                e.on_scroll(cx.listener(|v, event, _, cx| {
+                    let home = &mut v.app().home;
+                    home.shelf_scroll.observe_page_scroll(event);
+                    home.continue_hold = None;
                     cx.notify();
                 }))
             })

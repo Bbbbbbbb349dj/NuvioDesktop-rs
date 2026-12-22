@@ -19,11 +19,13 @@ pub(super) struct Home {
     pub(super) continue_hold: Option<super::continue_watching::Hold>,
 
     pub(super) settings: HomeCatalogSettings,
+    placeholder_since: std::cell::Cell<Option<Instant>>,
     pub(super) slides: Vec<MetaPreview>,
     index: usize,
     last_move: Option<Instant>,
     drag: Option<(f32, f32)>,
     pub(super) scroll: gpui::ScrollHandle,
+    pub(super) shelf_scroll: super::home_scroll::HomeScroll,
     generation: u64,
     shelf_positions: Vec<usize>,
     hero_rails: Vec<(usize, Arc<Rail>)>,
@@ -52,6 +54,7 @@ impl Home {
 }
 impl Drop for Home {
     fn drop(&mut self) {
+        self.shelf_scroll.reset();
         self.cancel_trailer_link()
     }
 }
@@ -550,6 +553,7 @@ impl Player {
                 a.home.trailers = plan.trailers;
                 a.home.last_move = Some(Instant::now());
                 a.home.generation = a.home.generation.wrapping_add(1);
+                a.home.shelf_scroll.reset();
                 a.home_collections = plan.collections.clone();
                 a.home.continue_rows = continue_rows;
                 if plan.collection_error {
@@ -841,11 +845,47 @@ pub(super) fn persistent_background(a: &Desktop) -> Option<Div> {
     Some(layer)
 }
 
-pub(super) fn hero(a: &Desktop, width: f32, height: f32, cx: &Context<Player>) -> Option<Div> {
+pub(super) fn shows_hero_slot(a: &Desktop) -> bool {
     let home = &a.home;
-    let item = home.slides.get(home.index)?;
-    let (h, pad, bottom) = dimensions(width, height);
+    a.data.is_some()
+        && home.settings.hero_enabled
+        && (home.index < home.slides.len()
+            || (a.loading && !home.complete && !home.setup_failed)
+            || !a.rails.is_empty()
+            || a.home_collections.iter().any(|c| !c.folders.is_empty()))
+}
+
+pub(super) fn hero(a: &Desktop, width: f32, height: f32, active: bool, cx: &Context<Player>) -> Option<Div> {
+    use super::hero_placeholder::{PlaceholderOptions, pending_kind, placeholder};
+    let home = &a.home;
     let cache = a.data.as_ref()?.images.as_ref();
+    let (h, pad, bottom) = dimensions(width, height);
+    let options = || {
+        let started = home.placeholder_since.get().unwrap_or_else(|| {
+            let time = cx.background_executor().now();
+            home.placeholder_since.set(Some(time));
+            time
+        });
+        PlaceholderOptions {
+            background: base_background(a),
+            section_padding: pad,
+            bottom_padding: bottom,
+            active,
+            started,
+        }
+    };
+    if !shows_hero_slot(a) {
+        home.placeholder_since.set(None);
+        return None;
+    }
+    let Some(item) = home.slides.get(home.index) else {
+        if let Some(kind) = pending_kind(true, false, a.loading && !home.complete, false, home.setup_failed) {
+            return Some(div().w_full().h(px(h)).flex_none().child(placeholder(kind, options()).size_full()));
+        }
+        home.placeholder_since.set(None);
+        // Original settled Home reserves the slot only for actual catalog/collection rows.
+        return Some(div().w_full().h(px(h)).flex_none());
+    };
     let id = item.id.clone();
     let kind = item.kind.clone();
     let bg = hero_background_color(a);
@@ -865,7 +905,17 @@ pub(super) fn hero(a: &Desktop, width: f32, height: f32, cx: &Context<Player>) -
         .h(px(backdrop))
         .overflow_hidden()
         .when(!cinematic, |stage| stage.bg(rgb(bg)));
-    if let Some((c, url)) = cache.zip(item.banner.as_ref().or(item.poster.as_ref())) {
+    let current_video = home.trailer_preview.frame.as_ref().filter(|_| {
+        home.trailer_preview.key.as_deref() == Some(item.stable_key().as_str())
+    });
+    let artwork = cache.zip(item.banner.as_ref().or(item.poster.as_ref()).filter(|u| !u.trim().is_empty()));
+    let waiting = current_video.is_none() && artwork.is_some_and(|(_, url)| a.artwork.variant_outcome(url, 1920).is_none());
+    if let Some(kind) = pending_kind(true, true, false, waiting, false) {
+        stage = stage.child(placeholder(kind, options()).absolute().top_0().left_0().w_full().h(px(h)));
+    } else {
+        home.placeholder_since.set(None);
+    }
+    if let Some((c, url)) = artwork {
         stage = stage.child(
             a.artwork
                 .panel(c.clone(), url.clone(), 1920, 0.)
@@ -874,12 +924,7 @@ pub(super) fn hero(a: &Desktop, width: f32, height: f32, cx: &Context<Player>) -
                 .size_full(),
         )
     }
-    if let Some(frame) = home
-        .trailer_preview
-        .frame
-        .as_ref()
-        .filter(|_| home.trailer_preview.key.as_deref() == Some(item.stable_key().as_str()))
-    {
+    if let Some(frame) = current_video {
         stage = stage.child(
             gpui::img(frame.clone())
                 .absolute()
@@ -947,22 +992,31 @@ pub(super) fn hero(a: &Desktop, width: f32, height: f32, cx: &Context<Player>) -
         .bottom(px(bottom + (backdrop - h)))
         .w(px(((width - pad - 32.) * 0.58).clamp(100., 760.)))
         .gap_0();
-    if let Some((c, url)) = cache.zip(item.logo.as_ref()) {
-        info = info.child(
-            a.artwork
-                .fitted(c.clone(), url.clone(), 704, 0., ObjectFit::Contain)
+    let title = || {
+        div()
+            .text_size(px(48. * 1.08))
+            .line_height(px(52. * 1.08))
+            .font_weight(FontWeight::EXTRA_BOLD)
+            .line_clamp(3)
+            .child(item.name.clone())
+    };
+    if let Some((c, url)) = cache.zip(item.logo.as_ref().filter(|u| !u.trim().is_empty())) {
+        let status = a.artwork.variant_outcome(url, 704);
+        if status == Some(false) {
+            info = info.child(title());
+        } else {
+            let logo = a.artwork.fitted(c.clone(), url.clone(), 704, 0., ObjectFit::Contain);
+            let slot = div()
+                .relative()
                 .w(px((width * 0.42).clamp(100., 562.)))
-                .h(px(120.)),
-        )
+                .h(px(120.))
+                .overflow_hidden();
+            // The real logo canvas stays visible so its existing lazy, profile-owned
+            // request still starts. Do not lose the known title while waiting for it.
+            info = info.child(slot.when(status.is_none(), |s| s.child(title())).child(logo.absolute().inset_0()));
+        }
     } else {
-        info = info.child(
-            div()
-                .text_size(px(48. * 1.08))
-                .line_height(px(52. * 1.08))
-                .font_weight(FontWeight::EXTRA_BOLD)
-                .line_clamp(3)
-                .child(item.name.clone()),
-        )
+        info = info.child(title());
     }
     let category = match item.kind.as_str() {
         "movie" => crate::locale::tr(cx, "media_movie", "Movie"),

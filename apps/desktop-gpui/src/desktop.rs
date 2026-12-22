@@ -5,6 +5,9 @@ mod account_view;
 mod addons;
 mod art;
 mod auth;
+mod auth_semantics;
+#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+mod auth_semantics_checks;
 mod calendar;
 pub(crate) mod caption_sync;
 mod catalog;
@@ -19,8 +22,13 @@ mod discord;
 mod edit;
 mod external_player;
 mod focus;
+mod hero_placeholder;
 mod home;
 mod home_layout;
+mod home_scroll;
+#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+mod home_scroll_checks;
+mod home_scroll_router;
 mod intro_lookup;
 mod language;
 mod library;

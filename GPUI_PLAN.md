@@ -1,5 +1,9 @@
 # Native GPUI migration checklist
 
+## Dedicated app: Home loading, shelf gestures and Windows release gate
+
+Native hero loading and directional Home shelves are implemented in source. Strict isolated native Clippy and 20/20 component tests passed; the previous Windows EXE does not contain these changes. App-wide rebuild, physical Windows input, matching full-screen captures and extract-and-play package verification are still pending. The bare EXE is **not** a self-contained release. See the [evidence and remaining acceptance gates](docs/gpui/dedicated-home-and-portable.md).
+
 ## GitHub Actions budget: owner request required
 
 All 11 dedicated-repository workflows are **manual only**. Ordinary pushes, source changes and changes to prior build-request records must not schedule hosted runs. Run inexpensive local checks first, batch related changes, and use an existing matching artifact before proposing a rebuild. Legacy dual-host workflows now require selecting one native OS per invocation, never both implicitly. Agent-operated hosted verification needs an explicit new owner request for the specific minimal job; prior permissions and historical requests are not a standing budget. Current in-flight verification predates this policy and is not automatically repeated. No Actions on the old repository.
@@ -16,7 +20,7 @@ All 11 dedicated-repository workflows are **manual only**. Ordinary pushes, sour
 
 ## Current repository and acceptance boundary
 
-Development continues on `main` in the dedicated `haaihond/nuvio-gpui` repository. Historical references below to pushing only to `gpui` and not using Actions described the source repository and its old process. Never push to or dispatch workflows on the source repository as part of this migration. On this new repository, fast-forward milestone updates and read-only native build/test workflows are authorized; do not force-push or publish a release as a side effect of verification.
+Development continues on `main` in the dedicated `haaihond/nuvio-gpui` repository. Historical references below to pushing only to `gpui` and not using Actions described the source repository and its old process. Never push to or dispatch workflows on the source repository as part of this migration. On this new repository, fast-forward milestone updates are authorized; hosted workflows require a new explicit owner request for the specific job; do not force-push or publish a release as a side effect of verification.
 
 The restored source baseline is M17 (`ce51e1eda94bf6b13a13f87cba831d9e9dbceb82`). Later local experiments, prior session notes and passing isolated tests are not present merely because they were reported. Recovered changes must be reverified against this tree. The full-app acceptance gate still requires an independent critical review, a score of at least 8/10 and no missing required areas. No final grade has been awarded.
 

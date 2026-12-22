@@ -429,15 +429,16 @@ pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>)
             "Sign in to access your library and progress",
         )
     };
+    let heading = line(
+        title,
+        if large { 28.6 * scale } else { 28. },
+        if large { 33. * scale } else { 31. },
+        FontWeight::SEMIBOLD,
+        TEXT,
+    );
     let mut form = box_column()
         .w_full()
-        .child(line(
-            title,
-            if large { 28.6 * scale } else { 28. },
-            if large { 33. * scale } else { 31. },
-            FontWeight::SEMIBOLD,
-            TEXT,
-        ))
+        .child(super::auth_semantics::heading(heading, title))
         .child(gap(if large { 8. * scale } else { 6. }))
         .child(line(
             subtitle,

@@ -1048,15 +1048,19 @@ pub(super) fn shelf(a: &Desktop, width: f32, pad: f32, cx: &Context<Player>) -> 
             continue;
         }
         let mut list = row()
-            .id(("continue-shelf", group))
             .min_w_0()
-            .overflow_x_scroll()
             .items_start()
             .px(px(pad))
             .gap(px(Layout::new(width).gap));
         for (i, item) in items.iter().take(64).enumerate() {
             list = list.child(card(a, item, i, group, width, cx));
         }
+        let kind = if group == 0 {
+            super::home_scroll::ShelfKey::ContinueWatching
+        } else {
+            super::home_scroll::ShelfKey::Upcoming
+        };
+        let list = super::view::home_shelf(("continue-shelf", group), kind, list, a, cx);
         section = section
             .child(
                 div()
