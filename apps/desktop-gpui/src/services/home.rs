@@ -109,39 +109,11 @@ pub(crate) fn release_filter(rows: &mut Vec<MetaPreview>, s: &HomeCatalogSetting
         )
     });
 }
-pub(crate) fn shelf_title(rail: &Rail, s: &HomeCatalogSettings) -> String {
+/// The title the profile gave a row.
+pub(crate) fn custom_title(rail: &Rail, s: &HomeCatalogSettings) -> Option<String> {
     let key = settings::catalog_key(&rail.catalog);
-    if let Some(title) = s
-        .items
-        .iter()
-        .find(|p| p.key == key)
-        .map(|p| p.custom_title.trim())
-        .filter(|t| !t.is_empty())
-    {
-        return title.to_owned();
-    }
-    let label = rail.catalog.entry.name.trim();
-    let label = if label.is_empty() {
-        rail.catalog.manifest.name.trim()
-    } else {
-        label
-    };
-    if !s.show_catalog_type {
-        return label.into();
-    }
-    let kind = match rail.catalog.entry.kind.as_str() {
-        "movie" => "Movies",
-        "series" => "Series",
-        "anime" => "Anime",
-        "channel" => "Channels",
-        "tv" => "TV",
-        other => other,
-    };
-    if kind.is_empty() {
-        label.into()
-    } else {
-        format!("{label} • {kind}")
-    }
+    let title = s.items.iter().find(|p| p.key == key)?.custom_title.trim();
+    (!title.is_empty()).then(|| title.to_owned())
 }
 impl Data {
     pub(crate) fn home_trailer_links(&self) -> Result<bool> {
@@ -163,6 +135,7 @@ impl Data {
     pub(crate) fn native_home_spec(&self) -> Result<HomeSpec> {
         let settings = self.native_home_settings()?;
         let mut catalogs = self.catalogs()?;
+        catalogs.append(&mut self.server_catalogs()?);
         let hero = self.native_home_hero_sources(&catalogs)?;
         let (mut collections, collection_error) = match self.collections() {
             Ok(rows) => (rows, false),
@@ -228,9 +201,11 @@ impl Data {
         while let Some((id, answer)) = answers.next().await {
             let event = match answer {
                 Ok(rail) => {
+                    // A server's row has one page.
+                    let server = super::media_servers::home::connection(&rail.catalog).is_some();
                     let loaded = Loaded {
                         rail: Arc::new(rail),
-                        pages: 1,
+                        pages: if server { ROW_PAGES } else { 1 },
                     };
                     if let Some(row) = rows.iter_mut().find(|(row, ..)| *row == id) {
                         row.2 = Some(loaded.clone());
@@ -445,7 +420,7 @@ pub(crate) mod fixture {
         let mut items = row.rail.items.clone();
         release_filter(&mut items, &pref);
         assert_eq!(items.len(), 1);
-        assert_eq!(shelf_title(&row.rail, &pref), "A custom title");
+        assert_eq!(custom_title(&row.rail, &pref).as_deref(), Some("A custom title"));
         release.send(()).unwrap();
         let second = tokio::time::timeout(Duration::from_secs(2), rx.recv())
             .await

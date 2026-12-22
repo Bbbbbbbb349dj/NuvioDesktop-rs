@@ -460,6 +460,50 @@ fn slides(rails: &[Arc<Rail>], settings: &HomeCatalogSettings) -> Vec<MetaPrevie
     }
     items.into_iter().take(8).cloned().collect()
 }
+impl Desktop {
+    /// What the rows on screen call the title with this id.
+    pub(super) fn title_on_home(&self, id: &str) -> String {
+        let opened = match &self.page {
+            Page::Catalog(rail) => Some(rail),
+            _ => None,
+        };
+        let mut items = self.rails.iter().chain(opened).flat_map(|rail| &rail.items);
+        items
+            .find(|item| item.id == id)
+            .map_or(String::new(), |item| item.name.clone())
+    }
+}
+
+/// `sectionTitle`: the title the profile gave the row, a server's own, or the catalog's name with
+/// what it holds.
+pub(super) fn row_title(rail: &Rail, settings: &HomeCatalogSettings, cx: &gpui::App) -> String {
+    use crate::locale::tr;
+    if let Some(title) = services::home::custom_title(rail, settings) {
+        return title;
+    }
+    let entry = &rail.catalog.entry;
+    if let Some(server) = services::media_servers::home::resumed(&rail.catalog) {
+        return format!("{server} · {}", tr(cx, "servers_resume_row", "Continue watching"));
+    }
+    let name = match entry.name.trim() {
+        "" => rail.catalog.manifest.name.trim(),
+        name => name,
+    };
+    let server = services::media_servers::home::connection(&rail.catalog).is_some();
+    if server || !settings.show_catalog_type || entry.kind.is_empty() {
+        return name.into();
+    }
+    let kind = match entry.kind.trim().to_lowercase().as_str() {
+        "movie" => tr(cx, "media_movies", "Movies").to_owned(),
+        "series" => tr(cx, "media_series", "Series").to_owned(),
+        "anime" => tr(cx, "media_anime", "Anime").to_owned(),
+        "channel" => tr(cx, "media_channels", "Channels").to_owned(),
+        "tv" => tr(cx, "media_tv", "TV").to_owned(),
+        _ => hero_meta::capitalized(&entry.kind),
+    };
+    let args = [name, &kind].map(crate::locale_format::Arg::Text);
+    crate::locale_format::text(cx, "home_catalog_default_title", "%1$s - %2$s", &args)
+}
 pub(super) fn padding(width: f32) -> f32 {
     if width >= 1440. {
         32.

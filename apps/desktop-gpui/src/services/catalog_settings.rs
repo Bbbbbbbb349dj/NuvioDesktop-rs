@@ -66,6 +66,11 @@ fn load_definitions(data: &Data) -> Result<Definitions> {
             }
         }
     }
+    let groups = output.rows.iter().filter_map(|row| row.addon_group).max();
+    let servers = data.server_definitions(groups.map_or(0, |last| last + 1))?;
+    output
+        .rows
+        .extend(servers.into_iter().filter(|row| seen.insert(row.key.clone())));
     for c in data.collections()? {
         if let Some(row) = collection_row(&c) {
             if !seen.insert(row.key.clone()) {

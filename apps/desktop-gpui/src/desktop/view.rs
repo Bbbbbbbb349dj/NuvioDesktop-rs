@@ -358,7 +358,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                         match *shelf {
                             super::home_index::Shelf::Rail(i) => {
                                 if let Some(rail) = a.rails.get(i) {
-                                    let title = services::home::shelf_title(rail, &a.home.settings);
+                                    let title = super::home::row_title(rail, &a.home.settings, cx);
                                     let room = super::poster_shelf::Room {
                                         width: content_width,
                                         pad,

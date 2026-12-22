@@ -191,6 +191,9 @@ mod services {
         pub fn collections(&self) -> Result<Vec<Collection>> {
             Ok(self.collections.lock().unwrap().clone())
         }
+        pub fn server_definitions(&self, _: usize) -> Result<Vec<catalog_settings::Definition>> {
+            Ok(Vec::new())
+        }
     }
     pub mod settings {
         use super::*;

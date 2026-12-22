@@ -210,13 +210,14 @@ impl Host {
         data.plugin_profile = plugin_profile;
         let database = Arc::downgrade(&data.db);
         let guard = nuvio_net::target_guard::LocalTargetGuard::with_source(Arc::new(move || {
-            database
-                .upgrade()
-                .and_then(|db| db.load_addons(addon).ok())
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|a| a.enabled)
+            let Some(db) = database.upgrade() else {
+                return Vec::new();
+            };
+            let addons = db.load_addons(addon).unwrap_or_default();
+            let addons = addons.into_iter().filter(|a| a.enabled);
+            addons
                 .map(|a| a.manifest_url)
+                .chain(media_servers::home::addresses(&db, index))
                 .collect()
         }));
         data.images = Some(
@@ -394,6 +395,9 @@ impl Data {
             .collect())
     }
     pub async fn page(&self, cat: Catalog, query: &str, genre: Option<String>, skip: u32) -> Result<Rail> {
+        if media_servers::home::connection(&cat).is_some() {
+            return self.server_page(cat, skip).await;
+        }
         // A catalog whose genre is required is requested with the genre its manifest names.
         let genre = genre.or_else(|| {
             query
@@ -460,7 +464,7 @@ impl Data {
                 .entries()
                 .iter()
                 .any(|entry| entry.parent_meta_id == id && entry.parent_meta_type == kind);
-            if !saved && !previous {
+            if !saved && !previous && !self.engines.servers.lists(id) {
                 return Err("Open the item from its media server library first.".into());
             }
             return self

@@ -24,6 +24,8 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, Weak},
 };
 
+pub(crate) mod home;
+
 const PREFIX: &str = "server_credentials.";
 const STORE_INDEX: &str = "__keys";
 const DISPLAY_SOURCE: &str = "gpui-server:";
@@ -40,6 +42,8 @@ struct State {
     visited: VecDeque<(String, Vec<String>)>,
     candidates: VecDeque<Choice>,
     download_leases: Vec<Weak<relay::Lease>>,
+    /// The titles that rows on Home showed.
+    listed: VecDeque<String>,
 }
 struct Choice {
     display: StreamItem,
@@ -544,9 +548,9 @@ impl Data {
         }
         meta.name = text(&meta.name, &session.token);
         meta.description = meta.description.take().map(|s| text(&s, &session.token));
-        meta.poster = None;
-        meta.background = None;
-        meta.logo = None;
+        meta.poster = home::picture(meta.poster.take(), &session);
+        meta.background = home::picture(meta.background.take(), &session);
+        meta.logo = home::picture(meta.logo.take(), &session);
         meta.website = None;
         meta.links.clear();
         meta.trailers.clear();
@@ -559,7 +563,7 @@ impl Data {
         for v in &mut meta.videos {
             v.title = text(&v.title, &session.token);
             v.overview = v.overview.take().map(|s| text(&s, &session.token));
-            v.thumbnail = None;
+            v.thumbnail = home::picture(v.thumbnail.take(), &session);
             v.season_poster = None;
             v.streams.clear();
         }

@@ -5,6 +5,18 @@ impl Player {
     pub(in crate::desktop) fn open_details(&mut self, kind: String, id: String, cx: &mut Context<Self>) {
         let a = self.app();
         let Some(d) = a.data.clone() else { return };
+        if kind == "collection"
+            && let Some(collection) = d.server_collection(&id, &a.title_on_home(&id))
+        {
+            self.job(
+                async move { d.page(collection, "", None, 0).await },
+                cx,
+                |v, rail, cx| {
+                    v.open_catalog(rail, cx);
+                },
+            );
+            return;
+        }
         let saved_owner = if let Page::LibraryExtras(library::Screen::SavedSection(s)) = &a.page {
             let Some(owner) = s.card_owner(a, &kind, &id) else {
                 a.notice = Some("This title is no longer in this Saved section.".into());

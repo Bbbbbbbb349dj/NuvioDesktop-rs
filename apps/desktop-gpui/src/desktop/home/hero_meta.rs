@@ -133,7 +133,7 @@ fn status(raw: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
-fn capitalized(word: &str) -> String {
+pub(super) fn capitalized(word: &str) -> String {
     let mut rest = word.chars();
     let first = rest.next().into_iter().flat_map(char::to_uppercase);
     first.chain(rest).collect()

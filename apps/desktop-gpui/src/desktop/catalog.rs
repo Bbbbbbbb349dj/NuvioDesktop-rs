@@ -436,7 +436,7 @@ impl Player {
         let a = self.app();
         let target = CatalogKey::new(&rail);
         let title = if matches!(a.page, Page::Section(Section::Home)) {
-            services::home::shelf_title(&rail, &a.home.settings)
+            super::home::row_title(&rail, &a.home.settings, cx)
         } else {
             rail.catalog.entry.name.clone()
         };
