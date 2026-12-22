@@ -3,6 +3,7 @@ use crate::services::{Data, Result};
 use nuvio_core::collections::{Collection, decode_collections};
 use nuvio_sync::{Accounts, User};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{collections::HashSet, io::Read, path::Path};
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -261,6 +262,16 @@ impl Data {
                 }
             })
     }
+    /// The account copy this computer last downloaded or uploaded.
+    fn known_copy_key(&self, user: &User) -> String {
+        format!("gpui_collections_known_{}_{}", user.id, self.profile)
+    }
+    /// When this cannot be saved, the next upload only asks for a download first.
+    fn remember_copy(&self, user: &User, copy: &[Value]) {
+        let _ = self
+            .db
+            .set_setting(&self.known_copy_key(user), &fingerprint(copy));
+    }
     pub(crate) async fn sync_collections(
         &self,
         accounts: &Accounts,
@@ -285,20 +296,63 @@ impl Data {
                 };
                 let raw = serde_json::from_value::<Vec<Value>>(remote)
                     .map_err(|_| "The server did not return a collection array.")?;
-                self.replace_archive_if(&Archive::parse(raw)?, Some(&before))
+                let archive = Archive::parse(raw)?;
+                let collections = self.replace_archive_if(&archive, Some(&before))?;
+                self.remember_copy(&user, &archive.raw);
+                Ok(collections)
             }
             CloudAction::Push => {
                 let archive = Archive::parse(before)?;
+                // The upload replaces the account's copy on every device, so it must come from it.
+                let remote = accounts
+                    .pull_collections_for(Some(&user.id), self.profile)
+                    .await
+                    .map_err(|_| "Could not read the account's collections, so nothing was sent.")?;
+                let remote = match remote {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(Value::Array(rows)) => rows,
+                    Some(_) => return Err("The server did not return a collection array.".into()),
+                };
+                let known = self
+                    .db
+                    .get_setting(&self.known_copy_key(&user))
+                    .map_err(|_| "The active profile cannot be accessed.")?;
+                check_upload(&archive.raw, &remote, known.as_deref())?;
+                verify_active(accounts, &user, self.profile).await?;
+                let sent = archive.raw.clone();
                 accounts
                     .push_collections_for(Some(&user.id), self.profile, &Value::Array(archive.raw))
                     .await
                     .map_err(|_| "Could not send collections to the selected profile.")?;
+                self.remember_copy(&user, &sent);
                 verify_active(accounts, &user, self.profile).await?;
                 self.collections()
             }
         }
     }
 }
+/// The server stores the array as `jsonb`, which gives the keys back in another order.
+fn fingerprint(copy: &[Value]) -> String {
+    let mut copy = Value::Array(copy.to_vec());
+    copy.sort_all_objects();
+    Sha256::digest(copy.to_string().as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// This app does not download collections by itself. On a new computer the local list is empty, and
+/// on another one it can be old, so an upload could erase what the account has.
+fn check_upload(local: &[Value], remote: &[Value], known: Option<&str>) -> Result<()> {
+    if local.is_empty() {
+        return Err("There are no local collections to upload. The account's copy was not changed.".into());
+    }
+    if remote.is_empty() || remote == local || known == Some(fingerprint(remote).as_str()) {
+        return Ok(());
+    }
+    Err("The account has collections this computer has not downloaded. Nothing was sent: download them first.".into())
+}
+
 async fn verify_active(accounts: &Accounts, expected: &User, profile: i32) -> Result<()> {
     if accounts.current_user().await.as_ref() != Some(expected)
         || accounts
@@ -318,6 +372,31 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::sync::Arc;
+    #[test]
+    fn an_upload_never_replaces_an_account_copy_this_computer_has_not_seen() {
+        let list =
+            |ids: &[&str]| -> Vec<Value> { ids.iter().map(|id| json!({ "id": id, "title": "T" })).collect() };
+        let account = list(&["a", "b"]);
+        // A new computer has nothing, and an older one something else.
+        assert!(check_upload(&[], &account, None).is_err());
+        assert!(check_upload(&[], &[], None).is_err());
+        assert!(check_upload(&list(&["a"]), &account, None).is_err());
+        // Changed on another device since the last download here.
+        let old = fingerprint(&list(&["a"]));
+        assert!(check_upload(&list(&["a", "c"]), &account, Some(&old)).is_err());
+        // Edited here on top of the copy the account still has, or the account has none.
+        let seen = fingerprint(&account);
+        assert!(check_upload(&list(&["a"]), &account, Some(&seen)).is_ok());
+        assert!(check_upload(&list(&["a"]), &[], None).is_ok());
+        assert!(check_upload(&account, &account, None).is_ok());
+        // The same copy, with the keys in the order the server returns them.
+        let reordered = [
+            json!({ "title": "T", "id": "a" }),
+            json!({ "title": "T", "id": "b" }),
+        ];
+        assert!(check_upload(&list(&["a"]), &reordered, Some(&seen)).is_ok());
+    }
+
     #[test]
     fn imports_exports_and_reopens_a_profile_without_reencoding_opaque_fields() {
         let folder = tempfile::tempdir().unwrap();

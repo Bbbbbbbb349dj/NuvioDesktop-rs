@@ -50,7 +50,7 @@ pub(super) fn cloud_confirmation(action: CloudAction, cx: &Context<Player>) -> D
         ),
         CloudAction::Push => (
             "Replace cloud collections?",
-            "Upload this profile’s local collections and replace its cloud copy. Other devices can receive this change.",
+            "Upload this profile’s local collections and replace its cloud copy on every device. Nothing is sent when the account has changes this computer has not downloaded.",
             "Upload and replace",
         ),
     };
