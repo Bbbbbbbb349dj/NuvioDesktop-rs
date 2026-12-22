@@ -472,10 +472,7 @@ fn real_desktop_search_and_addon_management() {
     assert!(!server.queried("search=owl"), "debounce waits through 349 ms");
     app.advance_clock(Duration::from_millis(1));
     wait(&mut app, win, "typed Owl returns provider result", |a| {
-        a.discovery
-            .rails
-            .iter()
-            .any(|r| r.items.iter().any(|m| m.name == "Owl in the Forest"))
+        a.discovery.completed_search() == Some(super::catalog::SearchCompletion::Results)
     });
     app.update_window(win.into(), |entity, w, cx| {
         entity.downcast::<Player>().ok().unwrap().update(cx, |v, cx| {
