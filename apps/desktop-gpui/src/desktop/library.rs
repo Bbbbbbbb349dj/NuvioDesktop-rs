@@ -1,6 +1,6 @@
 //! Native library subroutes. No account data is retained outside the active view stack.
 use super::view::{button, card, col, heading, muted, row};
-use super::{ActivePlayback, Context, Desktop, Page, Player, rt};
+use super::{ActivePlayback, Context, Desktop, Page, Player, Section, rt};
 mod cloud;
 mod downloads_view;
 pub(in crate::desktop) mod editor;
