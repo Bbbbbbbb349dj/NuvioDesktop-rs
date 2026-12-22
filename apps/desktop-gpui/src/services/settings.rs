@@ -51,6 +51,8 @@ pub struct PlaybackPreferences {
     pub(crate) introdb: bool,
     pub chapters: bool,
     pub threshold: UpNextSettings,
+    /// `streamAutoPlayTimeoutSeconds`.
+    pub search_seconds: i32,
     pub plain_subtitle_style: nuvio_core::subtitle_style::SubtitleStyleState,
     pub ass_subtitle_style: nuvio_core::subtitle_style::SubtitleStyleState,
     pub subtitle_strip_sdh: bool,
@@ -410,6 +412,7 @@ impl Data {
             subtitle_strip_sdh: flag(SUBTITLE_STRIP_SDH, false)?,
             subtitle_use_forced: flag(SUBTITLE_USE_FORCED, true)?,
             subtitle_show_preferred: flag(SUBTITLE_SHOW_PREFERRED, false)?,
+            search_seconds: self.stream_policy()?.timeout_seconds,
             threshold: UpNextSettings {
                 auto_play_next_episode_enabled: flag(UP_NEXT_AUTO, false)?,
                 auto_play_next_episode_fallback_enabled: flag(UP_NEXT_FALLBACK, true)?,
@@ -429,7 +432,10 @@ impl Data {
                     .preference(STILL_WATCHING_THRESHOLD)?
                     .and_then(|value| value.parse().ok())
                     .unwrap_or(defaults.still_watching_episode_threshold),
-                preload_next_episode_sources: defaults.preload_next_episode_sources,
+                preload_next_episode_sources: flag(
+                    "preload_next_episode_sources",
+                    defaults.preload_next_episode_sources,
+                )?,
             }
             .clamped(),
         })

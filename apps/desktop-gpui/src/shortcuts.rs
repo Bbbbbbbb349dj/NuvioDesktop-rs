@@ -420,7 +420,10 @@ impl Player {
             "escape" if self.pip_locked => self.pip_locked = false,
             _ if self.pip_locked => {}
             "escape" if self.still_watching_open() => self.exit_still_watching(cx),
-            // Let Tab and Enter reach the two guard actions, not the player shortcuts.
+            "enter" if self.still_watching_open() && !self.on_control(window, cx) => {
+                self.play_next_episode(cx)
+            }
+            // Tab reaches the card's two answers, and no shortcut resumes what is about to close.
             _ if self.still_watching_open() => {}
             "escape" if self.cancel_active_auto_next() => {}
             "escape" if self.playback_panel_open() => self.clear_playback_panel(),

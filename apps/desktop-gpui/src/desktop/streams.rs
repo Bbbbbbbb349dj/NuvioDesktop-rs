@@ -87,6 +87,8 @@ pub(super) struct PageState {
     resume: Option<Resume>,
     /// Chosen as the filter once, when its results show up.
     provider: Option<String>,
+    /// The result the player has open, or had last.
+    pub(super) playing: Option<StreamItem>,
     /// Playback started by itself, so Back from it does not stop at the list.
     replaced: bool,
 }

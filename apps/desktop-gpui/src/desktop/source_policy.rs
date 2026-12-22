@@ -19,6 +19,8 @@ pub(super) struct Run {
     kept: bool,
     /// The results are still being looked at.
     choosing: bool,
+    /// It takes the place of the streams list, so Back does not return to it.
+    pub(super) replaces: bool,
 }
 impl Run {
     pub(super) fn opening(&self) -> bool {
@@ -37,7 +39,7 @@ impl Player {
             return None;
         }
         let data = self.app().data.as_ref()?;
-        let policy = data.auto_play();
+        let policy = data.auto_play(meta, video);
         let kept = data
             .last_link(meta, video)
             .filter(|row| data.can_play(row) || data.engines.needs_consent(row));
@@ -51,6 +53,7 @@ impl Player {
             started: false,
             kept: kept.is_some(),
             choosing: policy.is_some(),
+            replaces: true,
             rows: kept.into_iter().collect(),
             meta: meta.clone(),
             video: video.to_owned(),
@@ -58,6 +61,31 @@ impl Player {
             fallbacks: policy.as_ref().map_or(0, AutoPlay::fallbacks),
         });
         policy.map(|policy| (ticket, policy))
+    }
+
+    /// Opens sources chosen elsewhere, in this order until one plays.
+    pub(super) fn open_chosen(
+        &mut self,
+        meta: &Arc<MetaDetails>,
+        video: &str,
+        rows: Vec<StreamItem>,
+        (fallbacks, startup_seconds): (usize, u64),
+        cx: &mut Context<Self>,
+    ) {
+        self.app().auto_stream = Some(Run {
+            ticket: NEXT.fetch_add(1, Ordering::Relaxed),
+            attempt: 0,
+            started: false,
+            kept: false,
+            choosing: false,
+            replaces: false,
+            rows: rows.into(),
+            meta: meta.clone(),
+            video: video.to_owned(),
+            startup_seconds,
+            fallbacks,
+        });
+        self.attempt_auto_stream(None, cx);
     }
 
     /// Opens the link kept from last time while the sources are searched behind it.

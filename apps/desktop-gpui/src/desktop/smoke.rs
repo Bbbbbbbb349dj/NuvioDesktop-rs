@@ -789,7 +789,8 @@ fn real_desktop_routes() {
         v.output.playback.paused && v.output.playback.position_ms >= 123_750
     });
     shot(&mut app, win, &base, "playing-up-next");
-    click(&mut app, win, 970., 371.);
+    // With the automatic start off and no known kind of release, the user picks the source.
+    action(&mut app, win, |v, cx| v.play_next_episode(cx));
     wait(&mut app, win, "Next episode opens a real source drawer", |v| {
         v.playback_panel_open() && !v.desktop.as_ref().unwrap().loading
     });
@@ -868,16 +869,21 @@ fn real_desktop_routes() {
     assert!(action(&mut app, win, |v, _| !v.autoplay_waiting()
         && matches!(&v.app().page,Page::Streams{video,..} if video=="tt0000002:1:1")));
     let requests = clips.alternate_requests.load(Ordering::Relaxed);
+    // Headless GPUI uses its own deterministic timer clock. The decoder and HTTP remain real, so
+    // the search needs real time before the countdown runs.
+    let tick = |app: &mut HeadlessAppContext| {
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(100));
+            app.run_until_parked();
+            app.advance_clock(Duration::from_secs(1));
+        }
+    };
     restart_first(&mut app, win);
-    // Headless GPUI uses its own deterministic timer clock. The decoder and HTTP remain real.
-    for _ in 0..8 {
-        app.run_until_parked();
-        app.advance_clock(Duration::from_secs(1));
-    }
+    tick(&mut app);
     wait(
         &mut app,
         win,
-        "opted-in countdown starts the unambiguous aired episode",
+        "opted-in countdown starts the aired episode",
         |v| {
             matches!(&v.desktop.as_ref().unwrap().page,Page::Streams{video,..} if video=="tt0000002:2:1")
                 && clips.alternate_requests.load(Ordering::Relaxed) > requests
@@ -893,12 +899,6 @@ fn real_desktop_routes() {
     assert!(settings.threshold.still_watching_enabled);
     assert_eq!(settings.threshold.still_watching_episode_threshold, 2);
 
-    let tick = |app: &mut HeadlessAppContext| {
-        for _ in 0..8 {
-            app.run_until_parked();
-            app.advance_clock(Duration::from_secs(1));
-        }
-    };
     let reach_guard = |app: &mut HeadlessAppContext| {
         restart_first(app, win);
         tick(app);
@@ -944,7 +944,8 @@ fn real_desktop_routes() {
     );
 
     reach_guard(&mut app);
-    click(&mut app, win, 554., 326.);
+    action(&mut app, win, |v, cx| v.play_next_episode(cx));
+    tick(&mut app);
     wait(
         &mut app,
         win,

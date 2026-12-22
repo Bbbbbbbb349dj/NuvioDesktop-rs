@@ -990,14 +990,11 @@ impl Render for Player {
             });
         let root = root
             .when_some(
-                (self.pip.is_none()
-                    && self.panel.is_none()
-                    && !self.playback_panel_open()
-                    && !self.still_watching_open())
-                // Keep the prompts anchored independently of the transport's timeout.
-                // Otherwise hovering a previously hidden HUD relocates its actionable target.
-                .then(|| self.playback_prompts(m.pad, m.bottom + 148., width, cx))
-                .flatten(),
+                (self.pip.is_none() && self.panel.is_none() && !self.playback_panel_open())
+                    // Keep the prompts anchored independently of the transport's timeout.
+                    // Otherwise hovering a previously hidden HUD relocates its actionable target.
+                    .then(|| self.playback_prompts(m.pad, m.bottom + 148., width, cx))
+                    .flatten(),
                 |root, prompts| root.child(prompts),
             )
             .when_some(
@@ -1009,8 +1006,7 @@ impl Render for Player {
                 .flatten(),
                 |root, prompt| root.child(prompt),
             )
-            .when_some(self.playback_drawer(width, cx), |root, drawer| root.child(drawer))
-            .when_some(self.still_watching_prompt(cx), |root, prompt| root.child(prompt));
+            .when_some(self.playback_drawer(width, cx), |root, drawer| root.child(drawer));
         root.when_some(self.panel, |root, panel| {
             root.child(self.choices(panel, width, height, cx))
         })

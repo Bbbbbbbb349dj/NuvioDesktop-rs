@@ -3,7 +3,9 @@
 use super::{Data, now};
 use nuvio_core::{
     meta::MetaDetails,
-    stream_auto_play::cache::{CachedStreamLink, content_key, stream_link_key, valid_entry},
+    stream_auto_play::cache::{
+        CachedStreamLink, PersistedBingeGroup, binge_group_keys, content_key, stream_link_key, valid_entry,
+    },
     streams::{StreamBehaviorHints, StreamItem, StreamProxyHeaders},
 };
 use nuvio_storage::profile_setting_key;
@@ -63,6 +65,38 @@ impl Data {
 
     pub(crate) fn forget_link(&self, meta: &MetaDetails, video: &str) {
         let _ = self.db.remove_setting(&self.link_key(meta, video));
+    }
+
+    /// `BingeGroupCacheRepository`: the kind of release a series last played.
+    pub(super) fn binge_group(&self, title: &str) -> Option<PersistedBingeGroup> {
+        let [group, filename, info_hash] = binge_group_keys(title).map(|key| {
+            self.db
+                .get_setting(&profile_setting_key(&key, self.profile))
+                .ok()?
+        });
+        Some(PersistedBingeGroup {
+            binge_group: group?,
+            filename,
+            info_hash,
+        })
+    }
+
+    pub(crate) fn keep_binge_group(&self, title: &str, row: &StreamItem) {
+        let Some(group) = row.behavior_hints.binge_group.as_deref() else {
+            return;
+        };
+        let values = [
+            Some(group),
+            row.behavior_hints.filename.as_deref(),
+            row.info_hash.as_deref(),
+        ];
+        for (key, value) in binge_group_keys(title).into_iter().zip(values) {
+            let key = profile_setting_key(&key, self.profile);
+            let _ = match value.filter(|value| !value.trim().is_empty()) {
+                Some(value) => self.db.set_setting(&key, value),
+                None => self.db.remove_setting(&key),
+            };
+        }
     }
 
     pub(crate) fn resume_point(&self, meta: &MetaDetails, video: &str) -> Option<ResumePoint> {

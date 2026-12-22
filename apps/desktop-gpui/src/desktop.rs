@@ -41,6 +41,7 @@ mod links;
 mod localized_stream_details_fixture;
 mod media_servers;
 mod navigation;
+mod next_episode;
 mod party;
 pub(crate) use party::PlaybackDock;
 mod people;

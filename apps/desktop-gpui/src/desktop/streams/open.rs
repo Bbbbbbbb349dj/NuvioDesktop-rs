@@ -354,6 +354,7 @@ impl Player {
         };
         let title = m.name.clone();
         let opening = streams::Opening::of(&row);
+        let played = row.clone();
         let preparing_from_streams = matches!(&self.app().page, Page::Streams {meta, video, ..}
             if meta.id == m.id && meta.kind == m.kind && *video == vid);
         let writes = self.app().finishing.clone();
@@ -444,8 +445,11 @@ impl Player {
                     resize_mode,
                     cx,
                 );
-                v.app().auto_stream = auto_stream;
-                v.app().stream_page.replaced |= automatic;
+                d.keep_binge_group(&m.id, &played);
+                let a = v.app();
+                a.stream_page.replaced |= auto_stream.as_ref().is_some_and(|run| run.replaces);
+                a.stream_page.playing = Some(played);
+                a.auto_stream = auto_stream;
                 if automatic && v.commands.is_none() {
                     v.attempt_auto_stream(None, cx);
                     return;
