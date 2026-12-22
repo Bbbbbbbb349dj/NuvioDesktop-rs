@@ -1890,7 +1890,8 @@ fn real_desktop_metadata_credits() {
         },
     );
     shot(&mut app, win, &base, "metadata-person");
-    click(&mut app, win, 128., 445.);
+    // The first credit, right of the biography.
+    click(&mut app, win, 520., 215.);
     wait(
         &mut app,
         win,
