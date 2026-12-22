@@ -16,9 +16,6 @@ pub(super) struct Home {
     pub(super) detail_trailer: Option<super::detail_trailer::Modal>,
     pub(super) continue_rows: services::continue_watching::Rows,
     pub(super) continue_resume: Option<super::continue_watching::Resume>,
-    pub(super) continue_actions: Option<super::continue_watching::Actions>,
-    pub(super) continue_hold: Option<super::continue_watching::Hold>,
-
     pub(super) settings: HomeCatalogSettings,
     catalog_order: Vec<String>,
     pub(super) shelves: Vec<super::home_index::Shelf>,
@@ -48,8 +45,6 @@ impl Home {
 
     pub(super) fn cancel_trailers(&mut self) {
         self.detail_trailer = None;
-        self.continue_actions = None;
-        self.continue_hold = None;
         self.trailer_preview.cancel();
         self.cancel_trailer_link();
     }
@@ -461,8 +456,8 @@ pub(super) fn skeleton_row(a: &Desktop, width: f32, pad: f32, cx: &Context<Playe
     let landscape = style.is_some_and(|s| s.catalog_landscape_mode_enabled);
     let labels = !style.is_some_and(|s| s.hide_labels_enabled);
     let radius = style.map_or(12., |s| s.corner_radius_dp.clamp(0, 32) as f32);
-    let edge = super::view::shelf_card_width(a);
-    let height = (edge / if landscape { 1.77 } else { 0.675 }).round();
+    let edge = super::poster_shelf::look(a).width;
+    let height = super::poster_shelf::look(a).height;
     let mut posters = div().flex().gap(px(10.)).overflow_hidden();
     for _ in 0..((width - pad).max(0.) / (edge + 10.)) as usize + 2 {
         let mut poster = div()

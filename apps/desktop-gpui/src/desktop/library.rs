@@ -1,5 +1,5 @@
 //! Native library subroutes. No account data is retained outside the active view stack.
-use super::view::{button, card, col, heading, muted, row};
+use super::view::{button, col, heading, muted, row};
 use super::{ActivePlayback, Context, Desktop, Page, Player, Section, rt};
 mod cloud;
 mod downloads_view;
@@ -339,9 +339,10 @@ fn folder_contents(layout: &FolderLayout, a: &Desktop, width: f32, cx: &Context<
             let cards = page.items.iter().take(group.limit).enumerate().fold(
                 row().id(("folder-source-shelf", i)).overflow_x_scroll(),
                 |lane, (n, m)| {
-                    lane.child(card(
+                    lane.child(super::poster_card::card(
                         ("collection-item", i * 10_000 + n),
-                        (&m.name, &m.kind, &m.id, m.poster.as_deref()),
+                        m,
+                        super::poster_shelf::look(a),
                         a,
                         cx,
                     ))
@@ -349,22 +350,16 @@ fn folder_contents(layout: &FolderLayout, a: &Desktop, width: f32, cx: &Context<
             );
             view = view.child(cards);
         } else {
-            let cards =
-                page.items
-                    .iter()
-                    .take(group.limit)
-                    .enumerate()
-                    .fold(row().flex_wrap(), |grid, (n, m)| {
-                        let control = card(
-                            ("collection-item", n),
-                            (&m.name, &m.kind, &m.id, m.poster.as_deref()),
-                            a,
-                            cx,
-                        );
-                        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-                        let control = tmdb_fixture_probe(control, &format!("item-{n}"));
-                        grid.child(control)
-                    });
+            let cards = page.items.iter().take(group.limit).enumerate().fold(
+                row().flex_wrap().items_start(),
+                |grid, (n, m)| {
+                    let look = super::poster_shelf::poster_look(a);
+                    let control = super::poster_card::card(("collection-item", n), m, look, a, cx);
+                    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+                    let control = tmdb_fixture_probe(control, &format!("item-{n}"));
+                    grid.child(control)
+                },
+            );
             view = view.child(cards);
         }
         if page.items.is_empty() && !a.loading {
@@ -484,7 +479,7 @@ pub(super) fn view(screen: &Screen, a: &Desktop, width: f32, height: f32, cx: &C
             if c.folders.is_empty() {
                 view = view.child(muted("This collection has no folders."));
             }
-            view.child(folder_cards(c, 0, a, cx))
+            view.child(folder_cards(c, 0, 0., a, cx))
         }
 
         Screen::Folder(layout) => folder_contents(layout, a, width, cx),
@@ -570,8 +565,8 @@ impl Player {
     }
 }
 
-fn folder_cards(c: &Collection, key: usize, a: &Desktop, cx: &Context<Player>) -> Div {
-    let mut cards = row().items_start();
+fn folder_cards(c: &Collection, key: usize, pad: f32, a: &Desktop, cx: &Context<Player>) -> Div {
+    let mut cards = row().items_start().gap(px(10.)).px(px(pad));
     for (i, f) in c.folders.iter().enumerate() {
         let folder = f.clone();
         let collection = c.clone();
@@ -628,6 +623,7 @@ fn folder_cards(c: &Collection, key: usize, a: &Desktop, cx: &Context<Player>) -
             ("collection-shelf", key),
             super::home_scroll::ShelfKey::Collection(c.id.clone()),
             cards,
+            pad,
             a,
             cx,
         )
@@ -636,20 +632,23 @@ fn folder_cards(c: &Collection, key: usize, a: &Desktop, cx: &Context<Player>) -
     };
     div().child(cards)
 }
-pub(super) fn home_collection_row(c: &Collection, i: usize, a: &Desktop, cx: &Context<Player>) -> Div {
-    let collection = Arc::new(c.clone());
+/// `HomeCollectionRowSection`: its title leads nowhere, only its folders open.
+pub(super) fn home_collection_row(
+    c: &Collection,
+    i: usize,
+    pad: f32,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Div {
+    let title = Some(c.title.trim()).filter(|title| !title.is_empty());
+    let leads = None::<fn(&mut Player, &mut Context<Player>)>;
     col()
-        .child(row().child(div().text_xl().child(c.title.clone())).child(button(
-            ("see-collection", i),
-            "See all",
-            cx,
-            move |v, cx| {
-                v.app()
-                    .navigate(Page::LibraryExtras(Screen::Collection(collection.clone())), true);
-                cx.notify()
-            },
-        )))
-        .child(folder_cards(c, i + 1, a, cx))
+        .gap(px(10.))
+        .pb(px(12.))
+        .children(title.map(|title| {
+            super::poster_shelf::header(("collection-head", i), title.to_owned(), pad, leads, a, cx)
+        }))
+        .child(folder_cards(c, i + 1, pad, a, cx))
 }
 fn format_size(bytes: i64) -> String {
     let n = bytes.max(0) as f64;

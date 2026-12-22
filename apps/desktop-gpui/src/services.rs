@@ -269,6 +269,8 @@ pub struct Data {
     pub client: AddonClient,
     pub images: Option<nuvio_net::ImageCache>,
     poster_membership: Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
+    poster_watched: Arc<std::sync::RwLock<poster::WatchedPosters>>,
+    pub(crate) card_depth: poster::CardDepth,
     debrid: debrid::Debrid,
     searches: stream_search::Sessions,
 }
@@ -328,6 +330,8 @@ impl Data {
             poster_membership: Arc::new(std::sync::RwLock::new(
                 db.load_library_membership(profile).unwrap_or_default(),
             )),
+            poster_watched: Default::default(),
+            card_depth: poster::CardDepth::load(&db, profile),
             db,
             images: None,
             profile,

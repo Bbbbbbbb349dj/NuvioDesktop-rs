@@ -27,6 +27,7 @@ pub(crate) struct DetailsState {
 impl Data {
     pub(crate) fn details_state(&self, m: &MetaDetails) -> Result<DetailsState> {
         let seen = WatchedState::decode(self.db.watched_payload(self.profile).map_err(err)?.as_deref());
+        self.show_watched_posters(&seen);
         let progress = self.progress()?;
         let mut watched_episodes = std::collections::HashSet::new();
         let mut episode_progress = std::collections::HashMap::new();

@@ -15,6 +15,14 @@ const SLIDE: Duration = Duration::from_millis(220);
 /// An action shorter than this shows no indicator at all.
 const PATIENCE: Duration = Duration::from_millis(250);
 
+impl Desktop {
+    /// Shows a message, also when it is the one shown last.
+    pub(super) fn notify(&mut self, message: String) {
+        self.toasts.seen = None;
+        self.notice = Some(message);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Toasts {
     /// The notice last looked at, so that each one is shown once.

@@ -1,6 +1,6 @@
 //! Native people, credits, production companies, networks and related collections.
 use super::{
-    view::{button, card, col, heading, input, muted, row},
+    view::{button, col, heading, input, muted, row},
     *,
 };
 use gpui::{Div, FontWeight, Role, div, px, rgb};
@@ -382,9 +382,10 @@ fn artwork(a: &Desktop, url: Option<&str>, edge: f32) -> Div {
 fn shelf(title: &str, items: &[MetaPreview], index: usize, a: &Desktop, cx: &Context<Player>) -> Div {
     let mut cards = row().id(("metadata-rail", index)).overflow_x_scroll();
     for (i, p) in items.iter().take(200).enumerate() {
-        cards = cards.child(card(
+        cards = cards.child(super::poster_card::card(
             ("metadata-card", index * 1000 + i),
-            (&p.name, &p.kind, &p.id, p.poster.as_deref()),
+            p,
+            super::poster_shelf::poster_look(a),
             a,
             cx,
         ))

@@ -1,6 +1,6 @@
 //! Native MetaDetailsScreen. Show only sections backed by the returned metadata.
 use super::{
-    view::{button, card, col, muted, row},
+    view::{button, col, muted, row},
     *,
 };
 use gpui::{Div, FontWeight, ObjectFit, Role, div, linear_color_stop, linear_gradient, px, rgb, rgba, svg};
@@ -612,11 +612,15 @@ pub(super) fn screen(
             SectionKey::MoreLikeThis
         }) && !items.is_empty()
         {
-            let mut list = row().id(("detail-shelf", group)).overflow_x_scroll();
+            let mut list = row()
+                .id(("detail-shelf", group))
+                .items_start()
+                .overflow_x_scroll();
             for (i, m) in items.iter().enumerate() {
-                list = list.child(card(
+                list = list.child(super::poster_card::card(
                     ("detail-tile", group * 10000 + i),
-                    (&m.name, &m.kind, &m.id, m.poster.as_deref()),
+                    m,
+                    super::poster_shelf::poster_look(a),
                     a,
                     cx,
                 ))

@@ -39,9 +39,121 @@ fn format_pattern(pattern: &str, args: &[Arg<'_>]) -> Option<String> {
     used.iter().all(|value| *value).then_some(result)
 }
 
+/// `formatReleaseDateForDisplay`: a date as `d MMMM y` in the interface language, and anything
+/// that is no date, such as a year, as it came.
+pub(crate) fn release_date(cx: &App, raw: &str) -> String {
+    let date = nuvio_core::release_date::parse_episode_release_local_date_in(
+        Some(raw),
+        &nuvio_core::release_date::SystemZone,
+    );
+    let parts = date.as_deref().and_then(|date| {
+        let mut parts = date.splitn(3, '-').map(|part| part.parse::<i32>().ok());
+        Some((parts.next()??, parts.next()??, parts.next()??))
+    });
+    let Some((year, month @ 1..=12, day)) = parts else {
+        return raw.to_owned();
+    };
+    let (key, english) = MONTHS[month as usize - 1];
+    long_date(
+        crate::locale::code(cx),
+        year,
+        month,
+        crate::locale::tr(cx, key, english),
+        day,
+    )
+}
+
+/// `formatShortReleaseDate`: `d MMM`, with the year when it is not this one.
+pub(crate) fn short_release_date(cx: &App, raw: &str, today: &str) -> String {
+    let date = nuvio_core::release_date::parse_episode_release_local_date_in(
+        Some(raw),
+        &nuvio_core::release_date::SystemZone,
+    );
+    let Some(date) = date else { return raw.to_owned() };
+    let mut parts = date
+        .splitn(3, '-')
+        .map(|part| part.parse::<usize>().unwrap_or_default());
+    let (Some(year), Some(month @ 1..=12), Some(day)) = (parts.next(), parts.next(), parts.next()) else {
+        return raw.to_owned();
+    };
+    let (key, english) = SHORT_MONTHS[month - 1];
+    let month = crate::locale::tr(cx, key, english);
+    if today.starts_with(&format!("{year:04}")) {
+        format!("{day} {month}")
+    } else {
+        format!("{day} {month} {year}")
+    }
+}
+
+/// A text with one form for a single thing and another for the rest. The dictionaries keep both
+/// under one key, and `build.rs` splits them.
+pub(crate) fn plural(cx: &App, keys: [&str; 2], english: [&'static str; 2], count: i32) -> String {
+    let form = usize::from(count != 1);
+    text(cx, keys[form], english[form], &[Arg::Number(count)])
+}
+
+const SHORT_MONTHS: [(&str, &str); 12] = [
+    ("date_month_short_jan", "Jan"),
+    ("date_month_short_feb", "Feb"),
+    ("date_month_short_mar", "Mar"),
+    ("date_month_short_apr", "Apr"),
+    ("date_month_short_may", "May"),
+    ("date_month_short_jun", "Jun"),
+    ("date_month_short_jul", "Jul"),
+    ("date_month_short_aug", "Aug"),
+    ("date_month_short_sep", "Sep"),
+    ("date_month_short_oct", "Oct"),
+    ("date_month_short_nov", "Nov"),
+    ("date_month_short_dec", "Dec"),
+];
+
+const MONTHS: [(&str, &str); 12] = [
+    ("date_month_january", "January"),
+    ("date_month_february", "February"),
+    ("date_month_march", "March"),
+    ("date_month_april", "April"),
+    ("date_month_may", "May"),
+    ("date_month_june", "June"),
+    ("date_month_july", "July"),
+    ("date_month_august", "August"),
+    ("date_month_september", "September"),
+    ("date_month_october", "October"),
+    ("date_month_november", "November"),
+    ("date_month_december", "December"),
+];
+
+/// The order and joining words of a long date. The months are the dictionaries' own names, so the
+/// languages that decline them after a number show the plain form.
+fn long_date(code: &str, year: i32, month: i32, name: &str, day: i32) -> String {
+    let small = || name.to_lowercase();
+    match code {
+        "en" => format!("{name} {day}, {year}"),
+        "ja" | "zh" | "zh-Hant" => format!("{year}年{month}月{day}日"),
+        "es" | "pt" | "pt-BR" => format!("{day} de {} de {year}", small()),
+        "de" => format!("{day}. {name} {year}"),
+        "cs" | "nb" | "sk" => format!("{day}. {} {year}", small()),
+        "hr" => format!("{day}. {} {year}.", small()),
+        "hu" => format!("{year}. {} {day}.", small()),
+        "bg" | "ru" => format!("{day} {} {year} г.", small()),
+        "uk" => format!("{day} {} {year} р.", small()),
+        "vi" | "bn" | "ta" => format!("{day} {}, {year}", small()),
+        "fr" | "it" | "nl" | "pl" | "ro" => format!("{day} {} {year}", small()),
+        _ => format!("{day} {name} {year}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn long_dates_follow_the_language() {
+        assert_eq!(long_date("en", 2026, 1, "January", 5), "January 5, 2026");
+        assert_eq!(long_date("pt", 2026, 1, "Janeiro", 5), "5 de janeiro de 2026");
+        assert_eq!(long_date("de", 2026, 1, "Januar", 5), "5. Januar 2026");
+        assert_eq!(long_date("hu", 2026, 1, "január", 5), "2026. január 5.");
+        assert_eq!(long_date("zh", 2026, 1, "1月", 5), "2026年1月5日");
+        assert_eq!(long_date("tr", 2026, 1, "Ocak", 5), "5 Ocak 2026");
+    }
     #[test]
     fn release_caption_templates_reorder_but_do_not_reparse_provider_content() {
         let args = [Arg::Number(1), Arg::Number(42), Arg::Text("Provider title %1$d")];

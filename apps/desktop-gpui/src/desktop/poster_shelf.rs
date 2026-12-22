@@ -1,0 +1,197 @@
+//! A row of titles (`HomeCatalogRowSection`): its name, the way to all of them and the posters,
+//! of which only the ones near the window are drawn.
+use super::{
+    home_scroll::{HomeScroll, ShelfKey},
+    poster_card::{self, Look},
+    *,
+};
+use gpui::{Div, FontWeight, Role, ScrollHandle, Stateful, div, prelude::*, px, rgb, svg};
+
+/// `NuvioShelfSection(itemSpacing = 10.dp)`.
+pub(super) const GAP: f32 = 10.;
+const BEYOND: usize = 4;
+
+/// `desktopCatalogShelfPosterBaseWidthDp`, and `landscapePosterWidth` for wide artwork.
+pub(super) fn look(a: &Desktop) -> Look {
+    let style = a.data.as_ref().map(|d| &d.poster);
+    let width = (style.map_or(126, |s| s.width_dp).clamp(64, 320) as f32 * 1.4).round();
+    if style.is_some_and(|s| s.catalog_landscape_mode_enabled) {
+        Look::shelf((width * 180. / 110.).round(), true)
+    } else {
+        Look::shelf(width, false)
+    }
+}
+
+/// The same width with the posters' own shape, for grids, which never use wide artwork.
+pub(super) fn poster_look(a: &Desktop) -> Look {
+    let width = a.data.as_ref().map_or(126, |d| d.poster.width_dp).clamp(64, 320) as f32 * 1.4;
+    Look::shelf(width.round(), false)
+}
+
+/// `homeCatalogPreviewLimitForWidth`: a row leads on to its catalog when it has more than this.
+fn preview_limit(width: f32, pad: f32, card: f32) -> usize {
+    let visible = (((width - pad * 2.).max(0.) + GAP) / (card + GAP)).ceil();
+    18.max(visible as usize)
+}
+
+/// Which cards stand near the window, for a row scrolled by `offset`.
+fn window(offset: f32, width: f32, pad: f32, card: f32, count: usize) -> std::ops::Range<usize> {
+    let stride = card + GAP;
+    let first = (((offset - pad).max(0.) / stride) as usize).saturating_sub(BEYOND);
+    let shown = (width / stride).ceil() as usize + BEYOND * 2 + 1;
+    first.min(count)..(first + shown).min(count)
+}
+
+/// The title of a row and, when it leads somewhere, the round arrow.
+pub(super) fn header(
+    id: impl Into<gpui::ElementId>,
+    title: String,
+    pad: f32,
+    open: Option<impl Fn(&mut Player, &mut Context<Player>) + Clone + 'static>,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
+    let label = div()
+        .id("shelf-title")
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .text_size(px(19.44))
+        .line_height(px(25.92))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(0xf5f7f8))
+        .child(title.clone());
+    let head = div()
+        .id(id)
+        .h(px(32.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .px(px(pad));
+    let Some(open) = open else {
+        return head.child(label);
+    };
+    let ring = |s: gpui::StyleRefinement| s.border_2().border_color(rgb(0xf5f7f8));
+    let from_title = open.clone();
+    head.child(
+        label
+            .role(Role::Button)
+            .aria_label(title.clone())
+            .tab_index(0)
+            .cursor_pointer()
+            .rounded(px(8.))
+            .focus_visible(ring)
+            .on_click(cx.listener(move |v, _, _, cx| from_title(v, cx))),
+    )
+    .child(
+        div()
+            .id("shelf-all")
+            .role(Role::Button)
+            .aria_label(format!(
+                "{}: {title}",
+                crate::locale::tr(cx, "home_view_all", "View All")
+            ))
+            .tab_index(0)
+            .cursor_pointer()
+            .flex_none()
+            .size(px(32.))
+            .rounded(px(16.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(shell::colors(a).background_elevated.to_rgb_u32()))
+            .hover(|s| s.bg(rgb(0x313131)))
+            .focus_visible(ring)
+            .on_click(cx.listener(move |v, _, _, cx| open(v, cx)))
+            .child(
+                svg()
+                    .path("material:keyboardArrowRight")
+                    .size(px(16.))
+                    .text_color(rgb(0x969ca3)),
+            ),
+    )
+}
+
+/// Where a row is shown: `width` is the page's, up to the window's edge.
+#[derive(Clone, Copy)]
+pub(super) struct Room<'a> {
+    pub(super) width: f32,
+    pub(super) pad: f32,
+    pub(super) scrolls: &'a HomeScroll,
+    pub(super) page: &'a ScrollHandle,
+}
+
+pub(super) fn rail(
+    rail: &Arc<Rail>,
+    index: usize,
+    title: String,
+    room: Room<'_>,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Div {
+    let look = look(a);
+    let key = ShelfKey::Catalog {
+        provider: rail.catalog.manifest.id.clone(),
+        kind: rail.catalog.entry.kind.clone(),
+        id: rail.catalog.entry.id.clone(),
+    };
+    let count = rail.items.len().min(services::home::ROW_ITEMS);
+    let offset = -f32::from(room.scrolls.handle(key.clone()).offset().x);
+    let near = window(offset, room.width, room.pad, look.width, count);
+    let stride = look.width + GAP;
+    let lead = near.start as f32 * stride;
+    let trail = (count - near.end) as f32 * stride;
+    let mut posters = div()
+        .flex()
+        .items_start()
+        .gap(px(GAP))
+        .pl(px(room.pad + lead))
+        .pr(px(room.pad + trail));
+    for (i, item) in rail.items[near.clone()].iter().enumerate() {
+        posters = posters.child(poster_card::card(
+            (gpui::SharedString::from(format!("shelf-{index}")), near.start + i),
+            item,
+            look,
+            a,
+            cx,
+        ));
+    }
+    let leads_on = rail.skip as usize > preview_limit(room.width, room.pad, look.width) || rail.more;
+    let all = rail.clone();
+    let open = leads_on.then_some(move |v: &mut Player, cx: &mut Context<Player>| {
+        v.open_catalog(all.clone(), cx);
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .pb(px(12.))
+        .child(header(("shelf-head", index), title, room.pad, open, a, cx))
+        .child(room.scrolls.shelf(
+            ("shelf", index),
+            key,
+            posters,
+            room.page,
+            room.pad,
+            shell::colors(a).background_card.to_rgb_u32(),
+            cx.listener(|v, _, _, cx| {
+                v.app().hold = None;
+                cx.notify();
+            }),
+        ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_row_draws_the_cards_near_the_window_only() {
+        assert_eq!(window(0., 1200., 28., 176., 64), 0..16);
+        assert_eq!(window(1_888., 1200., 28., 176., 64), 6..22);
+        assert_eq!(window(99_999., 1200., 28., 176., 64), 64..64);
+        assert_eq!(window(0., 1200., 28., 176., 3), 0..3);
+        assert_eq!(preview_limit(1200., 28., 176.), 18);
+        assert_eq!(preview_limit(5000., 28., 176.), 27);
+    }
+}

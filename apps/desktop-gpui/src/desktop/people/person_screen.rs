@@ -696,13 +696,15 @@ fn rails(
                         _ => "upcoming",
                     },
                 ))
-                .child(
-                    state
-                        .shelves
-                        .shelf(("person-rail", bucket), shelf_key, cards, parent, |_, w, _| {
-                            w.refresh()
-                        }),
-                ),
+                .child(state.shelves.shelf(
+                    ("person-rail", bucket),
+                    shelf_key,
+                    cards,
+                    parent,
+                    0.,
+                    super::super::shell::colors(a).background_card.to_rgb_u32(),
+                    |_, w, _| w.refresh(),
+                )),
         );
     }
     result

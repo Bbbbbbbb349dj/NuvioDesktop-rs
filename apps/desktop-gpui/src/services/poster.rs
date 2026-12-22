@@ -2,6 +2,7 @@
 //! intact and use the database's scoped transaction so independent preference edits commute.
 use super::*;
 use nuvio_core::poster::PosterCardStyle;
+use nuvio_trackers::progress::is_series_like;
 #[derive(Clone, Copy)]
 pub(crate) enum Edit {
     Hover(bool),
@@ -55,9 +56,151 @@ impl Data {
             .map_err(err)
     }
 }
+/// `CardDepthStyleRepository`: an edge of light and a sheen over cards. Off unless chosen.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct CardDepth {
+    pub enabled: bool,
+    pub edge_strength: i64,
+    pub sheen_strength: i64,
+    pub edge_coverage: i64,
+    pub posters_enabled: bool,
+    pub continue_watching_enabled: bool,
+    pub episode_cards_enabled: bool,
+    pub cast_enabled: bool,
+    pub trailers_enabled: bool,
+}
+impl Default for CardDepth {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            edge_strength: 28,
+            sheen_strength: 10,
+            edge_coverage: 0,
+            posters_enabled: true,
+            continue_watching_enabled: true,
+            episode_cards_enabled: true,
+            cast_enabled: true,
+            trailers_enabled: true,
+        }
+    }
+}
+impl CardDepth {
+    pub(crate) fn load(db: &Database, profile: i32) -> Self {
+        db.get_setting(&nuvio_storage::profile_setting_key("card_depth_style", profile))
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
+    }
+}
+
+/// The titles whose posters carry the watched mark, movies and whole series alike.
+#[derive(Default)]
+pub(super) struct WatchedPosters(std::collections::HashSet<String>);
+impl WatchedPosters {
+    pub(super) fn of(state: &WatchedState) -> Self {
+        let (titles, series) = state.poster_keys();
+        let known = |key: &str| {
+            let (kind, id) = key.strip_suffix(":-1:-1")?.split_once(':')?;
+            Some((is_series_like(kind, true), watched_poster_key(kind, id)))
+        };
+        let titles = titles.iter().filter_map(|key| known(key));
+        let series = series
+            .iter()
+            .filter_map(|key| known(key))
+            .filter(|(series, _)| *series);
+        Self(titles.chain(series).map(|(_, key)| key).collect())
+    }
+}
+
+/// `watchedItemTypeAliases`: sources name the same kind of title in several ways.
+fn watched_poster_key(kind: &str, id: &str) -> String {
+    let kind = kind.trim().to_ascii_lowercase();
+    let group = match kind.as_str() {
+        "film" => "movie",
+        kind if is_series_like(kind, true) => "series",
+        kind => kind,
+    };
+    format!("{group}:{}", id.trim())
+}
+
+impl Data {
+    /// Called wherever the watched history has just been read or changed.
+    pub(super) fn show_watched_posters(&self, state: &WatchedState) {
+        if let Ok(mut posters) = self.poster_watched.write() {
+            *posters = WatchedPosters::of(state);
+        }
+    }
+    pub(crate) fn poster_watched(&self, kind: &str, id: &str) -> bool {
+        self.poster_watched
+            .read()
+            .is_ok_and(|posters| posters.0.contains(&watched_poster_key(kind, id)))
+    }
+
+    /// Adds the title to the library or takes it out, against what the menu showed. Returns
+    /// whether it is there now.
+    pub(crate) fn set_poster_saved(&self, item: &MetaPreview, saved: bool) -> Result<()> {
+        if saved {
+            self.db
+                .upsert_library_item(self.profile, &LibraryItem::from_preview(item, now()))
+        } else {
+            self.db
+                .remove_library_item(self.profile, &item.kind, &item.id)
+                .map(|_| ())
+        }
+        .map_err(err)?;
+        self.set_poster_membership(&item.kind, &item.id, saved);
+        Ok(())
+    }
+
+    /// `togglePosterWatched`: a film by itself, a series with all its released episodes.
+    pub(crate) async fn toggle_poster_watched(&self, item: &MetaPreview) -> Result<()> {
+        if is_series_like(&item.kind, true) {
+            let meta = self.meta(&item.kind, &item.id).await?;
+            return self.toggle_title_watched(&meta, None).map(|_| ());
+        }
+        let meta = MetaDetails {
+            id: item.id.clone(),
+            kind: item.kind.clone(),
+            name: item.name.clone(),
+            poster: item.poster.clone(),
+            release_info: item.release_info.clone(),
+            ..Default::default()
+        };
+        self.toggle_title_watched(&meta, None).map(|_| ())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn watched_posters_know_every_name_of_a_kind() {
+        let db = Arc::new(Database::open_in_memory().unwrap());
+        let data = Data::new(db.clone(), 1, 1).unwrap();
+        let film = MetaDetails {
+            id: "tt1".into(),
+            kind: "movie".into(),
+            ..Default::default()
+        };
+        data.toggle_title_watched(&film, None).unwrap();
+        assert!(data.poster_watched("movie", "tt1") && data.poster_watched("Film", "tt1"));
+        assert!(!data.poster_watched("series", "tt1") && !data.poster_watched("movie", "tt2"));
+        data.toggle_title_watched(&film, None).unwrap();
+        assert!(!data.poster_watched("movie", "tt1"));
+    }
+
+    #[test]
+    fn card_depth_is_off_until_chosen() {
+        let db = Arc::new(Database::open_in_memory().unwrap());
+        assert_eq!(CardDepth::load(&db, 1), CardDepth::default());
+        db.set_setting("card_depth_style", r#"{"enabled":true,"edgeStrength":40}"#)
+            .unwrap();
+        let depth = CardDepth::load(&db, 1);
+        assert!(
+            depth.enabled && depth.posters_enabled && depth.edge_strength == 40 && depth.sheen_strength == 10
+        );
+    }
     #[test]
     fn changes_preserve_unrecognized_and_concurrent_profile_fields() {
         let db = Arc::new(Database::open_in_memory().unwrap());

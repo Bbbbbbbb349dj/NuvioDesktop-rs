@@ -86,6 +86,15 @@ impl Artwork {
             .find(|e| e.key.1 == 1920 && !e.key.2 && e.key.0 == url)
             .and_then(|e| e.dominant_rgb)
     }
+    /// The best image of this artwork already decoded for the profile. Starts no request.
+    pub(super) fn decoded(&self, url: &str) -> Option<Arc<RenderImage>> {
+        let state = self.0.borrow();
+        let images = state.ready.iter().filter(|e| !e.key.2 && e.key.0 == url);
+        images
+            .filter_map(|e| Some((e.key.1, e.image.clone()?)))
+            .max_by_key(|(edge, _)| *edge)
+            .map(|(_, image)| image)
+    }
     /// Width over height of an image already decoded for this profile.
     pub(super) fn aspect(&self, url: &str, edge: u32) -> Option<f32> {
         let state = self.0.borrow();

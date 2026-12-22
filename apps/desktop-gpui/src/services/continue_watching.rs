@@ -183,6 +183,8 @@ impl Data {
     }
 
     pub(crate) fn continue_watching(&self) -> Result<Rows> {
+        let history = WatchedState::decode(self.db.watched_payload(self.profile).map_err(err)?.as_deref());
+        self.show_watched_posters(&history);
         let prefs = self.continue_preferences()?;
         if !prefs.is_visible {
             return Ok(Rows {
@@ -196,8 +198,7 @@ impl Data {
             .map_err(err)?;
         let poster = nuvio_core::PosterCardStyle::decode(style.as_deref());
         let mut entries = self.progress()?.entries();
-        let mut watched =
-            WatchedState::decode(self.db.watched_payload(self.profile).map_err(err)?.as_deref()).items();
+        let mut watched = history.items();
         let mut source = "nuvio_sync";
         // Never reconstruct a provider's active progress set from a stale enrichment cache.
         if let Ok(offline) = self.offline_tracking()

@@ -640,9 +640,10 @@ mod desktop {
             &mut self,
             item: ContinueWatchingItem,
             restart: bool,
+            by_hand: bool,
             _: &mut Context<Self>,
         ) {
-            assert!(!restart);
+            assert!(!restart && !by_hand);
             self.launched.push(item);
         }
     }

@@ -20,6 +20,7 @@ pub(super) struct Discovery {
     result: Option<Arc<Rail>>,
     /// The rows of the last search.
     pub(super) rails: Vec<Arc<Rail>>,
+    shelves: super::home_scroll::HomeScroll,
     popup: Option<popup::Popup>,
     pub(super) search_tick: u64,
     search_query: Option<String>,
@@ -135,9 +136,11 @@ const HEADER_CONTENT_HEIGHT: f32 = 192.;
 pub(super) fn artwork_height(edge: f32) -> f32 {
     edge * (261. / 176.)
 }
+/// The artwork, its name and date, and the space to the next row.
 fn card_row_height(edge: f32) -> f32 {
-    artwork_height(edge) + 48.
+    artwork_height(edge) + CARD_TEXT + 18.
 }
+const CARD_TEXT: f32 = 6. + 21.6 + 6. + 17.28;
 
 fn catalog_width(width: f32) -> (f32, f32, usize) {
     let pad = if width >= 1440. {
@@ -212,7 +215,7 @@ fn grid(a: &Desktop, kind: Grid, width: f32, height: f32, cx: &Context<Player>) 
     let row_height = if matches!(kind, Grid::Catalog) {
         card_row_height(edge)
     } else {
-        edge * 1.5 + 46.
+        edge * 1.5 + CARD_TEXT + 18.
     };
     let list_id = if matches!(kind, Grid::Catalog) {
         "catalog-grid"
@@ -247,7 +250,16 @@ fn grid(a: &Desktop, kind: Grid, width: f32, height: f32, cx: &Context<Player>) 
                 let mut strip = row().gap(px(12.)).h(px(row_height)).items_start();
                 for i in r * columns..((r + 1) * columns).min(n) {
                     if let Some(m) = active.items.get(i) {
-                        let tile = super::view::preview_card(("grid-card", i), m, edge, a, cx);
+                        let look = super::poster_card::Look {
+                            width: edge,
+                            height: if matches!(kind, Grid::Catalog) {
+                                artwork_height(edge)
+                            } else {
+                                edge * 1.5
+                            },
+                            landscape: false,
+                        };
+                        let tile = super::poster_card::card(("grid-card", i), m, look, a, cx);
                         #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
                         let tile = if matches!(kind, Grid::Catalog) {
                             super::catalog_fixture::catalog_hit(tile, i)
@@ -971,9 +983,16 @@ pub(super) fn search_view(a: &Desktop, width: f32, height: f32, cx: &Context<Pla
         results = results.child(empty_search_card(result, shelf_inset, a, cx));
     } else if fresh {
         for (i, r) in shown.enumerate() {
+            // The rows go on to the window's edge, past the page's own padding.
+            let room = super::poster_shelf::Room {
+                width: width + 32.,
+                pad: shelf_inset + 16.,
+                scrolls: &a.discovery.shelves,
+                page: &a.search_scroll,
+            };
             results = results.child(
-                super::view::cards(r, i, a, cx)
-                    .pl(px(shelf_inset))
+                super::poster_shelf::rail(r, i, public_search_shelf_title(r), room, a, cx)
+                    .mx(px(-16.))
                     .when(i == 0, |row| row.pt(px(10.))),
             );
         }

@@ -1,4 +1,5 @@
 //! Home-owned nested scroll adapter. Keeps native row clipping/layout and handles.
+use super::drag_scroll::Mover;
 use super::home_scroll_router::{Phase, Router};
 use gpui::{
     App, Div, ElementId, ScrollDelta, ScrollEvent, ScrollHandle, Stateful, TouchPhase, Window, div,
@@ -12,6 +13,8 @@ use std::{
 };
 
 const MAX_SHELVES: usize = 128;
+/// `nuvioShelfHoverOverdraw`: room above and below the cards for one that grows under the pointer.
+const OVERDRAW: f32 = 14.;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum ShelfKey {
@@ -27,6 +30,7 @@ pub enum ShelfKey {
 
 struct Entry {
     handle: ScrollHandle,
+    mover: Mover,
     used: u64,
 }
 
@@ -60,12 +64,16 @@ impl HomeScroll {
 
     /// Keep a distinct native handle per stable logical shelf; bounded LRU.
     pub fn handle(&self, key: ShelfKey) -> ScrollHandle {
+        self.row(key).0
+    }
+
+    fn row(&self, key: ShelfKey) -> (ScrollHandle, Mover) {
         let mut entries = self.entries.borrow_mut();
         let used = self.clock.get().saturating_add(1);
         self.clock.set(used);
         if let Some(old) = entries.get_mut(&key) {
             old.used = used;
-            return old.handle.clone();
+            return (old.handle.clone(), old.mover.clone());
         }
         if entries.len() >= MAX_SHELVES
             && let Some(victim) = entries
@@ -75,15 +83,16 @@ impl HomeScroll {
         {
             entries.remove(&victim);
         }
-        let handle = ScrollHandle::new();
+        let (handle, mover) = (ScrollHandle::new(), Mover::default());
         entries.insert(
             key,
             Entry {
                 handle: handle.clone(),
+                mover: mover.clone(),
                 used,
             },
         );
-        handle
+        (handle, mover)
     }
 
     /// Call from existing page on_scroll (after ordinary bubbling). This
@@ -111,16 +120,29 @@ impl HomeScroll {
     /// The inner row owns mixed/ambiguous wheel events BEFORE the parent
     /// native listeners. Unambiguous ordinary vertical wheel bubbles intact.
     /// on_manual_scroll should preserve the existing Home page side-effects
-    /// (cancel pending continue hold, notify). Do not alter navigation/drag.
+    /// (cancel pending continue hold, notify). It also runs when a held pointer
+    /// starts to drag the row. The row pads its own content by `pad`, so that it
+    /// scrolls up to the window's edge, and `surface` colors its two arrows.
+    #[allow(clippy::too_many_arguments)]
     pub fn shelf(
         &self,
         id: impl Into<ElementId>,
         key: ShelfKey,
         contents: Div,
         parent: &ScrollHandle,
+        pad: f32,
+        surface: u32,
         on_manual_scroll: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
-        let shelf = self.handle(key);
+        let (shelf, mover) = self.row(key);
+        let on_manual_scroll = Rc::new(on_manual_scroll);
+        let on_drag = on_manual_scroll.clone();
+        let id = id.into();
+        let group = gpui::SharedString::from(format!("{id:?}"));
+        let arrows = mover.arrows(&shelf, group.clone(), pad, surface);
+        let area = mover.area(&shelf, gpui::Axis::Horizontal, move |window, cx| {
+            on_drag(&ScrollEvent::default(), window, cx)
+        });
         let shelf_event = shelf.clone();
         let parent = parent.clone();
         let router = self.router.clone();
@@ -174,14 +196,26 @@ impl HomeScroll {
             });
         div()
             .id(id)
+            .group(group)
+            .relative()
             .w_full()
             .min_w_0()
-            .flex()
             .flex_none()
-            .overflow_x_scroll()
-            .restrict_scroll_to_axis()
-            .track_scroll(&shelf)
-            .child(inside)
+            .my(px(-OVERDRAW))
+            .child(area)
+            .child(
+                div()
+                    .id("home-scroll-row")
+                    .w_full()
+                    .min_w_0()
+                    .py(px(OVERDRAW))
+                    .flex()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&shelf)
+                    .child(inside),
+            )
+            .children(arrows)
     }
 }
 
