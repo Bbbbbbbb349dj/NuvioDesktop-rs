@@ -6,7 +6,7 @@ use nuvio_trackers::{
     WatchProgressEntry, WatchProgressState,
     continue_watching::{
         METADATA_FETCH_ATTEMPTS, METADATA_RESOLUTION_CONCURRENCY, METADATA_RETRY_BASE_DELAY_MS,
-        MetadataEnrichment, metadata_resolution_groups,
+        MetadataEnrichment, metadata_provider_fingerprint, metadata_resolution_groups,
     },
     tracking::WatchProgressSource,
 };
@@ -24,6 +24,8 @@ type Asked = Arc<Mutex<HashMap<String, bool>>>;
 pub(super) struct Names {
     asked: Asked,
     work: Option<AbortHandle>,
+    /// The addons that can name titles, as the last search found them.
+    addons: Option<String>,
 }
 impl Drop for Names {
     fn drop(&mut self) {
@@ -41,13 +43,22 @@ impl Names {
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
         asked.retain(|_, known| *known);
     }
+    /// Whether other addons can name titles than at the last search.
+    pub fn has_new_addons(&self, data: &Data) -> bool {
+        self.started() && addons(data).is_some_and(|now| self.addons.as_ref() != Some(&now))
+    }
     /// Looks up what the stored rows miss, in place of a search that is still running.
     pub fn look_up(&mut self, data: &Data, events: &mpsc::UnboundedSender<Pulled>) {
+        self.addons = addons(data);
         let work = tokio::spawn(resolve(data.clone(), self.asked.clone(), events.clone()));
         if let Some(previous) = self.work.replace(work.abort_handle()) {
             previous.abort();
         }
     }
+}
+
+fn addons(data: &Data) -> Option<String> {
+    metadata_provider_fingerprint(&data.addon_list().ok()?)
 }
 
 async fn resolve(data: Data, asked: Asked, events: mpsc::UnboundedSender<Pulled>) {

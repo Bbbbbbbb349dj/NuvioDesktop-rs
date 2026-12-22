@@ -350,6 +350,10 @@ impl Session {
         if self.waited == 0 {
             return Ok(());
         }
+        if self.names.has_new_addons(&self.link.data) {
+            self.names.retry();
+            self.names.look_up(&self.link.data, &self.events);
+        }
         self.send().await?;
         self.waited = 0;
         Ok(())

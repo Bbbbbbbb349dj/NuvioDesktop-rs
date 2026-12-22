@@ -809,6 +809,25 @@ async fn collections_changed_while_closed_are_sent_if_the_account_did_not_change
 }
 
 #[tokio::test]
+async fn an_addon_that_arrives_later_names_the_titles_in_progress() {
+    let rig = Rig::new(used).await;
+    let mut session = rig.opened().await;
+    session.report();
+    // Longer than the search keeps trying without an addon.
+    tokio::time::sleep(Duration::from_millis(2_600)).await;
+    assert!(!session.names.has_new_addons(&rig.data));
+    rig.movie_details();
+    session.waited = MAX_WAIT;
+    session.local_changes().await.unwrap();
+    until("naming the titles", || {
+        let entries = rig.data.progress().unwrap().entries();
+        entries.iter().all(|row| row.title.starts_with("Title of "))
+    })
+    .await;
+    assert!(!session.names.has_new_addons(&rig.data));
+}
+
+#[tokio::test]
 async fn a_deleted_profile_sends_nothing() {
     let rig = Rig::new(used).await;
     let mut session = rig.opened().await;
@@ -837,7 +856,6 @@ async fn until(what: &str, mut ready: impl FnMut() -> bool) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_running_sync_needs_no_button_and_ends_with_the_session() {
     let rig = Rig::new(used).await;
-    rig.movie_details();
     let (sync, work, mut events) = Sync::paced(rig.accounts.clone(), rig.data.clone(), FAST);
     let work = tokio::spawn(work);
     let mut pulled = events.recv().await.unwrap();
@@ -846,7 +864,8 @@ async fn the_running_sync_needs_no_button_and_ends_with_the_session() {
         pulled = events.recv().await.unwrap();
     }
     assert!(pulled.library && pulled.watched && pulled.home && pulled.collections);
-    // The account keeps no titles with the progress.
+    // The account keeps no titles with the progress, and no addon was there to name them.
+    rig.movie_details();
     until("naming the titles in progress", || {
         let entries = rig.data.progress().unwrap().entries();
         let named = |row: &WatchProgressEntry| row.title == format!("Title of {}", row.parent_meta_id);
