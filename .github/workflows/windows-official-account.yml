@@ -1,0 +1,112 @@
+name: Official public-config Windows account-enabled build
+on:
+  push:
+    branches: [main]
+    paths: ["build-requests/windows-official-account.txt"]
+  workflow_dispatch:
+    inputs:
+      confirm_official_public_config:
+        description: 'Owner authorizes embedding the exact hash-pinned operator-published client config'
+        type: boolean
+        default: false
+        required: true
+permissions:
+  contents: read
+jobs:
+  account-build:
+    if: github.repository == 'haaihond/nuvio-gpui' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm_official_public_config == true)
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.1'
+      CARGO_INCREMENTAL: '0'
+    defaults:
+      run:
+        working-directory: apps/desktop-gpui
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch locked crates without account config
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          test "$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')" = x86_64-pc-windows-msvc
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          python -B ../../tools/official-account/test_config.py
+      - name: Inspect native Windows SDK components and select matching FXC and RC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          "CARGO_TARGET_DIR=$(Join-Path $env:RUNNER_TEMP 'official-account-target')" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          $sdk=(Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows Kits\Installed Roots').KitsRoot10
+          $kit=Get-ChildItem (Join-Path $sdk 'bin') -Directory | Where-Object { $_.Name -match '^\d+(\.\d+){3}$' -and (Test-Path (Join-Path $_.FullName 'x64\fxc.exe')) -and (Test-Path (Join-Path $_.FullName 'x64\rc.exe')) } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (!$kit -or $env:GPUI_SHADERS_DIR) { throw 'Installed Windows SDK and no shader override required' }
+          $dir=Join-Path $kit.FullName 'x64'
+          $include=Join-Path $sdk ('Include\'+$kit.Name)
+          $lib=Join-Path $sdk ('Lib\'+$kit.Name)
+          foreach ($component in @((Join-Path $dir 'fxc.exe'),(Join-Path $dir 'rc.exe'),(Join-Path $dir 'mt.exe'),(Join-Path $dir 'midl.exe'),(Join-Path $include 'um\Windows.h'),(Join-Path $include 'shared\windef.h'),(Join-Path $lib 'um\x64\d3d11.lib'),(Join-Path $lib 'um\x64\dxgi.lib'),(Join-Path $lib 'um\x64\user32.lib'),(Join-Path $lib 'ucrt\x64\ucrt.lib'))) {
+            if (!(Test-Path -LiteralPath $component -PathType Leaf)) { throw 'Required native SDK component is unavailable' }
+            Write-Host ('SDK component: '+[IO.Path]::GetFileName($component))
+          }
+          "GPUI_FXC_PATH=$(Join-Path $dir 'fxc.exe')" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          $dir | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Fetch only hash-pinned operator public example and build distinct account exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          python ../../tools/official-account/build-official-account.py
+          if ($LASTEXITCODE -ne 0) { throw 'Official config build refused or failed.' }
+      - name: Verify native DXBC shaders and GUI-subsystem source-fix gate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $names=foreach ($m in @('quad','opaque_quad','shadow','path_tile','underline','monochrome_sprite','subpixel_sprite','polychrome_sprite')) { foreach ($s in @('vs','ps')) { "${m}_${s}.cso" } }
+          $dirs=@(Get-ChildItem $env:CARGO_TARGET_DIR -Recurse -File -Filter 'opaque_quad_ps.cso' | Where-Object { $_.FullName -match 'gpui_renderer_d3d11' } | Select-Object -ExpandProperty DirectoryName -Unique)
+          if ($dirs.Count -ne 1) { throw 'Expected one native shader output directory.' }
+          foreach ($n in $names) {
+            $bytes=[IO.File]::ReadAllBytes((Join-Path $dirs[0] $n))
+            if ($bytes.Length -lt 32 -or [Text.Encoding]::ASCII.GetString($bytes,0,4) -ne 'DXBC') { throw 'Invalid shader.' }
+          }
+          $bin=Join-Path $env:RUNNER_TEMP 'official-account-artifact\nuvio-gpui-account-enabled.exe'
+          $sha=(Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash
+          # This preexisting source-fix gate is a prerequisite. It checks GUI PE
+          # subsystem and only early CLI paths, never starts the configured app.
+          & ../../tools/windows-console/verify-windows-subsystem.ps1 -ProductionMain ./src/main.rs -ProductionExecutable $bin -ExpectedExecutableSha256 $sha
+          "NUVIO_ACCOUNT_EXE_SHA=$sha" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-x64-official-account-enabled-${{ github.sha }}
+          path: ${{ runner.temp }}/official-account-artifact/nuvio-gpui-account-enabled.exe
+          if-no-files-found: error
+          retention-days: 7
+      - name: Prepare optional bounded client-only offline OCR observer from Windows SDK
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $install=(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+          if (!$install) { Write-Host 'No offline C++ OCR observer; UI Automation proof remains required.'; exit 0 }
+          $dev=Join-Path $install 'VC\Auxiliary\Build\vcvars64.bat'
+          $src=(Resolve-Path ../../tools/official-account/auth-client-ocr.cpp).Path
+          $out=Join-Path $env:RUNNER_TEMP 'auth-client-ocr.dll'
+          $batch=Join-Path $env:RUNNER_TEMP 'build-auth-observer.cmd'
+          @("@echo off", ('call "'+$dev+'" >nul'), 'if errorlevel 1 exit /b 1', ('cl.exe /nologo /LD /EHsc /std:c++20 /utf-8 /I "%WindowsSdkDir%Include\%WindowsSDKVersion%cppwinrt" "'+$src+'" /link /OUT:"'+$out+'" windowsapp.lib user32.lib gdi32.lib dwmapi.lib'), 'exit /b %errorlevel%') | Set-Content -LiteralPath $batch -Encoding ascii
+          Push-Location $env:RUNNER_TEMP
+          try { & $batch; $code=$LASTEXITCODE } finally { Pop-Location }
+          if ($code -ne 0 -or !(Test-Path -LiteralPath $out -PathType Leaf)) { Write-Host 'Optional OCR observer not available; no weaker evidence accepted.'; exit 0 }
+          $hash=(Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash
+          "NUVIO_LOCAL_OCR_SHA=$hash" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Observe actual account-enabled login UI in disposable fresh runner with exact app outbound block
+        timeout-minutes: 5
+        # The probe refuses noninteractive sessions, dirty profile, ineffective
+        # firewall or inaccessible UIA controls; no real sign-in submission.
+        shell: pwsh
+        run: |
+          $bin=Join-Path $env:RUNNER_TEMP 'official-account-artifact\nuvio-gpui-account-enabled.exe'
+          $inspector=Join-Path $env:RUNNER_TEMP 'no-console.exe'
+          rustc +1.100.1 --edition 2024 --target x86_64-pc-windows-msvc -C opt-level=2 ../../tools/windows-console/no-console.rs -o $inspector
+          if ($LASTEXITCODE -ne 0) { throw 'Windows console inspector failed to link' }
+          $inspectSha=(Get-FileHash -LiteralPath $inspector -Algorithm SHA256).Hash
+          & ../../tools/official-account/verify-windows-account-login.ps1 -Executable $bin -ExpectedSha256 $env:NUVIO_ACCOUNT_EXE_SHA -NoConsoleInspector $inspector -InspectorExpectedSha256 $inspectSha
