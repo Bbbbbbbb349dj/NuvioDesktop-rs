@@ -116,7 +116,7 @@ fn white_alpha(x: f32, band_start: f32, band_width: f32) -> f32 {
     ALPHAS[4]
 }
 
-fn paint(
+pub(super) fn paint(
     b: Bounds<Pixels>,
     kind: PendingKind,
     options: PlaceholderOptions,

@@ -20,6 +20,7 @@ pub(super) struct Home {
 
     pub(super) settings: HomeCatalogSettings,
     placeholder_since: std::cell::Cell<Option<Instant>>,
+    metadata_fade: std::cell::RefCell<super::hero_fade::HeroFade>,
     pub(super) slides: Vec<MetaPreview>,
     index: usize,
     last_move: Option<Instant>,
@@ -38,6 +39,11 @@ pub(super) struct Home {
     setup_failed: bool,
 }
 impl Home {
+    pub(super) fn leave_hero_slot(&mut self) {
+        self.placeholder_since.set(None);
+        *self.metadata_fade.get_mut() = Default::default();
+    }
+
     pub(super) fn cancel_trailers(&mut self) {
         self.detail_trailer = None;
         self.continue_actions = None;
@@ -856,8 +862,26 @@ pub(super) fn shows_hero_slot(a: &Desktop) -> bool {
 }
 
 pub(super) fn hero(a: &Desktop, width: f32, height: f32, active: bool, cx: &Context<Player>) -> Option<Div> {
-    use super::hero_placeholder::{PlaceholderOptions, pending_kind, placeholder};
+    use super::{
+        hero_fade::HeroSlot,
+        hero_placeholder::{PlaceholderOptions, pending_kind, placeholder},
+    };
     let home = &a.home;
+    let now = cx.background_executor().now();
+    let slot = if !shows_hero_slot(a) {
+        HeroSlot::NoSlot
+    } else if home.index >= home.slides.len() && a.loading && !home.complete && !home.setup_failed {
+        HeroSlot::MetadataPending
+    } else {
+        HeroSlot::Content
+    };
+    home.metadata_fade
+        .borrow_mut()
+        .update(home.generation, slot, active && !cx.reduce_motion(), now);
+    if slot == HeroSlot::NoSlot {
+        home.placeholder_since.set(None);
+        return None;
+    }
     let cache = a.data.as_ref()?.images.as_ref();
     let (h, pad, bottom) = dimensions(width, height);
     let options = || {
@@ -874,17 +898,22 @@ pub(super) fn hero(a: &Desktop, width: f32, height: f32, active: bool, cx: &Cont
             started,
         }
     };
-    if !shows_hero_slot(a) {
-        home.placeholder_since.set(None);
-        return None;
-    }
+    // The overlay paints only the decorative skeleton. The actual controls below are
+    // created once and remain responsive during the release's 320ms exit transition.
+    let metadata_overlay = home.metadata_fade.borrow().overlay(options, now);
     let Some(item) = home.slides.get(home.index) else {
-        if let Some(kind) = pending_kind(true, false, a.loading && !home.complete, false, home.setup_failed) {
-            return Some(div().w_full().h(px(h)).flex_none().child(placeholder(kind, options()).size_full()));
+        if metadata_overlay.is_none() {
+            home.placeholder_since.set(None);
         }
-        home.placeholder_since.set(None);
-        // Original settled Home reserves the slot only for actual catalog/collection rows.
-        return Some(div().w_full().h(px(h)).flex_none());
+        // Settled Home with real rows reserves the slot after the skeleton exits.
+        return Some(
+            div()
+                .w_full()
+                .h(px(h))
+                .relative()
+                .flex_none()
+                .children(metadata_overlay),
+        );
     };
     let id = item.id.clone();
     let kind = item.kind.clone();
@@ -912,7 +941,7 @@ pub(super) fn hero(a: &Desktop, width: f32, height: f32, active: bool, cx: &Cont
     let waiting = current_video.is_none() && artwork.is_some_and(|(_, url)| a.artwork.variant_outcome(url, 1920).is_none());
     if let Some(kind) = pending_kind(true, true, false, waiting, false) {
         stage = stage.child(placeholder(kind, options()).absolute().top_0().left_0().w_full().h(px(h)));
-    } else {
+    } else if metadata_overlay.is_none() {
         home.placeholder_since.set(None);
     }
     if let Some((c, url)) = artwork {
@@ -1190,7 +1219,8 @@ pub(super) fn hero(a: &Desktop, width: f32, height: f32, active: bool, cx: &Cont
                         }
                     }),
                 ),
-        ),
+        )
+        .children(metadata_overlay),
     )
 }
 #[cfg(test)]

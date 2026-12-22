@@ -442,7 +442,13 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     .max(1.);
                     let pad = super::home::padding(content_width);
                     if is_home {
-                        let hero = super::home::hero(a, content_width, height, window.is_window_active(), cx);
+                        let hero = super::home::hero(
+                            a,
+                            content_width,
+                            height,
+                            window.is_window_active() && window.is_visible(),
+                            cx,
+                        );
                         p = col()
                             .when(hero.is_none(), |p| p.pt(px(10.)))
                             .gap(px(18.))

@@ -22,6 +22,7 @@ mod discord;
 mod edit;
 mod external_player;
 mod focus;
+mod hero_fade;
 mod hero_placeholder;
 mod home;
 mod home_layout;
@@ -458,6 +459,9 @@ impl Desktop {
         self.discovery.clear_menu();
         self.comments = Default::default();
         if !matches!(page, Page::Section(Section::Home)) {
+            if matches!(self.page, Page::Section(Section::Home)) {
+                self.home.leave_hero_slot();
+            }
             self.home.cancel_trailers();
         }
         if matches!(self.page, Page::Auth) && !matches!(page, Page::Auth) {
