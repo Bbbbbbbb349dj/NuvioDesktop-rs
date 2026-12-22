@@ -2,7 +2,7 @@
 
 ## Dedicated app: Home loading, shelf gestures and Windows release gate
 
-Native hero loading and directional Home shelves are implemented in source. Strict isolated native Clippy and 20/20 component tests passed; the previous Windows EXE does not contain these changes. App-wide rebuild, physical Windows input, matching full-screen captures and extract-and-play package verification are still pending. The bare EXE is **not** a self-contained release. See the [evidence and remaining acceptance gates](docs/gpui/dedicated-home-and-portable.md).
+Native hero loading and directional Home shelves are implemented in source. Strict isolated native Clippy and 20/20 component tests passed; the previous Windows EXE does not contain these changes. App-wide rebuild, physical Windows input, matching full-screen captures and extract-and-play package verification are still pending. The bare EXE is **not** a self-contained release. The [portable-assembly and clean native replay gate](tools/windows-portable/README.md) has 14 passing synthetic checks; native package and corresponding-source verification have not run. See the [evidence and remaining acceptance gates](docs/gpui/dedicated-home-and-portable.md).
 
 ## GitHub Actions budget: owner request required
 

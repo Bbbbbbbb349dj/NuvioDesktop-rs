@@ -2,7 +2,7 @@
 
 ## Dedicated GPUI customer feedback
 
-Home pending hero, directional Home shelves, and login accessibility changes have isolated native evidence, not full-platform acceptance. Self-contained Windows playback is required and not verified. [Scope and remaining gates](docs/gpui/dedicated-home-and-portable.md).
+Home pending hero, directional Home shelves, and login accessibility changes have isolated native evidence, not full-platform acceptance. Self-contained Windows playback is required and not verified. Portable assembly and clean exact-ZIP replay tooling has 14 passing synthetic tests; this is not a native package result. [Scope and remaining gates](docs/gpui/dedicated-home-and-portable.md).
 
 Tracks the real state of every NuvioDesktop module in NuvioDesktop-rs. Read this first, then follow
 the execution protocol in [PLAN.md](PLAN.md) Â§9.

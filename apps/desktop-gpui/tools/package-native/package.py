@@ -142,7 +142,7 @@ WINDOWS_INBOX = frozenset("""
     winspool wintrust wldap32 ws2_32 wtsapi32
 """.split())
 WINDOWS_API_SET = re.compile(r"(?:api|ext)-ms-win-[a-z0-9-]+-l[0-9]+-[0-9]+-[0-9]+\.dll")
-DLL_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,122}\.dll")
+DLL_NAME = re.compile(r"[a-z0-9][a-z0-9._+-]{0,122}\.dll")
 
 
 def windows_inbox_import(name):

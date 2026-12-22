@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+"""Future explicitly authorized disposable Windows runner only.
+
+No downloads/installs, no auto approval/upload. The existing audit module
+supplies exact static import parsing, package signature and installed-byte
+verification. Release output requires independently reviewed exact source and
+runtime manifests and actual clean release process/window/media probes.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+# The audit module has no global-prefix default or standalone installation path.
+import audit as a
+import prepare_runtime as replay
+
+FIXTURE_SHA256 = "e6c8aabaaed5e044185adf9013e5876b65c063a5da6bd2a8472c0f6a4138701e"
+
+HEX = re.compile(r"[a-f0-9]{64}")
+SAFE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,180}")
+SOURCE_URL = re.compile(r"https://(?:mirror|repo)[.]msys2[.]org/mingw/sources/[A-Za-z0-9_.+%-]+[.]src[.]tar[.]zst")
+RECIPE_URL = re.compile(r"https://github[.]com/msys2/MINGW-packages/blob/[a-f0-9]{40}/[A-Za-z0-9_+./-]+/PKGBUILD")
+MAX_PACKAGE_BYTES = 2 * 1024**3
+
+
+def require(b, label):
+    a.require(b, label)
+
+
+def digest(s):
+    require(isinstance(s, str) and HEX.fullmatch(s), "invalid-sha256")
+    return s
+
+
+def guard():
+    require(sys.platform == "win32" and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.environ.get("GITHUB_REPOSITORY") == "haaihond/nuvio-gpui"
+            and os.environ.get("RUNNER_OS") == "Windows" and os.environ.get("RUNNER_ARCH") == "X64",
+            "not-dedicated-authorized-windows-runner")
+    return a.plain(Path(os.environ["RUNNER_TEMP"])), a.plain(Path(os.environ["GITHUB_WORKSPACE"]))
+
+
+def default_mpv_absent():
+    for name in ("libmpv-2.dll", "mpv-2.dll"):
+        try:
+            os.lstat(Path(r"C:\msys64\ucrt64\bin", name))
+        except FileNotFoundError:
+            continue
+        raise a.AuditBlocked("default-msys2-libmpv-present-clean-host-required")
+
+
+class IsolatedMsys(a.Msys):
+    r"""Same read-only provenance checks, but on a separate authenticated install.
+
+    The default C:\msys64 runtime is deliberately not used or modified.
+    The future operator prepares a full official MSYS2 installation in the
+    explicitly authorized private runner root before invoking this pipeline.
+    """
+    def __init__(self, base, scratch):
+        self.base = a.plain(base)
+        require(self.base.is_dir() and self.base.is_relative_to(scratch)
+                and self.base != Path(r"C:\msys64"), "isolated-msys-root-required")
+        self.bin = a.plain(self.base/"usr/bin")
+        self.runtime = a.plain(self.base/"ucrt64/bin")
+        self.cache = a.plain(self.base/"var/cache/pacman/pkg")
+        root = os.environ.get("SystemRoot","")
+        require(root.casefold() == r"c:\windows","unexpected-windows-root")
+        self.env = {"PATH":str(self.bin)+r";C:\Windows\System32",
+                    "SystemRoot":root,"WINDIR":root,"LANG":"C","LC_ALL":"C","MSYSTEM":"MSYS"}
+
+
+def explicit_file(root, name, expected):
+    require(isinstance(name, str) and SAFE_FILE.fullmatch(name) and not name.endswith("."),
+            "invalid-explicit-file-basename")
+    candidate = a.file(root / name)
+    require(a.sha(candidate) == digest(expected), "reviewed-file-hash-mismatch")
+    return candidate
+
+
+def walk_runtime(exe, runtime_dir, validator, extras):
+    # Include explicitly reviewed runtime-loaded DLL roots as well as static
+    # executable/libmpv imports; every dependency gets the same audit.
+    require(validator.pe_machine(exe, False) == 0x8664, "wrong-app-architecture")
+    require(isinstance(extras, list) and len(extras) == len(set(extras)) and len(extras) <= 64,
+            "bad-dynamic-roots")
+    pending = {"libmpv-2.dll"}
+    by_name = {}
+    def add_names(names):
+        for name in names:
+            if validator.windows_inbox_import(name):
+                continue
+            require(validator.DLL_NAME.fullmatch(name) is not None, "unsafe-import")
+            if name not in by_name:
+                pending.add(name)
+    for extra in extras:
+        require(isinstance(extra, str) and validator.DLL_NAME.fullmatch(extra) is not None
+                and not validator.windows_inbox_import(extra), "invalid-dynamic-root")
+    add_names(extras)
+    add_names(validator.pe_imports(exe))
+    while pending:
+        name = min(pending)
+        pending.remove(name)
+        if name in by_name:
+            continue
+        require(not validator.windows_inbox_import(name), "system-import-as-runtime")
+        require(validator.DLL_NAME.fullmatch(name) is not None, "unsafe-runtime-basename")
+        item = a.file(runtime_dir / name)
+        require(item.parent == runtime_dir and validator.pe_machine(item, True) == 0x8664,
+                "wrong-runtime-architecture")
+        by_name[name] = item
+        require(len(by_name) <= a.MAX_FILES, "closure-too-large")
+        add_names(validator.pe_imports(item))
+    require("mpv-2.dll" not in by_name, "ambiguous-libmpv")
+    rows = sorted(by_name.items())
+    validator.validate_windows_imports(exe, rows)
+    return rows
+
+
+def inventory(exe, validator, m, extras):
+    rows, packages = [], {}
+    for name, p in walk_runtime(exe, m.runtime, validator, extras):
+        owner = m.owner(p)
+        if owner not in packages:
+            version, refs = m.package(owner)
+            packages[owner] = {"version": version, "refs": refs, "archive": m.archive(owner, version)}
+        q = packages[owner]
+        member = a.identify_reference(q["refs"], m.posix(p))
+        rows.append({"name": name, "package": owner, "version": q["version"],
+                     "sha256": m.bytes_match(p, member, q["archive"])})
+    evidence = []
+    for owner, q in sorted(packages.items()):
+        entries = []
+        for member in a.notices(q["refs"], owner):
+            item = m.base / member[1:]
+            entries.append({"member": member, "sha256": m.bytes_match(item, member, q["archive"])})
+        evidence.append({"package": owner, "version": q["version"],
+                         "binary_archive_sha256": a.sha(q["archive"]), "notice_candidates": entries})
+    require(sum((m.runtime / r["name"]).stat().st_size for r in rows) <= MAX_PACKAGE_BYTES,
+            "runtime-size-cap-exceeded")
+    return {"app_sha256": a.sha(exe), "files": rows, "packages": evidence, "dynamic_roots": extras}
+
+
+def review_approval(approval, observed):
+    review = approval["review"]
+    require(review.get("approved") is True and isinstance(review.get("reviewer"), str)
+            and 0 < len(review["reviewer"]) <= 200
+            and review.get("scope") == "private-development-recipients"
+            and all(review.get(k) is True for k in (
+                "corresponding_source_complete", "notices_complete", "native_dependency_closure_reviewed",
+                "runtime_loaded_components_reviewed", "redistribution_terms_reviewed"))
+            and review.get("non_dll_runtime_required") is False,
+            "human-review-incomplete")
+    require(approval.get("inventory") == observed, "observed-closure-or-version-drift")
+    sources = approval["package_sources"]
+    require(isinstance(sources, list), "missing-package-source-list")
+    expected = {(p["package"], p["version"], p["binary_archive_sha256"]) for p in observed["packages"]}
+    found = {(p["package"], p["version"], p["binary_archive_sha256"]) for p in sources}
+    require(len(sources) == len(expected) and found == expected, "source-package-version-coverage")
+    for p in sources:
+        require(SOURCE_URL.fullmatch(p["source_url"]) is not None
+                and RECIPE_URL.fullmatch(p["recipe_url"]) is not None
+                and "/../" not in p["recipe_url"]
+                and p.get("source_matches_binary_reviewed") is True
+                and p.get("license_and_build_flags_reviewed") is True,
+                "reviewed-official-source-or-recipe-incomplete")
+        digest(p["source_sha256"]); digest(p["recipe_sha256"])
+        require(p.get("source_components_complete_reviewed") is True
+                and isinstance(p.get("supplemental_sources"), list)
+                and len(p["supplemental_sources"]) <= 64,
+                "complete-corresponding-source-components-unreviewed")
+        for extra in p["supplemental_sources"]:
+            require(extra.get("official_versioned_origin_reviewed") is True
+                    and re.fullmatch(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9_+./%~=-]+",
+                                     extra["url"]) is not None
+                    and "/../" not in extra["url"], "supplemental-source-origin-unreviewed")
+            digest(extra["sha256"])
+
+    require(re.fullmatch(r"[a-f0-9]{40}", approval["project_source"]["git_commit"]) is not None,
+            "project-source-revision-unpinned")
+    require(approval["project_source"]["matches_executable_reviewed"] is True,
+            "project-correspondence-unreviewed")
+    digest(approval["project_source"]["sha256"]); digest(approval["notices"]["sha256"])
+    digest(approval["project_license_sha256"])
+    digest(approval["probe_sha256"]); digest(approval["fixture_sha256"])
+    require(approval["fixture_sha256"] == FIXTURE_SHA256, "generated-avi-hash-not-pinned")
+    digest(approval["prepare_runtime_sha256"]); digest(approval["console_inspector_sha256"])
+    return sources
+
+
+def copy_exact(source, target, digest_value):
+    require(a.sha(source) == digest_value and not target.exists(), "bad-copy-preimage-or-target")
+    with source.open("rb") as src, target.open("xb") as dst:
+        shutil.copyfileobj(src, dst)
+    require(a.sha(source) == digest_value and a.sha(target) == digest_value, "copied-byte-mismatch")
+
+
+def zip_exact(path, files):
+    names = [name for name,_,_ in files]
+    require(len(names) == len(set(n.casefold() for n in names)), "duplicate-zip-path")
+    for name, item, expected in files:
+        require(not PurePosixPath(name).is_absolute() and ".." not in PurePosixPath(name).parts
+                and a.sha(item) == expected, "unsafe-or-changed-zip-input")
+    with zipfile.ZipFile(path, "x", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as z:
+        for name,item,_ in files:
+            z.write(item, name)
+    with zipfile.ZipFile(path) as z:
+        require(sorted(z.namelist()) == sorted(names) and z.testzip() is None, "zip-readback-failed")
+        for name,item,expected in files:
+            with z.open(name) as f:
+                require(hashlib.file_digest(f, "sha256").hexdigest() == expected and a.sha(item) == expected,
+                        "zip-entry-byte-mismatch")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--isolated-msys-root", type=Path, required=True)
+    parser.add_argument("--binary-sha256", required=True)
+    parser.add_argument("--package-script", type=Path, required=True)
+    parser.add_argument("--package-script-sha256", required=True)
+    parser.add_argument("--probe", type=Path)
+    parser.add_argument("--console-inspector", type=Path)
+    parser.add_argument("--review", type=Path)
+    parser.add_argument("--review-sha256")
+    parser.add_argument("--source-dir", type=Path)
+    parser.add_argument("--dynamic-root", action="append", default=[])
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    scratch, workspace = guard()
+    default_mpv_absent()
+    binary = a.file(args.binary)
+    require(binary.name == "nuvio-gpui.exe" and (binary.is_relative_to(scratch) or binary.is_relative_to(workspace))
+            and a.sha(binary) == digest(args.binary_sha256), "wrong-future-runner-binary")
+    pkgscript = a.file(args.package_script)
+    require(pkgscript == workspace/"apps/desktop-gpui/tools/package-native/package.py",
+            "unexpected-package-script-path")
+    validator = a.load_validator(pkgscript, digest(args.package_script_sha256))
+    m = IsolatedMsys(args.isolated_msys_root,scratch)
+    result = inventory(binary, validator, m, sorted(args.dynamic_root))
+    if args.review is None:
+        require(all(v is None for v in (args.output, args.review_sha256, args.source_dir, args.probe, args.console_inspector)),
+                "inventory-only-mode-cannot-build")
+        print(json.dumps({"scope": "diagnostic-only, no redistribution approval", "inventory": result,
+                          "zip_created": False}, sort_keys=True))
+        return 0
+    require(all(v is not None for v in (args.output, args.review_sha256, args.source_dir, args.probe, args.console_inspector)),
+            "incomplete-reviewed-build-inputs")
+    rev = a.file(args.review)
+    require((rev.is_relative_to(scratch) or rev.is_relative_to(workspace)) and
+            a.sha(rev) == digest(args.review_sha256), "review-digest-mismatch")
+    approval = json.loads(rev.read_text(encoding="utf-8"))
+    srcroot = a.plain(args.source_dir)
+    require(srcroot.is_dir() and srcroot.is_relative_to(scratch), "source-root-must-be-runner-private")
+    sources = review_approval(approval, result)
+    require(approval["project_source"]["git_commit"] == os.environ.get("GITHUB_SHA"),
+            "project-source-revision-does-not-match-runner-checkout")
+    sources_zip = []
+    for package in sources:
+        source = explicit_file(srcroot, package["source_file"], package["source_sha256"])
+        recipe = explicit_file(srcroot, package["recipe_file"], package["recipe_sha256"])
+        group = package["package"]
+        require(a.NAME.fullmatch(group) is not None, "unexpected-source-package-name")
+        sources_zip.extend([(f"packages/{group}/{source.name}",source,package["source_sha256"]),
+                            (f"packages/{group}/{recipe.name}",recipe,package["recipe_sha256"])])
+        for extra in package["supplemental_sources"]:
+            item = explicit_file(srcroot, extra["file"], extra["sha256"])
+            sources_zip.append((f"packages/{group}/supplemental/{item.name}",item,extra["sha256"]))
+
+    project = approval["project_source"]
+    source = explicit_file(srcroot,project["file"],project["sha256"])
+    sources_zip.append((f"project/{source.name}",source,project["sha256"]))
+    notices = explicit_file(srcroot,approval["notices"]["file"],approval["notices"]["sha256"])
+    project_license = a.file(workspace/"LICENSE")
+    require(a.sha(project_license) == approval["project_license_sha256"], "project-license-mismatch")
+
+    probe = a.file(args.probe)
+    require(probe == workspace/"tools/windows-portable/verify-portable-windows.ps1"
+            and a.sha(probe) == approval["probe_sha256"], "unexpected-clean-probe-script")
+    inspector = a.file(args.console_inspector)
+    require(inspector.is_relative_to(scratch) and inspector.name == "no-console.exe"
+            and a.sha(inspector) == approval["console_inspector_sha256"]
+            and validator.pe_machine(inspector, False) == 0x8664, "wrong-console-inspector")
+    helper = a.file(Path(replay.__file__))
+    require(helper == workspace/"tools/windows-portable/prepare_runtime.py"
+            and a.sha(helper) == approval["prepare_runtime_sha256"], "unreviewed-zip-replay-helper")
+    dest = args.output
+    require(dest.is_absolute() and dest.name == "nuvio-portable-reviewed" and
+            a.plain(dest.parent).is_relative_to(scratch) and not dest.exists(), "unexpected-output-path")
+    # Keep executable and dependent DLLs in a new disposable private directory.
+    # No final artifact directory exists unless exact ZIP replay and all checks succeed.
+    with tempfile.TemporaryDirectory(prefix="portable-stage-", dir=scratch) as name:
+        work = Path(name)
+        stage = work/"application"; stage.mkdir()
+        copy_exact(binary, stage/binary.name, result["app_sha256"])
+        for row in result["files"]:
+            copy_exact(m.runtime/row["name"],stage/row["name"],row["sha256"])
+        copy_exact(notices, stage/"RuntimeNotices.txt", approval["notices"]["sha256"])
+        app_files = [{"name":binary.name,"sha256":result["app_sha256"]}, *[
+            {"name":row["name"],"sha256":row["sha256"]} for row in result["files"]]]
+        manifest = stage/"runtime-files.json"
+        manifest.write_text(json.dumps({"files":app_files},sort_keys=True)+"\n",encoding="utf-8")
+        manifest_sha = a.sha(manifest)
+        output = work/"result"; output.mkdir()
+        app_zip = [(row["name"],stage/row["name"],row["sha256"]) for row in app_files]
+        # Ship the exact package/source/recipe mapping without human names,
+        # private local paths, archive bytes or runtime process information.
+        public_manifest = work/"SOURCE-AND-RUNTIME-MANIFEST.json"
+        public_manifest.write_text(json.dumps({
+            "inventory": result,
+            "package_sources": [{k:p[k] for k in ("package","version","binary_archive_sha256",
+                "source_url","source_file","source_sha256","recipe_url","recipe_file","recipe_sha256")}
+                | {"supplemental_sources":[{k:e[k] for k in ("url","file","sha256")}
+                                            for e in p["supplemental_sources"]]}
+                for p in sources],
+            "project_source": {k:project[k] for k in ("git_commit","file","sha256")},
+            "project_license_sha256":approval["project_license_sha256"],
+            "runtime_notices_sha256":approval["notices"]["sha256"],
+            "review_manifest_sha256":args.review_sha256,
+            "probe_sha256":approval["probe_sha256"],
+            "prepare_runtime_sha256":approval["prepare_runtime_sha256"],
+            "console_inspector_sha256":approval["console_inspector_sha256"],
+            "synthetic_media_fixture_sha256":approval["fixture_sha256"],
+            "verification_scope":"native local-profile startup and synthetic media on clean-path Windows runner",
+            "source_companion":"NuvioGPUI-CorrespondingSource.zip"
+        },indent=2,sort_keys=True)+"\n",encoding="utf-8")
+        evidence_files= [("LICENSE.txt",project_license,approval["project_license_sha256"]),
+                         ("SOURCE-AND-RUNTIME-MANIFEST.json",public_manifest,a.sha(public_manifest))]
+        app_zip += [*evidence_files,("RuntimeNotices.txt",stage/"RuntimeNotices.txt",approval["notices"]["sha256"]),
+                    ("runtime-files.json",manifest,manifest_sha)]
+        source_zip = [*sources_zip,*evidence_files,("RuntimeNotices.txt",notices,approval["notices"]["sha256"])]
+        zip_exact(output/"NuvioGPUI-Windows-x64.zip", app_zip)
+        zip_exact(output/"NuvioGPUI-CorrespondingSource.zip",source_zip)
+        sums = output/"SHA256SUMS"
+        def zip_sha(path):
+            path = a.plain(path)
+            require(path.is_file() and 0 < path.stat().st_size <= 8 * 1024**3, "zip-output-size-cap")
+            with path.open("rb") as f: return hashlib.file_digest(f,"sha256").hexdigest()
+        # Exact built ZIPs remain inside a private temporary directory: no
+        # upload/move yet. Replay the application ZIP, not the pre-ZIP stage.
+        app_archive = output/"NuvioGPUI-Windows-x64.zip"
+        source_archive = output/"NuvioGPUI-CorrespondingSource.zip"
+        app_archive_sha, source_archive_sha = zip_sha(app_archive), zip_sha(source_archive)
+        extracted = work/"replayed-archive"
+        expected = {name:expected_sha for name,_,expected_sha in app_zip}
+        require(replay.prepare(app_archive, app_archive_sha, extracted, expected) == expected,
+                "replayed-archive-entry-hash-mismatch")
+        exe = extracted/"nuvio-gpui.exe"
+        require(validator.pe_machine(exe, False) == 0x8664, "extracted-executable-not-x64")
+        extracted_runtime = []
+        for row in result["files"]:
+            dll = extracted/row["name"]
+            require(validator.pe_machine(dll,True) == 0x8664, "extracted-dll-not-x64")
+            extracted_runtime.append((row["name"],dll))
+        validator.validate_windows_imports(exe, sorted(extracted_runtime))
+        fixture = work/"portable-fixture.avi"
+        replay.generate(fixture)
+        require(a.sha(fixture) == FIXTURE_SHA256 == approval["fixture_sha256"],
+                "deterministic-moving-avi-digest-mismatch")
+        default_mpv_absent()
+        pwsh = a.file(Path(r"C:\Program Files\PowerShell\7\pwsh.exe"))
+        run = subprocess.run([str(pwsh),"-NoLogo","-NoProfile","-NonInteractive","-File",str(probe),
+                              "-Executable",str(exe),"-ExpectedSha256",result["app_sha256"],
+                              "-Media",str(fixture),"-MediaSha256",approval["fixture_sha256"],
+                              "-RuntimeManifest",str(extracted/"runtime-files.json"),
+                              "-RuntimeManifestSha256",manifest_sha,
+                              "-NoConsoleInspector",str(inspector),
+                              "-InspectorExpectedSha256",approval["console_inspector_sha256"]],
+                              timeout=150,check=False)
+        require(run.returncode == 0, "exact-portable-zip-clean-replay-failed")
+        default_mpv_absent()
+        require(a.sha(rev) == args.review_sha256 and a.sha(probe) == approval["probe_sha256"]
+                and a.sha(helper) == approval["prepare_runtime_sha256"]
+                and a.sha(fixture) == approval["fixture_sha256"]
+                and a.sha(inspector) == approval["console_inspector_sha256"],
+                "review-or-probe-input-changed")
+        require(set(p.name for p in extracted.iterdir()) == set(expected)
+                and all(a.sha(extracted/name) == value for name,value in expected.items()),
+                "tested-extracted-files-changed")
+        require(zip_sha(app_archive) == app_archive_sha and zip_sha(source_archive) == source_archive_sha,
+                "candidate-zip-changed-during-replay")
+        sums.write_text(f"{app_archive_sha}  {app_archive.name}\n{source_archive_sha}  {source_archive.name}\n",
+                        encoding="utf-8")
+        require(not dest.exists(), "destination-created-during-review")
+        output.rename(dest)
+    print(json.dumps({"scope":"review-approved static/dynamic roots and tested synthetic local media only",
+                      "zip_created":True,"test_scope":"exact extracted ZIP, isolated native console-free no-arg, changing local video and adjacent mpv",
+                      "redistribution": "restricted to the reviewed scope; transfer not performed"}))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,subprocess.SubprocessError) as exc:
+        # Never output arbitrary paths/credentials/error texts in diagnostic mode.
+        # Only our own fixed, single-token refusal reasons, never external diagnostics.
+        code = str(exc) if isinstance(exc, a.AuditBlocked) and re.fullmatch(r"[a-z][a-z0-9-]{0,95}", str(exc)) else "input-or-runtime-error"
+        print(json.dumps({"zip_created":False,"diagnostic_only":True,"error_type":type(exc).__name__,"code":code}))
+        sys.exit(1)

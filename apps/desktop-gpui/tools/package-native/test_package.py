@@ -86,6 +86,17 @@ class PackagingMetadata(unittest.TestCase):
         self.assertIn("ReadRegStr $0", self.script)
         self.assertNotIn("x-scheme-handler/nuvio;", self.script)
 
+    def test_mingw_cxx_runtime_basename_and_direct_import(self):
+        cpp = pe(self.base / "libstdc++-6.dll", dll=True, normal=("kernel32.dll",))
+        self.args.runtime = [
+            pe(self.base / "libmpv-2.dll", dll=True, normal=(cpp.name,)), cpp,
+        ]
+        with patch.object(pkg, "run", self.compiler):
+            self.assertTrue(pkg.windows(self.args, self.stage, self.target).is_file())
+        self.assertIn('File "libstdc++-6.dll"', self.script)
+        for name in ("../libstdc++-6.dll", "bin/libstdc++-6.dll", "c:libstdc++-6.dll"):
+            self.assertIsNone(pkg.DLL_NAME.fullmatch(name))
+
     def test_mismatched_runtime_machine_is_rejected(self):
         self.args.runtime = [pe(self.base / "libmpv-2.dll", machine=0xaa64, dll=True)]
         with self.assertRaisesRegex(ValueError, "Wrong-architecture"):
