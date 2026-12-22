@@ -10,6 +10,7 @@ const MUTED: u32 = 0x6e7178;
 #[derive(Default)]
 pub(super) struct Ui {
     pub(super) revealed: bool,
+    pub(super) blur_pending: bool,
     serial: u64,
     link: Link,
     worker: Option<tokio::task::AbortHandle>,
@@ -59,7 +60,7 @@ impl Player {
         d.auth_ui.cancel_link();
         d.auth_ui.revealed = false;
         d.auth_ui.link = Link::Starting;
-        d.fields.focus = None;
+        d.request_auth_blur();
         d.notice = None;
         let serial = d.auth_ui.serial;
         let (sender, mut statuses) = tokio::sync::mpsc::unbounded_channel();

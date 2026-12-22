@@ -81,7 +81,10 @@ impl Fields {
         {
             return;
         }
+        let auth_changed = matches!(field, Field::Email | Field::Password)
+            && &current[bytes.clone()] != insert;
         self.get_mut(field).replace_range(bytes, insert);
+        self.auth_edit_epoch.note_replacement(field, auth_changed);
         let start = units.start;
         let end = start + insert.encode_utf16().count();
         self.marked = marked.as_ref().and_then(|_| (end > start).then_some(start..end));
@@ -216,7 +219,9 @@ impl EntityInputHandler for Player {
         if let Some(a) = self.desktop.as_mut()
             && let Some(f) = a.fields.focus
         {
+            let previous_auth_epoch = a.fields.auth_edit_epoch.snapshot();
             a.fields.edit(f, r, s, None);
+            a.clear_auth_error_after_edit(previous_auth_epoch);
             if f == Field::Search {
                 self.on_query_edit(cx)
             } else if f == Field::HomeDisplayName {
@@ -236,7 +241,9 @@ impl EntityInputHandler for Player {
         if let Some(a) = self.desktop.as_mut()
             && let Some(f) = a.fields.focus
         {
+            let previous_auth_epoch = a.fields.auth_edit_epoch.snapshot();
             a.fields.edit(f, r, s, Some(sel));
+            a.clear_auth_error_after_edit(previous_auth_epoch);
             cx.notify()
         }
     }

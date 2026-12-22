@@ -2,6 +2,8 @@
 
 **Current dedicated-repository status:** [native acceptance dashboard](docs/gpui/CURRENT.md). Older M1–M17 entries below retain their original scope; newer source-only milestones are not evidence of a current packaged runtime.
 
+Credential-field edits now clear stale auth errors without clearing pending-operation or confirmation status, and valid submissions release native input focus. Five isolated GPUI input/focus tests passed; the previous integrated fullscreen/auth journey is still unverified. [Details](docs/gpui/native-auth-input.md).
+
 Home now offers an eligible interrupted internal playback once, using a bounded transactional profile marker and an explicit current-target recheck. Fourteen native component/SQLite tests passed; the real application startup and release/native screenshot pair remain unverified. [Implementation and evidence](docs/gpui/dedicated-resume-on-launch.md).
 
 Expanded Saved posters now support right-click, hold and Shift+F10 actions, precise local movie watch state and removal, with current profile/source/row checks inside the transaction. 44 isolated native test executions and strict Clippy passed. Full-app and paired original verification remain open. [Evidence and limitations](docs/gpui/native-expanded-saved-actions.md).

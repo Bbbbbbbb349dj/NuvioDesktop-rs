@@ -195,7 +195,12 @@ fn styled_input(
                     && let Some(h) = focus.as_ref().filter(|h| !h.is_focused(w))
                 {
                     let h = h.clone();
-                    w.defer(cx, move |w, cx| h.focus(w, cx));
+                    let entity = entity.clone();
+                    w.defer(cx, move |w, cx| {
+                        if entity.read(cx).desktop.as_ref().is_some_and(|a| a.focus_request_is_current(f)) {
+                            h.focus(w, cx);
+                        }
+                    });
                 }
                 *live.borrow_mut() = Some(layout.clone());
                 if let Some(handle) = &focus {

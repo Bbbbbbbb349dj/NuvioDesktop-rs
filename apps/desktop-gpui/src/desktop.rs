@@ -5,6 +5,7 @@ mod account_view;
 mod addons;
 mod art;
 mod auth;
+mod auth_interaction;
 mod auth_semantics;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod auth_semantics_checks;
@@ -176,6 +177,7 @@ enum Field {
 }
 #[derive(Default)]
 struct Fields {
+    auth_edit_epoch: auth_interaction::EditEpoch,
     pending_focus: std::rc::Rc<std::cell::Cell<bool>>,
     server_address: String,
     server_username: String,
@@ -482,6 +484,7 @@ impl Desktop {
         if matches!(self.page, Page::Auth) && !matches!(page, Page::Auth) {
             self.auth_ui.cancel_link();
             self.auth_ui.revealed = false;
+            self.auth_ui.blur_pending = false;
             self.fields.password.clear();
         }
         if self.home.continue_resume.as_ref().is_some_and(|resume| {
@@ -632,7 +635,7 @@ impl Player {
         let password = std::mem::take(&mut a.fields.password);
         a.auth_ui.cancel_link();
         a.auth_ui.revealed = false;
-        a.fields.focus = None;
+        a.request_auth_blur();
         self.job(
             async move {
                 let confirm = if guest {
@@ -672,7 +675,7 @@ impl Player {
                     v.profile_gate(s, cx)
                 } else {
                     a.signup = false;
-                    a.notice = Some("Check your email to confirm your new account.".into())
+                    a.notice = Some(auth_interaction::EMAIL_CONFIRM_NOTICE.into())
                 }
                 cx.notify()
             },
@@ -1627,9 +1630,11 @@ impl Player {
             let mods = event.keystroke.modifiers;
             let previous = (f == Field::Search).then(|| a.fields.search.clone());
             let previous_catalog = (f == Field::HomeDisplayName).then(|| a.fields.home_display_name.clone());
+            let previous_auth_epoch = a.fields.auth_edit_epoch.snapshot();
             if a.fields
                 .command(f, key, mods.shift, mods.platform || mods.control, cx)
             {
+                a.clear_auth_error_after_edit(previous_auth_epoch);
                 if previous.is_some_and(|q| q != a.fields.search) {
                     self.on_query_edit(cx);
                 } else if previous_catalog.is_some_and(|old| old != a.fields.home_display_name) {

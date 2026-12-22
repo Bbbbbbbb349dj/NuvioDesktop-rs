@@ -370,6 +370,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     if v.saved_section_menu_open() {
         v.app().preview.clear();
     }
+    v.apply_auth_blur(window, cx);
     let player_idle = v.commands.is_none();
     let state = v.desktop.as_mut().unwrap();
     state.input_focus = Some(v.focus.clone());
