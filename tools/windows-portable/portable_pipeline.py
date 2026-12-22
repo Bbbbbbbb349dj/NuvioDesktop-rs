@@ -21,6 +21,7 @@ import zipfile
 # The audit module has no global-prefix default or standalone installation path.
 import audit as a
 import prepare_runtime as replay
+import codec_fixture as codec
 
 FIXTURE_SHA256 = "e6c8aabaaed5e044185adf9013e5876b65c063a5da6bd2a8472c0f6a4138701e"
 
@@ -149,6 +150,124 @@ def inventory(exe, validator, m, extras):
     return {"app_sha256": a.sha(exe), "files": rows, "packages": evidence, "dynamic_roots": extras}
 
 
+def verified_compressed_pair(tools, fixture, compressed, expected=None):
+    """Two separate encodes and complete decodes bind disposable test media, not shipped inputs."""
+    if expected is not None:
+        digest(expected)
+    repeat = compressed.with_name("portable-fixture-repeat.mp4")
+    first = codec.generate(tools, fixture, compressed)
+    second = codec.generate(tools, fixture, repeat)
+    observed = digest(first["sha256"])
+    require(second["sha256"] == observed and first == second
+            and a.sha(compressed) == observed and a.sha(repeat) == observed,
+            "compressed-fixture-reproduction-mismatch")
+    require(expected is None or observed == expected, "reviewed-compressed-fixture-digest-mismatch")
+    require(a.sha(fixture) == FIXTURE_SHA256, "raw-fixture-changed-during-encoding")
+    tools.check()
+    repeat.unlink()
+    return first, observed
+
+
+def codec_review(approval):
+    """Review is separate from shipped DLLs and sources; never infer tool provenance."""
+    digest(approval["codec_fixture_sha256"])
+    if "compressed_fixture_sha256" in approval:
+        digest(approval["compressed_fixture_sha256"])
+    review = approval["test_codec_tools"]
+    require(all(review.get(k) is True for k in (
+        "approved", "test_only_not_redistributed", "native_dependency_closure_reviewed",
+        "runtime_loaded_components_reviewed", "isolated_prefix_reviewed")),
+        "test-codec-tool-review-incomplete")
+    archives = review["source_archives"]
+    require(isinstance(archives,list) and 1 <= len(archives) <= 64,
+            "test-codec-archives-unreviewed")
+    known = set()
+    for item in archives:
+        h = digest(item["sha256"])
+        require(h not in known and SAFE_FILE.fullmatch(item["file"]) is not None
+                and re.fullmatch(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9_+./%~=-]+",item["url"]) is not None
+                and "/../" not in item["url"]
+                and item.get("official_versioned_origin_reviewed") is True
+                and item.get("authenticated_origin_reviewed") is True,
+                "test-codec-archive-provenance-unreviewed")
+        known.add(h)
+    files = review["files"]
+    require(isinstance(files,list) and 2 <= len(files) <= a.MAX_FILES,
+            "test-codec-files-unreviewed")
+    names = {}
+    seen_archives=set()
+    for item in files:
+        name=item["name"]
+        require(isinstance(name,str) and re.fullmatch(r"[a-z0-9][a-z0-9._+-]{0,122}[.](?:exe|dll)",name)
+                and (name in {"ffmpeg.exe","ffprobe.exe"} or name.endswith(".dll"))
+                and name not in names and item.get("matches_authenticated_archive_reviewed") is True
+                and item["source_archive_sha256"] in known,
+                "test-codec-file-unverified")
+        names[name]=digest(item["sha256"])
+        seen_archives.add(item["source_archive_sha256"])
+    require({"ffmpeg.exe","ffprobe.exe"} <= names.keys() and seen_archives==known,
+            "test-codec-tool-or-provenance-coverage-incomplete")
+    roots=review["dynamic_roots"]
+    require(isinstance(roots,list) and len(roots)<=64 and len(roots)==len(set(roots))
+            and all(isinstance(n,str) and n.endswith(".dll") and n in names for n in roots),
+            "test-codec-dynamic-roots-invalid")
+    return names
+
+
+def codec_dependency_check(prefix,names,validator,roots):
+    """Exact separate executable+normal/delay/dynamic DLL closure, no PATH lookup."""
+    entries=list(prefix.iterdir())
+    lower=[p.name.lower() for p in entries]
+    require(len(lower)==len(set(lower)) and set(lower)==set(names),
+            "test-codec-prefix-layout-mismatch")
+    for item in entries:
+        require(a.file(item).parent==prefix and a.sha(item)==names[item.name.lower()],
+                "test-codec-prefix-byte-mismatch")
+    dll_names={n for n in names if n.endswith(".dll")}
+    pending=set(roots)
+    visited=set()
+    def add(image):
+        for name in validator.pe_imports(image):
+            if validator.windows_inbox_import(name): continue
+            require(validator.DLL_NAME.fullmatch(name) is not None and name in dll_names,
+                    "test-codec-missing-import")
+            if name not in visited:pending.add(name)
+    for name in ("ffmpeg.exe","ffprobe.exe"):
+        image=prefix/name
+        require(validator.pe_machine(image,False)==0x8664,"test-codec-executable-not-x64")
+        add(image)
+    require(all(n in dll_names for n in roots),"test-codec-dynamic-root-not-provided")
+    while pending:
+        name=min(pending);pending.remove(name)
+        if name in visited:continue
+        require(name in dll_names and not validator.windows_inbox_import(name)
+                and validator.pe_machine(prefix/name,True)==0x8664,
+                "test-codec-dll-invalid")
+        visited.add(name)
+        add(prefix/name)
+    require(visited==dll_names,"test-codec-unreferenced-dll")
+    runtime=[(n,prefix/n) for n in sorted(dll_names)]
+    for name in ("ffmpeg.exe","ffprobe.exe"):
+        validator.validate_windows_imports(prefix/name,runtime)
+
+
+def verified_codec_tools(approval,prefix,provenance,msys_root,source_root,scratch,validator):
+    prefix=a.plain(prefix);provenance=a.plain(provenance)
+    require(prefix.is_dir() and provenance.is_dir() and prefix.is_relative_to(scratch)
+            and provenance.is_relative_to(scratch) and prefix!=scratch and provenance!=scratch
+            and not prefix.is_relative_to(msys_root) and not msys_root.is_relative_to(prefix)
+            and not provenance.is_relative_to(source_root) and not source_root.is_relative_to(provenance)
+            and not prefix.is_relative_to(source_root) and not source_root.is_relative_to(prefix)
+            and not provenance.is_relative_to(msys_root) and not msys_root.is_relative_to(provenance)
+            and not prefix.is_relative_to(provenance) and not provenance.is_relative_to(prefix),
+            "test-codec-prefix-or-provenance-not-separate")
+    names=codec_review(approval)
+    for item in approval["test_codec_tools"]["source_archives"]:
+        explicit_file(provenance,item["file"],item["sha256"])
+    codec_dependency_check(prefix,names,validator,approval["test_codec_tools"]["dynamic_roots"])
+    return codec.Tools(prefix,names["ffmpeg.exe"],names["ffprobe.exe"],reviewed_files=names)
+
+
 def review_approval(approval, observed):
     review = approval["review"]
     require(review.get("approved") is True and isinstance(review.get("reviewer"), str)
@@ -193,6 +312,7 @@ def review_approval(approval, observed):
     digest(approval["probe_sha256"]); digest(approval["fixture_sha256"])
     require(approval["fixture_sha256"] == FIXTURE_SHA256, "generated-avi-hash-not-pinned")
     digest(approval["prepare_runtime_sha256"]); digest(approval["console_inspector_sha256"])
+    codec_review(approval)
     return sources
 
 
@@ -232,6 +352,8 @@ def main():
     parser.add_argument("--review", type=Path)
     parser.add_argument("--review-sha256")
     parser.add_argument("--source-dir", type=Path)
+    parser.add_argument("--codec-tool-prefix", type=Path)
+    parser.add_argument("--codec-provenance-dir", type=Path)
     parser.add_argument("--dynamic-root", action="append", default=[])
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
@@ -247,12 +369,12 @@ def main():
     m = IsolatedMsys(args.isolated_msys_root,scratch)
     result = inventory(binary, validator, m, sorted(args.dynamic_root))
     if args.review is None:
-        require(all(v is None for v in (args.output, args.review_sha256, args.source_dir, args.probe, args.console_inspector)),
+        require(all(v is None for v in (args.output, args.review_sha256, args.source_dir, args.probe, args.console_inspector, args.codec_tool_prefix, args.codec_provenance_dir)),
                 "inventory-only-mode-cannot-build")
         print(json.dumps({"scope": "diagnostic-only, no redistribution approval", "inventory": result,
                           "zip_created": False}, sort_keys=True))
         return 0
-    require(all(v is not None for v in (args.output, args.review_sha256, args.source_dir, args.probe, args.console_inspector)),
+    require(all(v is not None for v in (args.output, args.review_sha256, args.source_dir, args.probe, args.console_inspector, args.codec_tool_prefix, args.codec_provenance_dir)),
             "incomplete-reviewed-build-inputs")
     rev = a.file(args.review)
     require((rev.is_relative_to(scratch) or rev.is_relative_to(workspace)) and
@@ -292,6 +414,12 @@ def main():
     helper = a.file(Path(replay.__file__))
     require(helper == workspace/"tools/windows-portable/prepare_runtime.py"
             and a.sha(helper) == approval["prepare_runtime_sha256"], "unreviewed-zip-replay-helper")
+    codec_helper=a.file(Path(codec.__file__))
+    require(codec_helper==workspace/"tools/windows-portable/codec_fixture.py"
+            and a.sha(codec_helper)==approval["codec_fixture_sha256"],
+            "unreviewed-compressed-fixture-generator")
+    tools=verified_codec_tools(approval,args.codec_tool_prefix,args.codec_provenance_dir,
+                               m.base,srcroot,scratch,validator)
     dest = args.output
     require(dest.is_absolute() and dest.name == "nuvio-portable-reviewed" and
             a.plain(dest.parent).is_relative_to(scratch) and not dest.exists(), "unexpected-output-path")
@@ -299,6 +427,14 @@ def main():
     # No final artifact directory exists unless exact ZIP replay and all checks succeed.
     with tempfile.TemporaryDirectory(prefix="portable-stage-", dir=scratch) as name:
         work = Path(name)
+        # Verify both synthetic inputs before even creating candidate ZIPs or staging app payload.
+        fixture=work/"portable-fixture.avi"
+        replay.generate(fixture)
+        require(a.sha(fixture)==FIXTURE_SHA256==approval["fixture_sha256"],
+                "deterministic-moving-avi-digest-mismatch")
+        compressed=work/"portable-fixture.mp4"
+        media_evidence, compressed_sha = verified_compressed_pair(
+            tools, fixture, compressed, approval.get("compressed_fixture_sha256"))
         stage = work/"application"; stage.mkdir()
         copy_exact(binary, stage/binary.name, result["app_sha256"])
         for row in result["files"]:
@@ -328,8 +464,14 @@ def main():
             "probe_sha256":approval["probe_sha256"],
             "prepare_runtime_sha256":approval["prepare_runtime_sha256"],
             "console_inspector_sha256":approval["console_inspector_sha256"],
-            "synthetic_media_fixture_sha256":approval["fixture_sha256"],
-            "verification_scope":"native local-profile startup and synthetic media on clean-path Windows runner",
+            "synthetic_raw_avi_sha256":approval["fixture_sha256"],
+            "synthetic_compressed_mp4_sha256":compressed_sha,
+            "compressed_fixture_independent_encodes":2,
+            "compressed_fixture_prior_digest_pin":approval.get("compressed_fixture_sha256"),
+            "codec_fixture_sha256":approval["codec_fixture_sha256"],
+            "compressed_fixture_codec_evidence": {k:media_evidence[k] for k in (
+                "container","duration_seconds","video","audio","decoded_frames","decoded_stereo_pcm")},
+            "verification_scope":"native local-profile startup plus raw AVI and H.264/AAC synthetic playback on clean-path Windows runner",
             "source_companion":"NuvioGPUI-CorrespondingSource.zip"
         },indent=2,sort_keys=True)+"\n",encoding="utf-8")
         evidence_files= [("LICENSE.txt",project_license,approval["project_license_sha256"]),
@@ -361,27 +503,31 @@ def main():
             require(validator.pe_machine(dll,True) == 0x8664, "extracted-dll-not-x64")
             extracted_runtime.append((row["name"],dll))
         validator.validate_windows_imports(exe, sorted(extracted_runtime))
-        fixture = work/"portable-fixture.avi"
-        replay.generate(fixture)
-        require(a.sha(fixture) == FIXTURE_SHA256 == approval["fixture_sha256"],
-                "deterministic-moving-avi-digest-mismatch")
+        require(a.sha(fixture)==approval["fixture_sha256"] and a.sha(compressed)==compressed_sha,
+                "verified-synthetic-media-changed-before-replay")
         default_mpv_absent()
         pwsh = a.file(Path(r"C:\Program Files\PowerShell\7\pwsh.exe"))
         run = subprocess.run([str(pwsh),"-NoLogo","-NoProfile","-NonInteractive","-File",str(probe),
                               "-Executable",str(exe),"-ExpectedSha256",result["app_sha256"],
                               "-Media",str(fixture),"-MediaSha256",approval["fixture_sha256"],
+                              "-CompressedMedia",str(compressed),"-CompressedMediaSha256",compressed_sha,
                               "-RuntimeManifest",str(extracted/"runtime-files.json"),
                               "-RuntimeManifestSha256",manifest_sha,
                               "-NoConsoleInspector",str(inspector),
                               "-InspectorExpectedSha256",approval["console_inspector_sha256"]],
-                              timeout=150,check=False)
+                              timeout=300,check=False)
         require(run.returncode == 0, "exact-portable-zip-clean-replay-failed")
         default_mpv_absent()
         require(a.sha(rev) == args.review_sha256 and a.sha(probe) == approval["probe_sha256"]
                 and a.sha(helper) == approval["prepare_runtime_sha256"]
                 and a.sha(fixture) == approval["fixture_sha256"]
+                and a.sha(compressed) == compressed_sha
+                and a.sha(codec_helper) == approval["codec_fixture_sha256"]
                 and a.sha(inspector) == approval["console_inspector_sha256"],
                 "review-or-probe-input-changed")
+        # Recheck the distinct test-only tool prefix and provenance after actual replay.
+        verified_codec_tools(approval,args.codec_tool_prefix,args.codec_provenance_dir,
+                             m.base,srcroot,scratch,validator)
         require(set(p.name for p in extracted.iterdir()) == set(expected)
                 and all(a.sha(extracted/name) == value for name,value in expected.items()),
                 "tested-extracted-files-changed")
@@ -392,7 +538,7 @@ def main():
         require(not dest.exists(), "destination-created-during-review")
         output.rename(dest)
     print(json.dumps({"scope":"review-approved static/dynamic roots and tested synthetic local media only",
-                      "zip_created":True,"test_scope":"exact extracted ZIP, isolated native console-free no-arg, changing local video and adjacent mpv",
+                      "zip_created":True,"test_scope":"exact extracted ZIP, isolated native console-free no-arg, changing raw AVI and H.264/AAC MP4 video, adjacent mpv; no audible-output claim",
                       "redistribution": "restricted to the reviewed scope; transfer not performed"}))
     return 0
 

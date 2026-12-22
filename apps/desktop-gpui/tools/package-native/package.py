@@ -138,7 +138,7 @@ WINDOWS_INBOX = frozenset("""
     mfplat mfreadwrite mmdevapi mpr msvcrt mswsock ncrypt netapi32
     normaliz ntdll ole32 oleacc oleaut32 opengl32 powrprof propsys psapi
     rasapi32 rpcrt4 secur32 setupapi shcore shell32 shlwapi sspicli
-    ucrtbase user32 userenv version windowscodecs winhttp wininet winmm
+    ucrtbase user32 userenv uxtheme version windowscodecs winhttp wininet winmm
     winspool wintrust wldap32 ws2_32 wtsapi32
 """.split())
 WINDOWS_API_SET = re.compile(r"(?:api|ext)-ms-win-[a-z0-9-]+-l[0-9]+-[0-9]+-[0-9]+\.dll")

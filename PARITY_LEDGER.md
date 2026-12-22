@@ -2,7 +2,7 @@
 
 ## Dedicated GPUI customer feedback
 
-Home pending hero, directional Home shelves, and login accessibility changes have isolated native evidence, not full-platform acceptance. Self-contained Windows playback is required and not verified. Portable assembly and clean exact-ZIP replay tooling has 14 passing synthetic tests; this is not a native package result. [Scope and remaining gates](docs/gpui/dedicated-home-and-portable.md).
+Home pending hero, directional Home shelves, and login accessibility changes have isolated native evidence, not full-platform acceptance. Self-contained Windows playback is required and not verified. Portable assembly and clean exact-ZIP replay tooling has 14 passing synthetic tests; this is not a native package result. The [runtime inspection and codec evidence](docs/gpui/windows-runtime-evidence/README.md) now records a genuinely authenticated libmpv x64 archive with 60 direct imports, inspected signed mpv/libass/FFmpeg source archives, separate P2P/Usenet engine gates and a compressed-media clean playback probe. Local suites: 23/23 portable/codec, 11/11 PE import reader, 10/10 synthetic engine staging. Latest FFmpeg advisory review, full transitive dependency inventory and a real clean Windows ZIP remain open. [Scope and remaining gates](docs/gpui/dedicated-home-and-portable.md).
 
 Tracks the real state of every NuvioDesktop module in NuvioDesktop-rs. Read this first, then follow
 the execution protocol in [PLAN.md](PLAN.md) Â§9.

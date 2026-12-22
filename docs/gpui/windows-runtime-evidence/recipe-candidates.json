@@ -1,0 +1,100 @@
+{
+  "scope": "public signed metadata + version-matched pre-build official recipe candidate evidence; not binary-package or source correspondence verification",
+  "reviewed": false,
+  "focal": [
+    {
+      "package": "mingw-w64-ucrt-x86_64-mpv",
+      "version": "0.42.0-2",
+      "source_url": "https://mirror.msys2.org/mingw/sources/mingw-w64-mpv-0.42.0-2.src.tar.zst",
+      "source_size_observed_head": 7357408,
+      "source_signature_head_exists": true,
+      "license_label": "GPL-2.0-or-later",
+      "recipe_url": "https://github.com/msys2/MINGW-packages/blob/6859e2b2f3fe4daba3f2913f22ce56d8cd300740/mingw-w64-mpv/PKGBUILD",
+      "recipe_git_blob_sha1": "70d98777478d67e1449882fe22561124ce7be760",
+      "recipe_sha256": "4cb0a83c1744cc75e405f8ff1dda5b5a0ed5a8061b13a0b1223aacb6e2545f38",
+      "upstream_source_url": "https://github.com/mpv-player/mpv/archive/v0.42.0/mpv-0.42.0.tar.gz",
+      "upstream_source_sha256_from_recipe": "bcfebbfa2b65a6d88dc97ea18117831072373e38b5785a2afb874ed4df5070dd",
+      "source_bytes_verified": false,
+      "recipe_candidate_matches_pkgver_pkgrel": true,
+      "matching_build_attestation_verified": false,
+      "build_notes": [
+        "-Dlibmpv=true",
+        "Meson cdda/dvdnav/javascript/sixel enabled",
+        "winpty dependency for mpv terminal keybindings only per PKGBUILD; no determination of libmpv import"
+      ]
+    },
+    {
+      "package": "mingw-w64-ucrt-x86_64-libass",
+      "version": "0.17.5-1",
+      "source_url": "https://mirror.msys2.org/mingw/sources/mingw-w64-libass-0.17.5-1.src.tar.zst",
+      "source_size_observed_head": 461691,
+      "source_signature_head_exists": true,
+      "license_label": "ISC",
+      "recipe_url": "https://github.com/msys2/MINGW-packages/blob/4b52fc4e3153c00e248e2e9c9fd01edfdc296232/mingw-w64-libass/PKGBUILD",
+      "recipe_git_blob_sha1": "210dc1ae9f0cf420e9071838dc54ecd98f334040",
+      "recipe_sha256": "7a5bd281e45fe9261942c547ccc94d196b837e754d55fe7db73b713626848527",
+      "upstream_source_url": "https://github.com/libass/libass/releases/download/0.17.5/libass-0.17.5.tar.xz",
+      "upstream_source_sha256_from_recipe": "2dca25c0e0c837ddf00b52011b3f82cac1e4ddd3ad018227806b0c2288864acc",
+      "source_bytes_verified": false,
+      "recipe_candidate_matches_pkgver_pkgrel": true,
+      "matching_build_attestation_verified": false,
+      "build_notes": [
+        "--auto-features=enabled",
+        "builds static + shared",
+        "-Dcoretext=disabled, FRIBIDI_LIB_STATIC"
+      ]
+    },
+    {
+      "package": "mingw-w64-ucrt-x86_64-ffmpeg",
+      "version": "9.1-3",
+      "source_url": "https://mirror.msys2.org/mingw/sources/mingw-w64-ffmpeg-9.1-3.src.tar.zst",
+      "source_size_observed_head": 12572314,
+      "source_signature_head_exists": true,
+      "license_label": "GPL-3.0-or-later",
+      "recipe_url": "https://github.com/msys2/MINGW-packages/blob/83aa1b54e6ffc3c97d2ca966426674b4b76770bc/mingw-w64-ffmpeg/PKGBUILD",
+      "recipe_git_blob_sha1": "ff09cd1bcd1a0a154e0d0eb910cfe14ba5bc7ccf",
+      "recipe_sha256": "d7420385590fa539e4f1c70833144100a6a0834bebdf8948e78e7c97868f22be",
+      "upstream_source_url": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+      "upstream_source_sha256_from_recipe": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433",
+      "source_bytes_verified": false,
+      "recipe_candidate_matches_pkgver_pkgrel": true,
+      "matching_build_attestation_verified": false,
+      "build_notes": [
+        "--enable-gpl",
+        "--enable-version3",
+        "--enable-frei0r",
+        "--enable-whisper for UCRT64",
+        "shared + static builds",
+        "FFmpeg package page lists unreviewed CVEs"
+      ],
+      "upstream_signature_url": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz.asc",
+      "upstream_signing_key_from_recipe": "FCF986EA15E6E293A5644F10B4322F04D67658D8",
+      "public_recipe_supplemental_text_files": [
+        {
+          "file": "pathtools.c",
+          "url": "https://github.com/msys2/MINGW-packages/blob/83aa1b54e6ffc3c97d2ca966426674b4b76770bc/mingw-w64-ffmpeg/pathtools.c",
+          "sha256": "ebf471173f5ee9c4416c10a78760cea8afaf1a4a6e653977321e8547ce7bf3c0",
+          "blob": "84b9ea1bdb14ef89f00f0d1632ca3b49298840f8",
+          "commit": "83aa1b54e6ffc3c97d2ca966426674b4b76770bc",
+          "sha_matches_recipe": true
+        },
+        {
+          "file": "pathtools.h",
+          "url": "https://github.com/msys2/MINGW-packages/blob/83aa1b54e6ffc3c97d2ca966426674b4b76770bc/mingw-w64-ffmpeg/pathtools.h",
+          "sha256": "1585ef1b61cf53a2ca27049c11d49e0834683dfda798f03547761375df482a90",
+          "blob": "1caf2000cf44f1630ea3a574f296b41093ec30ec",
+          "commit": "83aa1b54e6ffc3c97d2ca966426674b4b76770bc",
+          "sha_matches_recipe": true
+        },
+        {
+          "file": "0005-Win32-Add-path-relocation-to-frei0r-plugins-search.patch",
+          "url": "https://github.com/msys2/MINGW-packages/blob/83aa1b54e6ffc3c97d2ca966426674b4b76770bc/mingw-w64-ffmpeg/0005-Win32-Add-path-relocation-to-frei0r-plugins-search.patch",
+          "sha256": "8c74e9b5800dbb41c33a60114712726ec768ad6de8f147c2eb30656fd4c899cc",
+          "blob": "f5e0edc5bad82a6a4e5dea2afeac333140e77c9e",
+          "commit": "83aa1b54e6ffc3c97d2ca966426674b4b76770bc",
+          "sha_matches_recipe": true
+        }
+      ]
+    }
+  ]
+}

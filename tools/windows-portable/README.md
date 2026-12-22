@@ -29,7 +29,7 @@ no removal or cleanup of any global installation.
    Windows integration. Its own pacman -Suy must fully update the isolated
    installation; close/restart only that prefix's terminals if prompted.
    Require official repo package signatures; install
-   mingw-w64-ucrt-x86_64-mpv only there; the deterministic raw AVI fixture needs no recording software.
+   mingw-w64-ucrt-x86_64-mpv only there; do not install test encoders into the runtime prefix or ship them. The deterministic raw AVI fixture needs no recording software.
    Version 0.42.0-2 is the prior compatibility evidence, not a guarantee of
    availability in rolling repositories. Actual package versions and signed
    archive hashes must ultimately match reviewed inventory. If pacman did not
@@ -42,13 +42,11 @@ no removal or cleanup of any global installation.
    generates the independent raw BI_RGB BGR24 AVI entirely locally from fixed
    code (160x90, 6fps, 60s, opposite red/blue halves swap each second). Pinned
    fixture SHA256 e6c8aabaaed5e044185adf9013e5876b65c063a5da6bd2a8472c0f6a4138701e.
-   Installed system FFmpeg decoded four alternating exact phases locally as
-   separate generator verification; Windows runner needs no external FFmpeg
-   executable to create or play the fixture.
+   Installed system FFmpeg verified the exact raw AVI locally as separate generator evidence. A second mandatory H.264/AAC MP4 fixture must be generated and independently decoded with explicitly reviewed, hash-pinned test-only ffmpeg and ffprobe from an entirely separate disposable test prefix. Neither tools nor their DLLs or provenance archives are distributed.
 5. Put these scripts under tools/windows-portable/:
-   portable_pipeline.py, audit.py, prepare_runtime.py,
+   portable_pipeline.py, audit.py, prepare_runtime.py, codec_fixture.py,
    verify-portable-windows.ps1.
-   Run test_portable.py and test_prepare_runtime.py before hosted stage. Inventory invocation, in one
+   Run test_portable.py, test_prepare_runtime.py and test_codec_fixture.py before hosted stage. Inventory invocation, in one
    PowerShell command (substitute exact verified same-run paths and hashes):
 
        python -B tools/windows-portable/portable_pipeline.py --isolated-msys-root "$isolated" --binary "$builtExe" --binary-sha256 "$exeSHA" --package-script "$env:GITHUB_WORKSPACE/apps/desktop-gpui/tools/package-native/package.py" --package-script-sha256 "$reviewedPackageScriptSHA"
@@ -112,6 +110,42 @@ until all placeholders are replaced with actual independently reviewed inputs):
     fixture_sha256: <fixed generated AVI digest above>
     prepare_runtime_sha256: <approved exact extraction/AVI helper digest>
     console_inspector_sha256: <actual reviewed same-run native inspector digest>
+    codec_fixture_sha256: <exact integrated deterministic generator source digest>
+    compressed_fixture_sha256: <optional independently known same-toolchain H.264/AAC MP4 SHA; omit if unknown>
+    test_codec_tools: {
+      approved:true, test_only_not_redistributed:true,
+      native_dependency_closure_reviewed:true, runtime_loaded_components_reviewed:true,
+      isolated_prefix_reviewed:true,
+      source_archives: [for EVERY exact authenticated test-only source archive: {
+        file:<basename in separate private codec-provenance directory>,
+        url:<exact official versioned URL>, sha256,
+        official_versioned_origin_reviewed:true, authenticated_origin_reviewed:true
+      }],
+      files: [for EVERY exact direct test-tool file, including both EXEs and any DLLs: {
+        name:<lowercase basename>,sha256,source_archive_sha256,
+        matches_authenticated_archive_reviewed:true
+      }],
+      dynamic_roots: [every explicitly reviewed additional runtime-loaded test-tool DLL basename]
+    }
+
+Test-only ffmpeg.exe/ffprobe.exe and their exact PE normal/delay/dynamic DLL closure must
+be in a dedicated nonredirected RUNNER_TEMP prefix, disjoint from the shipped runtime,
+corresponding-source directory and separate private codec-provenance directory. An
+identified reviewer verifies authenticated/versioned origin and exact bytes from the
+approved test-only archive(s); pins and archive SHA are machine-checked, no network,
+PATH search, extra DLL, or automatic substitution. Do not copy any of those files into
+the candidate ZIPs. The approved hash-pinned generator must encode the exact independently
+generated raw AVI twice, separately, with fixed flags and stripped metadata. Both encodes
+must pass actual independent format, frame and PCM decoding checks: 60s MP4 H.264 yuv420p
+160x90 at 6fps, AAC stereo 48 kHz; six alternating decoded RGB frames including the end,
+four non-silent distinct stereo PCM windows. Both actual output SHAs and numeric decode
+reports must match exactly. If a previously independently known same-toolchain MP4 SHA
+is supplied, both must match it too; omit the optional field otherwise. Bind the observed
+SHA and evidence before app staging or ZIP creation, record the two-encode count and
+optional prior pin, and use that bound SHA before, during and after native replay.
+The local Linux FFmpeg hash is NOT a valid Windows tool or prior movie pin. Any changed
+reviewed tool, source or shipped file remains a hard failure; no test-media fallback weakens
+their pins. No assertion of audio device sound output.
 
 Explicit verified inputs only in private runner-temp directory. No source link
 fetching, credentials, or asset transfer by the pipeline. Reviewer approves exact
@@ -126,9 +160,11 @@ time), never bypassing review or removing global software.
 
 Invoke the same inventory parameters (including exact dynamic roots), adding:
 
-    --review "$reviewJson" --review-sha256 "$explicitlyApprovedSHA" --source-dir "$privateSourceDir" --probe "$env:GITHUB_WORKSPACE/tools/windows-portable/verify-portable-windows.ps1" --console-inspector "$env:RUNNER_TEMP/no-console.exe" --output "$env:RUNNER_TEMP/nuvio-portable-reviewed"
+    --review "$reviewJson" --review-sha256 "$explicitlyApprovedSHA" --source-dir "$privateSourceDir" --probe "$env:GITHUB_WORKSPACE/tools/windows-portable/verify-portable-windows.ps1" --console-inspector "$env:RUNNER_TEMP/no-console.exe" --codec-tool-prefix "$approvedSeparateCodecPrefix" --codec-provenance-dir "$privateCodecArchiveDir" --output "$env:RUNNER_TEMP/nuvio-portable-reviewed"
 
-Builder stages only exact audited files in a fresh private directory, creates
+Builder first generates the verified raw AVI and H.264/AAC MP4 under private scratch,
+checks the fixed raw AVI SHA and the two independently generated and decoded MP4 SHAs
+with the separate vetted test tools, binds the observed MP4 digest before packaging, then stages only exact audited files in a fresh private directory, creates
 both candidate ZIPs inside a disposable temporary directory, validates both by
 exact entry/hash, extracts the actual app ZIP into a new private test folder,
 checks every allowed filename (exe, exact audited DLLs and four specific docs:
@@ -141,8 +177,7 @@ first launch, same verified app PID, app-specific outbound firewall block
 (removed in finally), minimal clean environment PATH only Windows System32/Windows,
 no debug library override, default MSYS2 libmpv absent before/during/after.
 First no-argument window must map, identify as console-free with the reviewed
-native inspector, and close normally. Then actual generated local fixture opens
-using usual release argv. Only process-owned, stable visible foreground client
+native inspector, and close normally. Then raw AVI and H.264/AAC MP4 each open in a separate process using usual release argv. Both generated fixture SHAs are checked before and after each launch. Only process-owned, stable visible foreground client
 pixel samples matching alternating red/blue phases count. Require three actual
 phase changes from a native client-only in-memory DIB (PrintWindow), no images
 persisted or desktop capture. If the graphics stack cannot print the client,
@@ -150,11 +185,11 @@ the acceptance probe remains failed/unverified rather than weakening checks.
 Every observed module must be exact approved adjacent library or actual
 Windows System32/WinSxS; visible playback specifically requires the adjacent
 libmpv-2.dll loaded. No runtime logs, screen captures or account data exported.
-Both close requests must yield zero exit, not forced termination. Unsuitable
+All three close requests must yield zero exit, not forced termination. Unsuitable
 host, unavailable GPU, pixel mismatch, unexpected module path, missing source,
 unapproved review, failed cleanup or runtime issue = diagnostic-only.
 
-Only after exact candidate ZIP replay succeeds and both ZIPs/extracted files
+Only after all three exact candidate ZIP replay modes succeed and both ZIPs/extracted files
 are rehashed without change, move both approved packages atomically:
 NuvioGPUI-Windows-x64.zip and NuvioGPUI-CorrespondingSource.zip, plus SHA256SUMS.
 Both include full reviewed notices, project GPL and technical source/runtime
@@ -166,12 +201,23 @@ feature works.
 
 ## Verified here
 
-Python syntax and 14 synthetic tests passed (6 audit/policy plus 8 extraction/fixture cases): approval and exact package
-version binding, missing/unreviewed legal/source state, inventory drift,
-recursive dynamic roots/rejection of unsafe or missing roots, synthetic ZIP
-payload/readback and strict exact docs/path/digest rejection, deterministic
-moving raw AVI verification. Installed system FFmpeg genuinely decoded its
-first four alternating phases with exact pixel readbacks. Local Linux guard returned diagnostic-only (no DLL read or
-portable ZIP). PowerShell parser/Windows runtime not available locally.
-Authenticated isolated package stage, source correspondence, actual portable
-build, and distribution remain pending explicit future runner approval.
+The integrated candidate is optional, staged for maintainer review. Python syntax and
+23 local tests passed: 11 review/provenance/closure and package contract cases, 8 exact
+extraction/AVI cases, and 4 codec fixture checks (including actual encode/decode and
+same-pinned-tool deterministic re-encode). Existing audit.py and prepare_runtime.py
+are byte-identical to their reviewed authored base. The exact existing synthetic AVI
+SHA e6c8aabaaed5e044185adf9013e5876b65c063a5da6bd2a8472c0f6a4138701e was reproduced.
+Local installed Debian FFmpeg/ffprobe 7.1.6 produced MP4 SHA
+b0c54bf6800aa54622bb72c1439c43f855f7d9f42bad4ca3e82c9c4023cdae2c (993522 bytes),
+60.0 seconds; six actual alternating red/blue frame probes and four non-silent stereo
+PCM windows passed. Host-specific Windows tool/executable hashes must be independently reviewed. Test-only
+MP4 hashes are bound by two same-run independently validated encodes, with optional prior
+pin; the local Linux hashes are not future-run pins. The opt-in local codec test generates
+its own deterministic AVI in temporary scratch when NUVIO_LOCAL_CODEC_SOURCE_AVI is unset;
+no committed media is required.
+PowerShell parser and Windows runtime unavailable locally. Source-only launch contract
+checked: no-arg once, raw AVI and compressed MP4 separate exact-child runs, both SHA
+checks before and after, same adjacent DLL verification, three visible phase changes
+per media case, zero normal close. Actual native Windows portable ZIP assembly/replay,
+audio-device output and redistribution remain unverified. No Actions invocation,
+distribution or actual package assembly occurred.

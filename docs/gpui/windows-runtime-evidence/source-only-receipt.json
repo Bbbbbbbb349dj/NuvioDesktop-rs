@@ -1,0 +1,266 @@
+{
+  "package_sources": [
+    {
+      "all_expected_recipe_and_upstream_bytes_confirmed": true,
+      "archive_sha256": "5bc92114d62c9a8d1bb7d2100b928aaa827ebbb347ee7772a5cda9a04ae8e9d1",
+      "complete_legal_correspondence_and_notice_review": false,
+      "compressed_bytes": 7357408,
+      "detached_signature_verified": true,
+      "missing_pinned_recipe_or_patch": [],
+      "outer_declared_member_bytes": 7520100,
+      "outer_member_manifest": [
+        {
+          "path": "mingw-w64-mpv/.SRCINFO",
+          "regular": true,
+          "size": 1755
+        },
+        {
+          "path": "mingw-w64-mpv/mpv-0.42.0.tar.gz",
+          "regular": true,
+          "size": 7515468
+        },
+        {
+          "path": "mingw-w64-mpv/PKGBUILD",
+          "regular": true,
+          "size": 2877
+        }
+      ],
+      "package": "mingw-w64-ucrt-x86_64-mpv",
+      "primary_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "selected_text_receipts": {
+        "PKGBUILD": {
+          "matches_recipe_pin": true,
+          "path": "mingw-w64-mpv/PKGBUILD",
+          "sha256": "4cb0a83c1744cc75e405f8ff1dda5b5a0ed5a8061b13a0b1223aacb6e2545f38",
+          "size": 2877
+        }
+      },
+      "signature_sha256": "b4ad6b766fd8514af02ee4f3c5d71ceaf6678b64b213330ef0e902bfb6fa6729",
+      "signing_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "source_url": "https://mirror.msys2.org/mingw/sources/mingw-w64-mpv-0.42.0-2.src.tar.zst",
+      "upstream_archive": {
+        "compressed_member_bytes": 7515468,
+        "declared_expanded_bytes": 15767723,
+        "dirs": 62,
+        "links_other": 0,
+        "matches_pinned_upstream_checksum": true,
+        "outer_member_path": "mingw-w64-mpv/mpv-0.42.0.tar.gz",
+        "regular_files": 901,
+        "root_notice_text_inventory": {
+          "Copyright": {
+            "path": "mpv-0.42.0/Copyright",
+            "sha256": "bfe9ee4cceabcb8ecbfadf208d04156f73d801e6a57369a5606bb8341e204a23",
+            "size": 4096
+          },
+          "LICENSE.GPL": {
+            "path": "mpv-0.42.0/LICENSE.GPL",
+            "sha256": "edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6",
+            "size": 17984
+          },
+          "LICENSE.LGPL": {
+            "path": "mpv-0.42.0/LICENSE.LGPL",
+            "sha256": "72b672113d642cbb8ef5dcc76938db801983c56e50b1400ab930f1a64d6dc8d9",
+            "size": 26410
+          },
+          "README.md": {
+            "path": "mpv-0.42.0/README.md",
+            "sha256": "966edbfa16ddf85277733494f6458c3546e35e445f530f7d92310362e9006979",
+            "size": 8717
+          }
+        },
+        "sha256": "bcfebbfa2b65a6d88dc97ea18117831072373e38b5785a2afb874ed4df5070dd"
+      },
+      "version": "0.42.0-2"
+    },
+    {
+      "all_expected_recipe_and_upstream_bytes_confirmed": true,
+      "archive_sha256": "4a68edae2c1454ffcf7cf0a6fccf6930c876caa5fe2422cdb0b34d1fc0f5fb03",
+      "complete_legal_correspondence_and_notice_review": false,
+      "compressed_bytes": 461691,
+      "detached_signature_verified": true,
+      "missing_pinned_recipe_or_patch": [],
+      "outer_declared_member_bytes": 463064,
+      "outer_member_manifest": [
+        {
+          "path": "mingw-w64-libass/.SRCINFO",
+          "regular": true,
+          "size": 894
+        },
+        {
+          "path": "mingw-w64-libass/libass-0.17.5.tar.xz",
+          "regular": true,
+          "size": 460148
+        },
+        {
+          "path": "mingw-w64-libass/PKGBUILD",
+          "regular": true,
+          "size": 2022
+        }
+      ],
+      "package": "mingw-w64-ucrt-x86_64-libass",
+      "primary_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "selected_text_receipts": {
+        "PKGBUILD": {
+          "matches_recipe_pin": true,
+          "path": "mingw-w64-libass/PKGBUILD",
+          "sha256": "7a5bd281e45fe9261942c547ccc94d196b837e754d55fe7db73b713626848527",
+          "size": 2022
+        }
+      },
+      "signature_sha256": "70b7f2f60c7cb31120df4eca55397a05356b688c6d774a9082e97e58d07db33a",
+      "signing_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "source_url": "https://mirror.msys2.org/mingw/sources/mingw-w64-libass-0.17.5-1.src.tar.zst",
+      "upstream_archive": {
+        "compressed_member_bytes": 460148,
+        "declared_expanded_bytes": 2746076,
+        "dirs": 15,
+        "links_other": 0,
+        "matches_pinned_upstream_checksum": true,
+        "outer_member_path": "mingw-w64-libass/libass-0.17.5.tar.xz",
+        "regular_files": 132,
+        "root_notice_text_inventory": {
+          "COPYING": {
+            "path": "libass-0.17.5/COPYING",
+            "sha256": "f7e30699d02798351e7f839e3d3bfeb29ce65e44efa7735c225464c4fd7dfe9c",
+            "size": 755
+          }
+        },
+        "sha256": "2dca25c0e0c837ddf00b52011b3f82cac1e4ddd3ad018227806b0c2288864acc"
+      },
+      "version": "0.17.5-1"
+    },
+    {
+      "all_expected_recipe_and_upstream_bytes_confirmed": true,
+      "archive_sha256": "72c67b3a9461d9c1a6e5df0c886b756e117f0dbcca83c53747fd1be5f6103a1f",
+      "complete_legal_correspondence_and_notice_review": false,
+      "compressed_bytes": 12572314,
+      "detached_signature_verified": true,
+      "missing_pinned_recipe_or_patch": [],
+      "outer_declared_member_bytes": 12588314,
+      "outer_member_manifest": [
+        {
+          "path": "mingw-w64-ffmpeg/.SRCINFO",
+          "regular": true,
+          "size": 3420
+        },
+        {
+          "path": "mingw-w64-ffmpeg/0005-Win32-Add-path-relocation-to-frei0r-plugins-search.patch",
+          "regular": true,
+          "size": 1760
+        },
+        {
+          "path": "mingw-w64-ffmpeg/ffmpeg-9.1.tar.xz",
+          "regular": true,
+          "size": 12557532
+        },
+        {
+          "path": "mingw-w64-ffmpeg/ffmpeg-9.1.tar.xz.asc",
+          "regular": true,
+          "size": 520
+        },
+        {
+          "path": "mingw-w64-ffmpeg/pathtools.c",
+          "regular": true,
+          "size": 15662
+        },
+        {
+          "path": "mingw-w64-ffmpeg/pathtools.h",
+          "regular": true,
+          "size": 2277
+        },
+        {
+          "path": "mingw-w64-ffmpeg/PKGBUILD",
+          "regular": true,
+          "size": 7143
+        }
+      ],
+      "package": "mingw-w64-ucrt-x86_64-ffmpeg",
+      "primary_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "selected_text_receipts": {
+        "0005-Win32-Add-path-relocation-to-frei0r-plugins-search.patch": {
+          "matches_recipe_pin": true,
+          "path": "mingw-w64-ffmpeg/0005-Win32-Add-path-relocation-to-frei0r-plugins-search.patch",
+          "sha256": "8c74e9b5800dbb41c33a60114712726ec768ad6de8f147c2eb30656fd4c899cc",
+          "size": 1760
+        },
+        "PKGBUILD": {
+          "matches_recipe_pin": true,
+          "path": "mingw-w64-ffmpeg/PKGBUILD",
+          "sha256": "d7420385590fa539e4f1c70833144100a6a0834bebdf8948e78e7c97868f22be",
+          "size": 7143
+        },
+        "ffmpeg-9.1.tar.xz.asc": {
+          "path": "mingw-w64-ffmpeg/ffmpeg-9.1.tar.xz.asc",
+          "sha256": "8c0bf6017492434e11766c6cc841b30e4a6b31e896eaf813de0acd05757fd50e",
+          "size": 520,
+          "upstream_signature_present_not_verified": true
+        },
+        "pathtools.c": {
+          "matches_recipe_pin": true,
+          "path": "mingw-w64-ffmpeg/pathtools.c",
+          "sha256": "ebf471173f5ee9c4416c10a78760cea8afaf1a4a6e653977321e8547ce7bf3c0",
+          "size": 15662
+        },
+        "pathtools.h": {
+          "matches_recipe_pin": true,
+          "path": "mingw-w64-ffmpeg/pathtools.h",
+          "sha256": "1585ef1b61cf53a2ca27049c11d49e0834683dfda798f03547761375df482a90",
+          "size": 2277
+        }
+      },
+      "signature_sha256": "c425c6aeaffceb143a62b71e0088e9babbd527eb773b989dca2482075898118f",
+      "signing_fingerprint": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+      "source_url": "https://mirror.msys2.org/mingw/sources/mingw-w64-ffmpeg-9.1-3.src.tar.zst",
+      "upstream_archive": {
+        "compressed_member_bytes": 12557532,
+        "declared_expanded_bytes": 93638336,
+        "dirs": 128,
+        "links_other": 0,
+        "matches_pinned_upstream_checksum": true,
+        "outer_member_path": "mingw-w64-ffmpeg/ffmpeg-9.1.tar.xz",
+        "regular_files": 11025,
+        "root_notice_text_inventory": {
+          "COPYING.GPLv2": {
+            "path": "ffmpeg-9.1/COPYING.GPLv2",
+            "sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+            "size": 18092
+          },
+          "COPYING.GPLv3": {
+            "path": "ffmpeg-9.1/COPYING.GPLv3",
+            "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+            "size": 35147
+          },
+          "COPYING.LGPLv2.1": {
+            "path": "ffmpeg-9.1/COPYING.LGPLv2.1",
+            "sha256": "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30",
+            "size": 26517
+          },
+          "COPYING.LGPLv3": {
+            "path": "ffmpeg-9.1/COPYING.LGPLv3",
+            "sha256": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768",
+            "size": 7651
+          },
+          "CREDITS": {
+            "path": "ffmpeg-9.1/CREDITS",
+            "sha256": "28ecc96d495fa5ad48c76739a8f8d2c8980548d7a171585a6eb3f27a9ac8e4a2",
+            "size": 277
+          },
+          "LICENSE.md": {
+            "path": "ffmpeg-9.1/LICENSE.md",
+            "sha256": "e6dc72d5665a1ebd6dcc841de59278dad4ca77ecc47b03f1064a55c3e9ea8bb8",
+            "size": 4352
+          },
+          "MAINTAINERS": {
+            "path": "ffmpeg-9.1/MAINTAINERS",
+            "sha256": "743b35a9125ee510ba9913c090015f3532ec3075815a0c20d3fc8078e32f25af",
+            "size": 32485
+          }
+        },
+        "sha256": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
+      },
+      "version": "9.1-3"
+    }
+  ],
+  "redistribution_allowed": false,
+  "scope": "three official versioned signed MSYS2 source archives inspected in private temporary memory/path only; no binary payload inspection or redistribution"
+}

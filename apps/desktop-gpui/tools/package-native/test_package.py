@@ -87,7 +87,7 @@ class PackagingMetadata(unittest.TestCase):
         self.assertNotIn("x-scheme-handler/nuvio;", self.script)
 
     def test_mingw_cxx_runtime_basename_and_direct_import(self):
-        cpp = pe(self.base / "libstdc++-6.dll", dll=True, normal=("kernel32.dll",))
+        cpp = pe(self.base / "libstdc++-6.dll", dll=True, normal=("kernel32.dll", "uxtheme.dll"))
         self.args.runtime = [
             pe(self.base / "libmpv-2.dll", dll=True, normal=(cpp.name,)), cpp,
         ]

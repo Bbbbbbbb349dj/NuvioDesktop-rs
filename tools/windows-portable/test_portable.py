@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import tempfile
 import unittest
+from unittest.mock import patch, Mock
 import zipfile
 import portable_pipeline as p
 
@@ -28,6 +29,15 @@ REVIEW={
     "project_source":{"git_commit":"b"*40,"matches_executable_reviewed":True,"sha256":DIGEST},
     "project_license_sha256":DIGEST,"notices":{"sha256":DIGEST},"probe_sha256":DIGEST,"fixture_sha256":p.FIXTURE_SHA256,
     "prepare_runtime_sha256":DIGEST,"console_inspector_sha256":DIGEST,
+    "codec_fixture_sha256":DIGEST,"compressed_fixture_sha256":"b"*64,
+    "test_codec_tools":{
+       "approved":True,"test_only_not_redistributed":True,"native_dependency_closure_reviewed":True,
+       "runtime_loaded_components_reviewed":True,"isolated_prefix_reviewed":True,
+       "source_archives":[{"file":"synthetic-codec-tools.zip","url":"https://example.invalid/tools/version-1.zip",
+          "sha256":"c"*64,"official_versioned_origin_reviewed":True,"authenticated_origin_reviewed":True}],
+       "files":[{"name":name,"sha256":DIGEST,"source_archive_sha256":"c"*64,
+          "matches_authenticated_archive_reviewed":True} for name in ("ffmpeg.exe","ffprobe.exe")],
+       "dynamic_roots":[]},
 }
 
 class MockValidator:
@@ -61,6 +71,86 @@ class TestPortable(unittest.TestCase):
         ]:
             with self.subTest(alter=alter), self.assertRaises((ValueError,TypeError)):
                 r=copy.deepcopy(REVIEW);alter(r);p.review_approval(r,INVENTORY)
+
+    def test_codec_review_refusals(self):
+        for alter in [
+            lambda r:r.pop("codec_fixture_sha256"),
+            lambda r:r.update(compressed_fixture_sha256=None),
+            lambda r:r.update(compressed_fixture_sha256="bad"),
+            lambda r:r["test_codec_tools"].update(test_only_not_redistributed=False),
+            lambda r:r["test_codec_tools"]["source_archives"][0].update(authenticated_origin_reviewed=False),
+            lambda r:r["test_codec_tools"]["files"][0].update(matches_authenticated_archive_reviewed=False),
+            lambda r:r["test_codec_tools"]["files"][0].update(source_archive_sha256="d"*64),
+            lambda r:r["test_codec_tools"]["files"][1].update(name="ffmpeg.exe"),
+            lambda r:r["test_codec_tools"].update(dynamic_roots=["not-in-reviewed-prefix.dll"]),
+            lambda r:r["test_codec_tools"]["files"][1].update(name="../ffprobe.exe"),
+        ]:
+            with self.subTest(alter=alter), self.assertRaises((ValueError,TypeError,KeyError)):
+                r=copy.deepcopy(REVIEW);alter(r);p.review_approval(r,INVENTORY)
+
+    def test_optional_prior_movie_pin(self):
+        r=copy.deepcopy(REVIEW);r.pop("compressed_fixture_sha256")
+        self.assertEqual(p.review_approval(r,INVENTORY),r["package_sources"])
+
+    def test_compressed_pair_binds_exact_bytes_and_refuses_drift(self):
+        for differing_bytes, differing_report, wrong_pin in (
+                (False,False,False),(True,False,False),
+                (False,True,False),(False,False,True)):
+            with self.subTest(differing_bytes=differing_bytes,differing_report=differing_report,wrong_pin=wrong_pin), tempfile.TemporaryDirectory() as d:
+                base=Path(d).resolve(); fixture=base/"source.avi"; out=base/"movie.mp4"
+                p.replay.generate(fixture)
+                calls=[]
+                good=hashlib.sha256(b"synthetic").hexdigest()
+                def generate(tools, avi, dest):
+                    calls.append(dest)
+                    dest.write_bytes(b"drift" if len(calls)==2 and differing_bytes else b"synthetic")
+                    return {"sha256":good, "marker": "drift" if len(calls)==2 and differing_report else "verified"}
+                with patch.object(p.codec,"generate",side_effect=generate):
+                    if differing_bytes or differing_report or wrong_pin:
+                        with self.assertRaises(ValueError):
+                            p.verified_compressed_pair(Mock(),fixture,out,"b"*64 if wrong_pin else None)
+                    else:
+                        report, observed=p.verified_compressed_pair(Mock(),fixture,out,good)
+                        self.assertEqual(observed,good)
+                        self.assertEqual(report["sha256"],good)
+                        self.assertEqual(list(base.glob("*.mp4")),[out])
+                self.assertEqual(len(set(calls)),2)
+
+    def test_exact_codec_dll_closure_refuses_extras_or_missing(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve()
+            data=b"synthetic tool component"
+            h=hashlib.sha256(data).hexdigest()
+            names={n:h for n in ("ffmpeg.exe","ffprobe.exe","codec.dll","helper.dll")}
+            for n in names:(base/n).write_bytes(data)
+            imports={"ffmpeg.exe":{"kernel32.dll","codec.dll"},"ffprobe.exe":{"codec.dll"},
+                     "codec.dll":{"helper.dll"},"helper.dll":set()}
+            v=MockValidator(imports)
+            p.codec_dependency_check(base,names,v,[])
+            (base/"unlisted.dll").write_bytes(data)
+            with self.assertRaises(ValueError):p.codec_dependency_check(base,names,v,[])
+            (base/"unlisted.dll").unlink()
+            (base/"codec.dll").write_bytes(b"changed")
+            with self.assertRaises(ValueError):p.codec_dependency_check(base,names,v,[])
+            (base/"codec.dll").write_bytes(data)
+            imports["codec.dll"]={"unprovided.dll"}
+            with self.assertRaises(ValueError):p.codec_dependency_check(base,names,v,[])
+            imports["codec.dll"]=set()
+            with self.assertRaises(ValueError):p.codec_dependency_check(base,names,v,[])
+            p.codec_dependency_check(base,names,v,["helper.dll"])
+
+    def test_three_probe_modes_and_media_before_zip(self):
+        # Scoped source-contract check, not PowerShell syntax or execution proof.
+        probe=Path(__file__).with_name("verify-portable-windows.ps1").read_text()
+        self.assertIn("foreach ($launchMode in @('no-argument','raw-avi','h264-aac-mp4'))",probe)
+        self.assertIn("$startInfo.ArgumentList.Add($currentMedia.FullName)",probe)
+        self.assertGreaterEqual(probe.count("Assert-VerifiedMedia"),4)
+        self.assertIn("$changes -lt 3",probe)
+        self.assertIn("$child.CloseMainWindow()",probe)
+        self.assertIn("PATH=($system32 + ';' + $windows)",probe)
+        source=Path(p.__file__).read_text()
+        self.assertLess(source.index("media_evidence, compressed_sha = verified_compressed_pair"),source.index('zip_exact(output/"NuvioGPUI-Windows-x64.zip"'))
+        self.assertIn('"-CompressedMedia",str(compressed),"-CompressedMediaSha256",compressed_sha',source)
 
     def test_inventory_drift_denied(self):
         change=copy.deepcopy(INVENTORY)

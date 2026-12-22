@@ -4,6 +4,8 @@ param(
   [Parameter(Mandatory=$true, ParameterSetName='Probe')][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedSha256,
   [Parameter(Mandatory=$true, ParameterSetName='Probe')][string]$Media,
   [Parameter(Mandatory=$true, ParameterSetName='Probe')][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$MediaSha256,
+  [Parameter(Mandatory=$true, ParameterSetName='Probe')][string]$CompressedMedia,
+  [Parameter(Mandatory=$true, ParameterSetName='Probe')][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$CompressedMediaSha256,
   [Parameter(Mandatory=$true, ParameterSetName='Probe')][string]$RuntimeManifest,
   [Parameter(Mandatory=$true, ParameterSetName='Probe')][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$RuntimeManifestSha256,
   [Parameter(Mandatory=$true, ParameterSetName='Probe')][string]$NoConsoleInspector,
@@ -76,16 +78,27 @@ if (!$bin.FullName.StartsWith($runnerRoot, [StringComparison]::OrdinalIgnoreCase
   throw 'Stage verified binary in a unique RUNNER_TEMP directory first.'
 }
 $mediaItem = Get-Item -LiteralPath $Media -Force
+$compressedItem = Get-Item -LiteralPath $CompressedMedia -Force
 $runtimeItem = Get-Item -LiteralPath $RuntimeManifest -Force
 Assert-RealPath $mediaItem.FullName
+Assert-RealPath $compressedItem.FullName
 Assert-RealPath $runtimeItem.FullName
 if (!$mediaItem.FullName.StartsWith($runnerRoot,[StringComparison]::OrdinalIgnoreCase) -or
+    !$compressedItem.FullName.StartsWith($runnerRoot,[StringComparison]::OrdinalIgnoreCase) -or
     $runtimeItem.Name -cne 'runtime-files.json') { throw 'Unexpected runner-only input path.' }
-if ($mediaItem.PSIsContainer -or $runtimeItem.PSIsContainer -or
-    $mediaItem.Name -cne 'portable-fixture.avi' -or
-    (Get-FileHash -LiteralPath $mediaItem.FullName -Algorithm SHA256).Hash -ine $MediaSha256) {
-  throw 'Expected separately generated and verified synthetic local media.'
+function Assert-VerifiedMedia {
+  if ($mediaItem.PSIsContainer -or $compressedItem.PSIsContainer -or $runtimeItem.PSIsContainer -or
+      $mediaItem.Name -cne 'portable-fixture.avi' -or $compressedItem.Name -cne 'portable-fixture.mp4' -or
+      $mediaItem.DirectoryName -ine $compressedItem.DirectoryName -or
+      $MediaSha256 -ieq $CompressedMediaSha256) { throw 'Expected separate synthetic AVI and MP4 in runner-only fixture directory.' }
+  Assert-RealPath $mediaItem.FullName
+  Assert-RealPath $compressedItem.FullName
+  if ((Get-FileHash -LiteralPath $mediaItem.FullName -Algorithm SHA256).Hash -ine $MediaSha256 -or
+      (Get-FileHash -LiteralPath $compressedItem.FullName -Algorithm SHA256).Hash -ine $CompressedMediaSha256) {
+    throw 'Verified synthetic media changed.'
+  }
 }
+Assert-VerifiedMedia
 if ($runtimeItem.DirectoryName -ine $bin.DirectoryName) { throw 'Runtime inventory must be beside the staged executable.' }
 if ((Get-FileHash -LiteralPath $runtimeItem.FullName -Algorithm SHA256).Hash -ine $RuntimeManifestSha256) { throw 'Staged runtime manifest digest mismatch.' }
 $runtimeRows = Get-Content -LiteralPath $runtimeItem.FullName -Raw | ConvertFrom-Json
@@ -279,17 +292,19 @@ try {
   $tempPath = Join-Path $runnerRoot ('nuvio-probe-tmp-' + [Guid]::NewGuid().ToString('N'))
   $null = New-Item -ItemType Directory -Path $tempPath
   Assert-RealPath $tempPath
-  foreach ($mediaMode in @($false,$true)) {
+  foreach ($launchMode in @('no-argument','raw-avi','h264-aac-mp4')) {
+  $mediaMode = $launchMode -ne 'no-argument'
+  $currentMedia = if ($launchMode -eq 'raw-avi') { $mediaItem } elseif ($launchMode -eq 'h264-aac-mp4') { $compressedItem } else { $null }
   Assert-NoDefaultMpv
-  if ((Get-FileHash -LiteralPath $runtimeItem.FullName -Algorithm SHA256).Hash -ine $RuntimeManifestSha256 -or
-      (Get-FileHash -LiteralPath $mediaItem.FullName -Algorithm SHA256).Hash -ine $MediaSha256) {
-    throw 'Runtime inventory or generated fixture changed.'
+  Assert-VerifiedMedia
+  if ((Get-FileHash -LiteralPath $runtimeItem.FullName -Algorithm SHA256).Hash -ine $RuntimeManifestSha256) {
+    throw 'Runtime inventory changed.'
   }
   $startInfo = [Diagnostics.ProcessStartInfo]::new()
   $startInfo.FileName = $bin.FullName
   $startInfo.WorkingDirectory = $bin.DirectoryName
   $startInfo.UseShellExecute = $false
-  if ($mediaMode) { $startInfo.ArgumentList.Add($mediaItem.FullName) }
+  if ($mediaMode) { $startInfo.ArgumentList.Add($currentMedia.FullName) }
   $startInfo.Environment.Clear()
   $environment = @{
     SystemRoot=$windows; WINDIR=$windows; SystemDrive=([IO.Path]::GetPathRoot($windows).TrimEnd('\'));
@@ -347,7 +362,7 @@ try {
     }
     if ($changes -lt 3) { throw 'Actual moving video phases unverified in exact foreground client.' }
     Confirm-PortableModules $child $true
-    Write-Host ('Packaged synthetic playback: {0} verified samples and {1} red/blue phase changes.' -f $verifiedSamples,$changes)
+    Write-Host ('Packaged synthetic {0} playback: {1} verified samples and {2} red/blue phase changes; no audible-output claim.' -f $launchMode,$verifiedSamples,$changes)
     $obs=Get-Observation $child
     if ($null -eq $obs -or !(Test-VisibleClient $obs $child.Id) -or $obs.Handle -ne $lastHandle) { throw 'Window ownership changed before media close.' }
     Write-Host 'Portable release changing generated video and adjacent libmpv verified.'
@@ -393,12 +408,14 @@ try {
   if (!$child.WaitForExit(20000)) { throw 'Application did not close gracefully.' }
   if ($child.ExitCode -ne 0) { throw ('Application close exit code: {0}' -f $child.ExitCode) }
   if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdoutDrain,$stderrDrain),5000)) { throw 'Application output streams did not close.' }
-  if ($mediaMode) { Write-Host 'Generated local media launch and graceful native window close passed.' }
+  if ($mediaMode) { Write-Host ('Generated {0} local media launch and graceful native window close passed.' -f $launchMode) }
   else { Write-Host 'No-argument launch and graceful native window close passed.' }
   $child.Dispose(); $child=$null
+  Assert-VerifiedMedia
   }
   Assert-NoDefaultMpv
-  Write-Host 'Both isolated portable release probes passed.' 
+  Assert-VerifiedMedia
+  Write-Host 'Three isolated portable release probes passed: no-argument, raw AVI, H.264/AAC MP4.' 
 } finally {
   try {
     if ($null -ne $child) {

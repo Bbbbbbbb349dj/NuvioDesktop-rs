@@ -1,0 +1,541 @@
+{
+  "authenticated_input_digest_pins_checked": {
+    "files_db": "eb50b0c42b99903185e1eb28a073afcad88c4028fb413c937d77228a22e95a49",
+    "files_sig": "d44066ebfcd9cbb06ef6798b4684e068f9741133900be24c97ca7f34bc17a3d4",
+    "package": "6dfc8a3c7d81218a225619466dc2d533747a10d3b940dbf31c7198a7a3584692",
+    "package_sig": "42c88319d188a75cea3774348f1a0fd525375625a54f54c0d4b2c2e8ea6131c6"
+  },
+  "candidates": {
+    "advapi32.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "api-ms-win-core-path-l1-1-0.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "api-ms-win-crt-convert-l1-1-0.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "api-ms-win-crt-environment-l1-1-0.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "api-ms-win-crt-filesystem-l1-1-0.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "api-ms-win-crt-heap-l1-1-0.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "api-ms-win-crt-locale-l1-1-0.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "api-ms-win-crt-math-l1-1-0.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "api-ms-win-crt-private-l1-1-0.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "api-ms-win-crt-runtime-l1-1-0.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "api-ms-win-crt-stdio-l1-1-0.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "api-ms-win-crt-string-l1-1-0.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "api-ms-win-crt-time-l1-1-0.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "api-ms-win-crt-utility-l1-1-0.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "avcodec-63.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "bab3d20a1fe44f160fc6bf270e393c71857f486b7b341b3398003a5c8e781df5",
+          "name": "mingw-w64-ucrt-x86_64-ffmpeg",
+          "version": "9.1-3"
+        }
+      ]
+    },
+    "avdevice-63.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "bab3d20a1fe44f160fc6bf270e393c71857f486b7b341b3398003a5c8e781df5",
+          "name": "mingw-w64-ucrt-x86_64-ffmpeg",
+          "version": "9.1-3"
+        }
+      ]
+    },
+    "avfilter-12.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "bab3d20a1fe44f160fc6bf270e393c71857f486b7b341b3398003a5c8e781df5",
+          "name": "mingw-w64-ucrt-x86_64-ffmpeg",
+          "version": "9.1-3"
+        }
+      ]
+    },
+    "avformat-63.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "bab3d20a1fe44f160fc6bf270e393c71857f486b7b341b3398003a5c8e781df5",
+          "name": "mingw-w64-ucrt-x86_64-ffmpeg",
+          "version": "9.1-3"
+        }
+      ]
+    },
+    "avrt.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "avutil-61.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "bab3d20a1fe44f160fc6bf270e393c71857f486b7b341b3398003a5c8e781df5",
+          "name": "mingw-w64-ucrt-x86_64-ffmpeg",
+          "version": "9.1-3"
+        }
+      ]
+    },
+    "dwmapi.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "gdi32.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "imm32.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "kernel32.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "libarchive-13.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "36b448b5129fa5555092c9bf2b98da9cd53be810019218ec4f370ab3c578b59a",
+          "name": "mingw-w64-ucrt-x86_64-libarchive",
+          "version": "3.8.11-3"
+        }
+      ]
+    },
+    "libass-9.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "4385fd47a77784478878f0f03f2d9afa59a5ac71facb7cad1dfe19c555e75762",
+          "name": "mingw-w64-ucrt-x86_64-libass",
+          "version": "0.17.5-1"
+        }
+      ]
+    },
+    "libbluray-4.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "1713a92076608db29c6d67dab95da04150d671dbdddf010ed9ee90049bd2e2ed",
+          "name": "mingw-w64-ucrt-x86_64-libbluray",
+          "version": "1.5.0-1"
+        }
+      ]
+    },
+    "libcaca-0.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "fd2e0dd4f64179155aee7f6ef814ad1ccf460c775713025ab896e2df4769e712",
+          "name": "mingw-w64-ucrt-x86_64-libcaca",
+          "version": "0.99.beta20-8"
+        }
+      ]
+    },
+    "libcdio-21.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "f5df42828e1520a99d05823ef498dacdeb52d44e1fdd745def5cf6f0646c129a",
+          "name": "mingw-w64-ucrt-x86_64-libcdio",
+          "version": "2.4.0-1"
+        }
+      ]
+    },
+    "libcdio_cdda-2.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "2ea5cae8fd178a6df14b22cd4cf7aa489ac83b4aaf9229ed103e6248fa5ba278",
+          "name": "mingw-w64-ucrt-x86_64-libcdio-paranoia",
+          "version": "10.2+2.0.2-2"
+        }
+      ]
+    },
+    "libcdio_paranoia-2.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "2ea5cae8fd178a6df14b22cd4cf7aa489ac83b4aaf9229ed103e6248fa5ba278",
+          "name": "mingw-w64-ucrt-x86_64-libcdio-paranoia",
+          "version": "10.2+2.0.2-2"
+        }
+      ]
+    },
+    "libcurl-4.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "e0d2d2a3b89cc3b61e7fd19199ba22fd0754279058fc35fb20ac5a73c515f653",
+          "name": "mingw-w64-ucrt-x86_64-curl",
+          "version": "8.24.0-1"
+        },
+        {
+          "archive_sha256": "0ebe490b476e87890167b609df55d1269ffb5b755ec17c1aefeb8af4042f344d",
+          "name": "mingw-w64-ucrt-x86_64-curl-gnutls",
+          "version": "8.24.0-1"
+        },
+        {
+          "archive_sha256": "106c46e4aef6c2f5e9b3bd21fd2e48ad5c1bce0cfb77b6cd8c4987cfb9e50d1b",
+          "name": "mingw-w64-ucrt-x86_64-curl-winssl",
+          "version": "8.24.0-1"
+        }
+      ]
+    },
+    "libdvdnav-4.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "73fe3183674ca63187c9f0b2d40c9f181213e88cb48ddaf8dc4e2a1e9cf13e3f",
+          "name": "mingw-w64-ucrt-x86_64-libdvdnav",
+          "version": "7.0.0-2"
+        }
+      ]
+    },
+    "libdvdread-8.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "416b316f562fcaea29744a559e446ea9bc490f90085bbc925bc9a9e2767cdd41",
+          "name": "mingw-w64-ucrt-x86_64-libdvdread",
+          "version": "7.1.1-1"
+        }
+      ]
+    },
+    "libiconv-2.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "8a45dc317a285a036bddd79e01505d67b79e44ff49fc3f6e7177a5ea98d098cf",
+          "name": "mingw-w64-ucrt-x86_64-libiconv",
+          "version": "1.19.1-1"
+        }
+      ]
+    },
+    "libjpeg-8.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "9506260ab33fe5dcee87ae6832d8308f5978863ca968a2fdc6f8c5ceec434953",
+          "name": "mingw-w64-ucrt-x86_64-libjpeg-turbo",
+          "version": "3.2.2-1"
+        }
+      ]
+    },
+    "liblcms2-2.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "4e1d12047e72c63832f2b50c2fc87c7ec9d2e5a8bd40ce6e820ccbeedf2e7b8f",
+          "name": "mingw-w64-ucrt-x86_64-lcms2",
+          "version": "2.20-1"
+        }
+      ]
+    },
+    "libmujs.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "e4669ffa2b916fb27c97bc31f9aba534d0864f9909db045a99579c570c23dc7e",
+          "name": "mingw-w64-ucrt-x86_64-mujs",
+          "version": "1.3.11-1"
+        }
+      ]
+    },
+    "libplacebo-387.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "e30ab96249a06a18012d93b88318fe0ddb04e815fda0310bcf3d5dc0f4ba0131",
+          "name": "mingw-w64-ucrt-x86_64-libplacebo",
+          "version": "7.387.0-1"
+        }
+      ]
+    },
+    "librubberband-3.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "80048ed28f1ee343dae736f463995044cfbbc9a47e11f110d7fbaf3f9d1c1bf8",
+          "name": "mingw-w64-ucrt-x86_64-rubberband",
+          "version": "4.0.0-1"
+        }
+      ]
+    },
+    "libshaderc_shared.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "44a4d187c4bc5040ab69e0750af53acf620ea783b71d67bf7d720d590bbc1979",
+          "name": "mingw-w64-ucrt-x86_64-shaderc",
+          "version": "2026.5-1"
+        }
+      ]
+    },
+    "libsixel-1.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "ba7bdb2946862b266a9ddbd3702f8f4e56ac1458d40e650fad2fbf13151b3489",
+          "name": "mingw-w64-ucrt-x86_64-libsixel",
+          "version": "1.8.7_r2-1"
+        }
+      ]
+    },
+    "libspirv-cross-c-shared.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "bccfe270317f6be77c5975362258bcd74c46c975a7a62dc8e99393b4430c47dd",
+          "name": "mingw-w64-ucrt-x86_64-spirv-cross",
+          "version": "1~1.4.370.0-1"
+        }
+      ]
+    },
+    "libuchardet.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "06e007036a2188fde355311d75a67195d9a53d8ea92d56a481991db579436f2c",
+          "name": "mingw-w64-ucrt-x86_64-uchardet",
+          "version": "0.0.8-2"
+        }
+      ]
+    },
+    "libva.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "bd3c2aabe37534f17aaa11a5d846034b56b6890767abcbfb2e8c3fd9153a1a6f",
+          "name": "mingw-w64-ucrt-x86_64-libva",
+          "version": "2.24.1-1"
+        }
+      ]
+    },
+    "libva_win32.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "bd3c2aabe37534f17aaa11a5d846034b56b6890767abcbfb2e8c3fd9153a1a6f",
+          "name": "mingw-w64-ucrt-x86_64-libva",
+          "version": "2.24.1-1"
+        }
+      ]
+    },
+    "libz-1.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "6fdf77245cf360cb487e5494178092fc6108fdc6271f8c058af84cf679be9356",
+          "name": "mingw-w64-ucrt-x86_64-zlib",
+          "version": "1.4-3"
+        },
+        {
+          "archive_sha256": "bccd1d010808058bd11deb1c599ab05049e17e737a0d918cc3d3411c621e8dad",
+          "name": "mingw-w64-ucrt-x86_64-zlib-ng-compat",
+          "version": "2.3.3-5"
+        }
+      ]
+    },
+    "libzimg-2.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "add647f0b898696b7369098a0779e6df4499de20080b6888ada565ac987cef26",
+          "name": "mingw-w64-ucrt-x86_64-zimg",
+          "version": "3.0.6-3"
+        }
+      ]
+    },
+    "lua51.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "82dd46f4f8a16b065cb0731ec650ef49044f8605d3f89e4cb5d41c0c511a76ff",
+          "name": "mingw-w64-ucrt-x86_64-lua51",
+          "version": "5.1.5-6"
+        },
+        {
+          "archive_sha256": "d39d2fafa63744e0efba2162030a713eeadc33c11d2f252bd79178d1aae5907b",
+          "name": "mingw-w64-ucrt-x86_64-luajit",
+          "version": "2.1.1795877850-1"
+        }
+      ]
+    },
+    "ntdll.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "ole32.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "opengl32.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "d92824ecf6bd8ab0e9c66b443125d7b4bd54a0a86cd66530cf9be8e46133e075",
+          "name": "mingw-w64-ucrt-x86_64-mesa",
+          "version": "26.3.2-1"
+        }
+      ]
+    },
+    "shcore.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": []
+    },
+    "shell32.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "swresample-7.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "bab3d20a1fe44f160fc6bf270e393c71857f486b7b341b3398003a5c8e781df5",
+          "name": "mingw-w64-ucrt-x86_64-ffmpeg",
+          "version": "9.1-3"
+        }
+      ]
+    },
+    "swscale-10.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "bab3d20a1fe44f160fc6bf270e393c71857f486b7b341b3398003a5c8e781df5",
+          "name": "mingw-w64-ucrt-x86_64-ffmpeg",
+          "version": "9.1-3"
+        }
+      ]
+    },
+    "user32.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "uxtheme.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": []
+    },
+    "version.dll": {
+      "os_or_api_candidate": true,
+      "signed_files_owners": []
+    },
+    "vulkan-1.dll": {
+      "os_or_api_candidate": false,
+      "signed_files_owners": [
+        {
+          "archive_sha256": "da83d84bfc81bc2399eb5e0b7f3db3a83a713f6cd079738dd2e2c3d14a771393",
+          "name": "mingw-w64-ucrt-x86_64-vulkan-loader",
+          "version": "1~1.4.370.0-1"
+        }
+      ]
+    }
+  },
+  "delay_imports": [],
+  "machine": "x86_64 (0x8664)",
+  "member": "ucrt64/bin/libmpv-2.dll",
+  "member_sha256": "d23909f9cde783edfabd630ee01ae711d4b96840d23f623b263ba6645bc15ac1",
+  "normal_imports": [
+    "advapi32.dll",
+    "api-ms-win-core-path-l1-1-0.dll",
+    "api-ms-win-crt-convert-l1-1-0.dll",
+    "api-ms-win-crt-environment-l1-1-0.dll",
+    "api-ms-win-crt-filesystem-l1-1-0.dll",
+    "api-ms-win-crt-heap-l1-1-0.dll",
+    "api-ms-win-crt-locale-l1-1-0.dll",
+    "api-ms-win-crt-math-l1-1-0.dll",
+    "api-ms-win-crt-private-l1-1-0.dll",
+    "api-ms-win-crt-runtime-l1-1-0.dll",
+    "api-ms-win-crt-stdio-l1-1-0.dll",
+    "api-ms-win-crt-string-l1-1-0.dll",
+    "api-ms-win-crt-time-l1-1-0.dll",
+    "api-ms-win-crt-utility-l1-1-0.dll",
+    "avcodec-63.dll",
+    "avdevice-63.dll",
+    "avfilter-12.dll",
+    "avformat-63.dll",
+    "avrt.dll",
+    "avutil-61.dll",
+    "dwmapi.dll",
+    "gdi32.dll",
+    "imm32.dll",
+    "kernel32.dll",
+    "libarchive-13.dll",
+    "libass-9.dll",
+    "libbluray-4.dll",
+    "libcaca-0.dll",
+    "libcdio-21.dll",
+    "libcdio_cdda-2.dll",
+    "libcdio_paranoia-2.dll",
+    "libcurl-4.dll",
+    "libdvdnav-4.dll",
+    "libdvdread-8.dll",
+    "libiconv-2.dll",
+    "libjpeg-8.dll",
+    "liblcms2-2.dll",
+    "libmujs.dll",
+    "libplacebo-387.dll",
+    "librubberband-3.dll",
+    "libshaderc_shared.dll",
+    "libsixel-1.dll",
+    "libspirv-cross-c-shared.dll",
+    "libuchardet.dll",
+    "libva.dll",
+    "libva_win32.dll",
+    "libz-1.dll",
+    "libzimg-2.dll",
+    "lua51.dll",
+    "ntdll.dll",
+    "ole32.dll",
+    "opengl32.dll",
+    "shcore.dll",
+    "shell32.dll",
+    "swresample-7.dll",
+    "swscale-10.dll",
+    "user32.dll",
+    "uxtheme.dll",
+    "version.dll",
+    "vulkan-1.dll"
+  ],
+  "scope": "offline static public PE metadata only; not a runtime or source-license assertion"
+}
