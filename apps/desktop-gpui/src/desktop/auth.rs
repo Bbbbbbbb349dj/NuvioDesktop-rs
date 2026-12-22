@@ -400,6 +400,32 @@ fn auth_field(
     }
     field
 }
+// The original mobile layout has 30 logical pixels of horizontal padding
+// before applying its 342-pixel centered content cap. In particular a 360 px
+// window has a 300 px form, not a 342 px form.
+fn mobile_content_width(width: f32) -> f32 {
+    (width - 60.).clamp(0., 342.)
+}
+
+#[cfg(test)]
+mod responsive_layout_tests {
+    use super::mobile_content_width;
+
+    #[test]
+    fn mobile_content_retains_reference_margins_and_width_cap() {
+        for (window, expected) in [
+            (899., 342.),
+            (700., 342.),
+            (402., 342.),
+            (390., 330.),
+            (360., 300.),
+            (320., 260.),
+        ] {
+            assert_eq!(mobile_content_width(window), expected);
+        }
+    }
+}
+
 pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>) -> Div {
     let large = width >= 900.;
     let scale = if large {
@@ -440,7 +466,7 @@ pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>)
     let mut form = box_column()
         .w_full()
         .child(super::auth_semantics::heading(heading, title))
-        .child(gap(if large { 8. * scale } else { 6. }))
+        .child(gap(if large { 8. } else { 6. }))
         .child(line(
             subtitle,
             15. * scale,
@@ -696,7 +722,7 @@ pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>)
                                 .justify_center()
                                 .pl(px(form_pad - 1.))
                                 .pr(px(form_pad))
-                                .pt(px(if signup { 8. * scale } else { 4. * scale }))
+                                .pt(px(if signup { 8. * scale } else { 1. }))
                                 .child(form.when(signup, |form| form.relative().top(px(-2. * scale)))),
                         ),
                 ),
@@ -714,18 +740,31 @@ pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>)
                         .min_h_full()
                         .items_center()
                         .pt(px(48.))
-                        .pb(px(24.))
-                        .child(mark(135., 38.))
-                        .child(gap(12.))
-                        .child(line(
-                            crate::locale::tr(cx, "compose_auth_tagline", "Watch your library, anywhere"),
-                            14.,
-                            20.,
-                            FontWeight::NORMAL,
-                            SECONDARY,
-                        ))
-                        .child(gap(63.))
-                        .child(div().w(px(342.)).max_w_full().child(form)),
+                        .pb(px(40.))
+                        .child(
+                            box_column()
+                                .w(px(mobile_content_width(width)))
+                                .max_w_full()
+                                .items_center()
+                                .child(mark(135., 38.))
+                                .child(gap(12.))
+                                .child(
+                                    line(
+                                        crate::locale::tr(
+                                            cx,
+                                            "compose_auth_tagline",
+                                            "Watch your library, anywhere",
+                                        ),
+                                        14.,
+                                        20.,
+                                        FontWeight::NORMAL,
+                                        SECONDARY,
+                                    )
+                                    .text_center(),
+                                )
+                                .child(gap(63.))
+                                .child(form),
+                        ),
                 ),
         )
     }

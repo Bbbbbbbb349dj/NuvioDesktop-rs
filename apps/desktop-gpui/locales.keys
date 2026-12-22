@@ -310,3 +310,6 @@ addons_delete_confirm_title
 action_delete_confirm_message
 action_yes
 action_no
+action_done
+compose_profile_add_profile
+profile_who_is_watching

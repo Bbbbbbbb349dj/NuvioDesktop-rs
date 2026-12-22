@@ -147,10 +147,11 @@ fn card(p: &NuvioProfile, editing: bool, cx: &Context<Player>) -> Stateful<Div> 
 }
 
 fn add(cx: &Context<Player>) -> Stateful<Div> {
+    let label = crate::locale::tr(cx, "compose_profile_add_profile", "Add Profile");
     col()
         .id("create-profile")
         .role(Role::Button)
-        .aria_label("Add profile")
+        .aria_label(label)
         .tab_index(0)
         .w(px(150.))
         .h(px(158.))
@@ -187,7 +188,7 @@ fn add(cx: &Context<Player>) -> Stateful<Div> {
             ),
         )
         .child(div().h(px(12.)).flex_none())
-        .child(text("Add profile".into(), 17.28, 20., FontWeight::SEMIBOLD, GREY))
+        .child(text(label.into(), 17.28, 20., FontWeight::SEMIBOLD, GREY))
         .on_click(cx.listener(|v, _, _, cx| v.profile_editor(true, cx)))
 }
 
@@ -205,42 +206,68 @@ pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Co
         })
         .map_or(FALLBACK_COLOR, color);
 
-    let mut list = div()
-        .flex()
-        .justify_center()
-        .items_center()
-        .gap(px(20.))
-        .flex_none();
-    for p in &state.profiles {
-        list = list.child(card(p, a.manage_profiles, cx));
-    }
+    let mut cards: Vec<_> = state
+        .profiles
+        .iter()
+        .map(|p| card(p, a.manage_profiles, cx).into_any_element())
+        .collect();
     if (a.manage_profiles || state.profiles.is_empty()) && state.profiles.len() < 6 {
-        list = list.child(add(cx));
+        cards.push(add(cx).into_any_element());
     }
+
     let list = if tablet {
+        // Center the row only while it fits. The inner minimum width centers short
+        // lists; its intrinsic width makes the first and last cards reachable on
+        // smaller tablets. Do not center an overflowing child in its scroll port.
+        let row_width = 8. + 150. * cards.len() as f32 + 20. * cards.len().saturating_sub(1) as f32;
         div()
             .id("profiles-scroll")
             .w_full()
-            .max_w_full()
-            .flex()
-            .justify_center()
+            .flex_none()
             .overflow_x_scroll()
-            .child(list)
+            .child(
+                center()
+                    .min_w_full()
+                    .w(px(row_width))
+                    .px(px(4.))
+                    .gap(px(20.))
+                    .children(cards),
+            )
             .into_any_element()
     } else {
-        list.flex_wrap().w_full().into_any_element()
+        // The release always uses pairs, not as many columns as fit. The blank
+        // second slot keeps an unpaired final profile in the first column.
+        let mut rows = col().w_full().flex_none().gap(px(20.));
+        let mut cards = cards.into_iter();
+        while let Some(first) = cards.next() {
+            let second = cards
+                .next()
+                .unwrap_or_else(|| div().w(px(150.)).into_any_element());
+            rows = rows.child(center().w_full().gap(px(20.)).child(first).child(second));
+        }
+        rows.into_any_element()
     };
 
     let flow = col()
-        .size_full()
+        .w_full()
         .relative()
-        .when(!tablet, |p| p.justify_start().pt(px(60.)))
+        .px(px(24.))
+        .when(tablet, |p| p.h_full())
+        .when(!tablet, |p| {
+            p.min_h_full().justify_start().pt(px(60.)).pb(px(32.))
+        })
         .child(crate::assets::brand_lockup(148., if tablet { 42. } else { 34. }))
         .child(div().h(px(if tablet { 22. } else { 18. })).flex_none())
         .child(
-            text("Who’s watching?".into(), 32.4, 38., FontWeight::BOLD, TEXT)
-                .h(px(38.))
-                .flex_none(),
+            text(
+                crate::locale::tr(cx, "profile_who_is_watching", "Who's watching?").into(),
+                32.4,
+                38.,
+                FontWeight::BOLD,
+                TEXT,
+            )
+            .h(px(38.))
+            .flex_none(),
         )
         .child(div().h(px(if tablet { 28. } else { 48. })).flex_none())
         .child(list)
@@ -248,9 +275,9 @@ pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Co
         .child(action(
             "manage-profiles",
             if a.manage_profiles {
-                "Done"
+                crate::locale::tr(cx, "action_done", "Done")
             } else {
-                "Manage profiles"
+                crate::locale::tr(cx, "profile_manage_profiles", "Manage Profiles")
             },
             a.manage_profiles,
             Box::new(|v, cx| {
@@ -719,3 +746,7 @@ mod fixture {
         );
     }
 }
+
+#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+#[path = "profile_picker_responsive.rs"]
+mod responsive_fixture;
