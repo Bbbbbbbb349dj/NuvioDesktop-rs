@@ -978,6 +978,18 @@ mod native_fixture {
                 .iter()
                 .find(|r| r.catalog.manifest.id == "fixture.fast")
                 .unwrap();
+            // The featured titles give every one of their catalogs time to answer.
+            a.home.feed.loading && a.home.hero_rails.is_empty() && !shelf.items.is_empty()
+        }));
+        app.advance_clock(Duration::from_secs(8));
+        app.run_until_parked();
+        assert!(action(&mut app, win, |v, _| {
+            let a = v.app();
+            let shelf = a
+                .rails
+                .iter()
+                .find(|r| r.catalog.manifest.id == "fixture.fast")
+                .unwrap();
             a.home.feed.loading && a.home.hero_rails.iter().any(|hero| Arc::ptr_eq(shelf, hero))
         }));
         app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))

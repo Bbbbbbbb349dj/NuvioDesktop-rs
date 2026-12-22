@@ -472,7 +472,8 @@ fn real_desktop_search_and_addon_management() {
     assert!(!server.queried("search=owl"), "debounce waits through 349 ms");
     app.advance_clock(Duration::from_millis(1));
     wait(&mut app, win, "typed Owl returns provider result", |a| {
-        a.rails
+        a.discovery
+            .rails
             .iter()
             .any(|r| r.items.iter().any(|m| m.name == "Owl in the Forest"))
     });
@@ -793,8 +794,13 @@ fn real_desktop_catalog_paging_and_restoration() {
         })
         .unwrap();
     app.simulate_window_scale_factor_change(win.into(), 1.);
-    wait(&mut app, win, "initial profile", |a| {
-        a.data.is_some() && !a.loading
+    let second_pages = || {
+        let paths = server.paths.lock().unwrap();
+        paths.iter().filter(|p| p.contains("skip=40")).count()
+    };
+    // Home asks for the next page of its own row once, and leaves it at that when it fails.
+    wait(&mut app, win, "initial profile and Home's own row", |a| {
+        a.data.is_some() && !a.loading && second_pages() == 1
     });
     action(&mut app, win, |v, cx| {
         // The reference fixture passes the unadorned catalog title to CatalogScreen.
@@ -807,8 +813,9 @@ fn real_desktop_catalog_paging_and_restoration() {
         _ => panic!("expected catalog"),
     };
     assert_eq!(action(&mut app, win, |v, _| pos(v.app()).0), px(0.));
-    assert!(
-        !server.queried("skip=40"),
+    assert_eq!(
+        second_pages(),
+        1,
         "no automatic fetch at far start with a large catalog"
     );
     app.capture_screenshot(win.into())

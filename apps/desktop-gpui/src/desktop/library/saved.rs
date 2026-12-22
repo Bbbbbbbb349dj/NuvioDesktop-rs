@@ -1945,11 +1945,11 @@ mod tests {
             action(&mut app, win, |v, _| v.app().history.filtered_ids()),
             ["show:fixture", "tt0000001"]
         );
-        click(&mut app, win, 400., 193.);
+        click(&mut app, win, 387., 236.);
         wait(&mut app, win, "History filter selects watched only", |v| {
             v.app().history.filtered_ids() == ["tt0000001"]
         });
-        click(&mut app, win, 930., 322.);
+        click(&mut app, win, 927., 364.);
         wait(&mut app, win, "selected mark opens confirmation", |v| {
             v.app().history.awaiting_confirmation()
         });
@@ -1963,7 +1963,7 @@ mod tests {
             !v.app().history.awaiting_confirmation()
         });
         assert_eq!(data.local_history().unwrap().len(), 2);
-        click(&mut app, win, 930., 322.);
+        click(&mut app, win, 927., 364.);
         wait(&mut app, win, "watched confirmation restored", |v| {
             v.app().history.awaiting_confirmation()
         });
@@ -1973,7 +1973,7 @@ mod tests {
             .unwrap()
             .save(base.join("history-confirm-native.png"))
             .unwrap();
-        click(&mut app, win, 290., 284.);
+        click(&mut app, win, 290., 313.);
         wait(&mut app, win, "only selected watched mark gone", |v| {
             v.app().history.count() == 1 && !v.app().history.awaiting_confirmation()
         });
@@ -2091,7 +2091,8 @@ mod tests {
                 )
                 .unwrap();
         }
-        click(&mut app, win, 34., 316.);
+        // Choosing the open tab goes back to its top. Coming back to it reads the library again.
+        action(&mut app, win, |v, cx| v.section(Section::Library, cx));
         wait(&mut app, win, "full library loaded", |v| v.app().lib.len() == 80);
         app.update_window(win.into(), |_, w, cx| {
             w.simulate_mouse_move(gpui::point(px(1000.), px(551.)), cx);

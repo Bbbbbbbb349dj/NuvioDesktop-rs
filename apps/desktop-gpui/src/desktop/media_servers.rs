@@ -450,6 +450,10 @@ pub(in crate::desktop) mod tests {
         wait(&mut app, win, "unobstructed search result", |v| {
             !v.app().nav_hovered
         });
+        // The sidebar still covers the result until it glided back.
+        app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+            .unwrap();
+        app.advance_clock(Duration::from_secs(1));
         super::super::catalog::SEARCH_RESULT.set(None);
         app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
             .unwrap();
