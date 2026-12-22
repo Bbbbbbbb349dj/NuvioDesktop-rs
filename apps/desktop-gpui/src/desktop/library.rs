@@ -1065,57 +1065,34 @@ impl DownloadQueue {
     }
 }
 
-#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-thread_local! {
-    static TEST_DIRECT_DOWNLOAD: std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>> = const { std::cell::Cell::new(None) };
-}
-
-fn stream_download_offer(stream: &nuvio_core::streams::StreamItem, a: &Desktop) -> Option<&'static str> {
+pub(super) fn stream_download_offered(stream: &nuvio_core::streams::StreamItem, a: &Desktop) -> bool {
     let original = a
         .data
         .as_ref()
         .is_some_and(|d| d.engines.servers.can_play(stream))
         && stream.behavior_hints.clear_keys.is_none();
-    if original {
-        return Some("Download original file");
-    }
-    if crate::services::media_servers::Access::recognizes(stream) {
-        return None;
-    }
-    crate::services::library::transfer_url(stream)?;
-    Some("Download")
-}
-
-pub(super) fn stream_download(
-    stream: &nuvio_core::streams::StreamItem,
-    index: usize,
-    binding: Option<super::streams::BoundRow>,
-    a: &Desktop,
-    cx: &Context<Player>,
-) -> Option<gpui::Stateful<Div>> {
-    let label = stream_download_offer(stream, a)?;
-    let control = button(("download-stream", index), label, cx, move |v, cx| {
-        let Some(binding) = &binding else { return };
-        let a = v.app();
-        let Some((meta, video, stream)) = binding.current(a, true) else {
-            return;
-        };
-        if stream_download_offer(stream, a).is_none() {
-            return;
-        }
-        let (meta, video, stream) = (meta.clone(), video.to_owned(), stream.clone());
-        v.queue_download(meta, video, stream, cx);
-    });
-    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-    let control = control.relative().child(
-        gpui::canvas(|_, _, _| (), |b, _, _, _| TEST_DIRECT_DOWNLOAD.set(Some(b)))
-            .absolute()
-            .inset_0(),
-    );
-    Some(control)
+    original
+        || !crate::services::media_servers::Access::recognizes(stream)
+            && crate::services::library::transfer_url(stream).is_some()
 }
 
 impl Player {
+    pub(super) fn download_listed_stream(
+        &mut self,
+        binding: &super::streams::BoundRow,
+        cx: &mut Context<Self>,
+    ) {
+        let a = self.app();
+        let Some((meta, video, stream)) = binding
+            .current(a, false)
+            .filter(|(_, _, stream)| stream_download_offered(stream, a))
+        else {
+            return;
+        };
+        let (meta, video, stream) = (meta.clone(), video.to_owned(), stream.clone());
+        self.queue_download(meta, video, stream, cx);
+    }
+
     fn queue_download(
         &mut self,
         meta: Arc<nuvio_core::meta::MetaDetails>,

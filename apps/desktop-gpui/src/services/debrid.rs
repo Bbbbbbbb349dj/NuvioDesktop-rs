@@ -84,7 +84,7 @@ impl Data {
 
     /// `resolveToPlayableStream`: the result with the account's own link, or the result itself
     /// when no debrid account applies to it.
-    pub(super) async fn resolve_debrid(
+    pub(crate) async fn resolve_debrid(
         &self,
         row: &StreamItem,
         season: Option<i32>,

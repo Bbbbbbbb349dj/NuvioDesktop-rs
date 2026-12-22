@@ -1558,8 +1558,11 @@ mod tests {
             assert!(!final_file.exists());
             let scoped = action(&mut app, win, |v, _| v.app().data.clone().unwrap());
             assert_eq!(scoped.download_rows().unwrap().len(), 1);
-            press(&mut app, &crate::desktop::streams::TEST_FIRST_STREAM_OPTIONS);
-            press(&mut app, &super::super::TEST_DIRECT_DOWNLOAD);
+            action(&mut app, win, |v, cx| {
+                v.app().stream_menu = Some(0);
+                cx.notify();
+            });
+            press(&mut app, &crate::desktop::streams::TEST_DOWNLOAD_ITEM);
             wait(&mut app, win, "new clean download completed", |v| {
                 v.app().data.as_ref().unwrap().download_rows().is_ok_and(|rows| {
                     rows.iter()

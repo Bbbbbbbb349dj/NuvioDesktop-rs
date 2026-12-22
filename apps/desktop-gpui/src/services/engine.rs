@@ -35,6 +35,10 @@ impl EngineAccess {
     pub fn torrent_enabled(&self) -> bool {
         self.enabled && self.torrent_available()
     }
+    /// A torrent that would play if the profile allowed P2P.
+    pub fn needs_consent(&self, row: &StreamItem) -> bool {
+        !self.enabled && self.torrent_available() && request(row).is_some()
+    }
     pub fn can_torrent(&self, row: &StreamItem) -> bool {
         self.torrent_enabled() && request(row).is_some()
     }
@@ -53,6 +57,8 @@ pub struct Prepared {
     pub torrent: Option<PlaybackLease>,
     pub usenet: Option<super::usenet::Lease>,
     pub server: Option<nuvio_engines::servers::relay::Lease>,
+    /// What Reuse Last Link keeps of it.
+    pub link: Option<nuvio_core::stream_auto_play::cache::CachedStreamLink>,
 }
 
 fn stored(db: &Database, profile: i32) -> P2pSettings {
@@ -60,7 +66,7 @@ fn stored(db: &Database, profile: i32) -> P2pSettings {
 }
 
 impl Data {
-    pub(crate) fn set_torrent_enabled(&self, enabled: bool) -> Result<EngineAccess> {
+    pub(crate) fn set_torrent_enabled(&mut self, enabled: bool) -> Result<()> {
         if enabled && self.engines.library.is_none() {
             return Err("The torrent engine is not installed.".into());
         }
@@ -70,7 +76,8 @@ impl Data {
                 if enabled { "true" } else { "false" },
             )
             .map_err(err)?;
-        Ok(EngineAccess::load(&self.db, self.profile))
+        self.engines.enabled = enabled;
+        Ok(())
     }
 
     pub async fn prepare_playback(
@@ -86,6 +93,7 @@ impl Data {
         }
         let resolved = self.resolve_debrid(row, season, episode).await?;
         let row = &resolved;
+        let link = super::last_link::entry(row);
         if let Some(url) = network_source(row) {
             return Ok(Prepared {
                 url: url.to_owned(),
@@ -96,6 +104,7 @@ impl Data {
                 torrent: None,
                 usenet: None,
                 server: None,
+                link,
             });
         }
         if super::usenet::Access::is_private_row(row) {
@@ -106,6 +115,7 @@ impl Data {
                 torrent: None,
                 usenet: Some(lease),
                 server: None,
+                link: None,
             });
         }
         if super::media_servers::Access::recognizes(row) {
@@ -116,6 +126,7 @@ impl Data {
                 torrent: None,
                 usenet: None,
                 server: Some(lease),
+                link: None,
             });
         }
         let request =
@@ -162,6 +173,7 @@ impl Data {
             torrent: Some(lease),
             usenet: None,
             server: None,
+            link,
         })
     }
 }

@@ -3351,16 +3351,11 @@ fn p2p(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
             if v.app().loading {
                 return;
             }
-            let Some(data) = v.app().data.clone() else { return };
-            v.job(
-                async move { data.set_torrent_enabled(enabled) },
-                cx,
-                |v, access, _| {
-                    if let Some(data) = v.app().data.as_mut() {
-                        data.engines = access;
-                    }
-                },
-            );
+            let a = v.app();
+            if let Some(Err(error)) = a.data.as_mut().map(|data| data.set_torrent_enabled(enabled)) {
+                a.notice = Some(error);
+            }
+            cx.notify();
         },
     ))
 }

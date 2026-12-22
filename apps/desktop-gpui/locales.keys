@@ -341,3 +341,13 @@ addons_summary_id_rules
 addons_version_format
 compose_player_volume_level
 compose_player_muted
+p2p_consent_title
+p2p_consent_body
+p2p_consent_enable
+p2p_consent_cancel
+streams_copy_link
+streams_download_file
+streams_link_copied
+streams_no_direct_link
+streams_resume_from_percent
+streams_resume_from_time

@@ -591,18 +591,16 @@ pub(in crate::desktop) mod tests {
             |v| matches!(&v.app().page,Page::Streams{rows,..} if !rows.is_empty()),
         );
         if download {
-            use crate::desktop::streams::SERVER_DOWNLOAD_BUTTON;
+            use crate::desktop::streams::TEST_DOWNLOAD_ITEM;
             use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
             act(&mut app, win, |v, cx| {
                 v.app().stream_menu = Some(0);
                 cx.notify();
             });
-            SERVER_DOWNLOAD_BUTTON.set(None);
+            TEST_DOWNLOAD_ITEM.set(None);
             app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
                 .unwrap();
-            let bounds = SERVER_DOWNLOAD_BUTTON
-                .get()
-                .expect("Rendered original-file action");
+            let bounds = TEST_DOWNLOAD_ITEM.get().expect("Rendered original-file action");
             let position = gpui::point(
                 bounds.left() + bounds.size.width * 0.5,
                 bounds.top() + bounds.size.height * 0.5,

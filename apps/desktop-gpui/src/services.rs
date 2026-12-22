@@ -11,6 +11,7 @@ pub(crate) mod engine;
 pub(crate) mod external_player;
 pub(crate) mod hero_preview;
 pub(crate) mod home;
+pub(crate) mod last_link;
 pub(crate) mod library;
 pub(crate) mod library_events;
 pub(crate) mod media_servers;

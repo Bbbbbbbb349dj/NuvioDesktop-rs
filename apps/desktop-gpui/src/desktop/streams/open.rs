@@ -31,10 +31,12 @@ impl Player {
         a.stream_menu = None;
         if !refresh {
             a.stream_filter = None;
+            a.stream_page = Default::default();
         }
         a.stream_fetch = streams::status::FetchState::Loading;
         let auto = if refresh { None } else { self.begin_auto_choice(&m, &video) };
         self.follow_streams(d, m, video, refresh, auto, cx);
+        self.open_kept_link(cx);
         cx.notify();
     }
 
@@ -55,6 +57,36 @@ impl Player {
         self.follow_streams(d, m, video, false, None, cx);
     }
 
+    /// Back from the player. A start that chose its own source took the list's place
+    /// (`replaceStreamRoute`), so it goes to the screen before it. Otherwise the list says where
+    /// playback stopped.
+    pub(in crate::desktop) fn leave_player(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = self.desktop.as_mut() else { return };
+        let (Some(d), Page::Streams { meta, video, .. }) = (a.data.clone(), &a.page) else {
+            return;
+        };
+        if std::mem::take(&mut a.stream_page.replaced) && !a.back.is_empty() {
+            self.back_screen(cx);
+            return;
+        }
+        let (meta, video, writes) = (meta.clone(), video.clone(), a.finishing.clone());
+        cx.spawn(async move |this, cx| {
+            futures::future::join_all(writes).await;
+            let _ = this.update(cx, |v, cx| {
+                let a = v.app();
+                if matches!(&a.page, Page::Streams { meta: shown, video: playing, .. }
+                    if Arc::ptr_eq(shown, &meta) && *playing == video)
+                {
+                    a.stream_page.resume = d
+                        .resume_point(&meta, &video)
+                        .map(|point| streams::Resume::new(point, None, &meta, &video));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Joins the search for the title on screen and shows each result as it arrives. Playback
     /// starting from the list does not stop it; leaving the list only stops listening.
     pub(in crate::desktop) fn follow_streams(
@@ -69,6 +101,14 @@ impl Player {
         use services::stream_policy::Choice;
         let window = self.main_window;
         let target = (Arc::downgrade(&m), video.clone(), Arc::downgrade(&d.db));
+        let resume = d
+            .resume_point(&m, &video)
+            .map(|point| streams::Resume::new(point, self.app().home.continue_resume.as_ref(), &m, &video));
+        let page = &mut self.app().stream_page;
+        if page.resume.is_none() && !force {
+            page.provider = resume.as_ref().and_then(|resume| resume.provider.clone());
+        }
+        page.resume = resume;
         let search = {
             rt().spawn(async move {
                 let appearance = d.stream_appearance().ok();
@@ -207,6 +247,7 @@ impl Player {
             return;
         };
         let (meta, video, row) = (meta.clone(), video.to_owned(), row.clone());
+        self.app().stream_page.replaced = false;
         self.play_row(meta, video, row, cx);
     }
 
@@ -253,6 +294,20 @@ impl Player {
         if row.behavior_hints.clear_keys.is_some() {
             self.app().notice = Some("Protected playback is not available in this frontend yet.".into());
             cx.notify();
+            return;
+        }
+        if !d.can_play(&row) && d.engines.needs_consent(&row) {
+            self.ask_p2p(
+                streams::Consent {
+                    meta: m,
+                    video: vid,
+                    row,
+                    start,
+                    automatic,
+                    focus: cx.focus_handle(),
+                },
+                cx,
+            );
             return;
         }
         if !d.can_play(&row) {
@@ -354,6 +409,9 @@ impl Player {
                         return;
                     }
                 };
+                if let Some(link) = prepared.link.clone() {
+                    d.keep_link(&m, &vid, link);
+                }
                 let auto_stream = if automatic {
                     let Some(run) = v.app().auto_stream.take() else {
                         return;
@@ -387,6 +445,7 @@ impl Player {
                     cx,
                 );
                 v.app().auto_stream = auto_stream;
+                v.app().stream_page.replaced |= automatic;
                 if automatic && v.commands.is_none() {
                     v.attempt_auto_stream(None, cx);
                     return;

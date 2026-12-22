@@ -3205,7 +3205,7 @@ fn real_desktop_floating_video_lifecycle() {
         |v| v.pip.is_none() && v.commands.is_some() && v.addon_subtitle_selected(0),
     );
     assert!(app.update_window(parent, |_, w, _| w.is_fullscreen()).unwrap());
-    send_key(&mut app, parent, "space");
+    send_key(&mut app, parent, "k");
     wait(
         &mut app,
         win,

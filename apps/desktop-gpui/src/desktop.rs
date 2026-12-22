@@ -19,6 +19,7 @@ mod continue_watching;
 mod controller;
 mod detail_trailer;
 mod details;
+mod dialog;
 mod discord;
 mod edit;
 mod external_player;
@@ -288,6 +289,7 @@ pub struct Desktop {
     stream_opening: Option<streams::Opening>,
     auto_stream: Option<source_policy::Run>,
     stream_menu: Option<usize>,
+    stream_page: streams::PageState,
     details_menu: bool,
     comments: comments::Comments,
     details: services::details::DetailsState,
@@ -397,6 +399,7 @@ impl Desktop {
             stream_opening: None,
             auto_stream: None,
             stream_menu: None,
+            stream_page: Default::default(),
             details_menu: false,
             comments: Default::default(),
             preview: Default::default(),
@@ -786,6 +789,10 @@ impl Player {
         if key == "escape" && self.app().native_settings.discard_plugin_confirmation() {
             cx.stop_propagation();
             cx.notify();
+            return;
+        }
+        if key == "escape" && self.close_stream_modal(window, cx) {
+            cx.stop_propagation();
             return;
         }
         if key == "escape" && self.app().auto_stream.is_some() {
