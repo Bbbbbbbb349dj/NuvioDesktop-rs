@@ -4,8 +4,7 @@ use super::{
     view::{button, col},
 };
 use gpui::{
-    Context, Div, LineCap, ObjectFit, PathBuilder, PathStyle, StrokeOptions, canvas, div, img, point,
-    prelude::*, px, rgb,
+    Context, Div, LineCap, PathBuilder, PathStyle, StrokeOptions, canvas, div, point, prelude::*, px, rgb,
 };
 use std::time::{Duration, Instant};
 
@@ -37,15 +36,10 @@ struct StartupClock {
 pub(super) fn screen(a: &Desktop, cx: &Context<Player>) -> Div {
     let waiting = a.loading && a.notice.is_none();
     let ink = rgb(shell::colors(a).secondary.to_rgb_u32());
-    let mark = img("wordmark.png")
-        // The shipping Compose bitmap rounds fractional center bounds to the next pixel.
-        // Match the measured 1× origin without reflowing the independent loading arc.
+    let mark = crate::assets::brand_lockup(155., 49.)
         .relative()
         .left(px(1.))
-        .top(px(1.))
-        .w(px(49. * 1085. / 344.))
-        .h(px(49.))
-        .object_fit(ObjectFit::Contain);
+        .top(px(1.));
     if !waiting && a.notice.is_some() {
         // Preserve the actual error and retry contract rather than running a misleading spinner.
         return col()

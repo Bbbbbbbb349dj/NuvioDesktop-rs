@@ -1,6 +1,8 @@
 # Nuvio native GPUI desktop
 
-**Dedicated repository build:** Native code selects the installed JetBrains Sans family if available, otherwise the platform UI font. The checkout does not redistribute JetBrains Sans. Historical original-vs-GPUI measurements in this guide are not reproduced automatically on a system-font host. See [font policy](../desktop/ui/public/fonts/README.md).
+**Dedicated repository build:** Native code selects the installed JetBrains Sans family if available, then an already installed Inter family, otherwise the platform UI font. Neither font is downloaded or bundled. Inter is [SIL OFL 1.1](https://github.com/rsms/inter/blob/master/LICENSE.txt) and is an optional approximation rather than reference typography. Historical original-vs-GPUI measurements in this guide are not reproduced automatically on a system-font host. See [font policy](../desktop/ui/public/fonts/README.md).
+
+The startup, authentication, profile picker and idle-player brand lockup uses the cleared square app mark plus readable system-font product text. This native fallback is not the original wide wordmark, and neither its pixels nor the installed font imply original-release visual parity.
 
 Run with no arguments to start the native application. This is a migration in progress, **not** a production replacement. The Tauri client remains available. The GPUI app uses the same Rust services, profile-scoped SQLite data and compile-time server configuration. Changes to the library, addons, recent searches and watch progress are real changes, visible to the existing client. Use an isolated OS account or the disposable fixture when testing.
 

@@ -1,7 +1,7 @@
 //! The native AuthScreen. Only display state lives here; authentication uses the existing
 //! scoped Accounts service, OS credential vault, and profile gate.
 use super::*;
-use gpui::{App, Canvas, Div, FontWeight, ObjectFit, RenderImage, Role, div, img, px, rgb, rgba, svg};
+use gpui::{App, Canvas, Div, FontWeight, RenderImage, Role, div, px, rgb, rgba, svg};
 use std::cell::RefCell;
 
 const TEXT: u32 = 0xf5f7f8;
@@ -630,13 +630,7 @@ pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>)
             .text_center(),
         );
 
-    let mark = |w, h| {
-        img("wordmark.png")
-            .w(px(w))
-            .h(px(h))
-            .object_fit(ObjectFit::Contain)
-            .flex_none()
-    };
+    let mark = crate::assets::brand_lockup;
     let palette = background(width, height, large);
     let frame = div()
         .relative()

@@ -13,28 +13,6 @@ concurrency:
   group: native-hosts-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  source:
-    if: github.repository == 'haaihond/nuvio-gpui'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Record exact tracked source, excluding Git history and all runtime state
-        shell: bash
-        run: |
-          git archive --format=tar.gz --prefix=nuvio-gpui/ --output="$RUNNER_TEMP/nuvio-gpui-source.tar.gz" "$GITHUB_SHA"
-          cd "$RUNNER_TEMP"
-          sha256sum nuvio-gpui-source.tar.gz > SOURCE-SHA256SUMS
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: source-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/nuvio-gpui-source.tar.gz
-            ${{ runner.temp }}/SOURCE-SHA256SUMS
-          retention-days: 7
-          if-no-files-found: error
   native:
     if: github.repository == 'haaihond/nuvio-gpui'
     strategy:

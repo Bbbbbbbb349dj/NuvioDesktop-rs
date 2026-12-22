@@ -1,9 +1,7 @@
 //! Native counterpart of 0.1.44-beta ProfileSelectionScreen and ProfileMeshBackground.
 //! The background is an analytic, low resolution sprite, not a reference screen image.
 use super::*;
-use gpui::{
-    App, Div, FontWeight, ObjectFit, RenderImage, Role, Stateful, Window, canvas, div, img, px, rgb, rgba,
-};
+use gpui::{App, Div, FontWeight, RenderImage, Role, Stateful, Window, canvas, div, px, rgb, rgba};
 use nuvio_core::theme::Rgba;
 use nuvio_sync::NuvioProfile;
 use std::{
@@ -237,13 +235,7 @@ pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Co
         .size_full()
         .relative()
         .when(!tablet, |p| p.justify_start().pt(px(60.)))
-        .child(
-            img("wordmark.png")
-                .w(px(148.))
-                .h(px(if tablet { 42. } else { 34. }))
-                .flex_none()
-                .object_fit(ObjectFit::Contain),
-        )
+        .child(crate::assets::brand_lockup(148., if tablet { 42. } else { 34. }))
         .child(div().h(px(if tablet { 22. } else { 18. })).flex_none())
         .child(
             text("Who’s watching?".into(), 32.4, 38., FontWeight::BOLD, TEXT)

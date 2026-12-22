@@ -144,7 +144,7 @@ impl Player {
             .justify_center()
             .gap(px(20.))
             .bg(rgb(palette.background.to_rgb_u32()))
-            .child(img("wordmark.png").w(px(180.)).h(px(57.)))
+            .child(crate::assets::brand_lockup(180., 57.))
             .child(
                 div()
                     .text_color(rgb(theme::TEXT_SECONDARY.to_rgb_u32()))

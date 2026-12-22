@@ -1,4 +1,4 @@
-use gpui::{App, AssetSource, SharedString};
+use gpui::{App, AssetSource, Div, FontWeight, ObjectFit, SharedString, div, img, prelude::*, px, rgb};
 use std::borrow::Cow;
 
 pub struct Assets;
@@ -56,10 +56,8 @@ impl AssetSource for Assets {
         if let Some(svg) = nav {
             return Ok(Some(Cow::Borrowed(svg)));
         }
-        if path == "wordmark.png" {
-            return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../assets/brand-mark.png"
-            ))));
+        if path == "brand-mark.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/brand-mark.png"))));
         }
         // The mirrored HUD is the source of truth for the monochrome SVG paths.
         // Extract just the requested symbol. No HTML or JavaScript is executed.
@@ -77,17 +75,48 @@ impl AssetSource for Assets {
     }
 }
 
+// This is a local brand fallback, not the original wide wordmark. Keep the
+// existing square app mark separate from readable system-font
+// product text. No original font or wordmark artwork is needed.
+pub fn brand_lockup(width: f32, height: f32) -> Div {
+    let unit = height.min(width / 3.);
+    div()
+        .w(px(width))
+        .h(px(height))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(unit * 0.14))
+        .child(
+            img("brand-mark.png")
+                .w(px(unit))
+                .h(px(unit))
+                .flex_none()
+                .object_fit(ObjectFit::Contain),
+        )
+        .child(
+            div()
+                .font_family(".SystemUIFont")
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(0xf5f7f8))
+                .text_size(px(unit * 0.72))
+                .line_height(px(unit))
+                .whitespace_nowrap()
+                .child("Nuvio"),
+        )
+}
+
 // JetBrains Sans is not redistributed by this repository. GPUI resolves the
-// reference family through the OS when present; otherwise let the platform
-// supply its own UI typeface, rather than silently treating Mono as Sans.
+// reference family through the OS when present, then prefers an already installed
+// Inter face, and otherwise leaves the system UI font unchanged.
 static UI_FONT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
 fn choose_ui_font(names: &[String]) -> &'static str {
-    if names.iter().any(|name| name.eq_ignore_ascii_case("JetBrains Sans")) {
-        "JetBrains Sans"
-    } else {
-        ".SystemUIFont"
-    }
+    ["JetBrains Sans", "Inter"]
+        .into_iter()
+        .find(|candidate| names.iter().any(|name| name.eq_ignore_ascii_case(candidate)))
+        .unwrap_or(".SystemUIFont")
 }
 
 pub fn load_fonts(cx: &App) {
