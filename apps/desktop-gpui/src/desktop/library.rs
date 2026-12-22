@@ -5,6 +5,7 @@ mod cloud;
 mod downloads_view;
 pub(in crate::desktop) mod editor;
 mod editor_archive;
+pub(super) mod folder_card;
 use crate::services::{
     self,
     library::{DownloadRow, FolderPage, download_config, folder_sources},
@@ -479,7 +480,7 @@ pub(super) fn view(screen: &Screen, a: &Desktop, width: f32, height: f32, cx: &C
             if c.folders.is_empty() {
                 view = view.child(muted("This collection has no folders."));
             }
-            view.child(folder_cards(c, 0, 0., a, cx))
+            view.child(folder_card::cards(c, 0, 0., a, cx))
         }
 
         Screen::Folder(layout) => folder_contents(layout, a, width, cx),
@@ -565,73 +566,6 @@ impl Player {
     }
 }
 
-fn folder_cards(c: &Collection, key: usize, pad: f32, a: &Desktop, cx: &Context<Player>) -> Div {
-    let mut cards = row().items_start().gap(px(10.)).px(px(pad));
-    for (i, f) in c.folders.iter().enumerate() {
-        let folder = f.clone();
-        let collection = c.clone();
-        // CollectionFolderCard: poster width 110*1.4, wide width scaled by 180/110.
-        let (width, ratio) = match f.tile_shape.to_ascii_lowercase().as_str() {
-            "square" => (154., 1.),
-            "wide" | "landscape" => (252., 1.77),
-            _ => (154., 0.675),
-        };
-        let mut cover = div()
-            .w_full()
-            .h(px(width / ratio))
-            .rounded(px(12.))
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(48.))
-            .bg(rgb(super::shell::palette().background_card.to_rgb_u32()));
-        if let Some((cache, url)) = a
-            .data
-            .as_ref()
-            .and_then(|d| d.images.clone())
-            .zip(f.cover_image_url.as_ref().filter(|url| !url.trim().is_empty()))
-        {
-            cover = cover.child(a.artwork.panel(cache, url.clone(), 384, 12.).size_full());
-        } else if let Some(emoji) = &f.cover_emoji {
-            cover = cover.child(emoji.clone());
-        }
-        let folder_card = col()
-            .id((gpui::SharedString::from(format!("collection-folder-{key}")), i))
-            .w(px(width))
-            .flex_none()
-            .gap_1()
-            .cursor_pointer()
-            .role(Role::Button)
-            .aria_label(f.title.clone())
-            .tab_index(0)
-            .hover(|s| s.opacity(0.86))
-            .child(cover)
-            .when(!f.hide_title, |c| {
-                c.child(div().truncate().child(f.title.clone()))
-            })
-            .on_click(cx.listener(move |v, _, _, cx| {
-                v.open_collection_folder(collection.clone(), folder.clone(), cx)
-            }));
-        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-        let folder_card = tmdb_fixture_probe(folder_card, &format!("folder-{i}"));
-        cards = cards.child(folder_card);
-    }
-
-    let cards = if matches!(a.page, Page::Section(Section::Home)) {
-        super::view::home_shelf(
-            ("collection-shelf", key),
-            super::home_scroll::ShelfKey::Collection(c.id.clone()),
-            cards,
-            pad,
-            a,
-            cx,
-        )
-    } else {
-        cards.id(("collection-shelf", key)).overflow_x_scroll()
-    };
-    div().child(cards)
-}
 /// `HomeCollectionRowSection`: its title leads nowhere, only its folders open.
 pub(super) fn home_collection_row(
     c: &Collection,
@@ -648,7 +582,7 @@ pub(super) fn home_collection_row(
         .children(title.map(|title| {
             super::poster_shelf::header(("collection-head", i), title.to_owned(), pad, leads, a, cx)
         }))
-        .child(folder_cards(c, i + 1, pad, a, cx))
+        .child(folder_card::cards(c, i + 1, pad, a, cx))
 }
 fn format_size(bytes: i64) -> String {
     let n = bytes.max(0) as f64;

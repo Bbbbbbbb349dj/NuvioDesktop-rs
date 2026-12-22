@@ -322,6 +322,7 @@ pub struct Desktop {
     playback_navigation: playback_navigation::Navigation,
     preview: poster_preview::Preview,
     hovers: poster_card::Hovers,
+    covers: library::folder_card::Covers,
     /// The actions of the card that was lifted off its row.
     zoom: Option<zoom_menu::ZoomMenu>,
     /// What had the keyboard before they opened, once they have closed.
@@ -430,6 +431,7 @@ impl Desktop {
             comments: Default::default(),
             preview: Default::default(),
             hovers: Default::default(),
+            covers: Default::default(),
             zoom: None,
             focus_return: None,
             hold: None,

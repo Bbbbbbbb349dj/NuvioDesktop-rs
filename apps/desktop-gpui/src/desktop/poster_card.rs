@@ -15,7 +15,7 @@ use std::{
 const TEXT: u32 = 0xf5f7f8;
 const MUTED: u32 = 0x969ca3;
 /// `DesktopPosterHoverScale`.
-const GROWTH: f32 = 0.045;
+pub(super) const GROWTH: f32 = 0.045;
 const GROW: Duration = Duration::from_millis(200);
 
 /// Cards that are growing, grown or shrinking back.
@@ -157,7 +157,7 @@ impl Over {
 }
 
 /// `card-depth`: a sheen on the upper part and an edge of light that fades downwards.
-fn depth(a: &Desktop, radius: f32) -> Option<AnyElement> {
+pub(super) fn depth(a: &Desktop, radius: f32) -> Option<AnyElement> {
     let style = a.data.as_ref()?.card_depth;
     if !style.enabled || !style.posters_enabled {
         return None;
