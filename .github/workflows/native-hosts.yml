@@ -1,0 +1,117 @@
+name: Native host builds
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/native-hosts.yml"
+      - "apps/desktop-gpui/**"
+      - "crates/**"
+permissions:
+  contents: read
+concurrency:
+  group: native-hosts-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  source:
+    if: github.repository == 'haaihond/nuvio-gpui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Record exact tracked source, excluding Git history and all runtime state
+        shell: bash
+        run: |
+          git archive --format=tar.gz --prefix=nuvio-gpui/ --output="$RUNNER_TEMP/nuvio-gpui-source.tar.gz" "$GITHUB_SHA"
+          cd "$RUNNER_TEMP"
+          sha256sum nuvio-gpui-source.tar.gz > SOURCE-SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: source-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/nuvio-gpui-source.tar.gz
+            ${{ runner.temp }}/SOURCE-SHA256SUMS
+          retention-days: 7
+          if-no-files-found: error
+  native:
+    if: github.repository == 'haaihond/nuvio-gpui'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { host: windows-2022, target: x86_64-pc-windows-msvc, exe: nuvio-gpui.exe }
+          - { host: macos-15, target: aarch64-apple-darwin, exe: nuvio-gpui }
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 90
+    env:
+      TARGET: ${{ matrix.target }}
+      RUSTUP_TOOLCHAIN: '1.100.1'
+      CARGO_INCREMENTAL: '0'
+    defaults:
+      run:
+        working-directory: apps/desktop-gpui
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch locked crates on the native architecture
+        shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          actual="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
+          test "$actual" = "$TARGET" || { echo "Expected native $TARGET, got $actual"; exit 1; }
+          cargo fetch --locked --target "$TARGET"
+      - name: Use FXC and RC shipped with the runner's Windows SDK
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $sdk = (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows Kits\Installed Roots').KitsRoot10
+          $kit = Get-ChildItem (Join-Path $sdk 'bin') -Directory | Where-Object { $_.Name -match '^\d+(\.\d+){3}$' -and (Test-Path (Join-Path $_.FullName 'x64\fxc.exe')) -and (Test-Path (Join-Path $_.FullName 'x64\rc.exe')) } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (!$kit -or $env:GPUI_SHADERS_DIR) { throw 'Installed Windows SDK and no shader override required' }
+          $dir = Join-Path $kit.FullName 'x64'
+          "GPUI_FXC_PATH=$(Join-Path $dir 'fxc.exe')" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          $dir | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
+          Write-Host "Windows SDK $($kit.Name)"
+      - name: Verify installed Apple SDK
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-path
+          xcrun --sdk macosx --find clang
+      - name: Link production executable
+        shell: bash
+        run: cargo build --frozen --release --target "$TARGET" --bin nuvio-gpui
+      - name: Verify Windows shader objects and execute CLI
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $names = foreach ($m in @('quad','opaque_quad','shadow','path_tile','underline','monochrome_sprite','subpixel_sprite','polychrome_sprite')) { foreach ($s in @('vs','ps')) { "${m}_${s}.cso" } }
+          $dirs = @(Get-ChildItem target -Recurse -File -Filter 'opaque_quad_ps.cso' | Where-Object { $_.FullName -match 'gpui_renderer_d3d11' } | Select-Object -ExpandProperty DirectoryName -Unique)
+          if ($dirs.Count -ne 1) { throw "Expected one renderer shader directory, found $($dirs.Count)" }
+          foreach ($n in $names) {
+            $bytes = [IO.File]::ReadAllBytes((Join-Path $dirs[0] $n))
+            if ($bytes.Length -lt 32 -or [Text.Encoding]::ASCII.GetString($bytes,0,4) -ne 'DXBC') { throw "Invalid shader $n" }
+          }
+          $bin = (Resolve-Path "target/$env:TARGET/release/nuvio-gpui.exe").Path
+          Get-FileHash -Algorithm SHA256 $bin
+          $p = Start-Process $bin -ArgumentList '--help' -NoNewWindow -PassThru
+          if (!$p.WaitForExit(15000)) { $p.Kill(); throw 'CLI probe timed out' }
+          if ($p.ExitCode -ne 0) { throw "CLI probe failed: $($p.ExitCode)" }
+      - name: Verify macOS architecture and execute CLI
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          bin="target/$TARGET/release/nuvio-gpui"
+          file "$bin"
+          lipo -verify_arch arm64 "$bin"
+          shasum -a 256 "$bin"
+          "$bin" --help
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-cli-${{ matrix.target }}-${{ github.sha }}
+          path: apps/desktop-gpui/target/${{ matrix.target }}/release/${{ matrix.exe }}
+          retention-days: 7
+          if-no-files-found: error
