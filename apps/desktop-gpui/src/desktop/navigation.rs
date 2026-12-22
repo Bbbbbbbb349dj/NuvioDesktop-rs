@@ -34,6 +34,7 @@ impl Desktop {
         self.page_mover = Default::default();
         self.dropdown.close();
         self.library_manager = None;
+        self.collection_delete = None;
         if !matches!(page, Page::Section(Section::Home)) {
             self.resume_launch.leave_home();
             if matches!(self.page, Page::Section(Section::Home)) {
@@ -168,7 +169,9 @@ impl Player {
     }
 
     pub(super) fn back_screen(&mut self, cx: &mut Context<Self>) {
-        self.collection_draft_before_back();
+        if self.editor_back(cx) {
+            return;
+        }
         if matches!(self.app().page, Page::Section(Section::Addons)) {
             settings::addons_back(self, cx);
             return;

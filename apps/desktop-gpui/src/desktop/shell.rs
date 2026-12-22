@@ -335,6 +335,9 @@ pub(super) fn page_header(title: Option<String>, a: &Desktop, pad: f32, cx: &Con
                 .flex_1()
                 .min_w_0()
                 .truncate()
+                // Letters reach below their line.
+                .pb(px(8.))
+                .mb(px(-8.))
                 .text_size(px(41.04))
                 .line_height(px(45.36))
                 .font_weight(FontWeight::BOLD)

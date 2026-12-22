@@ -279,7 +279,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     let mut page = match &a.page {
         Page::Calendar(alerts) => super::calendar::render(*alerts, a, (width, height), window, cx),
         Page::Party => super::party::render(a, cx),
-        Page::LibraryExtras(s) => super::library::view(s, a, width, cx),
+        Page::LibraryExtras(s) => super::library::view(s, a, width, window, cx),
         Page::Starting => super::startup::screen(a, cx),
         Page::Auth => super::auth::render(a, width, height, cx),
         Page::People(page) => super::people::render(page, a, (width, height), window, cx),
@@ -443,15 +443,15 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         }
     };
     let full_calendar = matches!(a.page, Page::Calendar(false));
-    let full_editor = super::library::editor_full_window(&a.page);
-    let downloads_own_header = super::library::downloads_own_header(&a.page) || full_calendar || full_editor;
+    let own_page = super::library::own_page(&a.page);
+    let downloads_own_header = super::library::downloads_own_header(&a.page) || full_calendar || own_page;
     let main = a
         .data
         .as_ref()
         .and_then(|_| super::shell::main_tab(&a.page))
         .filter(|_| {
             !full_calendar
-                && !full_editor
+                && !own_page
                 && !standalone_addons
                 && !super::library::downloads_full_window(&a.page)
         });
@@ -533,7 +533,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     };
     let scrolls = !settings
         && !full_calendar
-        && !full_editor
+        && !own_page
         && !person_page
         && !matches!(
             a.page,
@@ -542,15 +542,9 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     let position = match &a.page {
         Page::Section(Section::Home) => &a.home.scroll,
         Page::Details(_) => &a.series_ui.page_scroll,
-        Page::LibraryExtras(super::library::Screen::Folder(folder)) => &folder.scroll,
         _ => &a.page_scroll,
     };
-    let locked = matches!(
-        a.page,
-        Page::Section(Section::Home)
-            | Page::Details(_)
-            | Page::LibraryExtras(super::library::Screen::Folder(_))
-    );
+    let locked = matches!(a.page, Page::Section(Section::Home) | Page::Details(_));
     let scroller = div()
         .id("page-scroll")
         .size_full()
@@ -574,12 +568,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         let tone = tone.unwrap_or_else(|| super::scrollbar::Tone::themed(a));
         super::scrollbar::vertical("page-scrollbar", position, tone)
     });
-    let drags = matches!(
-        a.page,
-        Page::Section(Section::Home)
-            | Page::Details(_)
-            | Page::LibraryExtras(super::library::Screen::Folder(_))
-    );
+    let drags = matches!(a.page, Page::Section(Section::Home) | Page::Details(_));
     let player = cx.weak_entity();
     let stretch = match &a.page {
         Page::Section(Section::Home) if super::home::shows_hero_slot(a) => Some(&a.home.stretch),
@@ -647,6 +636,8 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         })
         .children(super::zoom_menu::overlay(a, window, cx))
         .children(super::library::manage::overlay(a, height, cx))
+        .children(super::library::editor::overlay(a, height, cx))
+        .children(super::library::editor::delete_dialog(a, window, cx))
         .children(super::profile_switcher::popup(a, width, height, cx))
         .children(super::toast::busy(a))
         .children(super::toast::overlay(a))

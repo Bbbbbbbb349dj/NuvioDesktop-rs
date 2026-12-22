@@ -1,18 +1,20 @@
 //! Native library subroutes. No account data is retained outside the active view stack.
 use super::view::{button, col, heading, muted, row};
-use super::{ActivePlayback, Context, Desktop, Page, Player, Section, rt};
+use super::{ActivePlayback, Context, Desktop, Page, Player, rt};
 mod arrange;
 mod cloud;
 mod downloads_button;
 mod downloads_view;
 pub(in crate::desktop) mod editor;
 mod editor_archive;
+mod folder;
+use folder::source_failure;
 pub(super) mod folder_card;
 pub(super) mod manage;
 mod servers;
 use crate::services::{
     self,
-    library::{DownloadRow, FolderPage, download_config, folder_sources},
+    library::{DownloadRow, download_config},
 };
 use gpui::{Div, Role, ScrollHandle, div, prelude::*, px, rgb};
 use nuvio_core::{
@@ -40,363 +42,11 @@ impl DownloadModalFocus {
 #[derive(Clone)]
 pub(super) enum Screen {
     Editor(editor::Editor),
-    Collections(Arc<Vec<Collection>>),
-    Collection(Arc<Collection>),
-    Folder(std::rc::Rc<FolderLayout>),
+    Folder(std::rc::Rc<folder::Folder>),
     Downloads(Arc<Vec<DownloadRow>>, usize),
     DownloadSeries(Arc<Vec<DownloadRow>>, String, String, usize),
     DeleteDownload(DownloadRow, DownloadModalFocus),
     DownloadActions(DownloadRow, DownloadModalFocus),
-}
-
-#[derive(Clone)]
-pub(super) struct FolderLayout {
-    title: String,
-    owner: FolderSourceOwner,
-    rows: bool,
-    pub(super) scroll: ScrollHandle,
-    active: usize,
-    groups: Vec<FolderGroup>,
-}
-
-#[derive(Clone)]
-pub(super) struct FolderSourceOwner {
-    collection: String,
-    folder: String,
-    expected: Arc<[nuvio_core::collections::CollectionSource]>,
-    binding: Option<(Arc<nuvio_storage::Database>, i32)>,
-}
-
-impl FolderLayout {
-    pub(super) fn tmdb_card_owner(&self, kind: &str, id: &str) -> Option<FolderSourceOwner> {
-        self.groups
-            .iter()
-            .enumerate()
-            .any(|(i, g)| {
-                (self.rows || self.active == i)
-                    && g.page.as_ref().is_some_and(|p| {
-                        p.tmdb_items.iter().any(|(k, i)| k == kind && i == id)
-                            && p.items.iter().take(g.limit).any(|m| m.kind == kind && m.id == id)
-                    })
-            })
-            .then(|| self.owner.clone())
-    }
-}
-
-impl FolderSourceOwner {
-    fn check_binding(&self, data: &services::Data) -> services::Result<()> {
-        self.binding
-            .as_ref()
-            .filter(|(db, profile)| *profile == data.profile && Arc::ptr_eq(db, &data.db))
-            .map(|_| ())
-            .ok_or_else(|| "This folder belongs to a different profile session. Reopen it.".into())
-    }
-
-    pub(super) fn check_card(&self, data: &services::Data) -> services::Result<()> {
-        self.check_binding(data)?;
-        data.check_tmdb_folder_item(&self.collection, &self.folder, &self.expected)
-    }
-
-    fn check_snapshot(&self, data: &services::Data) -> services::Result<()> {
-        self.check_binding(data)?;
-        data.check_folder_snapshot(&self.collection, &self.folder, &self.expected)
-    }
-
-    async fn load(
-        &self,
-        data: &services::Data,
-        sources: Vec<(nuvio_core::collections::CollectionSource, u32)>,
-    ) -> services::Result<FolderPage> {
-        self.check_binding(data)?;
-        data.collection_folder_page(&self.collection, &self.folder, &self.expected, sources)
-            .await
-    }
-}
-
-#[derive(Clone)]
-struct FolderGroup {
-    label: String,
-    sources: Vec<(nuvio_core::collections::CollectionSource, u32)>,
-    page: Option<FolderPage>,
-    limit: usize,
-}
-impl FolderGroup {
-    fn new(label: String, sources: Vec<(nuvio_core::collections::CollectionSource, u32)>) -> Self {
-        Self {
-            label,
-            sources,
-            page: None,
-            limit: 40,
-        }
-    }
-}
-
-fn folder_layout(collection: &Collection, folder: &CollectionFolder, all: &str) -> FolderLayout {
-    let sources = folder_sources(folder);
-    let rows = collection.view_mode == "ROWS";
-    let mut groups = Vec::new();
-    if !rows && collection.show_all_tab && sources.len() > 1 {
-        groups.push(FolderGroup::new(all.into(), sources.clone()));
-    }
-    groups.extend(sources.into_iter().map(|(src, skip)| {
-        let label = src
-            .title
-            .as_deref()
-            .filter(|title| !title.trim().is_empty())
-            .map(str::to_owned)
-            .or_else(|| src.addon_catalog_source().map(|one| one.catalog_id))
-            .unwrap_or_else(|| "Collection source".into());
-        FolderGroup::new(label, vec![(src, skip)])
-    }));
-    FolderLayout {
-        title: folder.title.clone(),
-        owner: FolderSourceOwner {
-            collection: collection.id.clone(),
-            folder: folder.id.clone(),
-            expected: folder.resolved_sources().into(),
-            binding: None,
-        },
-        rows,
-        scroll: ScrollHandle::new(),
-        active: 0,
-        groups,
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn native_collection_layout_uses_actual_saved_view_and_all_tab() {
-    let c: Collection=serde_json::from_value(serde_json::json!({"id":"c","title":"Folder layouts",
-        "viewMode":"TABBED_GRID","showAllTab":true,"folders":[{"id":"f","title":"Folder",
-        "catalogSources":[{"addonId":"a","type":"movie","catalogId":"one"},{"addonId":"a","type":"movie","catalogId":"two"}]
-    }]})).unwrap();
-    let f = &c.folders[0];
-    let tabs = folder_layout(&c, f, "All");
-    assert!(!tabs.rows && tabs.groups.len() == 3 && tabs.groups[0].sources.len() == 2);
-    let hidden = folder_layout(
-        &Collection {
-            show_all_tab: false,
-            ..c.clone()
-        },
-        f,
-        "All",
-    );
-    assert_eq!(
-        hidden.groups.iter().map(|g| g.label.as_str()).collect::<Vec<_>>(),
-        ["one", "two"]
-    );
-    let rows = folder_layout(
-        &Collection {
-            view_mode: "ROWS".into(),
-            ..c.clone()
-        },
-        f,
-        "All",
-    );
-    assert!(rows.rows && rows.groups.iter().all(|g| g.sources.len() == 1));
-}
-
-fn folder_media_type(kind: &str, cx: &Context<Player>) -> String {
-    use crate::locale::tr;
-    match kind {
-        "movie" => tr(cx, "media_movies", "Movies").into(),
-        "series" => tr(cx, "media_series", "Series").into(),
-        "anime" => tr(cx, "media_anime", "Anime").into(),
-        "channel" => tr(cx, "media_channels", "Channels").into(),
-        "tv" => tr(cx, "media_tv", "TV").into(),
-        _ => kind.chars().next().map_or_else(String::new, |first| {
-            format!("{}{}", first.to_uppercase(), &kind[first.len_utf8()..])
-        }),
-    }
-}
-
-fn label_folder_addons(
-    layout: &mut FolderLayout,
-    catalogs: &[services::Catalog],
-    show_type: bool,
-    cx: &Context<Player>,
-) {
-    use crate::locale_format::{Arg, text};
-    for g in &mut layout.groups {
-        let [(source, _)] = &g.sources[..] else { continue };
-        let Some(s) = source.addon_catalog_source() else {
-            continue;
-        };
-        let title = catalogs
-            .iter()
-            .find(|c| c.manifest.id == s.addon_id && c.entry.id == s.catalog_id && c.entry.kind == s.kind)
-            .map(|c| c.entry.name.as_str())
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or(&s.catalog_id);
-        let title = s
-            .genre
-            .as_ref()
-            .map_or_else(|| title.to_owned(), |g| format!("{title} · {g}"));
-        let kind = folder_media_type(&s.kind, cx);
-        g.label = if show_type && !kind.is_empty() {
-            text(
-                cx,
-                "home_catalog_default_title",
-                "%1$s - %2$s",
-                &[Arg::Text(&title), Arg::Text(&kind)],
-            )
-        } else {
-            title
-        };
-    }
-}
-
-// Matches the release HomeCatalogSection expansion policy, using the active profile's poster
-// width and landscape setting. A source must have actual visible items to expand from Rows.
-fn folder_preview_limit(width: f32, style: &nuvio_core::poster::PosterCardStyle) -> usize {
-    let pad = if width >= 1440. {
-        32.
-    } else if width >= 1024. {
-        28.
-    } else if width >= 768. {
-        24.
-    } else {
-        16.
-    };
-    let poster = (style.width_dp.max(1) as f32 * 1.4).round();
-    let poster = if style.catalog_landscape_mode_enabled {
-        poster * (180. / 110.)
-    } else {
-        poster
-    };
-    let visible = ((width - 2. * pad).max(0.) + 10.) / (poster + 10.);
-    18.max(visible.ceil() as usize)
-}
-
-fn can_expand_folder_source(page: &FolderPage, limit: usize) -> bool {
-    !page.items.is_empty() && (page.items.len() > limit || !page.next.is_empty())
-}
-
-fn folder_contents(layout: &FolderLayout, a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
-    let style = a.data.as_ref().map(|d| d.poster.clone()).unwrap_or_default();
-    let preview_limit = folder_preview_limit(width, &style);
-    let mut view = col();
-    if layout.groups.is_empty() {
-        return view.child(muted("No catalog sources in this folder."));
-    }
-    if !layout.rows && layout.groups.len() > 1 {
-        view = view.child(
-            layout
-                .groups
-                .iter()
-                .enumerate()
-                .fold(row().flex_wrap(), |tabs, (i, group)| {
-                    tabs.child(
-                        button(("folder-source", i), group.label.clone(), cx, move |v, cx| {
-                            v.select_folder_source(i, cx)
-                        })
-                        .role(gpui::Role::Tab)
-                        .on_key_down(cx.listener(move |v, event: &gpui::KeyDownEvent, _, cx| {
-                            if !event.keystroke.modifiers.modified()
-                                && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                            {
-                                v.select_folder_source(i, cx);
-                                cx.stop_propagation();
-                            }
-                        }))
-                        .aria_selected(i == layout.active),
-                    )
-                }),
-        );
-    }
-    for (i, group) in layout
-        .groups
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| layout.rows || *i == layout.active)
-    {
-        let Some(page) = group.page.as_ref() else { continue };
-        if layout.rows {
-            let mut line = row().child(heading(group.label.clone()));
-            if can_expand_folder_source(page, preview_limit) {
-                let show = button(
-                    ("folder-view-all", i),
-                    crate::locale::tr(cx, "home_view_all", "View All"),
-                    cx,
-                    move |v, cx| v.expand_folder_source(i, preview_limit, cx),
-                )
-                .aria_label(format!(
-                    "{}: {}",
-                    crate::locale::tr(cx, "home_view_all", "View All"),
-                    group.label
-                ))
-                .on_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, _, cx| {
-                    if !e.is_held
-                        && !e.keystroke.modifiers.modified()
-                        && matches!(e.keystroke.key.as_str(), "enter" | "space")
-                    {
-                        cx.stop_propagation();
-                        v.expand_folder_source(i, preview_limit, cx);
-                    }
-                }));
-                #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-                let show = tmdb_fixture_probe(show, &format!("expand-{i}"));
-                line = line.child(show);
-            }
-            view = view.child(line);
-            let cards = page.items.iter().take(group.limit).enumerate().fold(
-                row().id(("folder-source-shelf", i)).overflow_x_scroll(),
-                |lane, (n, m)| {
-                    lane.child(super::poster_card::card(
-                        ("collection-item", i * 10_000 + n),
-                        m,
-                        super::poster_shelf::look(a),
-                        a,
-                        cx,
-                    ))
-                },
-            );
-            view = view.child(cards);
-        } else {
-            let cards = page.items.iter().take(group.limit).enumerate().fold(
-                row().flex_wrap().items_start(),
-                |grid, (n, m)| {
-                    let look = super::poster_shelf::poster_look(a);
-                    let control = super::poster_card::card(("collection-item", n), m, look, a, cx);
-                    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-                    let control = tmdb_fixture_probe(control, &format!("item-{n}"));
-                    grid.child(control)
-                },
-            );
-            view = view.child(cards);
-        }
-        if page.items.is_empty() && !a.loading {
-            view = view.child(muted("No titles in this source."));
-        }
-        if page.unavailable != 0 {
-            view = view.child(muted("A collection source is unavailable. Check installed addons. Trakt list browsing isn't supported in this frontend."));
-        }
-        if page.tmdb_setup_required {
-            view = view.child(muted(
-                "Enable TMDB Enrichment and configure a TMDB API key in Settings to use this source.",
-            ));
-        }
-        if !page.failed.is_empty() {
-            view = view.child(button(
-                ("collection-retry", i),
-                "Retry sources",
-                cx,
-                move |v, cx| v.continue_folder(i, true, cx),
-            ));
-        }
-        if (page.items.len() > group.limit
-            && (!layout.rows || !can_expand_folder_source(page, preview_limit)))
-            || (!page.next.is_empty() && (!layout.rows || page.items.is_empty()))
-        {
-            let more = button(("collection-more", i), "Load more", cx, move |v, cx| {
-                v.continue_folder(i, false, cx)
-            });
-            #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-            let more = tmdb_fixture_probe(more, "more");
-            view = view.child(more);
-        }
-    }
-    view
 }
 
 /// The title in the header of a page here, for the ones that have none of their own.
@@ -405,58 +55,23 @@ pub(super) fn page_title(page: &Page, cx: &Context<Player>) -> Option<String> {
         return None;
     };
     match screen {
-        Screen::Collections(_) => Some(crate::locale::tr(cx, "collections_header", "Collections").to_owned()),
-        Screen::Collection(collection) => Some(collection.title.clone()),
-        Screen::Folder(folder) => Some(folder.title.clone()),
+        Screen::Editor(editor::Editor::List(_) | editor::Editor::Import(_)) => {
+            Some(crate::locale::tr(cx, "collections_header", "Collections").to_owned())
+        }
         _ => None,
     }
 }
 
-pub(super) fn view(screen: &Screen, a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
+pub(super) fn view(
+    screen: &Screen,
+    a: &Desktop,
+    width: f32,
+    window: &gpui::Window,
+    cx: &Context<Player>,
+) -> Div {
     match screen {
-        Screen::Editor(e) => editor::view(e, a, cx),
-        Screen::Collections(list) => {
-            let mut view = col().child(button("manage-collections", "Manage collections", cx, |v, cx| {
-                v.editor_open(editor::Place::List, cx)
-            }));
-            if list.is_empty() && !a.loading {
-                view = view.child(muted("No collections have been configured for this profile."));
-            }
-            for (i, c) in list.iter().enumerate() {
-                let collection = Arc::new(c.clone());
-                let control = button(("collection", i), c.title.clone(), cx, move |v, cx| {
-                    v.app()
-                        .navigate(Page::LibraryExtras(Screen::Collection(collection.clone())), true);
-                    cx.notify()
-                });
-                #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-                let control = tmdb_fixture_probe(control, &format!("collection-{i}"));
-                view = view.child(control);
-            }
-            view
-        }
-        Screen::Collection(c) => {
-            let artwork = a
-                .data
-                .as_ref()
-                .and_then(|d| d.images.clone())
-                .zip(c.backdrop_image_url.as_ref())
-                .map(|(cache, url)| {
-                    div()
-                        .relative()
-                        .h(px(180.))
-                        .w_full()
-                        .overflow_hidden()
-                        .child(a.artwork.panel(cache, url.clone(), 768, 0.).absolute().inset_0())
-                });
-            let mut view = col().children(artwork);
-            if c.folders.is_empty() {
-                view = view.child(muted("This collection has no folders."));
-            }
-            view.child(folder_card::cards(c, 0, 0., a, cx))
-        }
-
-        Screen::Folder(layout) => folder_contents(layout, a, width, cx),
+        Screen::Editor(e) => editor::view(e, a, window, cx),
+        Screen::Folder(folder) => folder::view(folder, a, width, cx),
         Screen::DeleteDownload(..) | Screen::DownloadActions(..) => a
             .back
             .iter()
@@ -477,13 +92,12 @@ pub(super) fn view(screen: &Screen, a: &Desktop, width: f32, cx: &Context<Player
         }
     }
 }
-pub(super) fn editor_full_window(page: &Page) -> bool {
-    matches!(
-        page,
-        Page::LibraryExtras(Screen::Editor(
-            editor::Editor::Collection(_) | editor::Editor::Folder(..)
-        ))
-    )
+/// Whether the page has the window for itself: its own header, scroll and sign of loading.
+pub(super) fn own_page(page: &Page) -> bool {
+    let Page::LibraryExtras(screen) = page else {
+        return false;
+    };
+    matches!(screen, Screen::Editor(editor::Editor::Open) | Screen::Folder(_))
 }
 pub(super) fn downloads_full_window(page: &Page) -> bool {
     matches!(
@@ -558,10 +172,12 @@ fn format_size(bytes: i64) -> String {
 impl Player {
     pub(super) fn open_collections(&mut self, cx: &mut Context<Self>) {
         let Some(d) = self.app().data.clone() else { return };
-        self.app()
-            .navigate(Page::LibraryExtras(Screen::Collections(Arc::default())), true);
+        self.app().navigate(
+            Page::LibraryExtras(Screen::Editor(editor::Editor::List(Arc::default()))),
+            true,
+        );
         self.job(async move { d.collections() }, cx, |v, collections, _| {
-            v.app().page = Page::LibraryExtras(Screen::Collections(Arc::new(collections)))
+            v.app().page = Page::LibraryExtras(Screen::Editor(editor::Editor::List(Arc::new(collections))))
         });
     }
     pub(super) fn open_downloads(&mut self, cx: &mut Context<Self>) {
@@ -573,195 +189,6 @@ impl Player {
             v.app().page = Page::LibraryExtras(Screen::Downloads(Arc::new(rows), 40))
         });
     }
-    fn open_collection_folder(
-        &mut self,
-        collection: Collection,
-        f: CollectionFolder,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(data) = self.app().data.as_ref() else {
-            return;
-        };
-        let mut l = folder_layout(
-            &collection,
-            &f,
-            crate::locale::tr(cx, "collections_tab_all", "All"),
-        );
-        l.owner.binding = Some((data.db.clone(), data.profile));
-
-        let requested = if l.rows {
-            (0..l.groups.len()).collect()
-        } else if l.groups.is_empty() {
-            vec![]
-        } else {
-            vec![0]
-        };
-        self.app()
-            .navigate(Page::LibraryExtras(Screen::Folder(std::rc::Rc::new(l))), true);
-        self.load_folder_groups(requested, cx);
-    }
-
-    fn expand_folder_source(&mut self, index: usize, limit: usize, cx: &mut Context<Self>) {
-        let a = self.app();
-        let Some(data) = a.data.as_ref() else { return };
-        let Page::LibraryExtras(Screen::Folder(layout)) = &a.page else {
-            return;
-        };
-        if !layout.rows || a.loading {
-            return;
-        }
-        let Some(group) = layout.groups.get(index).filter(|g| {
-            g.sources.len() == 1
-                && g.page
-                    .as_ref()
-                    .is_some_and(|p| can_expand_folder_source(p, limit))
-        }) else {
-            return;
-        };
-        if let Err(message) = layout.owner.check_snapshot(data) {
-            a.notice = Some(message);
-            cx.notify();
-            return;
-        }
-        let expanded = FolderLayout {
-            title: group.label.clone(),
-            owner: layout.owner.clone(),
-            rows: false,
-            scroll: ScrollHandle::new(),
-            active: 0,
-            groups: vec![group.clone()],
-        };
-        a.navigate(
-            Page::LibraryExtras(Screen::Folder(std::rc::Rc::new(expanded))),
-            true,
-        );
-        cx.notify();
-    }
-
-    fn select_folder_source(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Page::LibraryExtras(Screen::Folder(layout)) = &mut self.app().page else {
-            return;
-        };
-        let l = std::rc::Rc::make_mut(layout);
-        if l.rows || index >= l.groups.len() {
-            return;
-        }
-        l.active = index;
-        self.load_folder_groups(vec![index], cx);
-    }
-
-    fn load_folder_groups(&mut self, requested: Vec<usize>, cx: &mut Context<Self>) {
-        use futures::{StreamExt, stream};
-        let a = self.app();
-        let Some(data) = a.data.clone() else { return };
-        let Page::LibraryExtras(Screen::Folder(l)) = &a.page else {
-            return;
-        };
-        let owner = l.owner.clone();
-        let requests: Vec<_> = requested
-            .into_iter()
-            .filter_map(|i| {
-                l.groups
-                    .get(i)
-                    .filter(|g| g.page.is_none())
-                    .map(|g| (i, g.sources.clone()))
-            })
-            .collect();
-        if requests.is_empty() {
-            a.cancel();
-            cx.notify();
-            return;
-        }
-        self.job(
-            async move {
-                let labels = data
-                    .catalogs()
-                    .ok()
-                    .zip(data.native_home_settings().ok())
-                    .map(|(catalogs, settings)| (catalogs, settings.show_catalog_type));
-                let pages = stream::iter(requests.into_iter().map(|(i, src)| {
-                    let d = data.clone();
-                    let owner = owner.clone();
-                    async move { (i, owner.load(&d, src).await) }
-                }))
-                .buffered(4)
-                .collect::<Vec<_>>()
-                .await;
-                Ok((pages, labels))
-            },
-            cx,
-            |v, (pages, labels), cx| {
-                let a = v.app();
-                let Page::LibraryExtras(Screen::Folder(l)) = &mut a.page else {
-                    return;
-                };
-                let layout = std::rc::Rc::make_mut(l);
-                if let Some((catalogs, show_type)) = labels {
-                    label_folder_addons(layout, &catalogs, show_type, cx);
-                }
-                for (i, page) in pages {
-                    if let Some(group) = layout.groups.get_mut(i) {
-                        match page {
-                            Ok(page) => group.page = Some(page),
-                            Err(reason) => a.notice = Some(reason),
-                        }
-                    }
-                }
-            },
-        );
-    }
-
-    fn continue_folder(&mut self, index: usize, retry: bool, cx: &mut Context<Self>) {
-        let a = self.app();
-        let Some(data) = a.data.clone() else { return };
-        let Page::LibraryExtras(Screen::Folder(l)) = &mut a.page else {
-            return;
-        };
-        let owner = l.owner.clone();
-        let Some(group) = std::rc::Rc::make_mut(l).groups.get_mut(index) else {
-            return;
-        };
-        let Some(page) = group.page.as_ref() else { return };
-        if !retry && page.items.len() > group.limit {
-            group.limit = group.limit.saturating_add(40);
-            cx.notify();
-            return;
-        }
-        let sources = if retry {
-            page.failed.clone()
-        } else {
-            page.next.clone()
-        };
-        self.job(
-            async move { owner.load(&data, sources).await },
-            cx,
-            move |v, fresh, _| {
-                let Page::LibraryExtras(Screen::Folder(l)) = &mut v.app().page else {
-                    return;
-                };
-                let Some(group) = std::rc::Rc::make_mut(l).groups.get_mut(index) else {
-                    return;
-                };
-                let Some(page) = group.page.as_mut() else { return };
-                let mut seen: std::collections::HashSet<_> =
-                    page.items.iter().map(|m| m.stable_key()).collect();
-                page.items
-                    .extend(fresh.items.into_iter().filter(|m| seen.insert(m.stable_key())));
-                if retry {
-                    page.failed = fresh.failed;
-                    page.next.extend(fresh.next);
-                } else {
-                    page.next = fresh.next;
-                    page.failed.extend(fresh.failed);
-                }
-                page.unavailable = page.unavailable.saturating_add(fresh.unavailable);
-                page.tmdb_setup_required |= fresh.tmdb_setup_required;
-                page.tmdb_items.extend(fresh.tmdb_items);
-                group.limit = group.limit.saturating_add(40);
-            },
-        );
-    }
-
     fn choose_fresh_download_source(&mut self, id: String, cx: &mut Context<Self>) {
         let a = self.app();
         let Some(data) = a.data.clone() else { return };
@@ -1149,13 +576,6 @@ pub(super) fn tmdb_fixture_position(label: &str) -> gpui::Point<gpui::Pixels> {
     TMDB_FIXTURE_BOUNDS
         .with_borrow(|seen| *seen.get(label).expect(label))
         .center()
-}
-
-#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-impl FolderLayout {
-    pub(super) fn tmdb_fixture_page(&self) -> Option<&FolderPage> {
-        self.groups.first().and_then(|g| g.page.as_ref())
-    }
 }
 
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]

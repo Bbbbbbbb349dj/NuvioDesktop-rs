@@ -26,6 +26,11 @@ impl MetadataClient {
         Ok(Self(Arc::new(TmdbMetadataService::new(TmdbService::new(http)))))
     }
 
+    /// TMDB itself, for its lists.
+    pub(super) fn tmdb(&self) -> &TmdbService {
+        self.0.ids()
+    }
+
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     pub(crate) fn fixture(base: &str) -> Self {
         let url = url::Url::parse(base).unwrap();
@@ -93,35 +98,16 @@ impl Data {
         Ok(settings)
     }
 
-    pub(super) fn check_collection_metadata_permission(&self) -> Result<()> {
-        self.authorized_metadata().map(|_| ())
-    }
-
-    pub(super) async fn tmdb_collection_page(
-        &self,
-        source: &nuvio_core::collections::CollectionSource,
-        page: u32,
-    ) -> Result<nuvio_core::collections::CollectionSourcePage> {
-        use nuvio_metadata::tmdb::collection_source::TmdbCollectionSourceResolver;
-        if !source.is_tmdb() || !(1..=10).contains(&page) || source.tmdb_id.is_some_and(|id| id <= 0) {
-            return Err("Invalid TMDB collection source or page.".into());
-        }
-        let settings = self.authorized_metadata()?;
+    /// The key and the language TMDB's lists are read with. They need the key only: the release
+    /// shows them also while its details come from elsewhere.
+    pub(super) fn tmdb_lists(&self) -> Result<(String, String)> {
+        let settings = self.tmdb_settings()?;
         let key = settings.effective_api_key(bundled_key());
-        let language = nuvio_metadata::tmdb::settings::normalize_tmdb_language(Some(&settings.language));
-        let resolver = TmdbCollectionSourceResolver {
-            service: self.metadata.0.ids(),
-            api_key: key,
-            language: &language,
-        };
-        let response = tokio::time::timeout(REQUEST_TIME, resolver.resolve(source, page))
-            .await
-            .map_err(|_| "TMDB did not respond in time.")?
-            .map_err(|_| "TMDB did not provide titles for this collection source.")?;
-        if self.authorized_metadata()? != settings {
-            return Err("TMDB settings changed. Reopen this folder to try again.".into());
+        if !valid_api_key(key) {
+            return Err("Add a TMDB API key in Settings to use this feature.".into());
         }
-        Ok(response)
+        let language = nuvio_metadata::tmdb::settings::normalize_tmdb_language(Some(&settings.language));
+        Ok((key.to_owned(), language))
     }
 
     pub(crate) fn metadata_preferences(&self) -> Result<MetadataPreferences> {

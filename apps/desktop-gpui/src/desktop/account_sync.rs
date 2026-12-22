@@ -215,6 +215,7 @@ impl Player {
                 self.refresh_list_manager();
             }
             Page::Details(_) if titles => self.read_title_again(cx),
+            page if news.collections && library::editor::is_list(&page) => self.refresh_collections(cx),
             Page::Setting(page) if news.settings || news.home || news.collections => {
                 settings::reread(self, &page, cx)
             }

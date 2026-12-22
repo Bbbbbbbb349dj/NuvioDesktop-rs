@@ -24,6 +24,11 @@ use std::sync::{
 pub use crate::api::REMOVAL_CONFIRMATION_REQUIRED;
 pub use nuvio_trackers::mdblist::library::MdbListLibraryListOption;
 
+/// Where Trakt answers, and what this app is called there. Its public lists need no sign-in.
+pub fn trakt_api() -> (String, String) {
+    (crate::trakt::base_url(), crate::trakt::credentials().client_id)
+}
+
 /// The runtime the tracking services work on. Call it once, before opening a profile.
 pub fn use_runtime(runtime: tokio::runtime::Handle) {
     crate::async_runtime::set(runtime);

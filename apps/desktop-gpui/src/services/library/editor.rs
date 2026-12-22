@@ -1,289 +1,243 @@
 //! Native edits use current transactional data rather than replacing a stale UI snapshot.
 use crate::services::{Data, Result};
 use nuvio_core::collections::{
-    Collection, CollectionCatalogSource, CollectionFolder, CollectionSource, collections_for_editor,
-    collections_from_editor, deduplicated_by_id, merge_collections_json,
+    Collection, CollectionCatalogSource, CollectionSource, collections_for_editor, collections_from_editor,
+    deduplicated_by_id, merge_collections_json,
 };
 use nuvio_storage::StorageError;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
+/// `AvailableCollectionCatalog`.
 #[derive(Clone, Debug)]
 pub(crate) struct CatalogChoice {
-    pub addon_id: String,
-    pub addon_name: String,
-    pub kind: String,
-    pub catalog_id: String,
-    pub title: String,
-    pub genres: Vec<String>,
-    pub requires_genre: bool,
+    pub(crate) addon_id: String,
+    pub(crate) addon_name: String,
+    pub(crate) kind: String,
+    pub(crate) catalog_id: String,
+    pub(crate) title: String,
+    pub(crate) genres: Vec<String>,
+    pub(crate) requires_genre: bool,
+    pub(crate) default_genre: Option<String>,
 }
 impl CatalogChoice {
-    pub(crate) fn label(&self) -> String {
-        format!("{} · {}", self.addon_name, self.title)
+    pub(crate) fn is(&self, source: &CollectionSource) -> bool {
+        source.addon_catalog_source().is_some_and(|source| {
+            source.addon_id == self.addon_id
+                && source.kind == self.kind
+                && source.catalog_id == self.catalog_id
+        })
+    }
+    /// The catalog as a new source of a folder, with the first genre when it needs one.
+    pub(crate) fn source(&self) -> CollectionSource {
+        let first = self.genres.first().filter(|_| self.requires_genre);
+        CollectionSource {
+            addon_id: Some(self.addon_id.clone()),
+            kind: Some(self.kind.clone()),
+            catalog_id: Some(self.catalog_id.clone()),
+            genre: self.default_genre.clone().or(first.cloned()),
+            ..source("addon")
+        }
+    }
+}
+/// A source without anything but who provides it.
+pub(crate) fn source(provider: &str) -> CollectionSource {
+    CollectionSource {
+        provider: provider.into(),
+        addon_id: None,
+        kind: None,
+        catalog_id: None,
+        genre: None,
+        tmdb_source_type: None,
+        title: None,
+        tmdb_id: None,
+        trakt_list_id: None,
+        media_type: None,
+        sort_by: None,
+        sort_how: None,
+        filters: None,
     }
 }
 
+/// What the list of the collections does by itself.
 #[derive(Clone, Debug)]
 pub(crate) enum CollectionChange {
-    NewFolder(String, String),
-    RenameCollection(String, String),
-    RenameFolder(String, String, String),
-    Cover(String, String, Option<String>),
-    Emoji(String, String, Option<String>),
-    ClearCover(String, String),
-    Shape(String, String, String),
-    Backdrop(String, Option<String>),
-    Pin(String, bool),
-    ViewMode(String, String),
-    ShowAll(String, bool),
-    HideTitle(String, String, bool),
-    MoveCollection(String, bool),
-    MoveFolder(String, String, bool),
-    DeleteCollection(String),
-    DeleteFolder(String, String),
-    AddSource(String, String, CatalogChoice, Option<String>),
-    RemoveSource(String, String, usize, Box<CollectionSource>),
+    Move(String, usize),
+    Delete(String),
 }
 
+/// An opened collection, and what was saved when it was opened.
 #[derive(Clone)]
 pub(crate) struct CollectionDraft {
-    owner: std::sync::Arc<nuvio_storage::Database>,
+    owner: Arc<nuvio_storage::Database>,
     profile: i32,
     baseline: Vec<Value>,
     root_id: String,
-    working: Vec<Collection>,
+    is_new: bool,
 }
-
 impl CollectionDraft {
-    pub(crate) fn list(&self) -> &[Collection] {
-        &self.working
-    }
-    pub(crate) fn root_id(&self) -> &str {
-        &self.root_id
-    }
     pub(crate) fn is_new(&self) -> bool {
-        !self
-            .baseline
-            .iter()
-            .any(|row| row.get("id").and_then(Value::as_str) == Some(self.root_id()))
+        self.is_new
     }
     fn matches_owner(&self, data: &Data) -> bool {
-        self.profile == data.profile && std::sync::Arc::ptr_eq(&self.owner, &data.db)
+        self.profile == data.profile && Arc::ptr_eq(&self.owner, &data.db)
     }
 }
 
 fn invalid(message: &str) -> StorageError {
     StorageError::Serde(message.into())
 }
+fn explain(error: StorageError) -> String {
+    match error {
+        StorageError::Serde(message) => message,
+        _ => "The collection could not be saved for this profile.".into(),
+    }
+}
 
 impl Data {
+    /// `getAvailableCatalogs`: what the addons can list without being asked for more than a genre.
     pub(crate) fn collection_choices(&self) -> Result<Vec<CatalogChoice>> {
-        let enabled = self.addons().active_addons().map_err(super::super::err)?;
-        let mut out = Vec::new();
-        for a in enabled {
-            let name = a.display_title();
-            let Some(m) = a.manifest else { continue };
-            for c in m.catalogs {
-                if c.extra.iter().any(|e| e.is_required && e.name != "genre") {
+        let mut choices = Vec::new();
+        for addon in self.addons().active_addons().map_err(super::super::err)? {
+            let name = addon.display_title();
+            let Some(manifest) = addon.manifest else { continue };
+            for catalog in manifest.catalogs {
+                let mut asked = catalog.required_extra_names().into_iter();
+                if !asked.all(|name| name.eq_ignore_ascii_case("genre")) {
                     continue;
                 }
-                let extra = c.extra("genre");
-                let genres = extra.map_or_else(Vec::new, |e| e.options.clone());
-                let requires_genre = extra.is_some_and(|e| e.is_required);
-                if requires_genre && genres.is_empty() {
-                    continue;
-                }
-                out.push(CatalogChoice {
-                    addon_id: m.id.clone(),
+                let genres = || {
+                    let extras = catalog.extra.iter();
+                    extras.filter(|extra| extra.name.trim().eq_ignore_ascii_case("genre"))
+                };
+                let genre = genres().find(|extra| !extra.options.is_empty());
+                let named = !catalog.name.trim().is_empty();
+                choices.push(CatalogChoice {
+                    addon_id: manifest.id.clone(),
                     addon_name: name.clone(),
-                    kind: c.kind,
-                    catalog_id: c.id.clone(),
-                    title: if c.name.trim().is_empty() { c.id } else { c.name },
-                    genres,
-                    requires_genre,
+                    genres: genre.map(|extra| extra.options.clone()).unwrap_or_default(),
+                    requires_genre: catalog.requires_extra("genre"),
+                    default_genre: catalog.required_genre_default(),
+                    title: if named { &catalog.name } else { &catalog.id }.clone(),
+                    kind: catalog.kind,
+                    catalog_id: catalog.id,
                 });
             }
         }
-        Ok(out)
+        Ok(choices)
     }
 
-    fn validate_collection_change(&self, change: &CollectionChange) -> Result<()> {
-        if let CollectionChange::AddSource(_, _, choice, genre) = change {
-            let found = self
-                .collection_choices()?
-                .into_iter()
-                .find(|c| {
-                    c.addon_id == choice.addon_id
-                        && c.kind == choice.kind
-                        && c.catalog_id == choice.catalog_id
-                })
-                .ok_or("This addon catalog is no longer available.")?;
-            match genre {
-                Some(genre) if !found.genres.contains(genre) => {
-                    return Err("Choose an available genre.".into());
-                }
-                None if found.requires_genre => return Err("This catalog requires a genre.".into()),
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn begin_collection_draft(&self, existing: Option<&str>) -> Result<CollectionDraft> {
+    /// Opens a saved collection, or a new one, for its page to change.
+    pub(crate) fn begin_collection_draft(
+        &self,
+        existing: Option<&str>,
+    ) -> Result<(CollectionDraft, Collection)> {
+        let unreadable = "The saved collection data could not be read.";
         let key = nuvio_storage::profile_setting_key(super::COLLECTIONS_KEY, self.profile);
-        let baseline: Vec<Value> = self
-            .db
-            .get_setting(&key)
-            .map_err(super::super::err)?
+        let saved = self.db.get_setting(&key).map_err(super::super::err)?;
+        let baseline: Vec<Value> = saved
             .map(|raw| serde_json::from_str(&raw))
             .transpose()
-            .map_err(|_| "The saved collection data could not be read.")?
+            .map_err(|_| unreadable)?
             .unwrap_or_default();
-        let original: Vec<Collection> = serde_json::from_value(Value::Array(baseline.clone()))
-            .map_err(|_| "The saved collection data could not be read.")?;
-        let mut working = collections_for_editor(deduplicated_by_id(original));
-        let root_id = if let Some(id) = existing {
-            if baseline
-                .iter()
-                .filter(|row| row.get("id").and_then(Value::as_str) == Some(id))
-                .count()
-                != 1
-                || !working.iter().any(|c| c.id == id)
-            {
-                return Err("The collection is unavailable or its identity is ambiguous.".into());
+        let opened: Collection = match existing {
+            Some(id) => {
+                let same = |row: &&Value| row.get("id").and_then(Value::as_str) == Some(id);
+                if baseline.iter().filter(same).count() != 1 {
+                    return Err("The collection is unavailable or its identity is ambiguous.".into());
+                }
+                let all = serde_json::from_value(Value::Array(baseline.clone())).map_err(|_| unreadable)?;
+                let all = self.with_folder_settings(collections_for_editor(all));
+                let found = all.into_iter().find(|collection| collection.id == id);
+                found.ok_or(unreadable)?
             }
-            id.into()
-        } else {
-            let item: Collection =
-                serde_json::from_value(json!({"id":uuid::Uuid::new_v4().to_string(),"title":""}))
-                    .map_err(|_| "Could not create an empty collection draft.")?;
-            let id = item.id.clone();
-            working.push(item);
-            id
+            None => serde_json::from_value(json!({"id": uuid::Uuid::new_v4().to_string(), "title": ""}))
+                .map_err(|_| "Could not create an empty collection draft.")?,
         };
-        Ok(CollectionDraft {
+        let draft = CollectionDraft {
             owner: self.db.clone(),
             profile: self.profile,
             baseline,
-            root_id,
-            working,
-        })
-    }
-
-    pub(crate) fn change_collection_draft(
-        &self,
-        draft: &mut CollectionDraft,
-        change: CollectionChange,
-    ) -> Result<()> {
-        if !draft.matches_owner(self) {
-            return Err("The selected profile changed.".into());
-        }
-        let target = match &change {
-            CollectionChange::NewFolder(id, _)
-            | CollectionChange::RenameCollection(id, _)
-            | CollectionChange::RenameFolder(id, ..)
-            | CollectionChange::Cover(id, ..)
-            | CollectionChange::ClearCover(id, ..)
-            | CollectionChange::Emoji(id, ..)
-            | CollectionChange::Shape(id, ..)
-            | CollectionChange::Backdrop(id, _)
-            | CollectionChange::Pin(id, _)
-            | CollectionChange::ViewMode(id, _)
-            | CollectionChange::ShowAll(id, _)
-            | CollectionChange::HideTitle(id, ..)
-            | CollectionChange::MoveFolder(id, ..)
-            | CollectionChange::DeleteFolder(id, ..)
-            | CollectionChange::AddSource(id, ..)
-            | CollectionChange::RemoveSource(id, ..) => id,
-            _ => return Err("This action is outside the open collection draft.".into()),
+            root_id: opened.id.clone(),
+            is_new: existing.is_none(),
         };
-        if target != &draft.root_id {
-            return Err("This action targets another collection.".into());
-        }
-        self.validate_collection_change(&change)?;
-        // A failed validation leaves even the in-memory draft unmodified.
-        let mut next = draft.working.clone();
-        apply(&mut next, change).map_err(super::super::err)?;
-        draft.working = next;
-        Ok(())
+        Ok((draft, opened))
     }
 
-    pub(crate) fn save_collection_draft(&self, draft: &CollectionDraft) -> Result<Vec<Collection>> {
-        if !draft.matches_owner(self) {
+    /// Saves the opened collection as it is now. What this app does not know about it, and the
+    /// other collections, stay as they were written.
+    pub(crate) fn save_collection_draft(
+        &self,
+        draft: &CollectionDraft,
+        mut edited: Collection,
+    ) -> Result<Vec<Collection>> {
+        if !draft.matches_owner(self) || edited.id != draft.root_id {
             return Err("The selected profile changed. Open the collection again.".into());
         }
-        let mut edited = draft
-            .working
-            .iter()
-            .find(|c| c.id == draft.root_id)
-            .cloned()
-            .ok_or("The edited collection is unavailable.")?;
-        edited.title = clean_title(&edited.title).map_err(super::super::err)?;
+        edited.title = edited.title.trim().to_owned();
+        if edited.title.is_empty() {
+            return Err("Enter a name for the collection.".into());
+        }
+        self.keep_folder_settings(&edited)?;
         let touched = collections_from_editor(vec![edited]);
-        self.db
-            .update_collections(self.profile, |stored| {
-                if stored != &draft.baseline {
-                    return Err(invalid(
-                        "Collections changed while this draft was open. Reopen to edit the latest copy.",
-                    ));
-                }
-                let slot = stored
-                    .iter()
-                    .position(|row| row.get("id").and_then(Value::as_str) == Some(draft.root_id()));
-                let original = Value::Array(slot.map(|i| vec![stored[i].clone()]).unwrap_or_default());
-                let mut merged = merge_collections_json(&original, &touched);
-                restore_original_sources(&original, &mut merged, &touched);
-                let edited = merged
-                    .as_array_mut()
-                    .ok_or_else(|| invalid("Invalid collection draft."))?;
-                if edited.len() != 1 {
-                    return Err(invalid("Invalid collection draft."));
-                }
-                let mut edited = edited.pop().unwrap();
-                if let Some(raw) = slot.map(|i| &stored[i]) {
-                    let old: Collection = serde_json::from_value(raw.clone())
-                        .map_err(|_| invalid("Invalid saved collection."))?;
-                    let before = serde_json::to_value(&collections_for_editor(vec![old])[0])
-                        .map_err(|_| invalid("Invalid saved collection."))?;
-                    let after = serde_json::to_value(&touched[0])
-                        .map_err(|_| invalid("Invalid collection draft."))?;
-                    preserve_unchanged_fields(&before, &after, raw, &mut edited);
-                }
-                if let Some(i) = slot {
-                    stored[i] = edited;
-                } else {
-                    stored.push(edited);
-                }
-                serde_json::from_value::<Vec<Collection>>(Value::Array(stored.clone()))
-                    .map(deduplicated_by_id)
-                    .map_err(|_| invalid("Could not save an invalid collection list."))
-            })
-            .map_err(|e| match e {
-                StorageError::Serde(message) => message,
-                _ => "The collection could not be saved for this profile.".into(),
-            })
+        let saved = self.db.update_collections(self.profile, |stored| {
+            if stored != &draft.baseline {
+                return Err(invalid(
+                    "Collections changed while this one was open. Open it again to edit the latest copy.",
+                ));
+            }
+            let slot = stored
+                .iter()
+                .position(|row| row.get("id").and_then(Value::as_str) == Some(&draft.root_id));
+            let original = Value::Array(slot.map(|i| vec![stored[i].clone()]).unwrap_or_default());
+            let mut merged = merge_collections_json(&original, &touched);
+            restore_original_sources(&original, &mut merged, &touched);
+            let edited = merged.as_array_mut().filter(|edited| edited.len() == 1);
+            let edited = edited.and_then(Vec::pop);
+            let mut edited = edited.ok_or_else(|| invalid("Invalid collection draft."))?;
+            if let Some(raw) = slot.map(|i| &stored[i]) {
+                let old: Collection =
+                    serde_json::from_value(raw.clone()).map_err(|_| invalid("Invalid saved collection."))?;
+                let before = serde_json::to_value(&collections_for_editor(vec![old])[0])
+                    .map_err(|_| invalid("Invalid saved collection."))?;
+                let after =
+                    serde_json::to_value(&touched[0]).map_err(|_| invalid("Invalid collection draft."))?;
+                preserve_unchanged_fields(&before, &after, raw, &mut edited);
+            }
+            match slot {
+                Some(i) => stored[i] = edited,
+                None => stored.push(edited),
+            }
+            serde_json::from_value::<Vec<Collection>>(Value::Array(stored.clone()))
+                .map(deduplicated_by_id)
+                .map_err(|_| invalid("Could not save an invalid collection list."))
+        });
+        saved.map(|list| self.with_folder_settings(list)).map_err(explain)
     }
 
     pub(crate) fn edit_collections(&self, change: CollectionChange) -> Result<Vec<Collection>> {
-        self.validate_collection_change(&change)?;
-        self.db
-            .update_collections(self.profile, |stored| {
-                let raw = Value::Array(stored.clone());
-                let collections = serde_json::from_value::<Vec<Collection>>(raw.clone()).map_err(|_| {
-                    invalid("The current collection data could not be read; nothing was changed.")
-                })?;
-                let mut list = collections_for_editor(deduplicated_by_id(collections));
-                apply(&mut list, change)?;
-                let list = collections_from_editor(list);
-                let mut merged = merge_collections_json(&raw, &list);
-                restore_original_sources(&raw, &mut merged, &list);
-                *stored = merged.as_array_mut().map(std::mem::take).unwrap_or_default();
-                Ok(list)
-            })
-            .map_err(|e| match e {
-                StorageError::Serde(message) => message,
-                _ => "The collection could not be saved for this profile.".into(),
-            })
+        let saved = self.db.update_collections(self.profile, |stored| {
+            let raw = Value::Array(stored.clone());
+            let collections = serde_json::from_value::<Vec<Collection>>(raw.clone()).map_err(|_| {
+                invalid("The current collection data could not be read; nothing was changed.")
+            })?;
+            let mut list = collections_for_editor(deduplicated_by_id(collections));
+            match change {
+                CollectionChange::Move(id, to) => {
+                    let from = list.iter().position(|collection| collection.id == id);
+                    let from = from.ok_or_else(|| invalid("This collection no longer exists."))?;
+                    let moved = list.remove(from);
+                    list.insert(to.min(list.len()), moved);
+                }
+                CollectionChange::Delete(id) => list.retain(|collection| collection.id != id),
+            }
+            let list = collections_from_editor(list);
+            let mut merged = merge_collections_json(&raw, &list);
+            restore_original_sources(&raw, &mut merged, &list);
+            *stored = merged.as_array_mut().map(std::mem::take).unwrap_or_default();
+            Ok(list)
+        });
+        saved.map(|list| self.with_folder_settings(list)).map_err(explain)
     }
 }
 
@@ -325,152 +279,6 @@ fn preserve_unchanged_fields(before: &Value, after: &Value, raw: &Value, merged:
             }
         }
     }
-}
-
-fn clean_title(raw: &str) -> std::result::Result<String, StorageError> {
-    let s = raw.trim();
-    if s.is_empty() || s.chars().count() > 100 || s.chars().any(char::is_control) {
-        return Err(invalid("Enter a name between 1 and 100 characters."));
-    }
-    Ok(s.into())
-}
-fn clean_art(raw: Option<String>) -> std::result::Result<Option<String>, StorageError> {
-    let Some(s) = raw.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    let u = url::Url::parse(&s).map_err(|_| invalid("Use an http:// or https:// image address."))?;
-    if !matches!(u.scheme(), "http" | "https")
-        || u.host_str().is_none()
-        || !u.username().is_empty()
-        || u.password().is_some()
-        || nuvio_core::media_source::url_carries_credential(&s)
-    {
-        return Err(invalid("Use an ordinary image address without credentials."));
-    }
-    Ok(Some(s))
-}
-fn collection<'a>(
-    list: &'a mut [Collection],
-    id: &str,
-) -> std::result::Result<&'a mut Collection, StorageError> {
-    list.iter_mut()
-        .find(|c| c.id == id)
-        .ok_or_else(|| invalid("This collection no longer exists."))
-}
-fn folder<'a>(
-    list: &'a mut [Collection],
-    c: &str,
-    f: &str,
-) -> std::result::Result<&'a mut CollectionFolder, StorageError> {
-    collection(list, c)?
-        .folders
-        .iter_mut()
-        .find(|x| x.id == f)
-        .ok_or_else(|| invalid("This folder no longer exists."))
-}
-fn shift<T>(list: &mut [T], index: usize, up: bool) {
-    let next = if up { index.checked_sub(1) } else { Some(index + 1) };
-    if let Some(i) = next.filter(|i| *i < list.len()) {
-        list.swap(index, i)
-    }
-}
-fn apply(list: &mut Vec<Collection>, change: CollectionChange) -> std::result::Result<(), StorageError> {
-    use CollectionChange::*;
-    match change {
-        NewFolder(c, title) => {
-            let item = serde_json::from_value(
-                json!({"id":uuid::Uuid::new_v4().to_string(),"title":clean_title(&title)?}),
-            )
-            .map_err(|_| invalid("Cannot create this folder."))?;
-            collection(list, &c)?.folders.push(item)
-        }
-        RenameCollection(id, title) => collection(list, &id)?.title = clean_title(&title)?,
-        RenameFolder(c, f, title) => folder(list, &c, &f)?.title = clean_title(&title)?,
-        Cover(c, f, url) => {
-            let url = clean_art(url)?;
-            let target = folder(list, &c, &f)?;
-            if url.is_some() {
-                target.cover_emoji = None;
-            }
-            target.cover_image_url = url;
-        }
-        ClearCover(c, f) => {
-            let target = folder(list, &c, &f)?;
-            target.cover_image_url = None;
-            target.cover_emoji = None;
-        }
-        Backdrop(id, url) => collection(list, &id)?.backdrop_image_url = clean_art(url)?,
-        Emoji(c, f, emoji) => {
-            let emoji = emoji.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
-            if emoji
-                .as_ref()
-                .is_some_and(|s| s.chars().count() > 12 || s.chars().any(char::is_control))
-            {
-                return Err(invalid("Enter a short emoji or leave it blank."));
-            }
-            let target = folder(list, &c, &f)?;
-            if emoji.is_some() {
-                target.cover_image_url = None;
-            }
-            target.cover_emoji = emoji;
-        }
-        Shape(c, f, shape) => folder(list, &c, &f)?.tile_shape = shape,
-        HideTitle(c, f, hidden) => folder(list, &c, &f)?.hide_title = hidden,
-        ViewMode(id, mode) => {
-            if !matches!(mode.as_str(), "TABBED_GRID" | "ROWS") {
-                return Err(invalid("Unsupported collection view mode."));
-            }
-            collection(list, &id)?.view_mode = mode;
-        }
-        ShowAll(id, enabled) => collection(list, &id)?.show_all_tab = enabled,
-        Pin(id, pin) => collection(list, &id)?.pin_to_top = pin,
-        MoveCollection(id, up) => {
-            let i = list
-                .iter()
-                .position(|c| c.id == id)
-                .ok_or_else(|| invalid("This collection no longer exists."))?;
-            shift(list, i, up)
-        }
-        MoveFolder(c, f, up) => {
-            let folders = &mut collection(list, &c)?.folders;
-            let i = folders
-                .iter()
-                .position(|folder| folder.id == f)
-                .ok_or_else(|| invalid("This folder no longer exists."))?;
-            shift(folders, i, up)
-        }
-        DeleteCollection(id) => list.retain(|c| c.id != id),
-        DeleteFolder(c, f) => collection(list, &c)?.folders.retain(|x| x.id != f),
-        AddSource(c, f, choice, genre) => {
-            let dst = folder(list, &c, &f)?;
-            let source: CollectionSource = serde_json::from_value(json!({
-                "provider":"addon","addonId":choice.addon_id,"catalogId":choice.catalog_id,
-                "type":choice.kind,"genre":genre
-            }))
-            .map_err(|_| invalid("Cannot add this catalog."))?;
-            if dst
-                .sources
-                .iter()
-                .any(|s| s.addon_catalog_source() == source.addon_catalog_source())
-            {
-                return Err(invalid("This catalog and genre are already in the folder."));
-            }
-            dst.sources.push(source);
-        }
-        RemoveSource(c, f, index, expected) => {
-            let dst = folder(list, &c, &f)?;
-            if dst.sources.get(index) != Some(expected.as_ref()) {
-                return Err(invalid("The folder changed. Open the source list again."));
-            }
-            if dst.sources.iter().filter(|s| *s == expected.as_ref()).count() > 1 {
-                return Err(invalid(
-                    "This source is indistinguishable from another saved source; use the original editor to remove it.",
-                ));
-            }
-            dst.sources.remove(index);
-        }
-    }
-    Ok(())
 }
 
 fn by_id<'a>(items: &'a Value, id: &str) -> Option<&'a Value> {
@@ -534,105 +342,62 @@ fn restore_original_sources(old: &Value, new: &mut Value, collections: &[Collect
 }
 
 #[cfg(test)]
-#[test]
-fn collection_draft_compare_save_is_scoped_and_preserves_opaque_and_untouched_data() {
-    let db = std::sync::Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
-    let owner = Data::new(db.clone(), 1, 1).unwrap();
-    let sibling_profile = Data::new(db.clone(), 2, 1).unwrap();
-    let wrong_db = Data::new(
-        std::sync::Arc::new(nuvio_storage::Database::open_in_memory().unwrap()),
-        1,
-        1,
-    )
-    .unwrap();
-    let key = nuvio_storage::profile_setting_key(super::COLLECTIONS_KEY, 1);
-    let initial = json!([
-        {"id":"c","title":"Old","future":{"keep":true},"folders":[
-            {"id":"f","title":"Before","x-future":"opaque"}]},
-        {"id":"other","title":"untouched","opaque":[3,4],"folders":[]}
-    ]);
-    db.set_setting(&key, &initial.to_string()).unwrap();
-    let mut draft = owner.begin_collection_draft(Some("c")).unwrap();
-    owner
-        .change_collection_draft(
-            &mut draft,
-            CollectionChange::RenameCollection("c".into(), "Edited".into()),
-        )
-        .unwrap();
-    owner
-        .change_collection_draft(
-            &mut draft,
-            CollectionChange::RenameFolder("c".into(), "f".into(), "After".into()),
-        )
-        .unwrap();
-    owner
-        .change_collection_draft(&mut draft, CollectionChange::ViewMode("c".into(), "ROWS".into()))
-        .unwrap();
-    owner
-        .change_collection_draft(&mut draft, CollectionChange::ShowAll("c".into(), false))
-        .unwrap();
-    assert!(
-        owner
-            .change_collection_draft(&mut draft, CollectionChange::ViewMode("c".into(), "fake".into()))
-            .is_err()
-    );
-    assert!(
-        owner
-            .change_collection_draft(
-                &mut draft,
-                CollectionChange::RenameCollection("other".into(), "wrong".into())
-            )
-            .is_err()
-    );
-    assert!(sibling_profile.save_collection_draft(&draft).is_err());
-    assert!(wrong_db.save_collection_draft(&draft).is_err());
-    assert_eq!(
-        db.get_setting(&key).unwrap().as_deref(),
-        Some(initial.to_string().as_str())
-    );
-    assert!(sibling_profile.collections().unwrap().is_empty());
-    let saved = owner.save_collection_draft(&draft).unwrap();
-    assert_eq!(saved[0].title, "Edited");
-    assert_eq!(saved[0].folders[0].title, "After");
-    assert_eq!(saved[0].view_mode, "ROWS");
-    assert!(!saved[0].show_all_tab);
-    let raw: Value = serde_json::from_str(&db.get_setting(&key).unwrap().unwrap()).unwrap();
-    assert_eq!(raw[1], initial[1]);
-    assert_eq!(raw[0]["future"], initial[0]["future"]);
-    assert_eq!(raw[0]["folders"][0]["x-future"], "opaque");
-    assert!(
-        raw[0].get("pinToTop").is_none(),
-        "untouched absent field stays absent"
-    );
-    // A concurrent storage mutation must not be overwritten even from the same active profile.
-    owner
-        .edit_collections(CollectionChange::RenameCollection(
-            "c".into(),
-            "Concurrent".into(),
-        ))
-        .unwrap();
-    assert!(owner.save_collection_draft(&draft).is_err());
-    assert_eq!(owner.collections().unwrap()[0].title, "Concurrent");
-    let account = Data::new(std::sync::Arc::new(db.session_handle()), 1, 1).unwrap();
-    let mut stale_account = account.begin_collection_draft(Some("c")).unwrap();
-    account
-        .change_collection_draft(
-            &mut stale_account,
-            CollectionChange::RenameCollection("c".into(), "Old scope".into()),
-        )
-        .unwrap();
-    db.replace_session("another-fixture-owner", true).unwrap();
-    assert!(account.save_collection_draft(&stale_account).is_err());
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
+
+    fn data(profile: i32) -> Data {
+        let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
+        Data::new(db, profile, 1).unwrap()
+    }
+    fn key(data: &Data) -> String {
+        nuvio_storage::profile_setting_key(super::super::COLLECTIONS_KEY, data.profile)
+    }
+    fn saved(data: &Data) -> Value {
+        serde_json::from_str(&data.db.get_setting(&key(data)).unwrap().unwrap()).unwrap()
+    }
+
     #[test]
-    fn reorder_and_edit_keep_opaque_provider_fields_and_profile_scope() {
-        let db = std::sync::Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
-        let d = Data::new(db.clone(), 2, 1).unwrap();
-        let k = nuvio_storage::profile_setting_key("collections_json", 2);
+    fn an_edit_keeps_what_it_did_not_touch_and_gives_way_to_a_newer_one() {
+        let owner = data(1);
+        let other = Data::new(owner.db.clone(), 2, 1).unwrap();
+        let initial = json!([
+            {"id":"c","title":"Old","future":{"keep":true},"folders":[
+                {"id":"f","title":"Before","x-future":"opaque"}]},
+            {"id":"other","title":"untouched","opaque":[3,4],"folders":[]}
+        ]);
+        owner.db.set_setting(&key(&owner), &initial.to_string()).unwrap();
+        let (draft, mut opened) = owner.begin_collection_draft(Some("c")).unwrap();
+        assert!(!draft.is_new());
+        opened.title = " Edited ".into();
+        opened.folders[0].title = "After".into();
+        opened.view_mode = "ROWS".into();
+        assert!(other.save_collection_draft(&draft, opened.clone()).is_err());
+        assert!(data(1).save_collection_draft(&draft, opened.clone()).is_err());
+        assert_eq!(saved(&owner), initial);
+        let list = owner.save_collection_draft(&draft, opened.clone()).unwrap();
+        assert_eq!(
+            (list[0].title.as_str(), list[0].view_mode.as_str()),
+            ("Edited", "ROWS")
+        );
+        let raw = saved(&owner);
+        assert_eq!(raw[1], initial[1]);
+        assert_eq!(raw[0]["future"], initial[0]["future"]);
+        assert_eq!(raw[0]["folders"][0]["x-future"], "opaque");
+        assert!(
+            raw[0].get("pinToTop").is_none(),
+            "what was not there and is as before stays out"
+        );
+        // Another copy was saved since this one was opened.
+        assert!(owner.save_collection_draft(&draft, opened).is_err());
+        let account = Data::new(Arc::new(owner.db.session_handle()), 1, 1).unwrap();
+        let (stale, opened) = account.begin_collection_draft(Some("c")).unwrap();
+        owner.db.replace_session("another-fixture-owner", true).unwrap();
+        assert!(account.save_collection_draft(&stale, opened).is_err());
+    }
+
+    #[test]
+    fn moving_and_adding_keep_the_sources_of_other_apps() {
+        let data = data(2);
         let raw = json!([
             {"id":"a","title":"A","folders":[{"id":"f","title":"Folder","futureFolderField":true,"sources":[
                 {"provider":"future","customId":"private-id-1","unknown":{"preserve":true}},
@@ -640,82 +405,47 @@ mod tests {
             ]}],"futureCollectionField":{"key":9}},
             {"id":"b","title":"B","folders":[]}
         ]);
-        db.set_setting(&k, &raw.to_string()).unwrap();
-        d.edit_collections(CollectionChange::MoveCollection("b".into(), true))
+        data.db.set_setting(&key(&data), &raw.to_string()).unwrap();
+        data.edit_collections(CollectionChange::Move("b".into(), 0))
             .unwrap();
-        d.edit_collections(CollectionChange::RenameFolder(
-            "a".into(),
-            "f".into(),
-            "New title".into(),
-        ))
-        .unwrap();
-        let mut draft = d.begin_collection_draft(None).unwrap();
-        let id = draft.root_id().to_owned();
-        d.change_collection_draft(
-            &mut draft,
-            CollectionChange::RenameCollection(id, "Another".into()),
-        )
-        .unwrap();
-        d.save_collection_draft(&draft).unwrap();
-        let saved: Value = serde_json::from_str(&db.get_setting(&k).unwrap().unwrap()).unwrap();
-        assert_eq!(saved[0]["id"], "b");
-        assert_eq!(saved[1]["futureCollectionField"], raw[0]["futureCollectionField"]);
-        assert_eq!(saved[1]["folders"][0]["futureFolderField"], true);
-        assert_eq!(saved[1]["folders"][0]["sources"], raw[0]["folders"][0]["sources"]);
-        assert_eq!(saved[1]["folders"][0]["title"], "New title");
-        assert_eq!(saved[2]["title"], "Another");
-        assert!(db.get_setting("collections_json").unwrap().is_none());
+        let (draft, mut opened) = data.begin_collection_draft(Some("a")).unwrap();
+        opened.folders[0].title = "New title".into();
+        data.save_collection_draft(&draft, opened).unwrap();
+        let (draft, mut opened) = data.begin_collection_draft(None).unwrap();
+        assert!(draft.is_new());
+        assert!(
+            data.save_collection_draft(&draft, opened.clone()).is_err(),
+            "it needs a name"
+        );
+        opened.title = "Another".into();
+        data.save_collection_draft(&draft, opened).unwrap();
+        let after = saved(&data);
+        assert_eq!(after[0]["id"], "b");
+        assert_eq!(after[1]["futureCollectionField"], raw[0]["futureCollectionField"]);
+        assert_eq!(after[1]["folders"][0]["futureFolderField"], true);
+        assert_eq!(after[1]["folders"][0]["sources"], raw[0]["folders"][0]["sources"]);
+        assert_eq!(after[1]["folders"][0]["title"], "New title");
+        assert_eq!(after[2]["title"], "Another");
+        data.edit_collections(CollectionChange::Delete("b".into()))
+            .unwrap();
+        assert_eq!(saved(&data).as_array().unwrap().len(), 2);
     }
+
     #[test]
-    fn editor_cover_controls_are_exclusive_and_keep_validation_and_unknown_fields() {
-        let db = std::sync::Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
-        let d = Data::new(db.clone(), 2, 1).unwrap();
-        let k = nuvio_storage::profile_setting_key("collections_json", 2);
-        let seed = json!([{"id":"c","title":"Collection","folders":[
-            {"id":"f","title":"Folder","futureFolderField":{"sentinel":true}}
-        ]}]);
-        db.set_setting(&k, &seed.to_string()).unwrap();
-        let (c, f) = ("c".to_owned(), "f".to_owned());
-        d.edit_collections(CollectionChange::Emoji(
-            c.clone(),
-            f.clone(),
-            Some("📁".to_owned()),
-        ))
-        .unwrap();
+    fn a_folder_can_keep_its_picture_still_on_this_computer() {
+        let data = data(1);
+        let raw = json!([{"id":"c","title":"C","folders":[
+            {"id":"f","title":"F","focusGifUrl":"https://example.invalid/a.gif"}]}]);
+        data.db.set_setting(&key(&data), &raw.to_string()).unwrap();
+        let (draft, mut opened) = data.begin_collection_draft(Some("c")).unwrap();
+        assert!(opened.folders[0].mobile_focus_gif_enabled);
+        opened.folders[0].mobile_focus_gif_enabled = false;
+        let list = data.save_collection_draft(&draft, opened).unwrap();
+        assert!(!list[0].folders[0].mobile_focus_gif_enabled);
+        assert!(!data.collections().unwrap()[0].folders[0].mobile_focus_gif_enabled);
         assert!(
-            d.edit_collections(CollectionChange::Cover(
-                c.clone(),
-                f.clone(),
-                Some("file:///wrong".to_owned())
-            ))
-            .is_err()
-        );
-        assert_eq!(
-            d.collections().unwrap()[0].folders[0].cover_emoji.as_deref(),
-            Some("📁")
-        );
-        d.edit_collections(CollectionChange::Cover(
-            c.clone(),
-            f.clone(),
-            Some("https://example.invalid/cover.png".to_owned()),
-        ))
-        .unwrap();
-        let saved = d.collections().unwrap();
-        assert_eq!(
-            saved[0].folders[0].cover_image_url.as_deref(),
-            Some("https://example.invalid/cover.png")
-        );
-        assert!(saved[0].folders[0].cover_emoji.is_none());
-        d.edit_collections(CollectionChange::ClearCover(c, f)).unwrap();
-        let raw: Value = serde_json::from_str(&db.get_setting(&k).unwrap().unwrap()).unwrap();
-        assert_eq!(
-            raw[0]["folders"][0]["futureFolderField"],
-            seed[0]["folders"][0]["futureFolderField"]
-        );
-        assert!(d.collections().unwrap()[0].folders[0].cover_image_url.is_none());
-        assert!(
-            db.get_setting(&nuvio_storage::profile_setting_key("collections_json", 1))
-                .unwrap()
+            saved(&data)[0]["folders"][0]
+                .get("mobileFocusGifEnabled")
                 .is_none()
         );
     }

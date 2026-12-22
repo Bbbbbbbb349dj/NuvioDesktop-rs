@@ -1,25 +1,41 @@
 //! Profile-isolated collections and managed offline media for the native frontend.
-use super::{Data, Result, err};
+use super::{Catalog, Data, Result, err};
 use nuvio_core::{
-    collections::{Collection, CollectionFolder, CollectionSource, decode_collections, deduplicated_by_id},
+    collections::{
+        Collection, CollectionCatalogSource, CollectionSource, CollectionSourceError as Failure,
+        decode_collections, deduplicated_by_id,
+    },
     downloads::{DownloadStatus, StoredDownloadsPayload},
     meta::MetaPreview,
 };
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub(crate) const COLLECTIONS_KEY: &str = "collections_json";
 const DOWNLOADS_KEY: &str = "downloads";
 
-#[derive(Clone)]
-pub(crate) struct FolderPage {
+/// One page of a folder's source, and where the next one begins.
+pub(crate) struct SourceTitles {
     pub(crate) items: Vec<MetaPreview>,
-    pub(crate) next: Vec<(CollectionSource, u32)>,
-    pub(crate) failed: Vec<(CollectionSource, u32)>,
-    pub(crate) unavailable: usize,
-    pub(crate) tmdb_setup_required: bool,
-    pub(crate) tmdb_items: HashSet<(String, String)>,
+    pub(crate) next: Option<u32>,
+}
+/// What a source says whose catalog no addon has.
+pub(crate) const NO_ADDON: &str = "collections_folder_addon_not_found";
+
+/// `findCollectionCatalog`: the addon the source names first, then any that has the catalog.
+pub(crate) fn source_catalog<'a>(
+    catalogs: &'a [Catalog],
+    source: &CollectionCatalogSource,
+) -> Option<&'a Catalog> {
+    let has = |catalog: &Catalog, id: &str| catalog.entry.id == id && catalog.entry.kind == source.kind;
+    let named = |id: &str| {
+        let own = |catalog: &&Catalog| catalog.manifest.id == source.addon_id && has(catalog, id);
+        catalogs.iter().find(own)
+    };
+    let first = source.catalog_id.split(',').next().unwrap_or_default();
+    named(&source.catalog_id)
+        .or_else(|| named(first))
+        .or_else(|| catalogs.iter().find(|catalog| has(catalog, &source.catalog_id)))
 }
 
 #[derive(Clone)]
@@ -47,11 +63,8 @@ impl Data {
         };
         decode_collections(&raw)
             .map(deduplicated_by_id)
+            .map(|list| self.with_folder_settings(list))
             .map_err(|_| "The saved collections could not be read.".into())
-    }
-
-    pub(crate) async fn collection_page(&self, sources: Vec<(CollectionSource, u32)>) -> Result<FolderPage> {
-        self.collection_page_inner(sources, false).await
     }
 
     pub(crate) fn check_folder_snapshot(
@@ -78,102 +91,63 @@ impl Data {
         expected: &[CollectionSource],
     ) -> Result<()> {
         self.check_folder_snapshot(collection, folder, expected)?;
-        self.check_collection_metadata_permission()
+        self.tmdb_lists().map(|_| ())
     }
 
-    pub(crate) async fn collection_folder_page(
+    /// Titles of a source of a folder that is open.
+    pub(crate) async fn folder_source(
         &self,
         collection: &str,
         folder: &str,
         expected: &[CollectionSource],
-        sources: Vec<(CollectionSource, u32)>,
-    ) -> Result<FolderPage> {
-        self.check_folder_snapshot(collection, folder, expected)?;
-        if sources.iter().any(|(source, _)| !expected.contains(source)) {
-            return Err("This source does not belong to the selected folder.".into());
+        source: &CollectionSource,
+        skip: u32,
+    ) -> std::result::Result<SourceTitles, Failure> {
+        let unchanged = || {
+            self.check_folder_snapshot(collection, folder, expected)
+                .map_err(Failure::message)
+        };
+        unchanged()?;
+        if !expected.contains(source) {
+            return Err(Failure::message(
+                "This source does not belong to the selected folder.",
+            ));
         }
-        let mut page = self.collection_page_inner(sources, true).await?;
-        self.check_folder_snapshot(collection, folder, expected)?;
-        // Folder browsing follows the original profile-level Home release-date filter, but
-        // raw source offsets and continuation never depend on the locally visible item count.
-        super::home::release_filter(&mut page.items, &self.native_home_settings()?);
+        let mut page = if source.is_tmdb() || source.is_trakt() {
+            let number = skip.max(1);
+            let found = self.source_page(source, number).await?;
+            let next = found.next_skip.and_then(|next| u32::try_from(next).ok());
+            SourceTitles {
+                items: found.items,
+                next: next.filter(|next| *next > number),
+            }
+        } else {
+            self.catalog_source(source, skip).await?
+        };
+        unchanged()?;
+        // Folders follow the profile's Home setting. Where the next page begins never depends on
+        // how many titles that left.
+        let settings = self.native_home_settings().map_err(Failure::message)?;
+        super::home::release_filter(&mut page.items, &settings);
         Ok(page)
     }
 
-    async fn collection_page_inner(
+    /// Titles of a source that an addon has.
+    pub(crate) async fn catalog_source(
         &self,
-        sources: Vec<(CollectionSource, u32)>,
-        explicit_folder: bool,
-    ) -> Result<FolderPage> {
-        use futures::{StreamExt, stream};
-        let catalogs = self.catalogs()?;
-        let allow_tmdb = explicit_folder && self.check_collection_metadata_permission().is_ok();
-        let mut page = FolderPage {
-            items: Vec::new(),
-            next: Vec::new(),
-            failed: Vec::new(),
-            unavailable: 0,
-            tmdb_setup_required: false,
-            tmdb_items: HashSet::new(),
-        };
-        let mut seen = HashSet::new();
-        let outcomes = stream::iter(sources.into_iter().map(|(source, skip)| {
-            let cat = source.addon_catalog_source().and_then(|s| {
-                let found = catalogs.iter().find(|c| {
-                    c.manifest.id == s.addon_id
-                        && c.entry.id == s.catalog_id
-                        && c.entry.kind == s.kind
-                        && !c
-                            .entry
-                            .extra
-                            .iter()
-                            .any(|e| e.is_required && !(e.name == "genre" && s.genre.is_some()))
-                })?;
-                Some((found.clone(), s.genre))
-            });
-            async move {
-                let result =
-                    if allow_tmdb && source.is_tmdb() {
-                        let page = skip.max(1);
-                        Some(self.tmdb_collection_page(&source, page).await.map(|response| {
-                            let next = response
-                                .next_skip
-                                .and_then(|n| u32::try_from(n).ok())
-                                .filter(|&n| n > page && n <= 10);
-                            (response.items, next)
-                        }))
-                    } else {
-                        match cat {
-                            Some((cat, genre)) => Some(self.page(cat, "", genre, skip).await.map(|rail| {
-                                (rail.items, (rail.more && rail.skip > skip).then_some(rail.skip))
-                            })),
-                            None => None,
-                        }
-                    };
-                (source, skip, result)
-            }
-        }))
-        .buffered(4);
-        futures::pin_mut!(outcomes);
-        while let Some((source, skip, result)) = outcomes.next().await {
-            match result {
-                Some(Ok((items, next))) => {
-                    if explicit_folder && source.is_tmdb() {
-                        page.tmdb_items
-                            .extend(items.iter().map(|m| (m.kind.clone(), m.id.clone())));
-                    }
-                    page.items
-                        .extend(items.into_iter().filter(|item| seen.insert(item.stable_key())));
-                    if let Some(next) = next {
-                        page.next.push((source, next));
-                    }
-                }
-                Some(Err(_)) => page.failed.push((source, skip)),
-                None if explicit_folder && source.is_tmdb() => page.tmdb_setup_required = true,
-                None => page.unavailable += 1,
-            }
-        }
-        Ok(page)
+        source: &CollectionSource,
+        skip: u32,
+    ) -> std::result::Result<SourceTitles, Failure> {
+        let missing = || Failure::key(NO_ADDON);
+        let wanted = source.addon_catalog_source().ok_or_else(missing)?;
+        let catalogs = self.catalogs().map_err(Failure::message)?;
+        let catalog = source_catalog(&catalogs, &wanted).cloned().ok_or_else(missing)?;
+        let rail = self.page(catalog, "", wanted.genre, skip).await;
+        let rail = rail.map_err(Failure::message)?;
+        Ok(SourceTitles {
+            next: (rail.more && rail.skip > skip).then_some(rail.skip),
+            items: rail.items,
+        })
     }
 
     fn stored_downloads(&self) -> Result<StoredDownloadsPayload> {
@@ -282,10 +256,6 @@ impl Data {
             },
         ))
     }
-}
-
-pub(crate) fn folder_sources(folder: &CollectionFolder) -> Vec<(CollectionSource, u32)> {
-    folder.resolved_sources().into_iter().map(|s| (s, 0)).collect()
 }
 
 pub(crate) fn download_config(
@@ -554,7 +524,9 @@ mod tests {
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
         let d = Data::new(db.clone(), 1, 1).unwrap();
         db.set_setting(&nuvio_storage::profile_setting_key(COLLECTIONS_KEY,1),r#"[{"id":"c","title":"Collection","folders":[{"id":"f","title":"Folder","catalogSources":[{"addonId":"fixture.collection","type":"movie","catalogId":"titles","genre":"Science Fiction"}]}]}]"#).unwrap();
-        let src = folder_sources(&d.collections().unwrap()[0].folders[0]);
+        let source = d.collections().unwrap()[0].folders[0]
+            .resolved_sources()
+            .remove(0);
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -565,13 +537,15 @@ mod tests {
                     .install(&d.client, &format!("{base}/manifest.json"), true)
                     .await
                     .unwrap();
-                let first = d.collection_page(src).await.unwrap();
-                assert!(first.failed.is_empty());
+                let expected = std::slice::from_ref(&source);
+                let page = |skip| d.folder_source("c", "f", expected, &source, skip);
+                let first = page(0).await.unwrap();
                 assert_eq!(first.items[0].id, "one");
-                let second = d.collection_page(first.next).await.unwrap();
+                let second = page(first.next.unwrap()).await.unwrap();
                 assert_eq!(second.items[0].id, "two");
-                let end = d.collection_page(second.next).await.unwrap();
-                assert!(end.items.is_empty() && end.next.is_empty() && end.failed.is_empty());
+                let end = page(second.next.unwrap()).await.unwrap();
+                assert!(end.items.is_empty() && end.next.is_none());
+                assert!(d.folder_source("c", "f", &[], &source, 0).await.is_err());
             });
         server.join().unwrap();
     }
@@ -1221,6 +1195,7 @@ pub(crate) fn transfer_url(row: &nuvio_core::streams::StreamItem) -> Option<Stri
 }
 
 pub(crate) mod editor;
+pub(crate) mod sources;
 
 pub(crate) mod delete;
 

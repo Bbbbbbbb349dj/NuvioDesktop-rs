@@ -183,44 +183,40 @@ fn real_desktop_collection_rows_view_all_exact_source() {
         .unwrap();
     app.simulate_window_scale_factor_change(win.into(), 1.);
     wait(&mut app, win, |a| a.data.is_some() && !a.loading);
-    action(&mut app, win, |v, cx| v.open_collections(cx));
-    wait(
-        &mut app,
-        win,
-        |a| matches!(&a.page, Page::LibraryExtras(Screen::Collections(c)) if c.len() == 1),
-    );
-    click(&mut app, win, "collection-0");
-    click(&mut app, win, "folder-0");
-    let rows = |a: &Desktop| {
-        !a.loading
-            && matches!(&a.page, Page::LibraryExtras(Screen::Folder(l))
-        if l.rows && l.groups.len() == 2 && l.groups.iter().all(|g| g.page.is_some()))
-    };
-    wait(&mut app, win, rows);
-    action(&mut app, win, |v, _| {
-        let Page::LibraryExtras(Screen::Folder(rows)) = &v.app().page else {
-            panic!("Rows route")
-        };
-        assert_eq!(rows.groups[0].label, "First Shelf");
-        assert_eq!(rows.groups[1].label, "Second Shelf · Drama");
-        let preview = rows.groups[1].page.as_ref().unwrap();
-        assert_eq!(preview.items.len(), 1);
-        assert_eq!(
-            preview.next[0].1, 2,
-            "filtered future must not change provider offset"
-        );
+    let collection = data.collections().unwrap().remove(0);
+    action(&mut app, win, move |v, cx| {
+        let folder = collection.folders[0].clone();
+        v.open_collection_folder(&collection, &folder, cx)
     });
-    click(&mut app, win, "expand-1");
-    let expanded = |a: &Desktop, count| {
-        !a.loading
-            && matches!(&a.page, Page::LibraryExtras(Screen::Folder(l))
-        if l.title == "Second Shelf · Drama" && l.groups.len() == 1
-            && l.groups[0].page.as_ref().is_some_and(|p| p.items.len() == count))
+    // The titles of the page's sources, once all of them are there.
+    fn loaded(a: &Desktop) -> Option<(&str, Vec<(&str, usize)>)> {
+        let Page::LibraryExtras(Screen::Folder(folder)) = &a.page else {
+            return None;
+        };
+        let (title, tabs) = folder.fixture();
+        let ready = tabs.iter().all(|(_, titles, loading)| *titles != 0 && !loading);
+        ready.then(|| {
+            (
+                title,
+                tabs.into_iter().map(|(name, titles, _)| (name, titles)).collect(),
+            )
+        })
+    }
+    let rows =
+        |a: &Desktop| loaded(a) == Some(("Folder", vec![("First Shelf", 1), ("Second Shelf · Drama", 1)]));
+    wait(&mut app, win, rows);
+    let expand = |v: &mut Player, cx: &mut Context<Player>| v.open_folder_row(1, cx);
+    let expanded = |a: &Desktop| {
+        let page = "Second Shelf · Drama";
+        loaded(a) == Some((page, vec![(page, 2)]))
     };
-    wait(&mut app, win, |a| expanded(a, 1));
     assert!(paths.lock().unwrap().iter().all(|p| !p.contains("skip=")));
-    click(&mut app, win, "more");
-    wait(&mut app, win, |a| expanded(a, 2));
+    action(&mut app, win, expand);
+    // The window has room for more, so the next page follows. It begins where the source said,
+    // without counting the title that is not out yet.
+    app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+        .unwrap();
+    wait(&mut app, win, expanded);
     click(&mut app, win, "item-1");
     wait(
         &mut app,
@@ -228,18 +224,16 @@ fn real_desktop_collection_rows_view_all_exact_source() {
         |a| matches!(&a.page, Page::Details(m) if m.id == "tt0000003"),
     );
     action(&mut app, win, |v, cx| v.back_screen(cx));
-    wait(&mut app, win, |a| expanded(a, 2));
-    click(&mut app, win, "expanded-back");
+    wait(&mut app, win, expanded);
+    action(&mut app, win, |v, cx| v.back_screen(cx));
     wait(&mut app, win, rows);
-    click(&mut app, win, "expand-1");
-    wait(&mut app, win, |a| expanded(a, 1));
+    let before = paths.lock().unwrap().clone();
     data.db
         .set_setting(&key, &initial.replace("Drama", "Comedy"))
         .unwrap();
-    let before = paths.lock().unwrap().clone();
-    click(&mut app, win, "more");
+    action(&mut app, win, expand);
     wait(&mut app, win, |a| {
-        !a.loading && a.notice.as_deref().is_some_and(|n| n.contains("folder changed"))
+        a.notice.as_deref().is_some_and(|n| n.contains("folder changed"))
     });
     assert_eq!(*paths.lock().unwrap(), before);
     assert_eq!(

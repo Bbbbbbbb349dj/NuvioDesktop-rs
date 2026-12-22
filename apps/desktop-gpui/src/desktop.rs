@@ -209,7 +209,7 @@ enum Field {
     MetadataKey,
 }
 /// How many fields a form can have.
-const FORM: usize = 24;
+const FORM: usize = 29;
 #[derive(Default)]
 struct Fields {
     auth_edit_epoch: auth_interaction::EditEpoch,
@@ -386,7 +386,9 @@ pub struct Desktop {
     rails: Vec<Arc<Rail>>,
     library_display: library::saved::Display,
     library_manager: Option<library::manage::Manager>,
-    collection_draft: Option<library::editor::DraftSession>,
+    collection_draft: Option<library::editor::Session>,
+    /// The collection that is about to be deleted, once that is confirmed.
+    collection_delete: Option<(nuvio_core::collections::Collection, gpui::FocusHandle)>,
     addons: Vec<ManagedAddon>,
     addon_remove: Option<addons::Removal>,
     pub(crate) library_events: services::library_events::Session,
@@ -502,6 +504,7 @@ impl Desktop {
             library_display: Default::default(),
             library_manager: None,
             collection_draft: None,
+            collection_delete: None,
             addons: vec![],
             addon_remove: None,
             library_events: Default::default(),
@@ -881,6 +884,10 @@ impl Player {
             cx.stop_propagation();
             return;
         }
+        if key == "escape" && self.close_collection_delete(window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if key == "escape" && self.close_library_lists(window, cx) {
             cx.stop_propagation();
             return;
@@ -1033,7 +1040,6 @@ impl Player {
                 "enter" => match f {
                     Field::Search => self.search(cx),
                     Field::CloudLibrarySearch => {} // Filtering is local and already applied.
-                    Field::Name if self.editing_collection_text() => self.save_collection_text(cx),
                     Field::Name | Field::ProfileAvatar => self.save_profile(cx),
                     Field::MetadataKey => self.save_metadata_key(cx),
                     Field::ThemeColor => settings::submit_theme_color(self, cx),

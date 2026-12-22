@@ -19,7 +19,8 @@ pub use title::{EpisodeScope, EpisodeWatched, TitleWatched};
 pub use nuvio_gpui_tracking_macros::command;
 mod profile;
 pub use profile::{
-    ContinueWatching, MdbListLibraryListOption, Profile, REMOVAL_CONFIRMATION_REQUIRED, use_runtime,
+    ContinueWatching, MdbListLibraryListOption, Profile, REMOVAL_CONFIRMATION_REQUIRED, trakt_api,
+    use_runtime,
 };
 
 macro_rules! fallback {

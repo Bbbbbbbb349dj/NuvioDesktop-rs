@@ -34,6 +34,11 @@ fn preview_limit(width: f32, pad: f32, card: f32) -> usize {
     18.max(visible as usize)
 }
 
+/// `canOpenHomeCatalog`.
+pub(super) fn leads_on(titles: usize, more: bool, room: Room<'_>, a: &Desktop) -> bool {
+    more || titles > preview_limit(room.width, room.pad, look(a).width)
+}
+
 /// Which cards stand near the window, for a row scrolled by `offset`.
 fn window(offset: f32, width: f32, pad: f32, card: f32, count: usize) -> std::ops::Range<usize> {
     let stride = card + GAP;
@@ -145,8 +150,7 @@ pub(super) fn rail(
     a: &Desktop,
     cx: &Context<Player>,
 ) -> Div {
-    let look = look(a);
-    let leads_on = rail.skip as usize > preview_limit(room.width, room.pad, look.width) || rail.more;
+    let leads_on = leads_on(rail.skip as usize, rail.more, room, a);
     let all = rail.clone();
     let open = leads_on.then_some(move |v: &mut Player, cx: &mut Context<Player>| {
         v.open_catalog(all.clone(), cx);
