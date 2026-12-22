@@ -221,12 +221,16 @@ impl Player {
         self.app().home_collections.clear();
         self.app().details = Default::default();
         self.app().artwork.clear(cx);
+        let last = self.app().last_send();
         // Immediately stop showing private metadata. The account service revokes scoped database
         // handles on sign-out, even if sending the remote logout subsequently fails.
         self.desktop = Some(Desktop::new());
         self.app().host = host;
         self.job(
             async move {
+                if let Some(last) = last {
+                    last.await;
+                }
                 let sent = account.sign_out().await.is_ok();
                 if account.current_user().await.is_some() {
                     return Err("Could not sign out. Retry startup.".into());

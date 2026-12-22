@@ -28,6 +28,7 @@ pub(crate) mod saved_movie_watch;
 pub(crate) mod settings;
 pub(crate) mod stream_policy;
 pub(crate) mod stream_search;
+pub(crate) mod sync;
 pub(crate) mod tracking_cache;
 pub(crate) mod tracking_playback;
 pub(crate) mod usenet;
@@ -337,6 +338,18 @@ impl Data {
             client: AddonClient::new(HttpClient::new(NetConfig::default()).map_err(err)?),
             debrid: debrid::Debrid::new().map_err(err)?,
             searches: Default::default(),
+        })
+    }
+    /// The same open profile with its saved preferences read again.
+    pub(crate) fn reloaded(&self) -> Result<Self> {
+        let fresh = Self::new(self.db.clone(), self.profile, self.addon_profile)?;
+        Ok(Self {
+            controller_enabled: fresh.controller_enabled,
+            meta_screen: fresh.meta_screen,
+            poster: fresh.poster,
+            theme: fresh.theme,
+            appearance: fresh.appearance,
+            ..self.clone()
         })
     }
     pub(crate) fn set_controller_enabled(&self, enabled: bool) -> Result<bool> {

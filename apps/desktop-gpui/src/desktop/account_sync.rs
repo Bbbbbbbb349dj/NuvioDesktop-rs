@@ -1,0 +1,209 @@
+//! The account sync of the open profile (`services/sync.rs`). It starts and ends with the profile,
+//! and what it brings appears on the page that is open. The other pages read their data again
+//! when they are opened.
+use super::*;
+use futures::future::join_all;
+use nuvio_storage::Database;
+use services::sync::{Pulled, Sync};
+use std::sync::{Mutex, PoisonError, Weak};
+
+/// How long the last changes may take to leave when a profile or the app is closed.
+const LAST_SEND: Duration = Duration::from_secs(3);
+/// What arrives within this time is shown at once.
+const SETTLE: Duration = Duration::from_millis(250);
+
+/// The last sends of the profiles that were left.
+static LEAVING: Mutex<Vec<tokio::task::JoinHandle<()>>> = Mutex::new(Vec::new());
+
+/// Waits for the last changes to be sent. The window is already gone by then.
+pub(crate) fn settle_accounts() {
+    let left = std::mem::take(&mut *LEAVING.lock().unwrap_or_else(PoisonError::into_inner));
+    if !left.is_empty() {
+        rt().block_on(join_all(left));
+    }
+}
+
+impl Desktop {
+    /// Ends the sync of this profile once the writes that are finishing are stored and sent.
+    pub(super) fn last_send(&mut self) -> Option<impl Future<Output = ()> + Send + 'static> {
+        let writes = join_all(self.finishing.clone()).map(|_| ());
+        Some(self.sync.take()?.finish(writes, LAST_SEND))
+    }
+
+    pub(super) fn leave_account(&mut self) {
+        let Some(last) = self.last_send() else { return };
+        let mut left = LEAVING.lock().unwrap_or_else(PoisonError::into_inner);
+        left.retain(|task| !task.is_finished());
+        left.push(rt().spawn(last));
+    }
+}
+
+impl Player {
+    /// A guest and a local profile have nothing to keep in step.
+    pub(super) fn start_sync(&mut self, cx: &mut Context<Self>) {
+        let Some(accounts) = self.cloud() else { return };
+        let a = self.app();
+        a.leave_account();
+        let Some(data) = a.data.clone() else { return };
+        // Every opening of a profile has a handle of its own.
+        let opening = Arc::downgrade(&data.db);
+        let (sync, work, mut pulled) = Sync::new(accounts, data);
+        a.sync = Some(sync);
+        rt().spawn(work);
+        cx.spawn(async move |this, cx| {
+            while let Some(mut news) = pulled.recv().await {
+                cx.background_executor().timer(SETTLE).await;
+                while let Ok(more) = pulled.try_recv() {
+                    news = news.and(more);
+                }
+                if !this
+                    .update(cx, |v, cx| v.synced(&opening, news, cx))
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The window is in front again.
+    pub(crate) fn window_returned(&mut self) {
+        if let Some(sync) = self.desktop.as_ref().and_then(|a| a.sync.as_ref()) {
+            sync.foreground();
+        }
+    }
+
+    pub(crate) fn finish_account(&mut self) {
+        if let Some(a) = self.desktop.as_mut() {
+            a.leave_account();
+        }
+    }
+
+    /// Returns whether the profile this is about is still the open one.
+    fn synced(&mut self, opening: &Weak<Database>, news: Pulled, cx: &mut Context<Self>) -> bool {
+        let Some(a) = self.desktop.as_mut() else {
+            return false;
+        };
+        let Some(data) = a
+            .data
+            .clone()
+            .filter(|data| Weak::ptr_eq(&Arc::downgrade(&data.db), opening))
+        else {
+            return false;
+        };
+        if !news.settings {
+            self.show_synced(news, cx);
+            return true;
+        }
+        let opening = opening.clone();
+        let read = rt().spawn(async move { data.reloaded() });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(fresh)) = read.await else { return };
+            let _ = this.update(cx, |v, cx| {
+                let Some(a) = v.desktop.as_mut() else { return };
+                let Some(data) = a
+                    .data
+                    .as_mut()
+                    .filter(|data| Weak::ptr_eq(&Arc::downgrade(&data.db), &opening))
+                else {
+                    return;
+                };
+                a.appearance = fresh.appearance;
+                *data = fresh;
+                v.show_synced(news, cx);
+            });
+        })
+        .detach();
+        true
+    }
+
+    fn show_synced(&mut self, news: Pulled, cx: &mut Context<Self>) {
+        let titles = news.settings || news.library || news.progress || news.watched;
+        match self.app().page.clone() {
+            Page::Section(Section::Home) => self.refresh_home(false, cx),
+            Page::Section(Section::Library) if titles => self.read_for_page(
+                |page| matches!(page, Page::Section(Section::Library)),
+                navigation::read_library,
+                |v, rows, _| v.show_library(rows),
+                cx,
+            ),
+            Page::Section(Section::History) if news.progress || news.watched => self.read_for_page(
+                |page| matches!(page, Page::Section(Section::History)),
+                Data::local_history,
+                |v, rows, _| v.app().history.rows = rows,
+                cx,
+            ),
+            Page::Details(title) if titles => {
+                let shown = title.clone();
+                self.read_for_page(
+                    move |page| matches!(page, Page::Details(open) if Arc::ptr_eq(open, &shown)),
+                    move |data| {
+                        let saved = data
+                            .db
+                            .is_in_library(data.profile, &title.kind, &title.id)
+                            .map_err(|e| e.to_string())?;
+                        Ok((saved, data.details_state(&title)?))
+                    },
+                    |v, (saved, state), _| {
+                        let a = v.app();
+                        a.saved = saved;
+                        a.details = state;
+                    },
+                    cx,
+                );
+            }
+            Page::Setting(page) if news.settings || news.home || news.collections => {
+                settings::reread(self, &page, cx)
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Reads something again for the open page and shows it there, unless the page was left. What
+    /// the user started goes first, and a read it overtook is done again.
+    pub(super) fn read_for_page<T: Send + 'static>(
+        &mut self,
+        here: impl Fn(&Page) -> bool + 'static,
+        read: impl Fn(&Data) -> Result<T> + Send + std::marker::Sync + 'static,
+        show: impl Fn(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let read = Arc::new(read);
+        cx.spawn(async move |this, cx| {
+            loop {
+                let turn = this.update(cx, |v, _| {
+                    let a = v.desktop.as_ref().filter(|a| here(&a.page))?;
+                    Some((a.loading, a.generation, a.data.clone()?))
+                });
+                let Ok(Some((loading, generation, data))) = turn else {
+                    return;
+                };
+                if loading {
+                    cx.background_executor().timer(SETTLE).await;
+                    continue;
+                }
+                let read = read.clone();
+                let Ok(Ok(found)) = rt().spawn(async move { read(&data) }).await else {
+                    return;
+                };
+                let shown = this.update(cx, |v, cx| {
+                    let fits = v
+                        .desktop
+                        .as_ref()
+                        .is_some_and(|a| a.generation == generation && here(&a.page));
+                    if fits {
+                        show(v, found, cx);
+                        cx.notify();
+                    }
+                    fits
+                });
+                if !matches!(shown, Ok(false)) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+}

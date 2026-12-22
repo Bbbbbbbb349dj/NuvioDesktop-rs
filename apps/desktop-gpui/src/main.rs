@@ -99,6 +99,7 @@ fn main() -> std::process::ExitCode {
         .detach();
         cx.activate(true);
     });
+    desktop::settle_accounts();
     failed.exit_code()
 }
 
@@ -325,6 +326,7 @@ impl Player {
             view.record_snapshot(true);
             view.reset_party();
             view.commands = None;
+            view.finish_account();
             let updates = view.updates.take();
             let writers = view.finish_writes();
             let discord = view.finish_discord_presence();
@@ -342,7 +344,9 @@ impl Player {
         })
         .detach();
         cx.observe_window_activation(window, |v, window, cx| {
-            if !window.is_window_active() {
+            if window.is_window_active() {
+                v.window_returned();
+            } else {
                 v.release_space();
                 v.end_home_preview(cx);
             }

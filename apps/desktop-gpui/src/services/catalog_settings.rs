@@ -77,6 +77,31 @@ fn load_definitions(data: &Data) -> Result<Definitions> {
     Ok(output)
 }
 
+/// The keys of every row Home can show now.
+pub(crate) fn home_keys(data: &Data) -> Result<Vec<String>> {
+    let rows = load_definitions(data)?.rows;
+    Ok(rows.into_iter().map(|row| row.key).collect())
+}
+
+/// Whether two stored layouts show Home differently on the other devices: another order, other
+/// names, other hidden rows or other switches. The featured catalogs and following the addons'
+/// order are choices of this computer.
+pub(crate) fn differs_elsewhere(data: &Data, a: &Value, b: &Value) -> Result<bool> {
+    let definitions = load_definitions(data)?.rows;
+    let seen = |raw: &Value| -> Result<_> {
+        let settings = order::settings(raw)?;
+        let view = order::project(raw, &definitions)?;
+        let rows: BTreeMap<_, _> = view
+            .rows
+            .into_iter()
+            .map(|row| (row.definition.key, (row.custom_title, row.enabled)))
+            .collect();
+        let switches = (settings.show_catalog_type, settings.hide_unreleased_content);
+        Ok((switches, view.stored, rows))
+    };
+    Ok(seen(a)? != seen(b)?)
+}
+
 fn load_raw(data: &Data) -> Result<Value> {
     let key = profile_setting_key(STORAGE, data.profile);
     match data.db.get_setting(&key).map_err(|e| e.to_string())? {

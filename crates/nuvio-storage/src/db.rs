@@ -656,6 +656,12 @@ impl Database {
         Ok(())
     }
 
+    /// Rows written, changed or deleted through this database since it was opened. A caller that
+    /// watches for changes reads its data again only when this moved.
+    pub fn change_count(&self) -> Result<u64, StorageError> {
+        Ok(self.lock()?.total_changes())
+    }
+
     // ---- key/value settings ----
 
     /// A secret row ([`secrets::is_secret_setting_key`]) is opened transparently. One that
@@ -1314,6 +1320,17 @@ mod tests {
         assert_eq!(db.schema_version().unwrap(), MIGRATIONS.len() as i64);
         db.migrate().unwrap();
         assert_eq!(db.schema_version().unwrap(), MIGRATIONS.len() as i64);
+    }
+
+    #[test]
+    fn the_change_count_moves_with_writes_only() {
+        let db = Database::open_in_memory().unwrap();
+        let handle = db.session_handle();
+        let before = db.change_count().unwrap();
+        db.get_setting("theme").unwrap();
+        assert_eq!(db.change_count().unwrap(), before);
+        handle.set_setting("theme", "value").unwrap();
+        assert!(db.change_count().unwrap() > before);
     }
 
     #[test]

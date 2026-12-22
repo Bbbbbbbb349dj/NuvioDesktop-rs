@@ -1,6 +1,7 @@
 //! Full-application entry point and navigation. The same Player entity owns the mpv HUD,
 //! including its PiP window, so switching views never starts a second decoder.
 mod account;
+mod account_sync;
 mod account_view;
 mod addons;
 mod art;
@@ -80,6 +81,7 @@ use crate::{
     Player,
     services::{self, Browse, Data, Host, Rail},
 };
+pub(crate) use account_sync::settle_accounts;
 use futures::FutureExt;
 use gpui::{Context, KeyDownEvent, Window, prelude::*};
 use nuvio_core::{
@@ -335,6 +337,8 @@ pub struct Desktop {
     manage_profiles: bool,
     host: Option<Host>,
     data: Option<Data>,
+    /// Keeps `data` in step with the account.
+    sync: Option<services::sync::Sync>,
     page: Page,
     back: Vec<Page>,
     loading: bool,
@@ -381,6 +385,7 @@ impl Drop for Desktop {
         if let Some(task) = self.job.take() {
             task.abort()
         }
+        self.leave_account();
     }
 }
 impl Desktop {
@@ -436,6 +441,7 @@ impl Desktop {
             manage_profiles: false,
             host: None,
             data: None,
+            sync: None,
             page: Page::Starting,
             back: vec![],
             loading: true,

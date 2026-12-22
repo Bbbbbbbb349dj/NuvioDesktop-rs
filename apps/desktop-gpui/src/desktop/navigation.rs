@@ -96,6 +96,15 @@ impl Desktop {
     }
 }
 
+type LibraryRows = (Vec<LibraryItem>, library::saved::Display);
+
+pub(super) fn read_library(d: &Data) -> Result<LibraryRows> {
+    let library = d.library()?;
+    let mut display = library::saved::Display::load(d)?;
+    display.set_watched_titles(d.library_watch_flags(&library)?);
+    Ok((library, display))
+}
+
 impl Player {
     pub(super) fn section(&mut self, s: Section, cx: &mut Context<Self>) {
         self.end_home_preview(cx);
@@ -124,21 +133,15 @@ impl Player {
 
     fn refresh_library(&mut self, cx: &mut Context<Self>) {
         let Some(d) = self.app().data.clone() else { return };
-        self.job(
-            async move {
-                let library = d.library()?;
-                let mut display = library::saved::Display::load(&d)?;
-                display.set_watched_titles(d.library_watch_flags(&library)?);
-                Ok((library, display))
-            },
-            cx,
-            |v, (items, mut display), _| {
-                let a = v.app();
-                a.lib = items;
-                display.keep_filters(&a.library_display);
-                a.library_display = display;
-            },
-        )
+        self.job(async move { read_library(&d) }, cx, |v, rows, _| {
+            v.show_library(rows)
+        })
+    }
+    pub(super) fn show_library(&mut self, (items, mut display): LibraryRows) {
+        let a = self.app();
+        a.lib = items;
+        display.keep_filters(&a.library_display);
+        a.library_display = display;
     }
 
     /// `handleRootTabClick`: the selected tab goes back to its top, and from a page of Settings

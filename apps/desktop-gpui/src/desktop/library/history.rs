@@ -20,7 +20,7 @@ enum Media {
 
 #[derive(Default)]
 pub(in crate::desktop) struct History {
-    rows: Vec<Record>,
+    pub(in crate::desktop) rows: Vec<Record>,
     source: Source,
     media: Media,
     oldest: bool,
@@ -220,9 +220,9 @@ pub(in crate::desktop) fn render(a: &Desktop, cx: &Context<Player>) -> Div {
             .child(heading(if is_mark{"Remove watched mark?"}else{"Remove playback progress?"}))
             .child(format!("{}{}",target.title(),episode_label(target).map(|p|format!(" · {p}")).unwrap_or_default()))
             .child(muted(if is_mark {
-                "This removes the selected watched mark from this profile on this device. Saved titles, playback progress and provider history are unchanged."
+                "This removes the selected watched mark from this profile. Saved titles, playback progress and provider history are unchanged."
             } else {
-                "This clears only the selected playback record for this profile on this device. Its resume position will be lost. Watched marks and saved titles are unchanged."
+                "This clears only the selected playback record of this profile. Its resume position will be lost. Watched marks and saved titles are unchanged."
             }))
             .child(row().child(button("history-cancel","Cancel",cx,|v,cx|{
                 let a=v.app();
@@ -232,7 +232,7 @@ pub(in crate::desktop) fn render(a: &Desktop, cx: &Context<Player>) -> Div {
     }
     let mut surface = col()
         .child(heading("Watch history"))
-        .child(muted("Activity stored for this profile on this device."));
+        .child(muted("What this profile played and marked as watched."));
     let mut source = row().flex_wrap();
     for (i, (value, label)) in [
         (Source::All, "All activity"),

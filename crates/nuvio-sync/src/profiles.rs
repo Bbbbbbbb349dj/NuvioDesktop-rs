@@ -652,6 +652,8 @@ impl Accounts {
         body: Option<Value>,
         response_limit: Option<usize>,
     ) -> Result<Value, AuthError> {
+        let bound = super::REQUEST_USER.try_with(Clone::clone).ok();
+        let expected_user = expected_user.or(bound.as_deref());
         self.refresh_if_due().await?.ok_or(AuthError::Expired)?;
         let token = {
             let state = self.state.lock().await;

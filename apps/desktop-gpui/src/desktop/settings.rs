@@ -60,8 +60,6 @@ pub(super) struct Screen {
     continue_prefs: Option<nuvio_trackers::preferences::ContinueWatchingPreferences>,
     account: Option<(User, bool)>,
     pub(super) membership: crate::services::membership::Summary,
-    confirm_progress_download: bool,
-    confirm_playback_download: bool,
     addons: Vec<ManagedAddon>,
     languages: Option<LanguageField>,
     playback_picker: Option<PlaybackPicker>,
@@ -556,8 +554,6 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
     let host = a.host.clone();
     a.native_settings.languages = None;
     a.native_settings.playback_picker = None;
-    a.native_settings.confirm_progress_download = false;
-    a.native_settings.confirm_playback_download = false;
     a.native_settings.confirm_activity_send = false;
     a.native_settings.category = category_for(page);
     a.navigate(Page::Setting(page.into()), true);
@@ -675,6 +671,52 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
         _ => cx.notify(),
     }
     true
+}
+
+/// Reads the open page again after the account changed what it shows. A page that is being edited
+/// stays as it is.
+pub(super) fn reread(view: &mut Player, page: &str, cx: &mut Context<Player>) {
+    let a = view.app();
+    if a.native_settings.home_display_editor.is_some() {
+        return;
+    }
+    let shown = page.to_owned();
+    let here = move |page: &Page| matches!(page, Page::Setting(open) if *open == shown);
+    match page {
+        "Playback" | "Player" | "Player interface" | "Video" | "Audio" | "Subtitles" | "Up Next"
+        | "Skip segments" => view.read_for_page(
+            here,
+            Data::native_playback_settings,
+            |v, p, _| v.app().native_settings.playback = Some(p),
+            cx,
+        ),
+        "Stream selection" => view.read_for_page(
+            here,
+            Data::stream_policy,
+            |v, p, _| v.app().native_settings.stream_policy = Some(p),
+            cx,
+        ),
+        "Streams" => view.read_for_page(
+            here,
+            Data::stream_appearance,
+            |v, p, _| v.app().native_settings.stream_appearance = Some(p),
+            cx,
+        ),
+        "Continue Watching" => view.read_for_page(
+            here,
+            Data::continue_preferences,
+            |v, p, _| v.app().native_settings.continue_prefs = Some(p),
+            cx,
+        ),
+        "Home Layout" => view.read_for_page(
+            here,
+            load_home,
+            |v, p, _| v.app().native_settings.home = Some(p),
+            cx,
+        ),
+        catalogs::ROUTE if !a.loading => catalogs::load(view, cx),
+        _ => {}
+    }
 }
 
 impl Player {
@@ -885,71 +927,6 @@ impl Player {
                 });
             },
         );
-    }
-
-    fn download_playback_preferences(&mut self, user: User, cx: &mut Context<Self>) {
-        if self.app().loading || !self.app().native_settings.confirm_playback_download {
-            return;
-        }
-        let (Some(data), Some(account)) = (self.app().data.clone(), self.cloud()) else {
-            return;
-        };
-        self.app().native_settings.confirm_playback_download = false;
-        self.job(
-            async move { data.download_playback_preferences(&account, &user).await },
-            cx,
-            |v, result, _| {
-                let a = v.app();
-                a.native_settings.playback = None;
-                a.notice = Some(match result {
-                    None => "There are no saved cloud preferences for this profile.".into(),
-                    Some(0) => "No supported playback preferences changed.".into(),
-                    Some(1) => "Updated 1 playback preference for this profile.".into(),
-                    Some(count) => format!("Updated {count} playback preferences for this profile."),
-                });
-            },
-        );
-    }
-
-    fn download_watch_progress(&mut self, user: User, cx: &mut Context<Self>) {
-        if self.app().loading || !self.app().native_settings.confirm_progress_download {
-            return;
-        }
-        let (Some(data), Some(account)) = (self.app().data.clone(), self.cloud()) else {
-            return;
-        };
-        self.app().native_settings.confirm_progress_download = false;
-        self.job(
-            async move { data.download_watch_progress(&account, &user).await },
-            cx,
-            |v, count, _| {
-                v.app().notice = Some(match count {
-                    0 => "No new supported playback progress was found.".into(),
-                    1 => "Added 1 playback progress entry to this profile.".into(),
-                    n => format!("Added {n} playback progress entries to this profile."),
-                });
-            },
-        );
-    }
-
-    fn sync_library(&mut self, user: User, cx: &mut Context<Self>) {
-        if self.app().loading {
-            return;
-        }
-        let (Some(d), Some(account)) = (self.app().data.clone(), self.cloud()) else {
-            return;
-        };
-        self.job(
-            async move {
-                d.sync_library_now(&account, &user).await?;
-                d.library()
-            },
-            cx,
-            |v, items, _| {
-                v.app().lib = items;
-                v.app().notice = Some("Library synchronized.".into());
-            },
-        )
     }
 }
 
@@ -2393,71 +2370,7 @@ fn account(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         cx,
         move |on, v, cx| v.remember_profile(owner.clone(), on, cx),
     ));
-    if !user.is_anonymous {
-        let owner = user.clone();
-        p = p.child(settings_row(
-            "sync-library",
-            "Sync library now",
-            "Send pending library changes and fetch changes from your account",
-            "↻",
-            cx,
-            move |v, cx| v.sync_library(owner.clone(), cx),
-        ));
-        if a.native_settings.confirm_progress_download {
-            let owner = user.clone();
-            p = p.child(muted("Add supported movie and episode progress from this account. Existing entries stay unchanged. Nothing is uploaded."))
-                .child(settings_row("confirm-progress-download", "Download and add", "Only this profile’s public IMDb playback entries", "↓", cx,
-                    move |v, cx| v.download_watch_progress(owner.clone(), cx),
-                ))
-                .child(settings_row("cancel-progress-download", "Cancel", "", "", cx, |v, cx| {
-                    v.app().native_settings.confirm_progress_download = false;
-                    cx.notify();
-                }));
-        } else if !a.loading {
-            p = p.child(settings_row(
-                "progress-download",
-                "Download playback progress",
-                "Add missing progress saved to this profile in your account",
-                "↓",
-                cx,
-                |v, cx| {
-                    let a = v.app();
-                    a.notice = None;
-                    a.native_settings.confirm_playback_download = false;
-                    a.native_settings.confirm_progress_download = true;
-                    cx.notify();
-                },
-            ));
-        }
-        if a.native_settings.confirm_playback_download {
-            let owner = user.clone();
-            p = p
-                .child(muted("Replace matching audio and subtitle languages, subtitle switches, intro skipping and chapter preferences for this profile. Nothing will be uploaded."))
-                .child(settings_row(
-                    "confirm-playback-download", "Download and apply", "Only this profile’s supported playback preferences", "↓", cx,
-                    move |v, cx| v.download_playback_preferences(owner.clone(), cx),
-                ))
-                .child(settings_row("cancel-playback-download", "Cancel", "", "", cx, |v, cx| {
-                    v.app().native_settings.confirm_playback_download = false;
-                    cx.notify();
-                }));
-        } else if !a.loading {
-            p = p.child(settings_row(
-                "playback-download",
-                "Download playback preferences",
-                "Restore supported preferences saved to this profile in your account",
-                "↓",
-                cx,
-                |v, cx| {
-                    let a = v.app();
-                    a.notice = None;
-                    a.native_settings.confirm_progress_download = false;
-                    a.native_settings.confirm_playback_download = true;
-                    cx.notify();
-                },
-            ));
-        }
-    } else {
+    if user.is_anonymous {
         p = p.child(muted("Guest profiles are stored on this device only."));
     }
     p.child(settings_row(
@@ -3678,177 +3591,6 @@ pub(super) mod fixture {
             );
         })
         .unwrap();
-    }
-
-    #[test]
-    #[ignore = "run tools/verify-desktop.sh with native fonts and isolated storage"]
-    fn real_desktop_account_progress_explicit_cancel_mismatch_and_download() {
-        use std::{
-            io::{BufRead, BufReader, Read, Write},
-            net::TcpListener,
-        };
-        let scratch = PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
-        let root = scratch.join("account-progress-local");
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let (accounts, user) =
-            nuvio_sync::Accounts::offscreen_progress_account(listener.local_addr().unwrap().port()).unwrap();
-        let db = rt()
-            .block_on(accounts.with_account_data(&user, nuvio_storage::Database::session_handle))
-            .unwrap();
-        let db = Arc::new(db);
-        let current = crate::services::library::test_profile_data(db.clone(), 2).unwrap();
-        let sibling = crate::services::library::test_profile_data(db, 3).unwrap();
-        let cloud = Host::Cloud(Arc::new(accounts));
-
-        let mut app = HeadlessAppContext::with_platform(
-            gpui_platform::current_platform(true).text_system(),
-            Arc::new(crate::assets::Assets),
-            gpui_platform::current_headless_renderer,
-        );
-        app.update(|cx| crate::assets::load_fonts(cx));
-        let win = app
-            .open_window(size(px(1100.), px(860.)), move |w, cx| {
-                cx.new(|cx| {
-                    let mut v = Player::new(w, cx);
-                    v.start_host(move || Host::configured(&root, "", ""), cx);
-                    v
-                })
-            })
-            .unwrap();
-        app.simulate_window_scale_factor_change(win.into(), 1.0);
-        wait(&mut app, win, |a| !a.loading && a.data.is_some());
-        update(&mut app, win, |v, cx| v.section(Section::Settings, cx));
-        press(&mut app, win, "You");
-        press(&mut app, win, "Account");
-        wait(&mut app, win, |a| {
-            matches!(&a.page, Page::Setting(name) if name == "Account") && !a.loading
-        });
-        let visible = |label: &str| POSITIONS.with_borrow(|seen| seen.contains_key(label));
-        let no_connection = || {
-            assert_eq!(
-                listener.accept().unwrap_err().kind(),
-                std::io::ErrorKind::WouldBlock
-            );
-        };
-        draw(&mut app, win);
-        assert!(!visible("Download playback progress"));
-        let install_screen = |app: &mut HeadlessAppContext, screen_user: User| {
-            update(app, win, |v, cx| {
-                let a = v.app();
-                a.host = Some(cloud.clone());
-                a.native_settings.account = Some((screen_user, false));
-                a.data = Some(current.clone());
-                cx.notify();
-            });
-            draw(app, win);
-        };
-        // Exercise the real Account view with injected guest and registered screen sessions.
-        // Auth/onboarding/profile unlock are outside this fixture.
-        install_screen(
-            &mut app,
-            User {
-                is_anonymous: true,
-                ..user.clone()
-            },
-        );
-        assert!(!visible("Download playback progress"));
-        no_connection();
-        install_screen(&mut app, user.clone());
-        press(&mut app, win, "Download playback progress");
-        draw(&mut app, win);
-        assert!(visible("Download and add"));
-        no_connection();
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(scratch.join("account-progress-confirm-native.png"))
-            .unwrap();
-        press(&mut app, win, "Cancel");
-        draw(&mut app, win);
-        assert!(!visible("Download and add"));
-        no_connection();
-        assert!(current.progress().unwrap().entries().is_empty());
-
-        install_screen(
-            &mut app,
-            User {
-                id: "different-fixture-user".into(),
-                ..user.clone()
-            },
-        );
-        press(&mut app, win, "Download playback progress");
-        press(&mut app, win, "Download and add");
-        wait(&mut app, win, |a| {
-            !a.loading && a.notice.as_deref().is_some_and(|s| s.starts_with("Sign in"))
-        });
-        no_connection();
-        assert!(current.progress().unwrap().entries().is_empty());
-
-        let server = std::thread::spawn(move || {
-            let at = Instant::now();
-            let socket = loop {
-                match listener.accept() {
-                    Ok((socket, _)) => break socket,
-                    Err(e)
-                        if e.kind() == std::io::ErrorKind::WouldBlock
-                            && at.elapsed() < Duration::from_secs(8) =>
-                    {
-                        std::thread::sleep(Duration::from_millis(5))
-                    }
-                    Err(e) => panic!("Fixture HTTP accept: {e}"),
-                }
-            };
-            socket.set_nonblocking(false).unwrap();
-            socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            let mut reader = BufReader::new(socket);
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            assert_eq!(line.trim(), "POST /rest/v1/rpc/sync_pull_watch_progress HTTP/1.1");
-            let mut length: Option<usize> = None;
-            let mut bearer = false;
-            loop {
-                line.clear();
-                assert!(reader.read_line(&mut line).unwrap() > 0);
-                if line.trim().is_empty() {
-                    break;
-                }
-                let (name, value) = line.trim().split_once(':').unwrap();
-                if name.eq_ignore_ascii_case("content-length") {
-                    length = Some(value.trim().parse().unwrap());
-                } else if name.eq_ignore_ascii_case("authorization") {
-                    bearer = value.trim() == "Bearer synthetic-progress-token";
-                }
-            }
-            assert!(bearer);
-            let mut body = vec![0; length.filter(|n| *n <= 1024).unwrap()];
-            reader.read_exact(&mut body).unwrap();
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-                serde_json::json!({"p_profile_id":2})
-            );
-            let response = r#"[{"content_id":"tt1234567","content_type":"movie","video_id":"tt1234567","position":35000,"duration":2500000,"last_watched":1730000000000}]"#;
-            write!(reader.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
-            assert_eq!(
-                listener.accept().unwrap_err().kind(),
-                std::io::ErrorKind::WouldBlock
-            );
-        });
-        install_screen(&mut app, user);
-        press(&mut app, win, "Download playback progress");
-        press(&mut app, win, "Download and add");
-        wait(&mut app, win, |a| {
-            !a.loading && a.notice.as_deref() == Some("Added 1 playback progress entry to this profile.")
-        });
-        server.join().unwrap();
-        let progress = current.progress().unwrap();
-        assert_eq!(progress.entry("tt1234567").unwrap().last_position_ms, 35_000);
-        assert!(progress.dirty_keys().is_empty());
-        assert!(sibling.progress().unwrap().entries().is_empty());
-        draw(&mut app, win);
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(scratch.join("account-progress-complete-native.png"))
-            .unwrap();
     }
 
     #[test]

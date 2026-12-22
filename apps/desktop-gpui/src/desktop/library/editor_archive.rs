@@ -1,9 +1,9 @@
 use super::editor::{Editor, refresh_return_routes};
 use super::*;
-use crate::services::library::archive::{Archive, CloudAction};
+use crate::services::library::archive::Archive;
 use gpui::PathPromptOptions;
 
-pub(super) fn actions(a: &Desktop, cx: &Context<Player>) -> Div {
+pub(super) fn actions(cx: &Context<Player>) -> Div {
     row()
         .flex_wrap()
         .child(button(
@@ -18,54 +18,15 @@ pub(super) fn actions(a: &Desktop, cx: &Context<Player>) -> Div {
             cx,
             Player::select_collection_export,
         ))
-        .when(matches!(a.host, Some(super::super::Host::Cloud(_))), |strip| {
-            strip
-                .child(button(
-                    "collection-pull",
-                    "Download cloud collections…",
-                    cx,
-                    |v, cx| v.confirm_cloud_collection(CloudAction::Pull, cx),
-                ))
-                .child(button("collection-push", "Upload collections…", cx, |v, cx| {
-                    v.confirm_cloud_collection(CloudAction::Push, cx)
-                }))
-        })
 }
 
 pub(super) fn import_confirmation(archive: &Arc<Archive>, cx: &Context<Player>) -> Div {
     let apply = archive.clone();
     let count = archive.collections.len();
-    col().max_w(px(580.)).child(heading("Replace local collections?"))
-        .child(format!("{count} {} in the selected file. Applying it replaces collections for this profile on this device. It does not upload anything.",if count==1{"collection"}else{"collections"}))
+    col().max_w(px(580.)).child(heading("Replace collections?"))
+        .child(format!("{count} {} in the selected file. Applying it replaces all collections of this profile, on every device when you are signed in.",if count==1{"collection"}else{"collections"}))
         .child(row().child(button("archive-cancel","Cancel",cx,Player::back_screen))
-            .child(button("archive-confirm","Replace local collections",cx,move|v,cx|v.apply_collection_import(apply.clone(),cx))))
-}
-
-pub(super) fn cloud_confirmation(action: CloudAction, cx: &Context<Player>) -> Div {
-    let (title, details, label) = match action {
-        CloudAction::Pull => (
-            "Replace local collections?",
-            "Download this profile’s cloud collections and replace its local collections. If no server copy exists, nothing is replaced.",
-            "Download and replace",
-        ),
-        CloudAction::Push => (
-            "Replace cloud collections?",
-            "Upload this profile’s local collections and replace its cloud copy on every device. Nothing is sent when the account has changes this computer has not downloaded.",
-            "Upload and replace",
-        ),
-    };
-    col().max_w(px(580.)).child(heading(title)).child(details).child(
-        row()
-            .child(button(
-                "cloud-collection-cancel",
-                "Cancel",
-                cx,
-                Player::back_screen,
-            ))
-            .child(button("cloud-collection-confirm", label, cx, move |v, cx| {
-                v.apply_cloud_collections(action, cx)
-            })),
-    )
+            .child(button("archive-confirm","Replace collections",cx,move|v,cx|v.apply_collection_import(apply.clone(),cx))))
 }
 
 impl Player {
@@ -153,35 +114,6 @@ impl Player {
         .detach();
     }
 
-    fn confirm_cloud_collection(&mut self, action: CloudAction, cx: &mut Context<Self>) {
-        self.show_editor(Editor::Cloud(action), true, cx)
-    }
-    fn apply_cloud_collections(&mut self, action: CloudAction, cx: &mut Context<Self>) {
-        let a = self.app();
-        if a.loading
-            || !matches!(&a.page,Page::LibraryExtras(Screen::Editor(Editor::Cloud(chosen))) if *chosen==action)
-        {
-            return;
-        }
-        let (Some(d), Some(super::super::Host::Cloud(accounts))) = (a.data.clone(), a.host.clone()) else {
-            return;
-        };
-        self.job(
-            async move { d.sync_collections(&accounts, action).await },
-            cx,
-            move |v, list, cx| {
-                v.finish_collection_transfer(
-                    list,
-                    if action == CloudAction::Pull {
-                        "Checked and applied the cloud collections."
-                    } else {
-                        "Collections uploaded."
-                    },
-                    cx,
-                )
-            },
-        );
-    }
     fn apply_collection_import(&mut self, archive: Arc<Archive>, cx: &mut Context<Self>) {
         let a = self.app();
         if a.loading
@@ -191,7 +123,7 @@ impl Player {
         }
         let Some(d) = a.data.clone() else { return };
         self.job(async move { d.replace_archive(&archive) }, cx, |v, list, cx| {
-            v.finish_collection_transfer(list, "Collections imported on this device.", cx)
+            v.finish_collection_transfer(list, "Collections imported.", cx)
         });
     }
     fn finish_collection_transfer(

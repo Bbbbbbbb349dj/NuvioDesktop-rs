@@ -139,7 +139,19 @@ impl Accounts {
     }
 }
 
+tokio::task_local! {
+    /// The account the requests of [`Accounts::as_user`] belong to.
+    static REQUEST_USER: String;
+}
+
 impl Accounts {
+    /// Runs account requests that only `user` may send. When another account is signed in by the
+    /// time one of them leaves, it fails with [`AuthError::Expired`] and nothing is sent, so work
+    /// that started before a sign-out never reaches the next account.
+    pub async fn as_user<T>(&self, user: &User, work: impl Future<Output = T>) -> T {
+        REQUEST_USER.scope(user.id.clone(), work).await
+    }
+
     pub fn open(root: &std::path::Path, endpoint: &str, api_key: &str) -> Result<Self, AuthError> {
         Self::open_configured(root, endpoint, api_key, None)
     }

@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const COLLECTIONS_KEY: &str = "collections_json";
+pub(crate) const COLLECTIONS_KEY: &str = "collections_json";
 const DOWNLOADS_KEY: &str = "downloads";
 
 #[derive(Clone)]

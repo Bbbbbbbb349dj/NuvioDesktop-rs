@@ -744,7 +744,7 @@ impl Player {
                 a.artwork.clear(cx);
                 let mut clean = Desktop::new();
                 clean.host = a.host.take();
-                clean.finishing = std::mem::take(&mut a.finishing);
+                clean.finishing = a.finishing.clone();
                 clean.auto_profile = false;
                 clean.switcher.profiles = std::mem::take(&mut a.switcher.profiles);
                 clean.input_focus = a.input_focus.take();

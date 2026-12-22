@@ -10,8 +10,6 @@ use nuvio_player::{
     next_episode::{NextEpisodeThresholdMode, UpNextSettings},
 };
 use nuvio_storage::profile_setting_key;
-use nuvio_sync::{Accounts, User};
-use std::time::Duration;
 
 pub(crate) const HOLD_SPEED_OPTIONS: [f32; 6] = [1.25, 1.5, 1.75, 2., 2.5, 3.];
 
@@ -217,7 +215,7 @@ const UP_NEXT_FALLBACK: &str = "stream_auto_play_next_episode_fallback_enabled";
 const UP_NEXT_MODE: &str = "next_episode_threshold_mode";
 const UP_NEXT_PERCENT: &str = "next_episode_threshold_percent_v2";
 const UP_NEXT_MINUTES: &str = "next_episode_threshold_minutes_before_end_v2";
-const HOME_CATALOG: &str = "home_catalog_settings";
+pub(crate) const HOME_CATALOG: &str = "home_catalog_settings";
 
 fn language(word: &str, options: &[&str]) -> Option<String> {
     let v = word.trim().to_ascii_lowercase();
@@ -679,153 +677,12 @@ impl Data {
             mdblist,
         })
     }
-
-    pub async fn download_playback_preferences(
-        &self,
-        account: &Accounts,
-        user: &User,
-    ) -> Result<Option<usize>> {
-        if user.is_anonymous || account.current_user().await.as_ref() != Some(user) {
-            return Err("Sign in to a registered account before downloading preferences.".into());
-        }
-        // Check the revocable DB before touching the network and again in the final write.
-        self.db.library_sync_state(self.profile).map_err(err)?;
-        let result = tokio::time::timeout(
-            Duration::from_secs(30),
-            account.pull_profile_settings_for(user, self.profile),
-        )
-        .await;
-        match result {
-            Ok(Ok(Some(blob))) => self.merge_cloud_playback_preferences(&blob).map(Some),
-            Ok(Ok(None)) => Ok(None),
-            Ok(Err(nuvio_sync::AuthError::Expired)) => {
-                Err("Sign in again before downloading preferences.".into())
-            }
-            Ok(Err(_)) => Err("Couldn’t download profile preferences. Nothing was changed.".into()),
-            Err(_) => Err("The download timed out. Nothing was changed.".into()),
-        }
-    }
-
-    fn merge_cloud_playback_preferences(&self, blob: &serde_json::Value) -> Result<usize> {
-        // Only native-presented playback switches and languages. Never import credentials,
-        // paths, server URL data, notification preferences or opaque feature payloads.
-        let mut accepted = Vec::new();
-        for key in [
-            AUDIO,
-            AUDIO_SECONDARY,
-            SUBTITLE,
-            SUBTITLE_SECONDARY,
-            SUBTITLE_STRIP_SDH,
-            SUBTITLE_USE_FORCED,
-            SUBTITLE_SHOW_PREFERRED,
-            SKIP_INTRO,
-            CHAPTERS,
-        ] {
-            let Some(raw) = nuvio_sync::settings_blob::decode_owned_preference(blob, key)
-                .filter(|value| value.len() <= 64)
-            else {
-                continue;
-            };
-            let value = match key {
-                AUDIO | AUDIO_SECONDARY => language(&raw, AUDIO_OPTIONS),
-                SUBTITLE => language(&raw, SUBTITLE_OPTIONS),
-                SUBTITLE_SECONDARY => secondary_subtitle_language(&raw),
-                _ => Some(raw),
-            };
-            if let Some(value) = value {
-                accepted.push((key, value));
-            }
-        }
-        self.db
-            .merge_profile_preferences(self.profile, &accepted)
-            .map_err(err)
-    }
-
-    /// The caller holds the session-scoped profile handle obtained after profile/PIN selection.
-    /// Use the same backend methods, pending marks and cursor logic as the shipped client.
-    pub async fn sync_library_now(&self, account: &Accounts, user: &User) -> Result<()> {
-        if user.is_anonymous || account.current_user().await.as_ref() != Some(user) {
-            return Err("Sign in to a registered account before syncing.".into());
-        }
-        // A revoked handle must not reach an RPC, even if a different account is signed in now.
-        self.db.library_sync_state(self.profile).map_err(err)?;
-        let result = tokio::time::timeout(
-            Duration::from_secs(30),
-            account.sync_library_for(&self.db, self.profile, user),
-        )
-        .await;
-        match result {
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(nuvio_sync::AuthError::Expired)) => Err("Sign in again before syncing.".into()),
-            Ok(Err(_)) => Err("Library sync could not finish. You can try again.".into()),
-            Err(_) => Err("Library sync timed out. You can try again.".into()),
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
-    #[test]
-    fn cloud_playback_merge_updates_only_supported_present_keys_and_rejects_retired_profile() {
-        let db = nuvio_storage::Database::open_in_memory().unwrap();
-        let data = Data::new(Arc::new(db.session_handle()), 2, 1).unwrap();
-        let other = Data::new(Arc::new(db.session_handle()), 1, 1).unwrap();
-        data.set_native_playback(PlaybackSetting::Subtitle("en")).unwrap();
-        data.set_native_playback(PlaybackSetting::SecondarySubtitle(Some("de")))
-            .unwrap();
-        other
-            .set_native_playback(PlaybackSetting::Subtitle("nl"))
-            .unwrap();
-        db.set_setting(
-            &profile_setting_key("gpui_physical_controller_enabled", 2),
-            "false",
-        )
-        .unwrap();
-        let blob = serde_json::json!({"features": {
-            "player_settings": {
-                "preferred_subtitle_language":{"type":"string","value":"fra"},
-                "preferred_audio_language":{"type":"float","value":2},
-                "subtitle_strip_sdh":{"type":"boolean","value":true},
-                "gpui_physical_controller_enabled":{"type":"boolean","value":true},
-                "external_player_enabled":{"type":"boolean","value":true},
-                "introdb_api_key":{"type":"string","value":"synthetic"}
-            }
-        }});
-        assert_eq!(data.merge_cloud_playback_preferences(&blob).unwrap(), 2);
-        assert_eq!(data.merge_cloud_playback_preferences(&blob).unwrap(), 0);
-        let playback = data.native_playback_settings().unwrap();
-        assert_eq!(playback.primary_subtitle, "fr");
-        assert_eq!(playback.secondary_subtitle.as_deref(), Some("de"));
-        assert_eq!(playback.primary_audio, audio_option::DEVICE);
-        assert!(playback.subtitle_strip_sdh);
-        assert_eq!(other.native_playback_settings().unwrap().primary_subtitle, "nl");
-        assert_eq!(
-            db.get_setting(&profile_setting_key("gpui_physical_controller_enabled", 2))
-                .unwrap()
-                .as_deref(),
-            Some("false")
-        );
-        assert!(
-            db.get_setting(&profile_setting_key("introdb_api_key", 2))
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            db.get_setting(&profile_setting_key("external_player_enabled", 2))
-                .unwrap()
-                .is_none()
-        );
-        db.replace_session("different", true).unwrap();
-        assert!(data.merge_cloud_playback_preferences(&blob).is_err());
-        assert!(
-            db.get_setting(&profile_setting_key("preferred_subtitle_language", 2))
-                .unwrap()
-                .is_none()
-        );
-    }
-
     #[test]
     fn stored_playback_values_match_fallback_and_stay_profile_scoped() {
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
@@ -1036,172 +893,6 @@ mod tests {
             ThemeProfile::load(&local.db, 1).unwrap().selected,
             AppTheme::White
         );
-    }
-}
-
-impl Data {
-    pub(crate) async fn download_watch_progress(&self, account: &Accounts, user: &User) -> Result<usize> {
-        if user.is_anonymous || account.current_user().await.as_ref() != Some(user) {
-            return Err("Sign in to a registered account before downloading playback progress.".into());
-        }
-        let baseline = self.db.watch_progress_payload(self.profile).map_err(err)?;
-        let rows = tokio::time::timeout(
-            Duration::from_secs(30),
-            account.pull_watch_progress_for(user, self.profile),
-        )
-        .await
-        .map_err(|_| "The download timed out. Nothing was changed.")?
-        .map_err(|_| "Playback progress could not be downloaded. Nothing was changed.")?;
-        account
-            .with_account_data(user, |_| {
-                self.add_cloud_watch_progress(baseline.as_deref(), &rows)
-            })
-            .await
-            .map_err(|_| "Your account changed. Nothing was added.")?
-    }
-
-    fn add_cloud_watch_progress(
-        &self,
-        baseline: Option<&str>,
-        rows: &[nuvio_core::watch_progress::ProgressSyncRecord],
-    ) -> Result<usize> {
-        use nuvio_trackers::state::{WatchProgressState, record_to_entry};
-        self.db
-            .update_watch_progress(self.profile, |current| {
-                if current != baseline {
-                    return (
-                        None,
-                        Err("Playback progress changed during the download. Try again.".into()),
-                    );
-                }
-                if current.is_some_and(|raw| serde_json::from_str::<serde_json::Value>(raw).is_err()) {
-                    return (
-                        None,
-                        Err("The existing playback history could not be read. Nothing was added.".into()),
-                    );
-                }
-                let mut state = WatchProgressState::decode(current);
-                let mut identities = std::collections::BTreeSet::new();
-                let mut videos = std::collections::BTreeSet::new();
-                for entry in state.entries() {
-                    identities.insert((entry.parent_meta_id, entry.season_number, entry.episode_number));
-                    videos.insert(entry.video_id);
-                }
-                let mut supported: Vec<_> = rows.iter().filter(|row| public_progress(row)).collect();
-                supported.sort_by_key(|row| std::cmp::Reverse(row.last_watched));
-                let candidates = supported
-                    .into_iter()
-                    .filter(|row| {
-                        state.entry(&row.resolved_progress_key()).is_none()
-                            && !state.is_dirty(&row.resolved_progress_key())
-                            && !videos.contains(&row.video_id)
-                            && identities.insert((row.content_id.clone(), row.season, row.episode))
-                    })
-                    .map(|row| record_to_entry(row, None))
-                    .collect::<Vec<_>>();
-                let previous_count = state.entries().len();
-                let mut added = 0;
-                // Resolve against actual local aliases before accepting a new record;
-                // the shared external-progress method alone could overwrite an existing local row.
-                for entry in candidates {
-                    let entry = state.resolve_identity(entry);
-                    if state.entry(&entry.resolved_progress_key()).is_none()
-                        && state.apply_external_progress(vec![entry])
-                    {
-                        added += 1;
-                    }
-                }
-                if state.entries().len() != previous_count + added {
-                    return (
-                        None,
-                        Err(
-                            "The imported playback entries conflicted with local history. Nothing was added."
-                                .into(),
-                        ),
-                    );
-                }
-                ((added > 0).then(|| state.encode()), Ok(added))
-            })
-            .map_err(err)?
-    }
-}
-
-fn public_progress(record: &nuvio_core::watch_progress::ProgressSyncRecord) -> bool {
-    use nuvio_core::watch_progress::build_watch_progress_key;
-    let Some(digits) = record.content_id.strip_prefix("tt") else {
-        return false;
-    };
-    (7..=12).contains(&digits.len())
-        && digits.bytes().all(|c| c.is_ascii_digit())
-        && record.position > 0
-        && record.duration >= record.position
-        && record.duration <= 7 * 24 * 60 * 60 * 1000
-        && (1..=4_102_444_800_000).contains(&record.last_watched)
-        && match (record.content_type.as_str(), record.season, record.episode) {
-            ("movie", None, None) => record.video_id == record.content_id,
-            ("series", Some(s), Some(e)) if (0..=999).contains(&s) && (1..=9999).contains(&e) => {
-                record.video_id == format!("{}:{s}:{e}", record.content_id)
-            }
-            _ => false,
-        }
-        && record.resolved_progress_key()
-            == build_watch_progress_key(&record.content_id, record.season, record.episode)
-}
-
-#[cfg(test)]
-mod manual_progress_download_tests {
-    use nuvio_core::watch_progress::ProgressSyncRecord;
-    use nuvio_storage::Database;
-    use nuvio_trackers::state::{WatchProgressState, record_to_entry};
-    use std::sync::Arc;
-
-    fn movie(id: &str, position: i64) -> ProgressSyncRecord {
-        ProgressSyncRecord {
-            content_id: id.into(),
-            content_type: "movie".into(),
-            video_id: id.into(),
-            duration: 300_000,
-            position,
-            last_watched: 1_730_000_000_000,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn manual_cloud_progress_is_additive_stale_safe_and_profile_scoped() {
-        let db = Database::open_in_memory().unwrap();
-        let data = super::super::library::test_profile_data(Arc::new(db.session_handle()), 2).unwrap();
-        let sibling = super::super::library::test_profile_data(Arc::new(db.session_handle()), 3).unwrap();
-        let saved = movie("tt1234567", 12_000);
-        let mut state = WatchProgressState::default();
-        state.apply_playback(record_to_entry(&saved, None), false);
-        db.update_watch_progress(2, |_| (Some(state.encode()), ()))
-            .unwrap();
-        let mut newer = saved;
-        newer.last_watched += 1;
-        newer.position *= 2;
-        let mut private = movie("tt9999999", 20_000);
-        private.video_id = "https://private.invalid/video?token=fixture".into();
-        let mut opaque = movie("tt9999998", 20_000);
-        opaque.progress_key = "private-key".into();
-        let new = movie("tt1234568", 35_000);
-        let rows = [newer, new.clone(), new, private, opaque];
-        assert!(data.add_cloud_watch_progress(None, &rows).is_err());
-        let baseline = db.watch_progress_payload(2).unwrap();
-        assert_eq!(
-            data.add_cloud_watch_progress(baseline.as_deref(), &rows).unwrap(),
-            1
-        );
-        assert!(sibling.progress().unwrap().entries().is_empty());
-        let actual = data.progress().unwrap();
-        assert_eq!(actual.entry("tt1234567").unwrap().last_position_ms, 12_000);
-        assert_eq!(actual.entry("tt1234568").unwrap().last_position_ms, 35_000);
-        assert_eq!(actual.dirty_keys(), state.dirty_keys());
-        let next = db.watch_progress_payload(2).unwrap();
-        assert_eq!(data.add_cloud_watch_progress(next.as_deref(), &rows).unwrap(), 0);
-        assert_eq!(next, db.watch_progress_payload(2).unwrap());
-        db.replace_session("{}", true).unwrap();
-        assert!(data.add_cloud_watch_progress(None, &rows).is_err());
     }
 }
 

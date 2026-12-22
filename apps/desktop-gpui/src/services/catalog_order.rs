@@ -33,7 +33,8 @@ pub(crate) struct Row {
 pub(crate) struct Projection {
     pub follow: bool,
     pub rows: Vec<Row>,
-    stored: Vec<String>,
+    /// The order without following the addons'.
+    pub stored: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,7 +58,7 @@ fn object(raw: &Value) -> Result<Value> {
     }
 }
 
-fn settings(raw: &Value) -> Result<HomeCatalogSettings> {
+pub(crate) fn settings(raw: &Value) -> Result<HomeCatalogSettings> {
     serde_json::from_value(object(raw)?).map_err(|_| "Invalid stored Home catalog preferences.".into())
 }
 

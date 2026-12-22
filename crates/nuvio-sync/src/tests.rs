@@ -2152,3 +2152,29 @@ async fn an_official_session_survives_every_url_form_of_the_same_server() {
         }
     }
 }
+
+#[tokio::test]
+async fn work_of_one_account_never_sends_as_another() {
+    let server = MockServer::start().await;
+    let accounts = accounts(&server);
+    login(&server, &accounts, false).await;
+    Mock::given(path("/rest/v1/rpc/sync_pull_watch_progress"))
+        .and(header("authorization", "Bearer test-access"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let owner = accounts.current_user().await.unwrap();
+    let previous = User {
+        id: "previous".into(),
+        ..owner.clone()
+    };
+    let refused = accounts.as_user(&previous, accounts.pull_watch_progress(2)).await;
+    assert_eq!(refused, Err(AuthError::Expired));
+    let refused = accounts
+        .as_user(&previous, accounts.delete_watch_progress(2, &["row".into()]))
+        .await;
+    assert_eq!(refused, Err(AuthError::Expired));
+    let allowed = accounts.as_user(&owner, accounts.pull_watch_progress(2)).await;
+    assert_eq!(allowed, Ok(Vec::new()));
+}

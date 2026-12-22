@@ -23,7 +23,7 @@ nuvio-core = { path = "../../crates/nuvio-core" }
 nuvio-controller = { path = "../../crates/nuvio-controller" }
 nuvio-discord = { path = "../../crates/nuvio-discord" }
 nuvio-player = { path = "../../crates/nuvio-player", default-features = false }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 nuvio-party = { path = "../../crates/nuvio-party" }
 nuvio-engines = { path = "../../crates/nuvio-engines" }
 tempfile = "3"
@@ -66,3 +66,5 @@ serde_json = "1"
 [dev-dependencies]
 # Directly exercise profile-scoped SQLite transactions in the isolated native Catalogs workflow.
 rusqlite = { version = "0.44", features = ["bundled"] }
+# The account sync tests sign in to a server on this computer.
+nuvio-sync = { path = "../../crates/nuvio-sync", features = ["offscreen-fixtures"] }

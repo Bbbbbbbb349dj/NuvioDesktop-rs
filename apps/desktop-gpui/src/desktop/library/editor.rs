@@ -66,7 +66,6 @@ pub(in crate::desktop) enum Editor {
     Catalogs(String, String, Arc<Vec<CatalogChoice>>),
     Genres(String, String, Arc<CatalogChoice>),
     Import(Arc<crate::services::library::archive::Archive>),
-    Cloud(crate::services::library::archive::CloudAction),
     Confirm {
         title: String,
         details: &'static str,
@@ -116,7 +115,6 @@ fn refresh_draft_routes(back: &mut [Page], draft: &Arc<Vec<Collection>>) {
 pub(super) fn view(e: &Editor, a: &Desktop, cx: &Context<Player>) -> Div {
     match e {
         Editor::Import(archive) => super::editor_archive::import_confirmation(archive, cx),
-        Editor::Cloud(action) => super::editor_archive::cloud_confirmation(*action, cx),
         Editor::List(list) => {
             let mut view = col()
                 .child(heading("Manage collections"))
@@ -134,7 +132,7 @@ pub(super) fn view(e: &Editor, a: &Desktop, cx: &Context<Player>) -> Div {
                     let control = test_probe(control, "New collection");
                     control
                 });
-            view = view.child(super::editor_archive::actions(a, cx));
+            view = view.child(super::editor_archive::actions(cx));
             for (i, c) in list.iter().enumerate() {
                 let key = c.id.clone();
                 let mut line = row().flex_wrap().child(button(
@@ -464,7 +462,7 @@ impl Player {
                 } else {
                     v.show_editor(Editor::List(list), false, cx);
                 }
-                v.app().notice = Some("Saved on this device.".into());
+                v.app().notice = Some("Collections saved.".into());
                 cx.notify();
             },
         );
@@ -564,7 +562,7 @@ impl Player {
                     false,
                     cx,
                 );
-                v.app().notice = Some("Saved on this device.".into());
+                v.app().notice = Some("Collections saved.".into());
             },
         );
     }

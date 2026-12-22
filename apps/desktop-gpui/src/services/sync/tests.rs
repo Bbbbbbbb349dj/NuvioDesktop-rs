@@ -1,0 +1,845 @@
+//! Every test talks to a small server on this computer, which plays the account and an addon. No
+//! real account is involved.
+use super::*;
+use nuvio_core::library::LibraryItem;
+use nuvio_storage::Database;
+use nuvio_trackers::{WatchProgressEntry, WatchProgressState, WatchedState, watched::WatchedItem};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashSet},
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::Mutex,
+};
+
+const PROFILE: i32 = 2;
+const NOTHING: [&str; 0] = [];
+
+/// A list kept row by row, with its log of changes.
+#[derive(Default)]
+struct List {
+    rows: BTreeMap<String, Value>,
+    log: Vec<Value>,
+}
+impl List {
+    fn change(&mut self, operation: &str, key: String, row: Value) {
+        let mut event = row.clone();
+        event["event_id"] = json!(self.log.len() + 1);
+        event["operation"] = json!(operation);
+        self.log.push(event);
+        match operation {
+            "upsert" => self.rows.insert(key, row),
+            _ => self.rows.remove(&key),
+        };
+    }
+    fn since(&self, params: &Value) -> Value {
+        let from = params["p_since_event_id"].as_u64().unwrap() as usize;
+        json!(self.log[from.min(self.log.len())..])
+    }
+    fn all(&self) -> Value {
+        json!(self.rows.values().collect::<Vec<_>>())
+    }
+    fn ids(&self) -> Vec<String> {
+        let ids = self.rows.values().map(|row| row["content_id"].as_str().unwrap());
+        ids.map(str::to_owned).collect()
+    }
+}
+
+#[derive(Default)]
+struct Account {
+    calls: Vec<(String, Value)>,
+    broken: HashSet<&'static str>,
+    settings: Option<Value>,
+    keys: Vec<Value>,
+    home: Option<Value>,
+    collections: Option<Value>,
+    library: List,
+    progress: List,
+    watched: List,
+}
+
+fn text(row: &Value, keys: &[&str]) -> String {
+    let parts: Vec<_> = keys.iter().map(|key| row[*key].to_string()).collect();
+    parts.join("|")
+}
+const TITLE: &[&str] = &["content_id", "content_type"];
+const EPISODE: &[&str] = &["content_id", "season", "episode"];
+
+impl Account {
+    fn answer(&mut self, name: &str, params: &Value) -> Option<Value> {
+        assert_eq!(params["p_profile_id"], PROFILE);
+        self.calls.push((name.to_owned(), params.clone()));
+        if self.broken.contains(name) {
+            return None;
+        }
+        let one = |name: &str, document: &Option<Value>| match document {
+            Some(document) => json!([{ name: document }]),
+            None => json!([]),
+        };
+        let rows = |name: &str| params[name].as_array().unwrap().clone();
+        let mut done = Value::Null;
+        match name {
+            "sync_pull_profile_settings_blob" => done = one("settings_json", &self.settings),
+            "sync_push_profile_settings_blob" => self.settings = Some(params["p_settings_json"].clone()),
+            "sync_pull_provider_credentials" => done = json!(self.keys),
+            "sync_push_provider_credentials" => self.keys = rows("p_credentials"),
+            "sync_pull_home_catalog_settings" => done = one("settings_json", &self.home),
+            "sync_push_home_catalog_settings" => self.home = Some(params["p_settings_json"].clone()),
+            "sync_pull_collections" => done = one("collections_json", &self.collections),
+            "sync_push_collections" => self.collections = Some(params["p_collections_json"].clone()),
+            "sync_get_library_delta_cursor" => done = json!(self.library.log.len()),
+            "sync_pull_library" => done = self.library.all(),
+            "sync_pull_library_delta" => done = self.library.since(params),
+            "sync_push_library_items" => {
+                for row in rows("p_items") {
+                    self.library.change("upsert", text(&row, TITLE), row);
+                }
+            }
+            "sync_delete_library_items" => {
+                for row in rows("p_keys") {
+                    self.library.change("delete", text(&row, TITLE), row);
+                }
+            }
+            "sync_get_watch_progress_delta_cursor" => done = json!(self.progress.log.len()),
+            "sync_pull_watch_progress" => done = self.progress.all(),
+            "sync_pull_watch_progress_delta" => done = self.progress.since(params),
+            "sync_push_watch_progress" => {
+                for row in rows("p_entries") {
+                    let key = row["progress_key"].as_str().unwrap().to_owned();
+                    self.progress.change("upsert", key, row);
+                }
+            }
+            "sync_delete_watch_progress" => {
+                for key in rows("p_keys") {
+                    let key = key.as_str().unwrap().to_owned();
+                    let row = json!({ "progress_key": key });
+                    self.progress.change("delete", key, row);
+                }
+            }
+            "sync_get_watched_items_delta_cursor" => done = json!(self.watched.log.len()),
+            "sync_pull_watched_items" => done = self.watched.all(),
+            "sync_pull_watched_items_delta" => done = self.watched.since(params),
+            "sync_push_watched_items" => {
+                for row in rows("p_items") {
+                    self.watched.change("upsert", text(&row, EPISODE), row);
+                }
+            }
+            "sync_delete_watched_items" => {
+                for row in rows("p_keys") {
+                    let key = text(&row, EPISODE);
+                    let row = self
+                        .watched
+                        .rows
+                        .get(&key)
+                        .cloned()
+                        .expect("a mark the account has");
+                    self.watched.change("delete", key, row);
+                }
+            }
+            other => panic!("unexpected request {other}"),
+        }
+        Some(done)
+    }
+    /// The requests that change the account.
+    fn sent(&self) -> Vec<&str> {
+        let names = self.calls.iter().map(|(name, _)| name.as_str());
+        names
+            .filter(|name| name.starts_with("sync_push") || name.starts_with("sync_delete"))
+            .collect()
+    }
+}
+
+fn serve(mut stream: TcpStream, account: &Mutex<Account>) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let path = line.split(' ').nth(1).unwrap_or_default().to_owned();
+    let mut length = 0;
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+            break;
+        }
+        if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = size.trim().parse().unwrap();
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body)?;
+    let answer = match path.strip_prefix("/rest/v1/rpc/") {
+        Some(name) => {
+            let params = serde_json::from_slice(&body).unwrap();
+            account.lock().unwrap().answer(name, &params)
+        }
+        None => match path.strip_prefix("/meta/movie/") {
+            Some(name) => {
+                let id = name.trim_end_matches(".json");
+                Some(
+                    json!({"meta": {"id": id, "type": "movie", "name": format!("Title of {id}"),
+                    "poster": "https://fixture.invalid/p.png", "background": "https://fixture.invalid/b.png"}}),
+                )
+            }
+            None => Some(Value::Null),
+        },
+    };
+    let (status, body) = match answer {
+        Some(value) => ("200 OK", value.to_string()),
+        None => ("503 Unavailable", "{}".to_owned()),
+    };
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+struct Rig {
+    account: Arc<Mutex<Account>>,
+    accounts: Arc<Accounts>,
+    user: User,
+    data: Data,
+    port: u16,
+}
+impl Rig {
+    async fn new(prepare: impl FnOnce(&mut Account)) -> Self {
+        let mut account = Account::default();
+        prepare(&mut account);
+        let account = Arc::new(Mutex::new(account));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = account.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let served = served.clone();
+                std::thread::spawn(move || serve(stream, &served));
+            }
+        });
+        let (accounts, user) = Accounts::offscreen_progress_account(port).unwrap();
+        let db = accounts
+            .with_account_data(&user, Database::session_handle)
+            .await
+            .unwrap();
+        Self {
+            account,
+            accounts: Arc::new(accounts),
+            user,
+            data: Data::new(Arc::new(db), PROFILE, PROFILE).unwrap(),
+            port,
+        }
+    }
+    fn session(&self) -> Session {
+        let link = Link {
+            accounts: self.accounts.clone(),
+            user: self.user.clone(),
+            data: self.data.clone(),
+        };
+        Session::open(link, mpsc::unbounded_channel().0, PACE).unwrap()
+    }
+    /// A session that has read the account once.
+    async fn opened(&self) -> Session {
+        let mut session = self.session();
+        session.pull().await.unwrap();
+        session
+    }
+    fn server(&self) -> std::sync::MutexGuard<'_, Account> {
+        self.account.lock().unwrap()
+    }
+    fn set(&self, key: &str, value: &str) {
+        let key = profile_setting_key(key, PROFILE);
+        self.data.db.set_setting(&key, value).unwrap();
+    }
+    fn get(&self, key: &str) -> Option<String> {
+        let key = profile_setting_key(key, PROFILE);
+        self.data.db.get_setting(&key).unwrap()
+    }
+    fn json(&self, key: &str) -> Value {
+        serde_json::from_str(&self.get(key).unwrap()).unwrap()
+    }
+    fn catalogs(&self, ids: &[&str]) {
+        let catalogs: Vec<_> = ids
+            .iter()
+            .map(|id| json!({"type": "movie", "id": id, "name": id}))
+            .collect();
+        let manifest = json!({"id": "fixture", "name": "Fixture", "version": "1.0.0",
+            "resources": ["catalog"], "types": ["movie"], "catalogs": catalogs})
+        .to_string();
+        let manifest =
+            nuvio_addons::parse_manifest("https://fixture.invalid/manifest.json", &manifest).unwrap();
+        self.data.addons().install_inspected(manifest, true).unwrap();
+    }
+    /// An addon that knows every movie.
+    fn movie_details(&self) {
+        let url = format!("http://127.0.0.1:{}/manifest.json", self.port);
+        let manifest = json!({"id": "details", "name": "Details", "version": "1.0.0",
+            "resources": ["meta"], "types": ["movie"], "catalogs": []})
+        .to_string();
+        let manifest = nuvio_addons::parse_manifest(&url, &manifest).unwrap();
+        self.data.addons().install_inspected(manifest, true).unwrap();
+    }
+    fn play(&self, id: &str, at: i64) {
+        play(&self.data, id, at);
+    }
+    fn playing(&self) -> Vec<String> {
+        let entries = self.data.progress().unwrap().entries();
+        let mut ids: Vec<_> = entries.into_iter().map(|entry| entry.parent_meta_id).collect();
+        ids.sort();
+        ids
+    }
+    fn mark(&self, change: impl Fn(&mut WatchedState)) {
+        let stored = self.data.db.update_watched(PROFILE, |raw| {
+            let mut state = WatchedState::decode(raw);
+            change(&mut state);
+            (Some(state.encode()), ())
+        });
+        stored.unwrap();
+    }
+    fn marks(&self) -> Vec<String> {
+        let raw = self.data.db.watched_payload(PROFILE).unwrap();
+        let items = WatchedState::decode(raw.as_deref()).items();
+        let mut ids: Vec<_> = items.into_iter().map(|item| item.id).collect();
+        ids.sort();
+        ids
+    }
+}
+
+fn watched_to(id: &str, at: i64) -> WatchProgressEntry {
+    let mut row = WatchProgressEntry::new("movie", id, "movie", id, id);
+    row.last_position_ms = 60_000;
+    row.duration_ms = 600_000;
+    row.last_updated_epoch_ms = at;
+    row
+}
+fn play(data: &Data, id: &str, at: i64) {
+    let row = watched_to(id, at);
+    let stored = data.db.update_watch_progress(PROFILE, |raw| {
+        let mut state = WatchProgressState::decode(raw);
+        state.apply_playback(row.clone(), false);
+        (Some(state.encode()), ())
+    });
+    stored.unwrap();
+}
+fn progress_row(id: &str, at: i64) -> (String, Value) {
+    let key = nuvio_trackers::state::entry_to_record(&watched_to(id, at)).resolved_progress_key();
+    let row = json!({"content_id": id, "content_type": "movie", "video_id": id, "season": null,
+        "episode": null, "position": 60_000, "duration": 600_000, "last_watched": at, "progress_key": key});
+    (key, row)
+}
+fn mark_row(id: &str) -> (String, Value) {
+    let row = json!({"content_id": id, "content_type": "movie", "title": id, "season": null,
+        "episode": null, "watched_at": 1_700_000_000_000_i64});
+    (text(&row, EPISODE), row)
+}
+fn movie(id: &str) -> WatchedItem {
+    WatchedItem::new(id, "movie", id, None, None)
+}
+fn collection(id: &str, title: &str) -> Value {
+    json!({"id": id, "title": title, "folders": [{"id": "f", "title": "Folder"}], "later": 7})
+}
+fn home_row(id: &str, order: i32, enabled: bool) -> Value {
+    json!({"addon_id": "fixture", "type": "movie", "catalog_id": id, "enabled": enabled, "order": order,
+        "custom_title": "", "is_collection": false, "collection_id": "", "key": format!("fixture:movie:{id}")})
+}
+fn setting(value: impl Into<Value>, kind: &str) -> Value {
+    let value: Value = value.into();
+    json!({"type": kind, "value": value})
+}
+
+/// What an account that was used on other computers holds.
+fn used(account: &mut Account) {
+    account.settings = Some(json!({"version": 4, "features": {
+        "theme_settings": {"selected_theme": setting("ROSE_GOLD", "string")},
+        "player_settings": {
+            "skip_intro_enabled": setting(false, "boolean"),
+            "a_later_setting": setting(9, "int")
+        },
+        "a_later_section": {"x": 1}
+    }}));
+    account.keys = vec![
+        json!({"provider": "tmdb", "credential_json": {"api_key": "account-key"}}),
+        json!({"provider": "a-later-service", "credential_json": {"token": "kept"}}),
+    ];
+    account.home = Some(
+        json!({"show_catalog_type": false, "hide_unreleased_content": false, "later": 3,
+        "items": [home_row("two", 0, true), home_row("one", 1, false), home_row("elsewhere", 2, true)]}),
+    );
+    account.collections = Some(json!([collection("a", "A"), collection("b", "B")]));
+    let title = json!({"content_id": "tt1", "content_type": "movie", "name": "Saved",
+        "poster_shape": "POSTER", "genres": [], "added_at": 5});
+    account.library.change("upsert", text(&title, TITLE), title);
+    for id in ["p1", "p2"] {
+        let (key, row) = progress_row(id, 1_700_000_000_000);
+        account.progress.change("upsert", key, row);
+        let (key, row) = mark_row(id);
+        account.watched.change("upsert", key, row);
+    }
+}
+
+#[tokio::test]
+async fn a_new_computer_receives_the_account_and_sends_nothing() {
+    let rig = Rig::new(used).await;
+    rig.catalogs(&["one", "two"]);
+    let mut session = rig.opened().await;
+    assert!(session.ready());
+    assert_eq!(rig.get("theme.key").as_deref(), Some("ROSE_GOLD"));
+    assert_eq!(rig.get("skip_intro_enabled").as_deref(), Some("false"));
+    assert_eq!(rig.get("tmdb_api_key").as_deref(), Some("account-key"));
+    assert_eq!(rig.data.library().unwrap()[0].id, "tt1");
+    assert_eq!(rig.playing(), ["p1", "p2"]);
+    assert_eq!(rig.marks(), ["p1", "p2"]);
+    assert_eq!(rig.data.collections().unwrap().len(), 2);
+    assert_eq!(rig.json("collections_json")[0]["later"], 7);
+    let home = rig.data.native_home_settings().unwrap();
+    assert!(!home.show_catalog_type);
+    let rows: Vec<_> = home
+        .items
+        .iter()
+        .map(|row| (row.key.as_str(), row.enabled))
+        .collect();
+    let wanted = [
+        ("fixture:movie:two", true),
+        ("fixture:movie:one", false),
+        ("fixture:movie:elsewhere", true),
+    ];
+    assert_eq!(rows, wanted);
+    // Neither looking for changes nor reading the account again writes to it.
+    session.send().await.unwrap();
+    session.activity().await.unwrap();
+    assert_eq!(rig.server().sent(), NOTHING);
+}
+
+#[tokio::test]
+async fn a_changed_setting_goes_over_the_newest_copy_and_nothing_else_does() {
+    let rig = Rig::new(used).await;
+    let mut session = rig.opened().await;
+    let skip_intro = |value: bool| {
+        let mut server = rig.server();
+        let features = &mut server.settings.as_mut().unwrap()["features"];
+        features["player_settings"]["skip_intro_enabled"] = setting(value, "boolean");
+    };
+    skip_intro(true);
+    rig.set("theme.key", "OCEAN");
+    // The first try does not arrive. What was read with it is not taken for a change made here.
+    rig.server().broken.insert("sync_push_profile_settings_blob");
+    assert!(session.settings.send(&session.link).await.is_err());
+    assert_eq!(rig.get("skip_intro_enabled").as_deref(), Some("true"));
+    rig.server().broken.clear();
+    skip_intro(false);
+    session.settings.send(&session.link).await.unwrap();
+    assert_eq!(rig.get("skip_intro_enabled").as_deref(), Some("false"));
+    let document = rig.server().settings.clone().unwrap();
+    let features = &document["features"];
+    assert_eq!(features["theme_settings"]["selected_theme"]["value"], "OCEAN");
+    assert_eq!(features["player_settings"]["skip_intro_enabled"]["value"], false);
+    assert_eq!(features["player_settings"]["a_later_setting"]["value"], 9);
+    assert_eq!(features["a_later_section"], json!({"x": 1}));
+    assert!(!document.to_string().contains("account-key"));
+    let calls = rig.server().calls.len();
+    session.settings.send(&session.link).await.unwrap();
+    assert_eq!(rig.server().calls.len(), calls, "nothing is left to send");
+}
+
+#[tokio::test]
+async fn a_setting_changed_while_the_profile_opens_is_kept() {
+    let rig = Rig::new(used).await;
+    let mut session = rig.session();
+    rig.set("theme.key", "OCEAN");
+    session.pull().await.unwrap();
+    assert_eq!(rig.get("theme.key").as_deref(), Some("OCEAN"));
+    assert_eq!(rig.get("skip_intro_enabled").as_deref(), Some("false"));
+    assert_eq!(rig.server().sent(), ["sync_push_profile_settings_blob"]);
+}
+
+#[tokio::test]
+async fn an_unreadable_settings_answer_changes_nothing() {
+    let rig = Rig::new(|account| account.settings = Some(json!({"version": 4}))).await;
+    rig.set("theme.key", "OCEAN");
+    let mut session = rig.session();
+    assert!(session.pull().await.is_err());
+    assert!(!session.settings.ready && session.library.ready && session.home.ready);
+    rig.set("theme.key", "ROSE_GOLD");
+    session.send().await.unwrap();
+    assert_eq!(rig.get("theme.key").as_deref(), Some("ROSE_GOLD"));
+    assert_eq!(rig.server().sent(), NOTHING);
+}
+
+#[tokio::test]
+async fn only_a_key_changed_here_is_sent_and_other_services_stay() {
+    let rig = Rig::new(used).await;
+    let mut session = rig.opened().await;
+    rig.server().keys[0] = json!({"provider": "tmdb", "credential_json": {"api_key": "newer"}});
+    rig.set("mdblist_api_key", "typed-here");
+    session.credentials.send(&session.link).await.unwrap();
+    assert_eq!(rig.get("tmdb_api_key").as_deref(), Some("newer"));
+    let rows = rig.server().keys.clone();
+    let field = |provider: &str| {
+        let row = rows.iter().find(|row| row["provider"] == provider).unwrap();
+        row["credential_json"].clone()
+    };
+    assert_eq!(rows.len(), 3);
+    assert_eq!(field("tmdb")["api_key"], "newer");
+    assert_eq!(field("mdblist")["api_key"], "typed-here");
+    assert_eq!(field("a-later-service")["token"], "kept");
+    // One row that cannot be read keeps every key.
+    for row in &mut rig.server().keys {
+        if row["provider"] == "tmdb" {
+            row["credential_json"]["api_key"] = Value::Null;
+        }
+    }
+    rig.set("mdblist_api_key", "again");
+    assert!(session.credentials.send(&session.link).await.is_err());
+    assert_eq!(rig.get("tmdb_api_key").as_deref(), Some("newer"));
+    assert_eq!(rig.server().sent().len(), 1);
+}
+
+#[tokio::test]
+async fn progress_goes_both_ways_and_a_removed_title_does_not_return() {
+    let rig = Rig::new(used).await;
+    rig.play("offline", 1_800_000_000_000);
+    rig.play("p1", 1_600_000_000_000);
+    let mut session = rig.opened().await;
+    // The newer row of each title wins, so only the one the account does not have is sent.
+    assert_eq!(rig.playing(), ["offline", "p1", "p2"]);
+    let mut entries = Vec::new();
+    for (name, body) in &rig.server().calls {
+        if name == "sync_push_watch_progress" {
+            entries.extend(body["p_entries"].as_array().unwrap().clone());
+        }
+    }
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["content_id"], "offline");
+    assert!(rig.data.progress().unwrap().dirty_keys().is_empty());
+
+    let (key, row) = progress_row("other-device", 1_900_000_000_000);
+    rig.server().progress.change("upsert", key, row);
+    let removed = rig.data.db.update_watch_progress(PROFILE, |raw| {
+        let mut state = WatchProgressState::decode(raw);
+        let removed = state.remove_progress("p2", None, None).len();
+        (Some(state.encode()), removed)
+    });
+    assert_eq!(removed.unwrap(), 1);
+    // The removal cannot be sent yet, and reading the account does not bring the title back.
+    rig.server().broken.insert("sync_delete_watch_progress");
+    assert!(session.progress.send(&session.link).await.is_err());
+    session.progress.snapshot(&session.link).await.unwrap();
+    assert_eq!(rig.playing(), ["offline", "other-device", "p1"]);
+    rig.server().broken.clear();
+    session.progress.sync(&session.link).await.unwrap();
+    assert_eq!(rig.playing(), ["offline", "other-device", "p1"]);
+    let mut there = rig.server().progress.ids();
+    there.sort();
+    assert_eq!(there, ["offline", "other-device", "p1"]);
+}
+
+#[tokio::test]
+async fn lost_local_rows_are_read_again_and_never_deleted_from_the_account() {
+    let rig = Rig::new(used).await;
+    let mut session = rig.opened().await;
+    let db = &rig.data.db;
+    db.update_watch_progress(PROFILE, |_| (Some("{}".to_owned()), ()))
+        .unwrap();
+    db.update_watched(PROFILE, |_| (Some("{}".to_owned()), ()))
+        .unwrap();
+    rig.play("p3", 1_800_000_000_000);
+    session.send().await.unwrap();
+    assert_eq!(rig.playing(), ["p1", "p2", "p3"]);
+    assert_eq!(rig.marks(), ["p1", "p2"]);
+    assert_eq!(rig.server().sent(), ["sync_push_watch_progress"]);
+}
+
+#[tokio::test]
+async fn watched_marks_go_both_ways() {
+    let rig = Rig::new(used).await;
+    let mut session = rig.opened().await;
+    rig.mark(|state| {
+        state.mark(&[movie("mine")], 1_800_000_000_000);
+        state.unmark(&[movie("p1")]);
+    });
+    let (key, row) = mark_row("other-device");
+    rig.server().watched.change("upsert", key, row);
+    session.watched.sync(&session.link).await.unwrap();
+    assert_eq!(rig.marks(), ["mine", "other-device", "p2"]);
+    assert_eq!(rig.server().watched.ids(), ["mine", "other-device", "p2"]);
+}
+
+#[tokio::test]
+async fn progress_kept_in_a_tracking_service_is_not_replaced_by_the_account() {
+    let rig = Rig::new(used).await;
+    rig.server().settings.as_mut().unwrap()["features"]["trakt_settings_payload"] =
+        json!(r#"{"watchProgressSource":"TRAKT"}"#);
+    rig.set(
+        "trakt_auth_state",
+        r#"{"accessToken":"fixture","refreshToken":"fixture"}"#,
+    );
+    rig.play("here", 1_800_000_000_000);
+    let mut session = rig.opened().await;
+    assert_eq!(rig.playing(), ["here"]);
+    assert_eq!(rig.marks(), NOTHING);
+    rig.mark(|state| {
+        state.mark(&[movie("here")], 1_800_000_000_000);
+    });
+    session.send().await.unwrap();
+    assert_eq!(rig.server().sent(), ["sync_push_watch_progress"]);
+}
+
+#[tokio::test]
+async fn the_library_sends_what_is_pending() {
+    let rig = Rig::new(used).await;
+    let mut session = rig.opened().await;
+    let title = LibraryItem {
+        id: "tt2".into(),
+        kind: "movie".into(),
+        name: "Here".into(),
+        ..LibraryItem::default()
+    };
+    rig.data.db.upsert_library_item(PROFILE, &title).unwrap();
+    rig.data.db.remove_library_item(PROFILE, "movie", "tt1").unwrap();
+    session.send().await.unwrap();
+    assert_eq!(rig.server().library.ids(), ["tt2"]);
+    assert_eq!(rig.data.library().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_home_layout_edit_is_sent_and_what_stays_here_is_not() {
+    use crate::services::{catalog_settings::Edit, settings::HomeSetting};
+    let rig = Rig::new(used).await;
+    rig.catalogs(&["one", "two", "three"]);
+    let mut session = rig.opened().await;
+    // Featured titles are a choice of this computer.
+    rig.data.set_native_home(HomeSetting::HeroEnabled(false)).unwrap();
+    session.send().await.unwrap();
+    assert_eq!(rig.server().sent(), NOTHING);
+    let before = rig.data.native_catalog_settings().unwrap();
+    let hide = Edit::Enabled("fixture:movie:two".into(), false);
+    rig.data.edit_native_catalog_settings(&before, hide).unwrap();
+    session.send().await.unwrap();
+    assert_eq!(rig.server().sent(), ["sync_push_home_catalog_settings"]);
+    let home = rig.server().home.clone().unwrap();
+    assert_eq!(home["later"], 3);
+    assert_eq!(home["show_catalog_type"], false);
+    let shown = |key: &str| {
+        let rows = home["items"].as_array().unwrap();
+        rows.iter().find(|row| row["key"] == key).unwrap()["enabled"].clone()
+    };
+    assert_eq!(shown("fixture:movie:two"), false);
+    assert_eq!(shown("fixture:movie:one"), false);
+    assert_eq!(
+        shown("fixture:movie:elsewhere"),
+        true,
+        "a catalog of another computer stays"
+    );
+}
+
+#[tokio::test]
+async fn an_account_without_a_home_layout_gets_one_only_from_a_real_edit() {
+    use crate::services::{catalog_settings::Edit, settings::HomeSetting};
+    let rig = Rig::new(|_| {}).await;
+    rig.catalogs(&["one", "two", "three"]);
+    let mut session = rig.opened().await;
+    let hero = HomeSetting::HeroSource("fixture:movie:two".into(), false);
+    rig.data.set_native_home(hero).unwrap();
+    assert!(!rig.data.native_home_settings().unwrap().items.is_empty());
+    session.send().await.unwrap();
+    assert_eq!(rig.server().sent(), NOTHING);
+    let before = rig.data.native_catalog_settings().unwrap();
+    let earlier = Edit::Step {
+        source: "fixture:movie:three".into(),
+        earlier: true,
+    };
+    rig.data.edit_native_catalog_settings(&before, earlier).unwrap();
+    session.send().await.unwrap();
+    let home = rig.server().home.clone().unwrap();
+    let mut rows = home["items"].as_array().unwrap().clone();
+    rows.sort_by_key(|row| row["order"].as_i64());
+    let order: Vec<_> = rows
+        .iter()
+        .map(|row| row["catalog_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(order, ["one", "three", "two"]);
+}
+
+#[tokio::test]
+async fn a_home_layout_changed_on_two_computers_keeps_both_changes() {
+    use crate::services::catalog_settings::Edit;
+    let rig = Rig::new(used).await;
+    rig.server().collections = None;
+    rig.catalogs(&["one", "two"]);
+    let mut session = rig.opened().await;
+    rig.server().home = Some(
+        json!({"show_catalog_type": true, "hide_unreleased_content": false,
+        "items": [home_row("elsewhere", 0, false), home_row("two", 1, true), home_row("one", 2, false)]}),
+    );
+    let before = rig.data.native_catalog_settings().unwrap();
+    let rename = Edit::Title("fixture:movie:two".into(), "Mine".into());
+    rig.data.edit_native_catalog_settings(&before, rename).unwrap();
+    session.send().await.unwrap();
+    let wanted = [
+        ("fixture:movie:elsewhere", false, ""),
+        ("fixture:movie:two", true, "Mine"),
+        ("fixture:movie:one", false, ""),
+    ];
+    let here = rig.data.native_home_settings().unwrap();
+    assert!(here.show_catalog_type);
+    let here: Vec<_> = here
+        .items
+        .iter()
+        .map(|row| (row.key.as_str(), row.enabled, row.custom_title.as_str()))
+        .collect();
+    assert_eq!(here, wanted);
+    let there = rig.server().home.clone().unwrap();
+    let there: Vec<_> = there["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["key"].as_str().unwrap(),
+                row["enabled"].as_bool().unwrap(),
+                row["custom_title"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(there, wanted);
+}
+
+#[test]
+fn rows_moved_here_keep_the_place_of_rows_only_the_account_has() {
+    let keys = |text: &str| text.chars().map(String::from).collect::<Vec<_>>();
+    let ordered = |ours: &str, theirs: &str| documents::arranged(&keys(ours), &keys(theirs)).concat();
+    assert_eq!(ordered("cab", "abc"), "cab");
+    assert_eq!(ordered("cab", "axbc"), "caxb");
+    assert_eq!(ordered("ba", "xab"), "xba");
+    assert_eq!(ordered("bad", "ab"), "ba");
+}
+
+#[tokio::test]
+async fn collections_changed_on_two_computers_keep_both_changes() {
+    let rig = Rig::new(used).await;
+    let mut session = rig.opened().await;
+    let theirs = json!([collection("a", "A"), collection("b", "B2"), collection("d", "D")]);
+    rig.server().collections = Some(theirs);
+    let mine = json!([collection("c", "C"), collection("a", "A1"), collection("b", "B")]);
+    rig.set("collections_json", &mine.to_string());
+    session.send().await.unwrap();
+    let wanted = json!([
+        collection("a", "A1"),
+        collection("b", "B2"),
+        collection("d", "D"),
+        collection("c", "C")
+    ]);
+    assert_eq!(rig.server().collections.clone().unwrap(), wanted);
+    assert_eq!(rig.json("collections_json"), wanted);
+    // Removing the last ones is an edit too.
+    rig.set("collections_json", "[]");
+    session.send().await.unwrap();
+    assert_eq!(rig.server().collections.clone().unwrap(), json!([]));
+}
+
+#[tokio::test]
+async fn collections_made_before_the_first_exchange_are_not_lost() {
+    let rig = Rig::new(|account| account.collections = Some(json!([]))).await;
+    rig.set("collections_json", &json!([collection("a", "A")]).to_string());
+    let mut session = rig.opened().await;
+    assert_eq!(rig.data.collections().unwrap().len(), 1);
+    assert_eq!(rig.server().sent(), NOTHING);
+    let both = json!([collection("a", "A"), collection("b", "B")]);
+    rig.set("collections_json", &both.to_string());
+    session.send().await.unwrap();
+    assert_eq!(rig.server().collections.clone().unwrap(), both);
+}
+
+#[tokio::test]
+async fn collections_changed_while_closed_are_sent_if_the_account_did_not_change() {
+    let rig = Rig::new(used).await;
+    rig.opened().await;
+    let mine = json!([collection("a", "Mine")]);
+    rig.set("collections_json", &mine.to_string());
+    rig.opened().await;
+    assert_eq!(rig.server().collections.clone().unwrap(), mine);
+    // This time another computer changed them after that.
+    rig.set("collections_json", &json!([collection("a", "Old")]).to_string());
+    let theirs = json!([collection("z", "Z")]);
+    rig.server().collections = Some(theirs.clone());
+    rig.opened().await;
+    assert_eq!(rig.json("collections_json"), theirs);
+    assert_eq!(rig.server().collections.clone().unwrap(), theirs);
+}
+
+#[tokio::test]
+async fn a_deleted_profile_sends_nothing() {
+    let rig = Rig::new(used).await;
+    let mut session = rig.opened().await;
+    rig.data.db.delete_profile_data(PROFILE).unwrap();
+    assert_eq!(session.send().await, Err(Halt::Gone));
+    assert_eq!(session.activity().await, Err(Halt::Gone));
+    assert_eq!(rig.server().sent(), NOTHING);
+}
+
+const FAST: Pace = Pace {
+    tick: Duration::from_millis(10),
+    foreground: (Duration::from_millis(10), Duration::ZERO),
+    periodic: Duration::from_secs(600),
+};
+
+async fn until(what: &str, mut ready: impl FnMut() -> bool) {
+    for _ in 0..500 {
+        if ready() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{what} did not happen");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_running_sync_needs_no_button_and_ends_with_the_session() {
+    let rig = Rig::new(used).await;
+    rig.movie_details();
+    let (sync, work, mut events) = Sync::paced(rig.accounts.clone(), rig.data.clone(), FAST);
+    let work = tokio::spawn(work);
+    let mut pulled = events.recv().await.unwrap();
+    assert!(pulled.settings);
+    while !pulled.progress {
+        pulled = events.recv().await.unwrap();
+    }
+    assert!(pulled.library && pulled.watched && pulled.home && pulled.collections);
+    // The account keeps no titles with the progress.
+    until("naming the titles in progress", || {
+        let entries = rig.data.progress().unwrap().entries();
+        let named = |row: &WatchProgressEntry| row.title == format!("Title of {}", row.parent_meta_id);
+        entries.iter().all(|row| named(row) && row.poster.is_some())
+    })
+    .await;
+    assert_eq!(rig.server().sent(), NOTHING);
+    // A change made here is found and sent.
+    rig.set("theme.key", "OCEAN");
+    until("sending the setting", || {
+        rig.server().sent() == ["sync_push_profile_settings_blob"]
+    })
+    .await;
+    // Returning to the window reads what other devices did.
+    let (key, row) = progress_row("other-device", 1_900_000_000_000);
+    rig.server().progress.change("upsert", key, row);
+    sync.foreground();
+    until("reading the other device's progress", || {
+        let entries = rig.data.progress().unwrap().entries();
+        entries.iter().any(|row| row.title == "Title of other-device")
+    })
+    .await;
+    // Closing waits for what is still being written, then sends it.
+    let data = rig.data.clone();
+    let writes = async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        play(&data, "last", 1_950_000_000_000);
+    };
+    sync.finish(writes, Duration::from_secs(5)).await;
+    assert!(rig.server().progress.ids().contains(&"last".to_owned()));
+    work.await.unwrap();
+
+    let (_sync, work, _events) = Sync::paced(rig.accounts.clone(), rig.data.clone(), FAST);
+    let work = tokio::spawn(work);
+    rig.accounts.sign_out().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), work)
+        .await
+        .expect("the sync ends when the account signs out")
+        .unwrap();
+}
