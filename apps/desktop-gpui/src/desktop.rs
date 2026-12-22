@@ -20,6 +20,7 @@ mod continue_watching;
 mod controller;
 mod detail_trailer;
 mod details;
+mod dialog;
 mod discord;
 mod drag_scroll;
 mod edit;
@@ -45,6 +46,7 @@ mod localized_stream_details_fixture;
 mod media_servers;
 mod motion;
 mod navigation;
+mod next_episode;
 mod party;
 pub(crate) use party::PlaybackDock;
 mod people;
@@ -52,6 +54,10 @@ pub(crate) mod playback_navigation;
 pub(crate) mod playback_subtitles;
 mod poster_actions;
 mod poster_card;
+mod player_drawers;
+#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+use player_drawers::drawer_source;
+mod player_overlays;
 mod poster_preview;
 mod poster_shelf;
 mod poster_style;
@@ -304,6 +310,7 @@ pub struct Desktop {
     stream_opening: Option<streams::Opening>,
     auto_stream: Option<source_policy::Run>,
     stream_menu: Option<usize>,
+    stream_page: streams::PageState,
     details_menu: bool,
     comments: comments::Comments,
     details: services::details::DetailsState,
@@ -427,6 +434,7 @@ impl Desktop {
             stream_opening: None,
             auto_stream: None,
             stream_menu: None,
+            stream_page: Default::default(),
             details_menu: false,
             comments: Default::default(),
             preview: Default::default(),
@@ -839,6 +847,10 @@ impl Player {
         if key == "escape" && self.app().native_settings.discard_plugin_confirmation() {
             cx.stop_propagation();
             cx.notify();
+            return;
+        }
+        if key == "escape" && self.close_stream_modal(window, cx) {
+            cx.stop_propagation();
             return;
         }
         if key == "escape" && self.app().auto_stream.is_some() {

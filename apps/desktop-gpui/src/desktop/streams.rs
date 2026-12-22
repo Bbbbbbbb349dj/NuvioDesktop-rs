@@ -1,6 +1,6 @@
 //! Release StreamsPanel: a left identity panel, selectable provider tabs and real stream groups.
 use super::{
-    view::{button, col, muted, plain_button, row},
+    view::{col, muted, plain_button, row},
     *,
 };
 use crate::services::settings::{StreamAppearance, StreamBadgePlacement};
@@ -10,10 +10,14 @@ use gpui::{
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
+mod actions;
 mod badges;
 mod open;
 mod shimmer;
 pub(super) mod status;
+
+pub(super) use actions::{Consent, overlay};
+pub(super) use badges::row as badge_row;
 
 pub(super) type Route = status::RouteStamp<MetaDetails, nuvio_storage::Database>;
 
@@ -75,6 +79,89 @@ impl BoundRow {
 
 const VIRTUAL_THRESHOLD: usize = 40;
 
+/// What belongs to the title on screen besides its results.
+#[derive(Default)]
+pub(super) struct PageState {
+    consent: Option<Consent>,
+    menu_at: gpui::Point<gpui::Pixels>,
+    menu_focus: Option<gpui::FocusHandle>,
+    resume: Option<Resume>,
+    /// Chosen as the filter once, when its results show up.
+    provider: Option<String>,
+    /// The result the player has open, or had last.
+    pub(super) playing: Option<StreamItem>,
+    /// Playback started by itself, so Back from it does not stop at the list.
+    replaced: bool,
+}
+impl PageState {
+    pub(super) fn waiting_for_consent(&self) -> bool {
+        self.consent.is_some()
+    }
+}
+
+/// Where playback of the title on screen starts.
+pub(super) struct Resume {
+    position_ms: i64,
+    fraction: Option<f32>,
+    provider: Option<String>,
+}
+impl Resume {
+    /// The stored progress, or what Continue Watching opened the title with.
+    fn new(
+        point: services::last_link::ResumePoint,
+        launch: Option<&super::continue_watching::Resume>,
+        meta: &MetaDetails,
+        video: &str,
+    ) -> Self {
+        let mut resume = Self {
+            position_ms: point.at.position_ms.unwrap_or_default(),
+            fraction: point.at.progress_fraction,
+            provider: point.provider,
+        };
+        if let Some(launch) = launch.filter(|launch| launch.parent == meta.id && launch.video == video) {
+            if launch.restart {
+                (resume.position_ms, resume.fraction) = (0, None);
+            } else if resume.position_ms <= 0 && resume.fraction.is_none() {
+                resume.position_ms = launch.position;
+                resume.fraction = launch.fraction.filter(|_| launch.position <= 0);
+            }
+        }
+        resume
+    }
+
+    /// `streams_resume_from_percent` over `streams_resume_from_time`.
+    fn text(&self, cx: &gpui::App) -> Option<String> {
+        if let Some(fraction) = self.fraction.filter(|f| f.is_finite() && *f > 0.) {
+            let percent = (fraction * 100.).round() as i32;
+            return Some(crate::locale_format::text(
+                cx,
+                "streams_resume_from_percent",
+                "Resume from %1$d%",
+                &[crate::locale_format::Arg::Number(percent)],
+            ));
+        }
+        (self.position_ms > 0).then(|| {
+            crate::locale_format::text(
+                cx,
+                "streams_resume_from_time",
+                "Resume from %1$s",
+                &[crate::locale_format::Arg::Text(&playback_clock(self.position_ms))],
+            )
+        })
+    }
+}
+
+/// `Long.toPlaybackClock`: `h:mm:ss`, or `m:ss` under an hour.
+fn playback_clock(position_ms: i64) -> String {
+    let seconds = position_ms.max(0) / 1000;
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
 /// What a result needs before the player can open it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Opening {
@@ -112,12 +199,14 @@ fn opening_message(a: &Desktop) -> Option<(&'static str, &'static str)> {
 
 /// `OpeningOverlay` as `StreamLoadingScreen` shows it: the artwork under a black gradient and the
 /// title's logo or name, pulsing, with the status below. The page's own Back button stays on top.
-fn opening_screen(
+///
+/// `entering` waits before the logo appears, as it does over the list: a quick start never shows it.
+pub(super) fn opening_scene(
     m: &MetaDetails,
     a: &Desktop,
-    width: f32,
-    height: f32,
-    message: (&'static str, &'static str),
+    (width, height): (f32, f32),
+    message: Option<(&'static str, &'static str)>,
+    entering: bool,
     cx: &Context<Player>,
 ) -> Div {
     let images = a.data.as_ref().and_then(|d| d.images.as_ref());
@@ -178,14 +267,22 @@ fn opening_screen(
                 .text_color(rgb(0xffffff))
                 .child(m.name.clone())
         });
-    // Fades in after 400 ms, over 700 ms. GPUI cannot scale an element, so it breathes in place.
+    // Over the list it fades in after 400 ms, over 700 ms. Then it breathes: GPUI cannot scale an
+    // element, so the opacity does it.
     let art = if still {
         art.into_any_element()
-    } else {
+    } else if entering {
         art.with_animation(
             "stream-opening-art",
             gpui::Animation::new(Duration::from_millis(1100)),
             |art, elapsed| art.opacity(((elapsed * 1100. - 400.) / 700.).clamp(0., 1.)),
+        )
+        .into_any_element()
+    } else {
+        art.with_animation(
+            "player-opening-art",
+            gpui::Animation::new(Duration::from_millis(4000)).repeat(),
+            |art, turn| art.opacity(1. - 0.25 * (1. - (2. * turn - 1.).abs())),
         )
         .into_any_element()
     };
@@ -210,7 +307,7 @@ fn opening_screen(
                     .line_height(px(16.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgba(0xffffffb8))
-                    .child(crate::locale::tr(cx, message.0, message.1)),
+                    .children(message.map(|(key, fallback)| crate::locale::tr(cx, key, fallback))),
             ),
     )
 }
@@ -520,8 +617,7 @@ pub(super) fn navigate_virtual(a: &Desktop, key: &str, window: &Window) -> bool 
 
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 thread_local! {
-    pub(super) static TEST_FIRST_STREAM_OPTIONS: std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>> = const { std::cell::Cell::new(None) };
-    pub(super) static SERVER_DOWNLOAD_BUTTON: std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>
+    pub(super) static TEST_DOWNLOAD_ITEM: std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>
         = const { std::cell::Cell::new(None) };
 }
 
@@ -542,7 +638,7 @@ pub(super) fn screen(
         status::Layout::Wide { pane_left } => (false, pane_left, 0.),
     };
     if let Some(message) = opening_message(a) {
-        return opening_screen(m, a, width, height, message, cx);
+        return opening_scene(m, a, (width, height), Some(message), true, cx);
     }
     let mut scene = div()
         .relative()
@@ -681,7 +777,7 @@ pub(super) fn screen(
         a.stream_results
             .viewport(streams, &a.stream_groups, a.stream_filter.as_deref());
     let searching = groups.loading(None);
-    viewport.measure(width, height, a.stream_menu);
+    viewport.measure(width, height, None);
     let mut chips = row()
         .id("stream-providers")
         .px(px(12.))
@@ -803,7 +899,25 @@ pub(super) fn screen(
             .text_color(rgb(if selected { 0x151515 } else { 0xf6f6f6 })),
         )
     }
-    pane = pane.child(chips).children(active_scrapers(&groups, cx));
+    let resume = a.stream_page.resume.as_ref().and_then(|resume| resume.text(cx));
+    pane = pane
+        .children(resume.map(|text| {
+            div()
+                .flex_none()
+                .self_start()
+                .mb(px(8.))
+                .when(narrow, |banner| banner.mt(px(8.)).ml(px(12.)))
+                .px(px(14.))
+                .py(px(10.))
+                .rounded(px(18.))
+                .bg(rgba(0xf5f7f814))
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(text)
+        }))
+        .child(chips)
+        .children(active_scrapers(&groups, cx));
     let tone = super::scrollbar::Tone::themed(a);
     if let Some(list_state) = viewport.list.as_ref() {
         let weak = cx.weak_entity();
@@ -835,11 +949,7 @@ pub(super) fn screen(
                         let Some(stream) = rows.get(i) else {
                             return div().into_any_element();
                         };
-                        let (result, menu) = result_row(i, stream, meta, video, a, appearance, cx);
-                        item = item.child(result);
-                        if let Some(menu) = menu {
-                            item = item.child(div().pt(px(5.)).child(menu));
-                        }
+                        item = item.child(result_row(i, stream, meta, video, a, appearance, cx));
                     }
                 }
                 item.into_any_element()
@@ -862,6 +972,7 @@ pub(super) fn screen(
     let scroll = a.panes.handle("streams");
     let mut list = col()
         .id("stream-list")
+        .gap_0()
         .size_full()
         .overflow_y_scroll()
         .track_scroll(&scroll)
@@ -895,10 +1006,7 @@ pub(super) fn screen(
             }
             Entry::Checking => list = list.child(checking_more(cx)),
             Entry::Result(i) => {
-                let (result, menu) = result_row(i, &streams[i], m, vid, a, appearance, cx);
-                list = list
-                    .child(result.mb(px(if menu.is_some() { 5. } else { 10. })))
-                    .children(menu.map(|menu| menu.mb(px(10.))));
+                list = list.child(result_row(i, &streams[i], m, vid, a, appearance, cx).mb(px(10.)));
             }
         }
     }
@@ -1053,7 +1161,7 @@ fn fetching_label(
 
 /// The same result after its provider answered again. Built-in Usenet gives its rows a new
 /// private name on every update.
-fn same_result(left: &StreamItem, right: &StreamItem) -> bool {
+pub(super) fn same_result(left: &StreamItem, right: &StreamItem) -> bool {
     left.addon_id == right.addon_id
         && left.name == right.name
         && left.title == right.title
@@ -1094,6 +1202,15 @@ impl Desktop {
         }
         *rows = found;
         self.stream_menu = menu;
+        // The stored progress's addon becomes the filter once its results show up, once per screen.
+        if self.stream_page.provider.as_deref().is_some_and(|provider| {
+            state
+                .groups
+                .iter()
+                .any(|group| group.id == provider && !group.streams.is_empty())
+        }) {
+            self.stream_filter = self.stream_page.provider.take();
+        }
         self.stream_groups.clone_from(&state.groups);
         self.stream_results.replace(anchor);
         if self.stream_filter.as_deref().is_some_and(|filter| {
@@ -1122,7 +1239,7 @@ fn result_row(
     a: &Desktop,
     appearance: StreamAppearance,
     cx: &Context<Player>,
-) -> (Div, Option<Div>) {
+) -> Div {
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     fixture::materialized(i);
     let label = stream
@@ -1225,66 +1342,41 @@ fn result_row(
     } else {
         main
     };
-    let more_binding = binding.clone();
-    let more = button(("stream-options", i), "⋯", cx, move |v, cx| {
-        let Some(binding) = &more_binding else { return };
-        let s = v.app();
-        if binding.current(s, false).is_none() {
-            return;
-        }
-        let index = binding.witness.index();
-        s.stream_menu = (s.stream_menu != Some(index)).then_some(index);
-        cx.notify()
-    })
-    .aria_label(crate::locale::tr(
-        cx,
-        "details_actions_menu_label",
-        "Stream actions",
-    ))
-    .rounded_full();
-
-    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-    let more = if i == 0 {
-        more.relative().child(
-            gpui::canvas(|_, _, _| (), |b, _, _, _| TEST_FIRST_STREAM_OPTIONS.set(Some(b)))
-                .absolute()
-                .inset_0(),
-        )
-    } else {
-        more
-    };
-    let result = row()
+    let pointer_binding = binding.clone();
+    row()
         .gap_1()
         .w_full()
         .pr(px(6.))
         .rounded(px(12.))
         .bg(rgba(0xffffff0d))
         .hover(|card| card.bg(rgba(0xffffff20)))
-        .child(main)
-        .child(more);
-    let menu = (a.stream_menu == Some(i)).then(|| {
-        let download = super::library::stream_download(stream, i, binding.clone(), a, cx);
-        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-        let download = download.map(|button| {
-            if crate::services::media_servers::Access::recognizes(stream) {
-                button.relative().child(
-                    gpui::canvas(
-                        |_, _, _| (),
-                        |bounds, _, _, _| SERVER_DOWNLOAD_BUTTON.set(Some(bounds)),
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
-            } else {
-                button
+        .on_mouse_down(
+            gpui::MouseButton::Right,
+            cx.listener(move |v, e: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                if let Some(binding) = &pointer_binding {
+                    v.open_stream_menu(binding, e.position, window, cx);
+                }
+            }),
+        )
+        .on_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, window, cx| {
+            // The keyboard's way to a context menu.
+            let stroke = &e.keystroke;
+            if !(stroke.key == "menu" || stroke.key == "f10" && stroke.modifiers.shift) {
+                return;
             }
-        });
-        row()
-            .flex_wrap()
-            .children(download)
-            .child(super::party::stream_action(m, vid, binding, cx))
-    });
-    (result, menu)
+            cx.stop_propagation();
+            if let Some(binding) = &binding {
+                let size = window.viewport_size();
+                v.open_stream_menu(
+                    binding,
+                    gpui::point(size.width / 2., size.height / 2.),
+                    window,
+                    cx,
+                );
+            }
+        }))
+        .child(main)
 }
 
 #[cfg(test)]

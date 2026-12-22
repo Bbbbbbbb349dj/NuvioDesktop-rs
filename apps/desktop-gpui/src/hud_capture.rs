@@ -72,7 +72,7 @@ fn capture_release_hud_states() {
             press("escape");
             press("`");
             press("up");
-            assert!(matches!(commands.try_recv(), Ok(Command::StepSpeed(false))));
+            assert!(matches!(commands.try_recv(), Ok(Command::Speed(speed)) if speed == 0.75));
             press("escape");
             press("ctrl-h");
             assert!(commands.try_recv().is_err());
@@ -86,6 +86,53 @@ fn capture_release_hud_states() {
             assert!(matches!(commands.try_recv(), Ok(Command::SubtitleDelayBy(-100))));
             assert!(matches!(commands.try_recv(), Ok(Command::SubtitleDelayBy(100))));
             assert!(matches!(commands.try_recv(), Ok(Command::StepAudio(true))));
+            for key in ["j", "shift-l", "up", "down"] {
+                press(key);
+            }
+            assert!(matches!(commands.try_recv(), Ok(Command::SeekBy(-10_000))));
+            assert!(matches!(commands.try_recv(), Ok(Command::SeekTo(6_000))));
+            // At 100 % the up key sends nothing: only the slider goes above it.
+            assert!(matches!(commands.try_recv(), Ok(Command::Volume(level)) if level == 0.95));
+            // One click pauses after the time a second one could take; two change fullscreen.
+            let mut click = |count| {
+                let (button, position) = (gpui::MouseButton::Left, gpui::point(px(512.), px(200.)));
+                fixture
+                    .update_window(win.into(), |_, window, cx| {
+                        window.simulate_mouse_move(position, cx);
+                        window.draw(cx).clear(cx);
+                        window.dispatch_event(
+                            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                                button,
+                                position,
+                                modifiers: Default::default(),
+                                click_count: count,
+                                first_mouse: false,
+                            }),
+                            cx,
+                        );
+                        window.dispatch_event(
+                            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                                button,
+                                position,
+                                modifiers: Default::default(),
+                                click_count: count,
+                            }),
+                            cx,
+                        );
+                        window.is_fullscreen()
+                    })
+                    .unwrap()
+            };
+            let windowed = click(1);
+            assert!(commands.try_recv().is_err());
+            assert_ne!(click(2), windowed);
+            assert_eq!(click(2), windowed);
+            click(1);
+            fixture.run_until_parked();
+            fixture.advance_clock(std::time::Duration::from_millis(230));
+            fixture.run_until_parked();
+            assert!(matches!(commands.try_recv(), Ok(Command::Toggle)));
+            assert!(commands.try_recv().is_err());
         }
         if matches!(width, 1024 | 640) {
             fixture.update(|cx| {

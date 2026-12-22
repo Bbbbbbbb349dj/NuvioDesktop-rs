@@ -112,7 +112,7 @@ impl Player {
                 move |v, cx| v.open_details(kind.clone(), id.clone(), cx),
             ));
         }
-        if !cloud && !upcoming && data.auto_play().is_some() {
+        if !cloud && !upcoming && data.chooses_sources() {
             let item = item.clone();
             rows.push(Row::new(
                 "material:playArrow",

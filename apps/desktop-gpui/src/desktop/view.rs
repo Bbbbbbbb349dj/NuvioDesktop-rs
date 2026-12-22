@@ -651,6 +651,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             r.child(p)
         })
         .when_some(super::addons::removal_dialog(a, cx), |r, modal| r.child(modal))
+        .when_some(super::streams::overlay(a, window, cx), |r, modal| r.child(modal))
         .when_some(super::resume_launch::overlay(a, player_idle, width, height, cx), |r, prompt| {
             r.child(prompt)
         })

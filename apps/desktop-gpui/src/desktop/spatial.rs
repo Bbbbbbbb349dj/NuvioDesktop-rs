@@ -239,7 +239,7 @@ fn scope_with_season_sheet(a: &Desktop, keep_season_sheet: bool) -> Option<Strin
             && (a.details_menu
                 || (!keep_season_sheet && a.series_ui.season_menu.is_some())
                 || a.comments.modal_open())
-        || matches!(a.page, Page::Streams { .. }) && a.stream_menu.is_some()
+        || a.stream_modal()
     {
         return None;
     }

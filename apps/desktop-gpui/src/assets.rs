@@ -52,6 +52,7 @@ impl AssetSource for Assets {
             "settings-back" => Some(include_bytes!("../assets/settings/back.svg")),
             "hero-source-down" => Some(include_bytes!("../assets/settings/hero-source-down.svg")),
             "hero-source-up" => Some(include_bytes!("../assets/settings/hero-source-up.svg")),
+            "stream-copy" => Some(include_bytes!("../assets/streams/copy.svg")),
             "nav-refresh" => Some(include_bytes!("../assets/nav/refresh.svg")),
             _ => None,
         };

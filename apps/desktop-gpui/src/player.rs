@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::hud::caption_style::CaptionLook;
 use crate::presentation::{Viewport, frame_extent, frame_extent_with_captions};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
@@ -27,7 +28,6 @@ use tokio::sync::{mpsc as signal, watch};
 #[derive(Clone, Copy, Debug)]
 pub enum Command {
     StepAudio(bool),
-    StepSpeed(bool),
     ToggleSubtitleVisibility,
     SubtitleDelayBy(i32),
     ResetSubtitleDelay,
@@ -38,7 +38,6 @@ pub enum Command {
     SeekBy(i64),
     SeekTo(i64),
     Volume(f64),
-    AdjustVolume(f64),
     Speed(f64),
     Audio(i32),
     Subtitle(i32),
@@ -49,7 +48,7 @@ pub enum Command {
 pub const SPEEDS: [f64; 8] = [0.25, 0.5, 0.75, 1., 1.25, 1.5, 1.75, 2.];
 
 /// Arrow keys wrap through the real selectable rows. Empty lists are inert.
-fn step_index(current: Option<usize>, len: usize, forward: bool) -> Option<usize> {
+pub fn step_index(current: Option<usize>, len: usize, forward: bool) -> Option<usize> {
     if len == 0 {
         return None;
     }
@@ -169,7 +168,6 @@ impl Command {
             Self::SeekBy(ms) => session.seek_by_ms(ms),
             Self::SeekTo(ms) => session.seek_to_ms(ms),
             Self::Volume(level) => session.set_volume(level),
-            Self::AdjustVolume(points) => session.adjust_volume(points),
             Self::Speed(speed) => session.set_speed(speed),
             Self::Audio(id) => {
                 session.select_audio_track(id);
@@ -226,14 +224,6 @@ impl Command {
                     if let Some(store) = choice_store {
                         store.remember_audio(session, id);
                     }
-                }
-            }
-            Self::StepSpeed(forward) => {
-                let speed = session.speed();
-                if let Some(i) = SPEEDS.iter().position(|&s| (speed - s).abs() < 0.0001)
-                    && let Some(next) = step_index(Some(i), SPEEDS.len(), forward)
-                {
-                    session.set_speed(SPEEDS[next]);
                 }
             }
             Self::ToggleSubtitleVisibility => {
@@ -350,12 +340,15 @@ struct Caption {
     local_result: Option<u64>,
 }
 type CaptionInbox = Arc<Mutex<Option<Caption>>>;
+/// The latest subtitle style asked for: quick changes replace each other.
+type LookInbox = Arc<Mutex<Option<CaptionLook>>>;
 pub struct Connection {
     pending: Overflow,
     captions: CaptionInbox,
     tx: mpsc::SyncSender<Command>,
     viewport: watch::Sender<Option<Viewport>>,
     speed_hold: Arc<AtomicU64>,
+    look: LookInbox,
     track_choices_live: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
@@ -378,6 +371,7 @@ pub(super) fn fixture_connection() -> (Connection, mpsc::Receiver<Command>) {
             pending: Default::default(),
             captions: Default::default(),
             speed_hold: Default::default(),
+            look: Default::default(),
             track_choices_live: None,
         },
         rx,
@@ -385,6 +379,12 @@ pub(super) fn fixture_connection() -> (Connection, mpsc::Receiver<Command>) {
 }
 
 impl Connection {
+    pub(crate) fn set_caption_look(&self, look: CaptionLook) {
+        if let Ok(mut inbox) = self.look.lock() {
+            *inbox = Some(look);
+        }
+    }
+
     pub fn set_speed_hold(&self, speed: Option<f64>) {
         let value = speed.filter(|value| value.is_finite() && (1.0..=4.0).contains(value));
         self.speed_hold
@@ -490,8 +490,7 @@ fn subtitle_delay_ms(session: &MpvSession) -> i32 {
     (session.f64_or("sub-delay", 0.) * 1000.).round() as i32
 }
 struct CaptionStyles {
-    plain: nuvio_core::subtitle_style::SubtitleStyleState,
-    ass: nuvio_core::subtitle_style::SubtitleStyleState,
+    look: CaptionLook,
     strip_sdh: bool,
 }
 impl TrackPreferences {
@@ -524,6 +523,10 @@ impl TrackPreferences {
         }
     }
 
+    pub(crate) fn caption_look(&self) -> Option<CaptionLook> {
+        self.style.as_ref().map(|style| style.look.clone())
+    }
+
     pub fn from_profile(prefs: crate::services::settings::PlaybackPreferences) -> Self {
         let mut tracks = Self::new(
             prefs.primary_audio,
@@ -533,8 +536,10 @@ impl TrackPreferences {
         );
         tracks.use_forced = prefs.subtitle_use_forced;
         tracks.style = Some(CaptionStyles {
-            plain: prefs.plain_subtitle_style,
-            ass: prefs.ass_subtitle_style,
+            look: CaptionLook {
+                plain: prefs.plain_subtitle_style,
+                ass: prefs.ass_subtitle_style,
+            },
             strip_sdh: prefs.subtitle_strip_sdh,
         });
         tracks
@@ -577,7 +582,7 @@ impl TrackPreferences {
 
     fn style(&self, session: &MpvSession, ass: bool) {
         let Some(style) = &self.style else { return };
-        let configured = if ass { &style.ass } else { &style.plain };
+        let configured = if ass { &style.look.ass } else { &style.look.plain };
         let (mut paint, appearance) = nuvio_core::subtitle_style::mpv_style(configured);
         paint.strip_sdh = style.strip_sdh;
         session.apply_subtitle_appearance(&appearance);
@@ -702,6 +707,8 @@ fn open_with_delivery(
     let worker_captions = captions.clone();
     let speed_hold = Arc::<AtomicU64>::default();
     let speed_mailbox = speed_hold.clone();
+    let look = LookInbox::default();
+    let look_inbox = look.clone();
     let track_choices_live = tracks
         .as_ref()
         .and_then(|p| p.choice_store.as_ref())
@@ -726,6 +733,7 @@ fn open_with_delivery(
                 &output,
                 worker_captions,
                 speed_mailbox,
+                look_inbox,
                 delivery,
                 wake,
                 pending_frame,
@@ -741,6 +749,7 @@ fn open_with_delivery(
             pending,
             captions,
             speed_hold,
+            look,
             track_choices_live,
         },
         consumer,
@@ -750,13 +759,14 @@ fn open_with_delivery(
 #[allow(clippy::too_many_arguments)]
 fn play(
     cfg: PlayerInitConfig,
-    track_preferences: Option<TrackPreferences>,
+    mut track_preferences: Option<TrackPreferences>,
     commands: mpsc::Receiver<Command>,
     deferred_commands: Overflow,
     mut viewport: watch::Receiver<Option<Viewport>>,
     output: &watch::Sender<Output>,
     captions: CaptionInbox,
     speed_hold: Arc<AtomicU64>,
+    look: LookInbox,
     delivery: Arc<Delivery>,
     wake: signal::Sender<()>,
     mut pending: signal::Receiver<()>,
@@ -911,7 +921,7 @@ fn play(
                         }
                     };
                     let Some(command) = next else { break };
-                    if matches!(command, Command::Speed(_) | Command::StepSpeed(_)) {
+                    if matches!(command, Command::Speed(_)) {
                         if let Some(base) = base_speed.take() {
                             session.set_speed(base);
                         }
@@ -930,6 +940,13 @@ fn play(
                             .and_then(|prefs| prefs.choice_store.as_ref()),
                     );
                     refresh = true;
+                }
+                if let Some(changed) = look.lock().ok().and_then(|mut inbox| inbox.take())
+                    && let Some(prefs) = track_preferences.as_mut()
+                    && let Some(style) = prefs.style.as_mut()
+                {
+                    style.look = changed;
+                    prefs.style(&session, ass_style);
                 }
                 // A latest-value mailbox is independent of queued clicks. Given a valid
                 // base rate, releasing the mouse cannot lose restoration to a full queue.
@@ -1759,7 +1776,7 @@ mod tests {
                         .any(|t| t.id == "1" && t.selected)
             });
             commands.tx.send(Command::Speed(2.)).unwrap();
-            commands.tx.send(Command::StepSpeed(true)).unwrap();
+            commands.tx.send(Command::Speed(0.25)).unwrap();
             wait_for(&updates, |out| out.playback.speed == 0.25);
             commands.tx.send(Command::SeekTo(5_000)).unwrap();
             wait_for(&updates, |out| {
@@ -1802,6 +1819,7 @@ mod mailbox_tests {
             pending: Default::default(),
             captions: Default::default(),
             speed_hold: Default::default(),
+            look: Default::default(),
             track_choices_live: None,
         };
         connection.try_send(Command::Toggle).unwrap();

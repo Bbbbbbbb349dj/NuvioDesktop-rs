@@ -35,6 +35,7 @@ nuvio-storage = { path = "../../crates/nuvio-storage" }
 nuvio-secret-store = { path = "../../crates/nuvio-secret-store" }
 nuvio-sync = { path = "../../crates/nuvio-sync" }
 nuvio-trackers = { path = "../../crates/nuvio-trackers" }
+log = "0.4"
 serde = {version="1", features=["derive"]}
 serde_json = "1"
 sha2 = "0.10"
@@ -46,11 +47,15 @@ uuid = {version = "1", features = ["v4"]}
 raw-window-handle = "0.6"
 smallvec = "1"
 
-[target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation"] }
-
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1.1", features = ["fs", "process"] }
+
+# `ui_scale.rs`, and what `crates/nuvio-platform/src/sleep.rs` uses.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Power"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5"
 
 [profile.dev]
 debug = 0

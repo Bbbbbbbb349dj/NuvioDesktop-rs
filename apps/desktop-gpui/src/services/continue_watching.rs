@@ -146,6 +146,11 @@ impl Data {
         ))
     }
 
+    /// Whether the app picks the source of a title nobody has watched yet.
+    pub(crate) fn chooses_sources(&self) -> bool {
+        self.auto_play(&MetaDetails::default(), "").is_some()
+    }
+
     /// Playing or marking a title again brings back its Next Up card.
     pub(crate) fn clear_next_up_dismissal(&self, id: &str) -> Result<()> {
         let mut prefs = self.continue_preferences()?;

@@ -96,7 +96,7 @@ fn season_image(m: &MetaDetails, season: i32) -> Option<&str> {
                 .and_then(|v| v.season_poster.as_deref())
         })
 }
-fn formatted_date(raw: &str) -> Option<String> {
+pub(super) fn formatted_date(raw: &str) -> Option<String> {
     let head = raw.split('T').next()?;
     let mut parts = head.split('-');
     let year = parts.next()?.parse::<i32>().ok()?;
@@ -895,7 +895,7 @@ impl Player {
                 v.set_episode_group_watched(meta.clone(), target.clone(), scope, expected.clone(), cx)
             }));
         }
-        if a.data.as_ref().is_some_and(|data| data.auto_play().is_some()) {
+        if a.data.as_ref().is_some_and(|data| data.chooses_sources()) {
             let (title, video) = (meta.clone(), ep.id.clone());
             rows.push(Row::new(
                 "material:playArrow",

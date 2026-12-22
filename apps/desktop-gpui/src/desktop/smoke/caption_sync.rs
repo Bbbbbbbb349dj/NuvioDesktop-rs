@@ -145,8 +145,8 @@ fn real_desktop_local_cc_auto_sync() {
         w.draw(cx).clear(cx);
     })
     .unwrap();
-    // At 1024x576, the local action sits directly above the manual-delay row.
-    click(&mut app, win, 96., 390.);
+    // The button sits below the style controls of a column that scrolls.
+    action(&mut app, win, |v, cx| v.pick_local_sync(cx));
     wait(
         &mut app,
         win,
@@ -189,8 +189,10 @@ fn real_desktop_local_cc_auto_sync() {
     });
     app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
         .unwrap();
-    let at = crate::hud::cue_button_center(0);
-    click(&mut app, win, f32::from(at.x), f32::from(at.y));
+    // The buttons sit below the style controls of a column that scrolls.
+    action(&mut app, win, |v, _| {
+        v.send(crate::player::Command::CaptureSubtitleCue)
+    });
     wait(&mut app, win, "nearest external caption cues appear", |v| {
         v.output.subtitle_cue_capture.as_ref().is_some_and(|c| {
             c.cues
@@ -205,8 +207,9 @@ fn real_desktop_local_cc_auto_sync() {
     assert!(expected > 100 && expected <= 1_500);
     shot(&mut app, win, &scratch, "local-cc-manual-cue-capture");
     // Selecting a line requests the same absolute delay as the release's cue action.
-    let at = crate::hud::cue_button_center(1);
-    click(&mut app, win, f32::from(at.x), f32::from(at.y));
+    action(&mut app, win, |v, _| {
+        v.send(crate::player::Command::ApplySubtitleCue(captured, 0))
+    });
     wait(&mut app, win, "real libmpv delay, still paused", |v| {
         v.output.subtitle_delay_ms == expected
             && v.output.subtitle_cue_capture.is_none()

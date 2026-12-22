@@ -4,7 +4,7 @@ use super::view::{button, col, heading, input, muted, row};
 use super::*;
 #[path = "party_playback_dock.rs"]
 mod playback_dock;
-use crate::player::{Command, SPEEDS};
+use crate::player::Command;
 use crate::services::party::{
     Action, Control, Correction, LocalPlayback, MediaScope, Session, View, media, public_id,
 };
@@ -407,19 +407,6 @@ impl Player {
             Command::SeekBy(ms) => Control::SeekBy(ms),
             Command::SeekTo(ms) => Control::SeekTo(ms),
             Command::Speed(rate) => Control::Speed(rate as f32),
-            Command::StepSpeed(next) => {
-                let current = self.output.playback.speed;
-                let index = SPEEDS
-                    .iter()
-                    .position(|v| (*v - current as f64).abs() < 0.0001)
-                    .unwrap_or(3);
-                let target = if next {
-                    (index + 1) % SPEEDS.len()
-                } else {
-                    (index + SPEEDS.len() - 1) % SPEEDS.len()
-                };
-                Control::Speed(SPEEDS[target] as f32)
-            }
             _ => return false,
         };
         if self.party_timeline_locked() {
@@ -775,23 +762,23 @@ impl Player {
     }
 }
 
-pub(super) fn stream_action(
-    m: &Arc<MetaDetails>,
-    video: &str,
-    binding: Option<super::streams::BoundRow>,
-    cx: &Context<Player>,
-) -> impl IntoElement {
-    col().when_some(media(m, Some(video)), |c, _| {
-        c.child(button("party-with-title", "Watch Party", cx, move |v, cx| {
-            let Some(binding) = &binding else { return };
-            let Some((meta, video, _)) = binding.current(v.app(), true) else {
-                return;
-            };
-            if let Some(target) = media(meta, Some(video)) {
-                v.open_party(Some(target), cx)
-            }
-        }))
-    })
+pub(super) fn can_start_with(meta: &MetaDetails, video: &str) -> bool {
+    media(meta, Some(video)).is_some()
+}
+
+impl Player {
+    pub(super) fn party_with_listed_stream(
+        &mut self,
+        binding: &super::streams::BoundRow,
+        cx: &mut Context<Self>,
+    ) {
+        let target = binding
+            .current(self.app(), false)
+            .and_then(|(meta, video, _)| media(meta, Some(video)));
+        if target.is_some() {
+            self.open_party(target, cx)
+        }
+    }
 }
 
 fn visible(text: &str, max: usize) -> String {

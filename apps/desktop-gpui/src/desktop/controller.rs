@@ -100,7 +100,7 @@ fn shell_input(event: &ControllerEvent) -> Option<ControllerInput> {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum PlayerAction {
     Key(&'static str, bool),
-    Volume(f64),
+    Volume(bool),
     Episodes,
     Sources,
 }
@@ -109,17 +109,17 @@ fn player_action(event: &ControllerEvent) -> Option<PlayerAction> {
     Some(match event {
         ControllerEvent::Navigate {
             direction: Axis::Up, ..
-        } => Volume(5.),
+        } => Volume(true),
         ControllerEvent::Navigate {
             direction: Axis::Down,
             ..
-        } => Volume(-5.),
+        } => Volume(false),
         ControllerEvent::Navigate {
             direction: axis,
             is_repeat,
         } => Key(direction(*axis).key(), *is_repeat),
         ControllerEvent::ButtonPressed { button } => match button {
-            XboxButton::A => Key("space", false),
+            XboxButton::A => Key("k", false),
             XboxButton::B => Key("escape", false),
             XboxButton::X => Key("a", false),
             XboxButton::Y => Key("s", false),
@@ -229,9 +229,9 @@ fn handle(
             || v.still_watching_open()
             || v.playback_panel_open()
             || v.panel.is_some() => {}
-        PlayerAction::Volume(delta) => v.send(crate::Command::AdjustVolume(delta)),
+        PlayerAction::Volume(up) => v.step_volume(up, cx),
         PlayerAction::Episodes => v.show_playback_episodes(),
-        PlayerAction::Sources => v.show_playback_sources(),
+        PlayerAction::Sources => v.show_playback_sources(cx),
     }
     cx.notify();
 }
@@ -293,7 +293,7 @@ mod tests {
             button: XboxButton::A,
         };
         assert!(matches!(shell_input(&a), Some(ControllerInput::Accept)));
-        assert_eq!(player_action(&a), Some(PlayerAction::Key("space", false)));
+        assert_eq!(player_action(&a), Some(PlayerAction::Key("k", false)));
         let released = ControllerEvent::ButtonReleased {
             button: XboxButton::A,
         };
@@ -307,6 +307,6 @@ mod tests {
             shell_input(&up),
             Some(ControllerInput::Navigate(Direction::Up))
         ));
-        assert_eq!(player_action(&up), Some(PlayerAction::Volume(5.)));
+        assert_eq!(player_action(&up), Some(PlayerAction::Volume(true)));
     }
 }
