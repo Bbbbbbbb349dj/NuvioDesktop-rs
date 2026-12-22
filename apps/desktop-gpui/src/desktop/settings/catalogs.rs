@@ -594,11 +594,14 @@ fn compact_block(rows: &[Row], snapshot: &Snapshot, cx: &gpui::Context<Player>) 
                 .child(first.addon_name.clone()),
         )
         .child(
-            muted(text(
+            muted(crate::locale_format::plural(
                 cx,
-                "settings_homescreen_addon_catalog_count",
-                "%1$d catalogs",
-                &[count(rows.len())],
+                [
+                    "settings_homescreen_addon_catalog_count.one",
+                    "settings_homescreen_addon_catalog_count.other",
+                ],
+                ["%1$d catalog", "%1$d catalogs"],
+                rows.len() as i32,
             ))
             .text_size(px(14.5)),
         );

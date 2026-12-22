@@ -148,6 +148,34 @@ mod tests {
         assert!(!is_rtl_language(Locale::load(path, "fa-IR".into()).effective));
     }
 
+    /// A text that is missing from `locales.keys` would stay in English in every language.
+    #[test]
+    fn every_text_the_app_names_is_shipped() {
+        fn sources(dir: &std::path::Path, found: &mut String) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, found);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    found.push_str(&std::fs::read_to_string(path).unwrap());
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let english = root.join("../desktop/ui/public/i18n/en.json");
+        let english: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(english).unwrap()).unwrap();
+        let mut source = String::new();
+        sources(&root.join("src"), &mut source);
+        let missing: std::collections::BTreeSet<_> = source
+            .split('"')
+            .filter(|word| word.contains('_'))
+            .filter(|word| english.contains_key(word.split('.').next().unwrap_or_default()))
+            .filter(|word| lookup("en", word).is_none())
+            .collect();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
     #[test]
     fn release_dictionaries_and_device_fallback_are_real() {
         let t = tempfile::tempdir().unwrap();
