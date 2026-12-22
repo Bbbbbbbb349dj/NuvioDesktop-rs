@@ -151,21 +151,64 @@ fn round_action(
         .on_click(cx.listener(move |v, _, _, cx| action(v, cx)))
 }
 
+/// `seriesPrimaryActionLabel`: what the play button does, and with which episode.
+fn series_action_label(
+    action: &nuvio_trackers::primary_action::SeriesPrimaryAction,
+    cx: &Context<Player>,
+) -> String {
+    use crate::locale_format::{Arg, text};
+    use nuvio_trackers::primary_action::SeriesPrimaryActionKind as Kind;
+    let code = match (action.season_number, action.episode_number) {
+        (Some(season), Some(episode)) if action.kind == Kind::UpNext => {
+            return text(
+                cx,
+                "continue_watching_up_next_episode",
+                "Next Up • S%1$d E%2$d",
+                &[Arg::Number(season), Arg::Number(episode)],
+            );
+        }
+        _ if action.kind == Kind::UpNext => {
+            return crate::locale::tr(cx, "continue_watching_up_next", "Next Up").into();
+        }
+        (Some(season), Some(episode)) => Some(text(
+            cx,
+            "compose_player_episode_code_full",
+            "S%1$d E%2$d",
+            &[Arg::Number(season), Arg::Number(episode)],
+        )),
+        (None, Some(episode)) => Some(text(
+            cx,
+            "compose_player_episode_code_episode_only",
+            "E%1$d",
+            &[Arg::Number(episode)],
+        )),
+        _ => None,
+    };
+    match (action.kind, code) {
+        (Kind::Resume, Some(code)) => text(cx, "action_resume_episode", "Resume %1$s", &[Arg::Text(&code)]),
+        (Kind::Resume, None) => crate::locale::tr(cx, "action_resume", "Resume").into(),
+        (_, Some(code)) => text(cx, "action_play_episode", "Play %1$s", &[Arg::Text(&code)]),
+        (_, None) => crate::locale::tr(cx, "action_play", "Play").into(),
+    }
+}
+
 fn actions(m: &Arc<MetaDetails>, a: &Desktop, cx: &Context<Player>) -> Div {
     let can_play = a.details.target.is_some();
-    let label = if !can_play {
-        crate::locale::tr(cx, "playback_unavailable", "Playback unavailable")
-    } else if a.details.resume_ms > 0 {
-        crate::locale::tr(cx, "action_resume", "Resume")
+    let label: gpui::SharedString = if !can_play {
+        crate::locale::tr(cx, "playback_unavailable", "Playback unavailable").into()
+    } else if let Some(action) = &a.details.series_action {
+        series_action_label(action, cx).into()
+    } else if a.details.movie_resume {
+        crate::locale::tr(cx, "action_resume", "Resume").into()
     } else {
-        crate::locale::tr(cx, "detail_btn_play", "Play")
+        crate::locale::tr(cx, "action_play", "Play").into()
     };
     let playable = a.details.target.clone();
     let parent = m.clone();
     let play = div()
         .id("show-streams")
         .role(Role::Button)
-        .aria_label(label)
+        .aria_label(label.clone())
         .tab_stop(can_play)
         .flex_1()
         .min_w_0()

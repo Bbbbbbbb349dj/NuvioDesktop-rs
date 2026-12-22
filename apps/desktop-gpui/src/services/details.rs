@@ -4,10 +4,11 @@ mod personal_rating;
 use nuvio_core::meta::MetaVideo;
 use nuvio_trackers::{
     WatchProgressEntry, WatchedState,
+    primary_action::{SeriesPrimaryAction, series_primary_action},
     progress::is_series_like,
     series::{
-        episode_playback_id, episode_watched_item, released_main_season_episodes, released_playable_episodes,
-        series_watched_item,
+        episode_playback_id, episode_watched_item, has_watched_all_main_season_episodes,
+        released_main_season_episodes, series_watched_item,
     },
 };
 use personal_rating::CachedMovieRating;
@@ -18,31 +19,15 @@ pub(crate) struct DetailsState {
     pub watched: bool,
     pub watched_episodes: std::collections::HashSet<String>,
     pub target: Option<String>,
-    pub resume_ms: i64,
+    /// The episode the play button opens and whether it resumes, follows or starts there.
+    pub series_action: Option<SeriesPrimaryAction>,
+    pub movie_resume: bool,
     pub personal_rating: Option<CachedMovieRating>,
 }
 impl Data {
     pub(crate) fn details_state(&self, m: &MetaDetails) -> Result<DetailsState> {
         let seen = WatchedState::decode(self.db.watched_payload(self.profile).map_err(err)?.as_deref());
         let progress = self.progress()?;
-        let episodes = released_playable_episodes(m, now());
-        let latest = progress
-            .entries()
-            .into_iter()
-            .filter(|e| {
-                e.parent_meta_type.eq_ignore_ascii_case(&m.kind)
-                    && e.parent_meta_id == m.id
-                    && e.is_in_progress_for_continue_watching()
-                    && (!is_series_like(&m.kind, true)
-                        || episodes.iter().any(|ep| {
-                            ep.id == e.video_id
-                                || (e.season_number.is_some()
-                                    && e.episode_number.is_some()
-                                    && ep.season == e.season_number
-                                    && ep.episode == e.episode_number)
-                        }))
-            })
-            .max_by_key(|e| e.last_updated_epoch_ms);
         let mut watched_episodes = std::collections::HashSet::new();
         let mut episode_progress = std::collections::HashMap::new();
         let entries = progress.entries();
@@ -103,21 +88,47 @@ impl Data {
             .map_err(err)?
             .as_deref()
             .is_some_and(|value| value.eq_ignore_ascii_case("text"));
-        let target = if m.kind == "movie" {
-            Some(m.default_video_id.clone().unwrap_or_else(|| m.id.clone()))
-        } else if let Some(e) = latest.as_ref() {
-            episodes
-                .iter()
-                .find(|x| x.id == e.video_id || x.season == e.season_number && x.episode == e.episode_number)
-                .map(|x| x.id.clone())
+        let series = is_series_like(&m.kind, true)
+            || m.videos.iter().any(|v| v.season.is_some() || v.episode.is_some());
+        let series_action = if series {
+            series_primary_action(
+                m,
+                &entries,
+                &seen.items(),
+                |v| seen.is_watched(&m.id, &m.kind, v.season, v.episode),
+                &nuvio_core::release_date::today_iso_date(),
+                now(),
+                self.continue_preferences()?.up_next_from_furthest_episode,
+                false,
+                true,
+            )
         } else {
-            episodes
-                .iter()
-                .find(|v| !watched_episodes.contains(&v.id))
-                .or(episodes.first())
-                .map(|v| v.id.clone())
-                .or_else(|| m.default_video_id.clone().filter(|_| m.videos.is_empty()))
+            None
         };
+        let target = if let Some(action) = &series_action {
+            let pair = action.season_number.zip(action.episode_number);
+            Some(
+                m.videos
+                    .iter()
+                    .find(|v| match pair {
+                        Some(_) => v.season.zip(v.episode) == pair,
+                        None => episode_playback_id(m, v) == action.video_id,
+                    })
+                    .map(|v| v.id.clone())
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or_else(|| action.video_id.clone()),
+            )
+        } else if m.kind == "movie" {
+            Some(m.default_video_id.clone().unwrap_or_else(|| m.id.clone()))
+        } else {
+            m.default_video_id.clone().filter(|_| m.videos.is_empty())
+        };
+        let movie_resume = !series
+            && entries.iter().any(|e| {
+                e.parent_meta_id == m.id
+                    && e.parent_meta_type.eq_ignore_ascii_case(&m.kind)
+                    && e.is_in_progress_for_continue_watching()
+            });
         Ok(DetailsState {
             episode_progress,
             season_text_mode,
@@ -125,7 +136,8 @@ impl Data {
                 || seen.is_fully_watched_series(&m.id, &m.kind),
             watched_episodes,
             target,
-            resume_ms: latest.map_or(0, |e| e.player_resume_position_ms()),
+            series_action,
+            movie_resume,
             personal_rating: self.cached_personal_movie_rating(m, now()),
         })
     }
@@ -164,7 +176,8 @@ impl Data {
             }
         }
         let stamp = now();
-        self.db
+        let marked = self
+            .db
             .update_watched_with_progress(self.profile, |w, p| {
                 let mut watched = WatchedState::decode(w);
                 let mut progress = WatchProgressState::decode(p);
@@ -189,7 +202,7 @@ impl Data {
                         || watched.is_fully_watched_series(&m.id, &m.kind)
                 };
                 if !previously && series && ep.is_none() && available.is_empty() {
-                    return (None, None, ());
+                    return (None, None, false);
                 }
                 if previously {
                     watched.unmark(&items);
@@ -200,10 +213,50 @@ impl Data {
                     watched.set_fully_watched_series(&m.kind, &m.id, !previously && ep.is_none());
                 }
                 let changed = !progress.clear_progress(&clear_ids, Some(&m.id)).is_empty();
-                (Some(watched.encode()), changed.then(|| progress.encode()), ())
+                (
+                    Some(watched.encode()),
+                    changed.then(|| progress.encode()),
+                    !previously,
+                )
             })
             .map_err(err)?;
+        if marked && series {
+            self.clear_next_up_dismissal(&m.id)?;
+            self.note_finished_series(m)?;
+        }
         self.details_state(m)
+    }
+
+    /// Marks the series itself once every released episode of its seasons has been watched. The
+    /// opposite is left to the watched actions: here the history may not be complete yet.
+    pub(crate) fn note_finished_series(&self, meta: &MetaDetails) -> Result<()> {
+        if !is_series_like(&meta.kind, true) {
+            return Ok(());
+        }
+        let stamp = now();
+        self.db
+            .update_watched_with_progress(self.profile, |w, p| {
+                let mut watched = WatchedState::decode(w);
+                let entries = WatchProgressState::decode(p).entries();
+                let finished = has_watched_all_main_season_episodes(meta, stamp, |ep| {
+                    watched.is_watched(&meta.id, &meta.kind, ep.season, ep.episode)
+                        || entries
+                            .iter()
+                            .any(|e| e.is_effectively_completed() && progress_matches_episode(e, meta, ep))
+                });
+                if !finished {
+                    return (None, None, ());
+                }
+                let has_mark = watched.is_watched(&meta.id, &meta.kind, None, None);
+                if !watched.set_fully_watched_series(&meta.kind, &meta.id, true) && has_mark {
+                    return (None, None, ());
+                }
+                if !has_mark {
+                    watched.mark(&[series_watched_item(meta)], stamp);
+                }
+                (Some(watched.encode()), None, ())
+            })
+            .map_err(err)
     }
 }
 #[cfg(test)]
@@ -252,6 +305,72 @@ mod tests {
         assert!(main.toggle_title_watched(&movie, Some(&movie.videos[1])).is_err());
         let status = main.toggle_title_watched(&movie, None).unwrap();
         assert!(status.watched && status.watched_episodes.contains("released"));
+    }
+
+    #[test]
+    fn play_follows_the_watched_episodes_instead_of_the_first_gap() {
+        use nuvio_trackers::primary_action::SeriesPrimaryActionKind as Kind;
+        let db = Arc::new(Database::open_in_memory().unwrap());
+        let data = Data::new(db.clone(), 1, 1).unwrap();
+        let episode = |season, episode| MetaVideo {
+            id: format!("source-{season}-{episode}"),
+            available: true,
+            season: Some(season),
+            episode: Some(episode),
+            released: Some("2005-01-01".into()),
+            ..Default::default()
+        };
+        let show = MetaDetails {
+            id: "show".into(),
+            kind: "series".into(),
+            videos: vec![
+                episode(1, 1),
+                episode(1, 2),
+                episode(2, 1),
+                episode(2, 2),
+                episode(2, 3),
+            ],
+            ..Default::default()
+        };
+        let state = data.details_state(&show).unwrap();
+        assert_eq!(state.target.as_deref(), Some("source-1-1"));
+        assert_eq!(state.series_action.unwrap().kind, Kind::Play);
+
+        let mut prefs = data.continue_preferences().unwrap();
+        prefs.add_dismissed("show");
+        data.store_dismissals(&prefs).unwrap();
+        let state = data.toggle_title_watched(&show, Some(&show.videos[3])).unwrap();
+        assert!(!data.continue_preferences().unwrap().is_dismissed("show"));
+        assert_eq!(state.target.as_deref(), Some("source-2-3"));
+        assert_eq!(state.series_action.unwrap().kind, Kind::UpNext);
+
+        let mut row = WatchProgressEntry::new("series", "show", "series", "show:1:2", "Show");
+        (row.season_number, row.episode_number) = (Some(1), Some(2));
+        (row.last_position_ms, row.duration_ms) = (300_000, 1_200_000);
+        row.last_updated_epoch_ms = now() + 1_000;
+        db.update_watch_progress(1, |_| {
+            let mut state = nuvio_trackers::WatchProgressState::default();
+            state.apply_external_progress(vec![row.clone()]);
+            (Some(state.encode()), ())
+        })
+        .unwrap();
+        let state = data.details_state(&show).unwrap();
+        assert_eq!(state.target.as_deref(), Some("source-1-2"));
+        assert_eq!(state.series_action.unwrap().kind, Kind::Resume);
+
+        for i in [0, 1, 2] {
+            assert!(
+                !data
+                    .toggle_title_watched(&show, Some(&show.videos[i]))
+                    .unwrap()
+                    .watched
+            );
+        }
+        assert!(
+            data.toggle_title_watched(&show, Some(&show.videos[4]))
+                .unwrap()
+                .watched
+        );
     }
 }
 
@@ -476,6 +595,9 @@ impl Data {
             .map_err(err)?;
         if !applied {
             return Err("Watched activity changed. Reopen the watched actions and try again.".into());
+        }
+        if expected.iter().any(|(_, marked)| !marked) {
+            self.clear_next_up_dismissal(&meta.id)?;
         }
         self.details_state(meta)
     }

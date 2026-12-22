@@ -44,7 +44,7 @@ use nuvio_net::{HttpClient, NetConfig};
 use nuvio_storage::Database;
 use nuvio_sync::{Accounts, ProfileState, Server};
 use nuvio_trackers::progress::resolve_stream_resume_state;
-use nuvio_trackers::{StreamResumeState, WatchProgressPlaybackSession, WatchProgressState};
+use nuvio_trackers::{StreamResumeState, WatchProgressPlaybackSession, WatchProgressState, WatchedState};
 use std::{
     path::Path,
     sync::Arc,
@@ -526,16 +526,33 @@ impl Data {
         let Some(row) = s.entry_at(p.position_ms, p.duration_ms, p.ended, now()) else {
             return Ok(());
         };
-        self.db
-            .update_watch_progress(self.profile, |prev| {
-                let mut state = WatchProgressState::decode(prev);
+        // A service that owns the finished history records the watched mark itself.
+        let marks_watched = !self.watch_progress_source()?.owns_completed_history_projection();
+        let row = self
+            .db
+            .update_watched_with_progress(self.profile, |watched, progress| {
+                let mut state = WatchProgressState::decode(progress);
                 let before = state.encode();
                 let row = state.resolve_identity(row.clone());
-                state.apply_playback(row, false);
+                state.apply_playback(row.clone(), false);
                 let after = state.encode();
-                ((before != after).then_some(after), ())
+                let seen = marks_watched
+                    .then(|| {
+                        nuvio_trackers::watched::watched_item_from_progress(&row.normalized_completion())
+                    })
+                    .flatten()
+                    .map(|item| {
+                        let mut watched = WatchedState::decode(watched);
+                        watched.mark(std::slice::from_ref(&item), now());
+                        watched.encode()
+                    });
+                (seen, (before != after).then_some(after), row)
             })
-            .map_err(err)
+            .map_err(err)?;
+        if row.clears_next_up_dismissals() {
+            self.clear_next_up_dismissal(&row.parent_meta_id)?;
+        }
+        Ok(())
     }
     pub fn recent_enabled(&self) -> Result<bool> {
         let key = nuvio_storage::profile_setting_key("recent_searches_enabled", self.profile);
