@@ -1,17 +1,6 @@
 name: Linux native verification
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'apps/desktop-gpui/src/**'
-      - 'apps/desktop-gpui/assets/**'
-      - 'apps/desktop-gpui/Cargo.*'
-      - 'apps/desktop-gpui/build.rs'
-      - 'apps/desktop-gpui/locales.keys'
-      - 'apps/desktop-gpui/tools/package-native/**'
-      - 'apps/desktop/ui/public/i18n/**'
-      - 'crates/**'
 permissions:
   contents: read
 jobs:

@@ -1,15 +1,6 @@
 name: Scoped fresh Linux visual gate
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/paired-visual.yml"
-      - "apps/desktop-gpui/src/assets.rs"
-      - "apps/desktop-gpui/src/desktop/startup.rs"
-      - "apps/desktop-gpui/tools/verify-paired-ci.sh"
-      - "apps/desktop-gpui/tools/reference-app/check-paired-ci.py"
-      - "tools/paired-observation/**"
 permissions:
   contents: read
 jobs:

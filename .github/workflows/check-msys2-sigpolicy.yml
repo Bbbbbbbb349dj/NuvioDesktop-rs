@@ -1,11 +1,6 @@
 name: Read-only Windows MSYS2 package policy preflight
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/check-msys2-sigpolicy.yml'
-      - 'tools/msys2-siglevel/**'
 permissions:
   contents: read
 jobs:

@@ -1,11 +1,6 @@
 name: Replay packaged Linux local profile
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/replay-linux-package.yml"
-      - "tools/desktop-smoke/**"
 permissions:
   contents: read
   actions: read

@@ -1,22 +1,13 @@
 name: Native host builds
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/native-hosts.yml"
-      - "apps/desktop-gpui/src/**"
-      - "apps/desktop-gpui/assets/**"
-      - "apps/desktop-gpui/Cargo.*"
-      - "apps/desktop-gpui/build.rs"
-      - "apps/desktop-gpui/locales.keys"
-      - "apps/desktop-gpui/tools/test-native-decoder.py"
-      - "apps/desktop-gpui/tools/package-native/package.py"
-      - "apps/desktop/ui/public/**"
-      - "apps/desktop/src-tauri/icons/icon.icns"
-      - "tools/windows-console/verify-windows-subsystem.ps1"
-      - "tools/msys2-siglevel/sigpolicy.py"
-      - "crates/**"
+    inputs:
+      platform:
+        description: "Run just the one explicitly requested native host"
+        required: true
+        type: choice
+        default: windows-2022
+        options: [windows-2022, macos-15]
 permissions:
   contents: read
 concurrency:
@@ -24,17 +15,11 @@ concurrency:
   cancel-in-progress: false
 jobs:
   native:
-    if: github.repository == 'haaihond/nuvio-gpui'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { host: windows-2022, target: x86_64-pc-windows-msvc, exe: nuvio-gpui.exe }
-          - { host: macos-15, target: aarch64-apple-darwin, exe: nuvio-gpui }
-    runs-on: ${{ matrix.host }}
+    if: github.repository == 'haaihond/nuvio-gpui' && github.ref == 'refs/heads/main' && (inputs.platform == 'windows-2022' || inputs.platform == 'macos-15')
+    runs-on: ${{ inputs.platform }}
     timeout-minutes: 90
     env:
-      TARGET: ${{ matrix.target }}
+      TARGET: ${{ inputs.platform == 'windows-2022' && 'x86_64-pc-windows-msvc' || 'aarch64-apple-darwin' }}
       RUSTUP_TOOLCHAIN: '1.100.1'
       CARGO_INCREMENTAL: '0'
     defaults:
@@ -116,8 +101,8 @@ jobs:
           "$bundle/MacOS/nuvio-gpui" --help
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: native-cli-${{ matrix.target }}-${{ github.sha }}
-          path: apps/desktop-gpui/target/${{ matrix.target }}/release/${{ matrix.exe }}
+          name: native-cli-${{ inputs.platform == 'windows-2022' && 'x86_64-pc-windows-msvc' || 'aarch64-apple-darwin' }}-${{ github.sha }}
+          path: apps/desktop-gpui/target/${{ inputs.platform == 'windows-2022' && 'x86_64-pc-windows-msvc' || 'aarch64-apple-darwin' }}/release/${{ inputs.platform == 'windows-2022' && 'nuvio-gpui.exe' || 'nuvio-gpui' }}
           retention-days: 7
           if-no-files-found: error
       - name: Install Homebrew core bottles with package-manager checksum verification

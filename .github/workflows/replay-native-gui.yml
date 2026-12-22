@@ -1,25 +1,21 @@
 name: Replay verified Windows and macOS native GUI launch
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/replay-native-gui.yml"
-      - "tools/platform-gui/**"
+    inputs:
+      platform:
+        description: "Run just the one explicitly requested native host"
+        required: true
+        type: choice
+        default: windows-2022
+        options: [windows-2022, macos-15]
 permissions:
   contents: read
   actions: read
 jobs:
   gui:
-    if: github.repository == 'haaihond/nuvio-gpui'
+    if: github.repository == 'haaihond/nuvio-gpui' && github.ref == 'refs/heads/main' && (inputs.platform == 'windows-2022' || inputs.platform == 'macos-15')
     timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { host: windows-2022, target: x86_64-pc-windows-msvc, sha256: c6ad33e9d54ef4be633c5fd8d5a181816ad5fad873bb7b67bec420eaf6ee01c0 }
-          - { host: macos-15, target: aarch64-apple-darwin, sha256: ec1202cf6bf01064bdef96954d1082f3eb74257325fecf2f254e504a0555da9b }
-    runs-on: ${{ matrix.host }}
+    runs-on: ${{ inputs.platform }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -35,7 +31,7 @@ jobs:
       - name: Fetch only the exact existing native executable build
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: native-cli-${{ matrix.target }}-f1ef2d5fd2e18e9022fcd3ab9fd837c56ba3f60a
+          name: native-cli-${{ inputs.platform == 'windows-2022' && 'x86_64-pc-windows-msvc' || 'aarch64-apple-darwin' }}-f1ef2d5fd2e18e9022fcd3ab9fd837c56ba3f60a
           repository: haaihond/nuvio-gpui
           run-id: 51020396237
           github-token: ${{ github.token }}
@@ -48,7 +44,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          EXPECTED_SHA256: ${{ matrix.sha256 }}
+          EXPECTED_SHA256: ${{ inputs.platform == 'windows-2022' && 'c6ad33e9d54ef4be633c5fd8d5a181816ad5fad873bb7b67bec420eaf6ee01c0' || 'ec1202cf6bf01064bdef96954d1082f3eb74257325fecf2f254e504a0555da9b' }}
         run: |
           $bin = Join-Path $env:RUNNER_TEMP 'verified-gui-executable/nuvio-gpui.exe'
           ./tools/platform-gui/verify-windows-visible-client.ps1 -Executable $bin -ExpectedSha256 $env:EXPECTED_SHA256
@@ -56,7 +52,7 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         env:
-          EXPECTED_SHA256: ${{ matrix.sha256 }}
+          EXPECTED_SHA256: ${{ inputs.platform == 'windows-2022' && 'c6ad33e9d54ef4be633c5fd8d5a181816ad5fad873bb7b67bec420eaf6ee01c0' || 'ec1202cf6bf01064bdef96954d1082f3eb74257325fecf2f254e504a0555da9b' }}
         run: |
           set -euo pipefail
           bin="$RUNNER_TEMP/verified-gui-executable/nuvio-gpui"

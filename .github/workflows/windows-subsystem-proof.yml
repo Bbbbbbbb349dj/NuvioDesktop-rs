@@ -1,11 +1,6 @@
 name: Verify Windows desktop and CLI subsystem choice
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/windows-subsystem-proof.yml"
-      - "tools/windows-console/**"
 permissions:
   contents: read
   actions: read

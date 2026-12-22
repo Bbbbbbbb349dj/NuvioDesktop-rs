@@ -1,5 +1,10 @@
 # Native GPUI migration checklist
 
+## GitHub Actions budget: owner request required
+
+All 11 dedicated-repository workflows are **manual only**. Ordinary pushes, source changes and changes to prior build-request records must not schedule hosted runs. Run inexpensive local checks first, batch related changes, and use an existing matching artifact before proposing a rebuild. Legacy dual-host workflows now require selecting one native OS per invocation, never both implicitly. Agent-operated hosted verification needs an explicit new owner request for the specific minimal job; prior permissions and historical requests are not a standing budget. Current in-flight verification predates this policy and is not automatically repeated. No Actions on the old repository.
+
+
 ## Dedicated verification follow-up: synthetic Auth submission and native journey receipts
 
 - The old Windows EXE is an offline-only console-subsystem build. The new GUI-subsystem source and separate opt-in Windows public-client configuration are already in the preceding work; this verification-only change does not change either Windows executable or contact any live account service.

@@ -1,8 +1,5 @@
 name: Official public-config Windows account-enabled build
 on:
-  push:
-    branches: [main]
-    paths: ["build-requests/windows-official-account.txt"]
   workflow_dispatch:
     inputs:
       confirm_official_public_config:
@@ -14,7 +11,7 @@ permissions:
   contents: read
 jobs:
   account-build:
-    if: github.repository == 'haaihond/nuvio-gpui' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm_official_public_config == true)
+    if: github.repository == 'haaihond/nuvio-gpui' && github.ref == 'refs/heads/main' && inputs.confirm_official_public_config == true
     runs-on: windows-2022
     timeout-minutes: 90
     env:

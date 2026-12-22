@@ -1,9 +1,6 @@
 name: Synthetic offline login and password grant
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ["build-requests/windows-official-account.txt", ".github/workflows/synthetic-login.yml", "tools/synthetic-login/**"]
 permissions:
   contents: read
 jobs:
