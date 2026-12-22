@@ -131,12 +131,45 @@ pub(super) fn rail(
     cx: &Context<Player>,
 ) -> Div {
     let look = look(a);
+    let leads_on = rail.skip as usize > preview_limit(room.width, room.pad, look.width) || rail.more;
+    let all = rail.clone();
+    let open = leads_on.then_some(move |v: &mut Player, cx: &mut Context<Player>| {
+        v.open_catalog(all.clone(), cx);
+    });
+    let head = header(("shelf-head", index), title, room.pad, open, a, cx);
+    shelf(rail, index, head, services::home::ROW_ITEMS, room, a, cx)
+}
+
+/// A row with everything a search found, which leads nowhere else.
+pub(super) fn found(
+    rail: &Arc<Rail>,
+    index: usize,
+    title: String,
+    room: Room<'_>,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Div {
+    let open = None::<fn(&mut Player, &mut Context<Player>)>;
+    let head = header(("shelf-head", index), title, room.pad, open, a, cx);
+    shelf(rail, index, head, usize::MAX, room, a, cx)
+}
+
+fn shelf(
+    rail: &Arc<Rail>,
+    index: usize,
+    head: Stateful<Div>,
+    most: usize,
+    room: Room<'_>,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Div {
+    let look = look(a);
     let key = ShelfKey::Catalog {
         provider: rail.catalog.manifest.id.clone(),
         kind: rail.catalog.entry.kind.clone(),
         id: rail.catalog.entry.id.clone(),
     };
-    let count = rail.items.len().min(services::home::ROW_ITEMS);
+    let count = rail.items.len().min(most);
     let offset = -f32::from(room.scrolls.handle(key.clone()).offset().x);
     let near = window(offset, room.width, room.pad, look.width, count);
     let stride = look.width + GAP;
@@ -157,17 +190,12 @@ pub(super) fn rail(
             cx,
         ));
     }
-    let leads_on = rail.skip as usize > preview_limit(room.width, room.pad, look.width) || rail.more;
-    let all = rail.clone();
-    let open = leads_on.then_some(move |v: &mut Player, cx: &mut Context<Player>| {
-        v.open_catalog(all.clone(), cx);
-    });
     div()
         .flex()
         .flex_col()
         .gap(px(10.))
         .pb(px(12.))
-        .child(header(("shelf-head", index), title, room.pad, open, a, cx))
+        .child(head)
         .child(room.scrolls.shelf(
             ("shelf", index),
             key,

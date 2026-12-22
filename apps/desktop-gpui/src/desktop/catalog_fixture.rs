@@ -499,19 +499,13 @@ fn real_desktop_search_and_addon_management() {
         app.run_until_parked();
         std::thread::sleep(Duration::from_millis(12));
     }
-    action(&mut app, win, |v, cx| {
-        let c = v.app().data.as_ref().unwrap().catalogs().unwrap().remove(0);
-        v.discover_page(c, Some("Drama".into()), false, cx);
-    });
+    action(&mut app, win, |v, cx| v.discover_genre(Some("Drama"), cx));
     wait(&mut app, win, "real genre query", |a| {
-        !a.loading && server.queried("genre=Drama")
+        a.discovery.discover_settled() && server.queried("genre=Drama")
     });
-    action(&mut app, win, |v, cx| {
-        let c = v.app().data.as_ref().unwrap().catalogs().unwrap().remove(0);
-        v.discover_page(c, Some("Drama".into()), true, cx);
-    });
+    action(&mut app, win, |v, cx| v.discover_genre(None, cx));
     wait(&mut app, win, "real paged genre query", |a| {
-        !a.loading && server.queried("genre=Drama&skip=1")
+        a.discovery.discover_settled() && server.queried("genre=Drama&skip=1")
     });
     assert_eq!(data.search_history().unwrap(), ["owl"]);
     let type_query = |app: &mut HeadlessAppContext, text: &'static str| {
@@ -549,11 +543,13 @@ fn real_desktop_search_and_addon_management() {
     type_query(&mut app, "nothing");
     app.run_until_parked();
     draw(&mut app, win);
-    let pending = app.capture_screenshot(win.into()).unwrap();
-    assert_eq!(
-        pending.get_pixel(850, 200).0[..3],
-        [13, 13, 13],
-        "the empty card must not paint before debounce or a completed response"
+    assert!(
+        action(&mut app, win, |v, _| v
+            .app()
+            .discovery
+            .completed_search()
+            .is_none()),
+        "nothing is known to be empty before debounce or a completed response"
     );
     assert!(!server.queried("search=nothing"));
     app.advance_clock(Duration::from_millis(350));
@@ -621,9 +617,8 @@ fn real_desktop_search_and_addon_management() {
     assert_eq!(data.search_history().unwrap(), ["owl"]);
     action(&mut app, win, |v, cx| v.remove_recent("owl".into(), cx));
     wait(&mut app, win, "recent removed", |a| {
-        !a.loading && a.searches.is_empty()
+        a.searches.is_empty() && data.search_history().unwrap().is_empty()
     });
-    assert!(data.search_history().unwrap().is_empty());
     app.update_window(win.into(), |_, w, cx| {
         let position = point(px(984.), px(96.));
         w.simulate_mouse_move(position, cx);
@@ -981,7 +976,7 @@ fn real_desktop_discover_popup_keeps_results_in_place() {
     });
     action(&mut app, win, |v, cx| v.section(Section::Search, cx));
     wait(&mut app, win, "supplier Discover result", |a| {
-        !a.loading && server.queried("/catalog/movie/featured.json")
+        a.discovery.discover_settled() && server.queried("/catalog/movie/featured.json")
     });
     draw(&mut app, win);
     wait(&mut app, win, "guarded artwork decoded", |a| {

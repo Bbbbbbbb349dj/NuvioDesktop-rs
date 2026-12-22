@@ -1,17 +1,23 @@
 //! The native Discover popup is attached to its chip, not inserted into the result grid.
-use super::*;
+use super::{
+    discover::Discover,
+    search::kind_label,
+    view::{col, row},
+    *,
+};
+use crate::locale::tr;
 use gpui::{
     FocusHandle, FontWeight, KeyDownEvent, Role, ScrollHandle, Stateful, Window, anchored, canvas, deferred,
     px, rgb, svg,
 };
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
 use std::rc::Rc;
 
 #[derive(Clone)]
 enum Action {
-    Catalog(Catalog),
-    Genre(Catalog, Option<String>),
+    Kind(String),
+    Catalog(String),
+    Genre(Option<String>),
 }
 #[derive(Clone)]
 struct OptionRow {
@@ -20,46 +26,30 @@ struct OptionRow {
     action: Action,
 }
 
-fn options(d: &Discovery, filter: Filter) -> Vec<OptionRow> {
+fn options(d: &Discover, filter: Filter, cx: &gpui::App) -> Vec<OptionRow> {
     match filter {
         Filter::Kind => {
-            let types: BTreeSet<_> = d
-                .sources
-                .iter()
-                .map(|catalog| catalog.entry.kind.as_str())
-                .collect();
-            types
-                .into_iter()
-                .filter_map(|kind| {
-                    let source = d.sources.iter().find(|c| c.entry.kind == kind)?.clone();
-                    Some(OptionRow {
-                        label: kind_label(kind).into(),
-                        selected: d.kind.as_deref() == Some(kind),
-                        action: Action::Catalog(source),
-                    })
-                })
-                .collect()
-        }
-        Filter::Catalog => d
-            .sources
-            .iter()
-            .filter(|c| Some(&c.entry.kind) == d.kind.as_ref())
-            .cloned()
-            .map(|catalog| OptionRow {
-                selected: d.selected.as_deref() == Some(key(&catalog).as_str()),
-                label: catalog.entry.name.clone(),
-                action: Action::Catalog(catalog),
-            })
-            .collect(),
-        Filter::Genre => {
-            let Some(source) = d
-                .sources
-                .iter()
-                .find(|c| d.selected.as_deref() == Some(key(c).as_str()))
-            else {
-                return Vec::new();
+            let row = |kind: &str| OptionRow {
+                label: kind_label(kind, cx),
+                selected: d.kind.as_deref() == Some(kind),
+                action: Action::Kind(kind.into()),
             };
-            let Some(extra) = source.entry.extra("genre") else {
+            d.kinds().into_iter().map(row).collect()
+        }
+        Filter::Catalog => {
+            let same = d
+                .sources
+                .iter()
+                .filter(|source| Some(&source.kind) == d.kind.as_ref());
+            same.map(|source| OptionRow {
+                selected: d.selected.as_ref() == Some(&source.key),
+                label: source.catalog.entry.name.clone(),
+                action: Action::Catalog(source.key.clone()),
+            })
+            .collect()
+        }
+        Filter::Genre => {
+            let Some(extra) = d.source().and_then(|source| source.catalog.entry.extra("genre")) else {
                 return Vec::new();
             };
             let all = (!extra.is_required).then_some(None);
@@ -67,8 +57,10 @@ fn options(d: &Discovery, filter: Filter) -> Vec<OptionRow> {
                 .chain(extra.options.iter().cloned().map(Some))
                 .map(|genre| OptionRow {
                     selected: genre == d.genre,
-                    label: genre.clone().unwrap_or_else(|| "All Genres".into()),
-                    action: Action::Genre(source.clone(), genre),
+                    label: genre
+                        .clone()
+                        .unwrap_or_else(|| tr(cx, "discover_all_genres", "All Genres").into()),
+                    action: Action::Genre(genre),
                 })
                 .collect()
         }
@@ -94,7 +86,7 @@ impl Drop for Popup {
 }
 
 pub(super) fn open(v: &mut Player, filter: Filter, cx: &mut Context<Player>) {
-    let entries = options(&v.app().discovery, filter);
+    let entries = options(&v.app().discovery.discover, filter, cx);
     if entries.is_empty() {
         return;
     }
@@ -138,31 +130,11 @@ fn select(v: &mut Player, row: OptionRow, w: &mut Window, cx: &mut Context<Playe
     if !dismiss(v, w, cx) || row.selected {
         return;
     }
-    let (source, selected_genre) = match row.action {
-        Action::Catalog(source) => (source, None),
-        Action::Genre(source, genre) => (source, Some(genre)),
-    };
-    let id = key(&source);
-    let Some(catalog) = v
-        .app()
-        .discovery
-        .sources
-        .iter()
-        .find(|c| key(c) == id && usable(c))
-        .cloned()
-    else {
-        return;
-    };
-    let genre = selected_genre.unwrap_or_else(|| first_genre(&catalog));
-    let extra = catalog.entry.extra("genre");
-    if (genre.is_none() && extra.is_some_and(|extra| extra.is_required))
-        || genre
-            .as_ref()
-            .is_some_and(|chosen| !extra.is_some_and(|extra| extra.options.contains(chosen)))
-    {
-        return;
+    match row.action {
+        Action::Kind(kind) => v.choose_discover_kind(&kind, cx),
+        Action::Catalog(key) => v.choose_discover(&key, cx),
+        Action::Genre(genre) => v.choose_discover_genre(genre, cx),
     }
-    v.discover_page(catalog, genre, false, cx);
 }
 
 fn key_down(v: &mut Player, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Player>) {
@@ -303,14 +275,11 @@ fn panel(open: &Popup, cx: &Context<Player>) -> Stateful<Div> {
 
 pub(super) fn chip(a: &Desktop, filter: Filter, i: usize, label: &str, cx: &Context<Player>) -> Div {
     let d = &a.discovery;
-    let enabled = match filter {
-        Filter::Genre => d
-            .sources
-            .iter()
-            .find(|c| d.selected.as_deref() == Some(key(c).as_str()))
-            .and_then(|c| c.entry.extra("genre"))
-            .is_some_and(|extra| !extra.options.is_empty()),
-        _ => !options(d, filter).is_empty(),
+    let enabled = !options(&d.discover, filter, cx).is_empty();
+    let name = match filter {
+        Filter::Kind => tr(cx, "discover_select_type", "Select Type"),
+        Filter::Catalog => tr(cx, "discover_select_catalog", "Select Catalog"),
+        Filter::Genre => tr(cx, "discover_select_genre", "Select Genre"),
     };
     let open = d.popup.as_ref().filter(|open| open.filter == filter);
     let mut content = row()
@@ -340,7 +309,7 @@ pub(super) fn chip(a: &Desktop, filter: Filter, i: usize, label: &str, cx: &Cont
     if enabled {
         content = content
             .role(Role::Button)
-            .aria_label(label.to_owned())
+            .aria_label(format!("{name}: {label}"))
             .aria_expanded(open.is_some())
             .tab_index(0)
             .cursor_pointer()

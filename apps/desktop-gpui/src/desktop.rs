@@ -56,6 +56,7 @@ pub(crate) mod playback_navigation;
 pub(crate) mod playback_subtitles;
 mod poster_actions;
 mod poster_card;
+mod poster_grid;
 mod player_drawers;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 use player_drawers::drawer_source;
@@ -91,7 +92,7 @@ mod view;
 mod zoom_menu;
 use crate::{
     Player,
-    services::{self, Browse, Data, Host, Rail},
+    services::{self, Data, Host, Rail},
 };
 pub(crate) use account_sync::settle_accounts;
 use futures::FutureExt;

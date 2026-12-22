@@ -110,10 +110,10 @@ pub struct Shelf {
     pub library: String,
     pub next: Option<usize>,
 }
-/// A private search result is not an addon catalog; it has no manifest or More route.
+/// What a server found of one kind.
 pub struct SearchSection {
+    pub connection: String,
     pub name: String,
-    pub provider: &'static str,
     pub kind: ServerMediaKind,
     pub items: Vec<MetaPreview>,
 }
@@ -452,32 +452,26 @@ impl Data {
                 .search(&session, kind, &libraries, query, 30)
                 .await
                 .map_err(safe_error)?;
+            let manifests = self.manifests_for(&session)?;
             let mut ids = std::collections::HashSet::new();
             let items = titles
                 .into_iter()
                 .take(30)
                 .filter_map(|title| {
-                    let row = title.preview;
+                    let row = &title.preview;
                     if row.kind != kind.content_type()
-                        || ServerItemRef::parse(Some(&row.id)).is_none_or(|r| r.connection_id != id)
                         || row.id.contains(&session.token)
                         || !ids.insert(row.id.clone())
                     {
                         return None;
                     }
-                    // Do not hand credentialed artwork, links or freeform provider metadata
-                    // to the shared art, popup or metadata lookup paths.
-                    Some(MetaPreview {
-                        id: row.id,
-                        kind: row.kind,
-                        name: text(&row.name, &session.token),
-                        ..MetaPreview::default()
-                    })
+                    home::preview(title, &session, &manifests)
                 })
                 .collect::<Vec<_>>();
+            self.list_server_titles(&items);
             let section: Result<_> = Ok((!items.is_empty()).then(|| SearchSection {
+                connection: id,
                 name: text(&session.connection.name, &session.token),
-                provider: provider_name(&session.connection.provider_id),
                 kind,
                 items,
             }));
@@ -990,7 +984,12 @@ pub(crate) mod tests {
         assert_eq!(sections[0].items.len(), 1);
         let hit = &sections[0].items[0];
         assert!(!hit.name.contains(TOKEN) && hit.name.contains("[hidden]"));
-        assert!(hit.poster.is_none() && hit.banner.is_none() && hit.description.is_none());
+        // Pictures are the server's own, and nothing says how to sign in to it.
+        let pictures = [&hit.poster, &hit.banner, &hit.logo];
+        assert!(pictures.into_iter().flatten().all(|url| url.starts_with(&fixture.base)));
+        let told = [&hit.poster, &hit.banner, &hit.logo, &hit.description];
+        assert!(told.into_iter().flatten().all(|text| !text.contains(TOKEN)));
+        assert!(data.engines.servers.lists(&hit.id));
         assert_eq!(
             ServerItemRef::parse(Some(&hit.id)).unwrap().item_id,
             "fixture-movie"

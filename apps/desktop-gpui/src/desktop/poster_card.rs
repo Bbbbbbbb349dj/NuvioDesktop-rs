@@ -62,6 +62,8 @@ pub(super) struct Look {
     pub(super) width: f32,
     pub(super) height: f32,
     pub(super) landscape: bool,
+    /// The name and date as grids of posters have them (`PosterGridTile`).
+    pub(super) tile: bool,
 }
 impl Look {
     /// `PosterLandscapeAspectRatio`, or the posters' own shape.
@@ -70,6 +72,7 @@ impl Look {
             width,
             height: (width / if landscape { 1.77 } else { 0.675 }).round(),
             landscape,
+            tile: false,
         }
     }
 }
@@ -78,6 +81,7 @@ impl Look {
 #[derive(Clone)]
 struct Over {
     width: f32,
+    radius: f32,
     scrim: bool,
     logo: Option<(art::Artwork, ImageCache, String)>,
     title: Option<String>,
@@ -104,6 +108,7 @@ impl Over {
                     .right_0()
                     .bottom_0()
                     .h(px(height * 0.42))
+                    .rounded_b(px(self.radius * scale))
                     .bg(linear_gradient(
                         180.,
                         linear_color_stop(rgba(0), 0.),
@@ -254,6 +259,7 @@ pub(super) fn card(
     let logo = m.logo.clone().filter(|url| !url.trim().is_empty());
     let over = Over {
         width: look.width,
+        radius,
         scrim: overlaid && (logo.is_some() || labels),
         logo: cache
             .clone()
@@ -339,7 +345,7 @@ pub(super) fn card(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .gap(px(if look.tile { 8. } else { 6. }))
         .on_click(cx.listener(move |v, _, _, cx| {
             // The release of a press that opened the menu is no click.
             if v.app().zoom.is_none() {
@@ -347,7 +353,20 @@ pub(super) fn card(
             }
         }))
         .child(div().relative().w_full().h(px(look.height)).child(tile))
-        .when(labels, |card| {
+        .when(labels && look.tile, |card| {
+            let words = |size| div().text_size(px(size)).line_height(px(21.6));
+            let name = words(17.28)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(TEXT))
+                .line_clamp(2)
+                .text_ellipsis()
+                .child(m.name.clone());
+            card.child(name).child(match date.clone() {
+                Some(date) => words(15.12).text_color(rgb(MUTED)).truncate().child(date),
+                None => div().h(px(8.)),
+            })
+        })
+        .when(labels && !look.tile, |card| {
             card.child(
                 div()
                     .text_size(px(15.12))

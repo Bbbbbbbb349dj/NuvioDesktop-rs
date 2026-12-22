@@ -291,7 +291,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                 return;
             }
             let size = window.viewport_size();
-            if !v.catalog_key(event, size.width.into(), size.height.into(), cx) {
+            if !v.catalog_key(event, size.width.into(), cx) {
                 v.desktop_key(event, window, cx);
             }
         }));
@@ -393,7 +393,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                         } else {
                             0.
                         };
-                    super::catalog::search_view(a, width - rail - 32., height, cx)
+                    super::catalog::search_view(a, width - rail, window, cx)
                 }
                 Section::Library => {
                     let rail =
@@ -567,10 +567,9 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         && !full_editor
         && !expanded_saved
         && !person_page
-        && !matches!(a.page, Page::Catalog(_));
+        && !matches!(a.page, Page::Catalog(_) | Page::Section(Section::Search));
     let position = match &a.page {
         Page::Section(Section::Home) => &a.home.scroll,
-        Page::Section(Section::Search) => &a.search_scroll,
         Page::Section(Section::Library) => &a.library_scroll,
         Page::Details(_) => &a.series_ui.page_scroll,
         Page::LibraryExtras(super::library::Screen::Folder(folder)) => &folder.scroll,
@@ -607,7 +606,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     });
     let drags = matches!(
         a.page,
-        Page::Section(Section::Home | Section::Search | Section::Library)
+        Page::Section(Section::Home | Section::Library)
             | Page::Details(_)
             | Page::LibraryExtras(super::library::Screen::Folder(_))
     );

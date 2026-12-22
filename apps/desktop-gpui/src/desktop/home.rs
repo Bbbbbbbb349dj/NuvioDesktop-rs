@@ -12,6 +12,7 @@ use std::collections::HashSet;
 mod feed;
 mod hero;
 mod hero_meta;
+pub(super) use hero_meta::capitalized;
 mod pager;
 mod progress;
 pub(super) use hero::{hero, persistent_background, round_button, shows_hero_slot};
@@ -493,14 +494,7 @@ pub(super) fn row_title(rail: &Rail, settings: &HomeCatalogSettings, cx: &gpui::
     if server || !settings.show_catalog_type || entry.kind.is_empty() {
         return name.into();
     }
-    let kind = match entry.kind.trim().to_lowercase().as_str() {
-        "movie" => tr(cx, "media_movies", "Movies").to_owned(),
-        "series" => tr(cx, "media_series", "Series").to_owned(),
-        "anime" => tr(cx, "media_anime", "Anime").to_owned(),
-        "channel" => tr(cx, "media_channels", "Channels").to_owned(),
-        "tv" => tr(cx, "media_tv", "TV").to_owned(),
-        _ => hero_meta::capitalized(&entry.kind),
-    };
+    let kind = catalog::kind_label(&entry.kind, cx);
     let args = [name, &kind].map(crate::locale_format::Arg::Text);
     crate::locale_format::text(cx, "home_catalog_default_title", "%1$s - %2$s", &args)
 }

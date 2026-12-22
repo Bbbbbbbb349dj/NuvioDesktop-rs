@@ -130,7 +130,10 @@ impl Player {
                 self.refresh_home(false, cx);
                 self.schedule_home_rotation(cx);
             }
-            Section::Search => self.resume_search(cx),
+            Section::Search => {
+                a.discovery.open();
+                self.resume_search(cx)
+            }
             Section::Library => self.refresh_library(cx),
             Section::History => self.load_local_history(d, cx),
             Section::Addons => self.job(async move { d.addon_list() }, cx, |v, rows, _| {
@@ -188,14 +191,6 @@ impl Player {
             }
             (_, Section::Settings) => self.back_screen(cx),
             _ => self.section(tab, cx),
-        }
-    }
-
-    pub(super) fn show_rails(&mut self, b: Browse) {
-        let a = self.app();
-        a.discovery.rails = b.rails.into_iter().map(Arc::new).collect();
-        if b.failed != 0 {
-            a.notice = Some(format!("{} catalog requests failed.", b.failed))
         }
     }
 

@@ -122,6 +122,7 @@ impl Player {
         let titles = news.settings || news.library || news.progress || news.watched;
         match self.app().page.clone() {
             Page::Section(Section::Home) => self.refresh_home(false, cx),
+            Page::Section(Section::Search) if news.home => self.resume_search(cx),
             Page::Section(Section::Library) if titles => self.read_for_page(
                 |page| matches!(page, Page::Section(Section::Library)),
                 navigation::read_library,
