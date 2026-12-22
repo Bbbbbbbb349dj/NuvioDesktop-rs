@@ -1,0 +1,40 @@
+name: Linux integrated functional journeys
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/functional-journeys.yml"
+      - "tools/functional-journeys/**"
+      - "apps/desktop-gpui/src/**"
+      - "crates/**"
+permissions:
+  contents: read
+jobs:
+  native-journeys:
+    if: github.repository == 'haaihond/nuvio-gpui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/desktop-gpui
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Linux native fixture dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang libclang-dev pkg-config libssl-dev libsqlite3-dev \
+            libasound2-dev libudev-dev libdbus-1-dev libfontconfig1-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libx11-xcb-dev \
+            libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev \
+            libvulkan1 libvulkan-dev mesa-vulkan-drivers libmpv2 \
+            ffmpeg python3-pil iproute2 util-linux
+          rustup toolchain install 1.100.1 --profile minimal
+      - name: Run existing native offscreen app journeys against isolated synthetic services
+        env:
+          RUSTUP_TOOLCHAIN: '1.100.1'
+        run: bash ../../tools/functional-journeys/verify-functional-journeys.sh

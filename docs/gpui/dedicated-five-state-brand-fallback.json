@@ -1,0 +1,216 @@
+{
+  "source_application_commit": "b77c7189e40a8dc540e541bbb4231fd7ee7b56d8",
+  "run": "https://github.com/haaihond/nuvio-gpui/actions/runs/51030329000",
+  "reference": "NuvioDesktop 0.1.44-beta Linux release, hash-pinned synthetic states",
+  "scope": "Five fresh paired Linux offscreen fixture states only",
+  "passed": false,
+  "states": {
+    "startup-wait-128ms": {
+      "viewport": [
+        1024,
+        576
+      ],
+      "comparison_region": [
+        402,
+        245,
+        622,
+        390
+      ],
+      "native_sha256": "1ca50c52bd77da50c2229f5e5fbdb38449e3bf8be68bfdf33e84ea15d0a9a32c",
+      "release_sha256": "19698cfd0fc45800962d298e0a2bf862c301e2fa31e1c97c30d5ec0ac2f7b82c",
+      "anchors": {
+        "wordmark": [
+          1,
+          2,
+          -1,
+          -2
+        ],
+        "rotating-arc": [
+          1,
+          0,
+          0,
+          0
+        ]
+      },
+      "scoped_rgb_gt16_fraction": 0.09347962382445141,
+      "scoped_fraction_cap": 0.006,
+      "strict_all_anchors_within_2px": true,
+      "documented_ink_differences_not_parity": {},
+      "failures": [
+        "scoped RGB fraction 0.093480 exceeds 0.006000"
+      ]
+    },
+    "startup-wait-832ms": {
+      "viewport": [
+        1024,
+        576
+      ],
+      "comparison_region": [
+        402,
+        245,
+        622,
+        390
+      ],
+      "native_sha256": "730c9c058fa677fb758acf541dceb8918fa2781204f5f0cdb23459d874cbe31d",
+      "release_sha256": "d25ef45dd4ccd7254815ec88448a0e2da7eae057368f84a00031ed8382ed1ea7",
+      "anchors": {
+        "wordmark": [
+          1,
+          2,
+          -1,
+          -2
+        ],
+        "rotating-arc": [
+          0,
+          -1,
+          2,
+          -1
+        ]
+      },
+      "scoped_rgb_gt16_fraction": 0.094858934169279,
+      "scoped_fraction_cap": 0.006,
+      "strict_all_anchors_within_2px": true,
+      "documented_ink_differences_not_parity": {},
+      "failures": [
+        "scoped RGB fraction 0.094859 exceeds 0.006000"
+      ]
+    },
+    "startup-wait": {
+      "viewport": [
+        1024,
+        576
+      ],
+      "comparison_region": [
+        402,
+        245,
+        622,
+        390
+      ],
+      "native_sha256": "897151998f47baa16b2c4928a32113d5961fcd14b57b64e0ec35706e7463be8f",
+      "release_sha256": "44a7a3096a2491224bc6faca9aea79ba4e02ee97cb0d0829fa11b8aa708aef3d",
+      "anchors": {
+        "wordmark": [
+          1,
+          2,
+          -1,
+          -2
+        ],
+        "rotating-arc": [
+          0,
+          -1,
+          -1,
+          -2
+        ]
+      },
+      "scoped_rgb_gt16_fraction": 0.09394984326018808,
+      "scoped_fraction_cap": 0.006,
+      "strict_all_anchors_within_2px": true,
+      "documented_ink_differences_not_parity": {},
+      "failures": [
+        "scoped RGB fraction 0.093950 exceeds 0.006000"
+      ]
+    },
+    "startup-wait-narrow": {
+      "viewport": [
+        720,
+        576
+      ],
+      "comparison_region": [
+        250,
+        245,
+        470,
+        390
+      ],
+      "native_sha256": "490c061b77dc818a4f488579d25e8eff548e61dea19c875cad162fdfdcb6377d",
+      "release_sha256": "f0d5305221a7e19c7df4d75e7872f50ac78e1814be663a08e4b7daec559e7abe",
+      "anchors": {
+        "wordmark": [
+          1,
+          2,
+          -1,
+          -2
+        ],
+        "rotating-arc": [
+          0,
+          -1,
+          -1,
+          -2
+        ]
+      },
+      "scoped_rgb_gt16_fraction": 0.09394984326018808,
+      "scoped_fraction_cap": 0.006,
+      "strict_all_anchors_within_2px": true,
+      "documented_ink_differences_not_parity": {},
+      "failures": [
+        "scoped RGB fraction 0.093950 exceeds 0.006000"
+      ]
+    },
+    "search-no-results": {
+      "viewport": [
+        1024,
+        576
+      ],
+      "comparison_region": [
+        80,
+        66,
+        1009,
+        239
+      ],
+      "native_sha256": "20daa5ce2f7c9aa424a296d033916479439e65b935302d593be2641a910248b1",
+      "release_sha256": "5bfb5315823fd2e2a7da057b8f73b801a38057f839b059ea8f555b5c815e5619",
+      "anchors": {
+        "query-field-fill": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "query-ink": [
+          1,
+          0,
+          3,
+          0
+        ],
+        "clear-glyph": [
+          -1,
+          -1,
+          1,
+          1
+        ],
+        "no-results-card-fill": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "title-ink": [
+          0,
+          -1,
+          7,
+          0
+        ],
+        "support-ink": [
+          0,
+          0,
+          39,
+          0
+        ]
+      },
+      "scoped_rgb_gt16_fraction": 0.04562056285271626,
+      "scoped_fraction_cap": 0.035,
+      "strict_all_anchors_within_2px": false,
+      "documented_ink_differences_not_parity": {},
+      "failures": [
+        "query-ink: signed delta [1, 0, 3, 0] outside [(-2, 2), (-2, 2), (-2, 2), (-2, 2)]",
+        "title-ink: signed delta [0, -1, 7, 0] outside [(-2, 2), (-2, 2), (-2, 2), (-2, 2)]",
+        "support-ink: signed delta [0, 0, 39, 0] outside [(-2, 2), (-2, 2), (-2, 2), (-2, 2)]",
+        "scoped RGB fraction 0.045621 exceeds 0.035000"
+      ]
+    }
+  },
+  "fixture_exit_codes": [
+    0,
+    0,
+    1
+  ]
+}
