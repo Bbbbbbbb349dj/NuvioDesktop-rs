@@ -331,7 +331,9 @@ impl Data {
         }
     }
 
-    /// Returns the series whose details did not arrive.
+    /// Returns the series whose details did not arrive. The release also marks a series without a next
+    /// episode as watched here. That mark would go to the account without anyone asking for it, so
+    /// only watching or marking an episode makes it.
     async fn look_up_batch(&self, lookup: &Lookup, pending: Vec<Seed>, tx: &Sender<()>) -> Vec<Seed> {
         let mut answers = futures::stream::iter(pending)
             .map(|seed| async move { (self.meta(&seed.kind, &seed.id).await, seed) })
@@ -364,9 +366,6 @@ impl Data {
             );
             match next {
                 Ok(next) => {
-                    if next.is_none() && lookup.source == "nuvio_sync" && meta.id == seed.id {
-                        let _ = self.note_finished_series(&meta);
-                    }
                     if found.is_empty() {
                         deadline = tokio::time::Instant::now() + FOUND;
                     }
