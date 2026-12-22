@@ -145,7 +145,7 @@ impl Player {
         if !matches!(a.page, Page::Section(Section::Search)) {
             return;
         }
-        a.discovery.clear_menu();
+        a.dropdown.close();
         a.discovery.search.edits += 1;
         if a.fields.search.trim().is_empty() {
             a.discovery.search.clear();
@@ -346,62 +346,6 @@ pub(in crate::desktop) fn kind_label(kind: &str, cx: &gpui::App) -> String {
     }
 }
 
-/// `HomeEmptyStateCard`.
-pub(super) fn state_card(
-    title: &'static str,
-    message: &'static str,
-    retry: Option<fn(&mut Player, &mut Context<Player>)>,
-    a: &Desktop,
-    cx: &Context<Player>,
-) -> Div {
-    let palette = shell::colors(a);
-    let label = tr(cx, "action_retry", "Retry");
-    let words = |size: f32, line: f32| div().text_size(px(size * SCALE)).line_height(px(line * SCALE));
-    div()
-        .flex()
-        .flex_col()
-        .p(px(18.))
-        .rounded(px(24.))
-        .bg(rgb(palette.background_elevated.to_rgb_u32()))
-        .child(
-            words(18., 24.)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(TEXT))
-                .child(title),
-        )
-        .child(words(15., 22.).mt(px(8.)).text_color(rgb(MUTED)).child(message))
-        .children(retry.map(|retry| {
-            words(16., 20.)
-                .id("search-retry")
-                .role(Role::Button)
-                .aria_label(label)
-                .tab_index(0)
-                .cursor_pointer()
-                .mt(px(16.))
-                .w_full()
-                .h(px(52.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(16.))
-                .bg(rgb(palette.secondary.to_rgb_u32()))
-                .text_color(rgb(palette.on_secondary.to_rgb_u32()))
-                .font_weight(FontWeight::SEMIBOLD)
-                .focus_visible(|s| s.border_3().border_color(rgb(palette.focus_ring.to_rgb_u32())))
-                .on_click(cx.listener(move |v, _, _, cx| retry(v, cx)))
-                .on_key_down(cx.listener(move |v, event: &KeyDownEvent, _, cx| {
-                    if !event.is_held
-                        && !event.keystroke.modifiers.modified()
-                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                    {
-                        cx.stop_propagation();
-                        retry(v, cx);
-                    }
-                }))
-                .child(label)
-        }))
-}
-
 pub(super) fn no_sources(a: &Desktop, cx: &Context<Player>) -> Div {
     let title = tr(cx, "home_empty_no_sources_title", "No content sources");
     let message = tr(
@@ -409,7 +353,7 @@ pub(super) fn no_sources(a: &Desktop, cx: &Context<Player>) -> Div {
         "search_empty_no_sources_message",
         "Add an addon or connect a media server to search.",
     );
-    state_card(title, message, None, a, cx)
+    state_card::card(title, message, a)
 }
 
 fn outcome_card(outcome: SearchCompletion, a: &Desktop, cx: &Context<Player>) -> Div {
@@ -444,9 +388,12 @@ fn outcome_card(outcome: SearchCompletion, a: &Desktop, cx: &Context<Player>) ->
             ),
         ),
     };
-    let again: fn(&mut Player, &mut Context<Player>) = |v, cx| v.start_search(true, cx);
-    let retry = (outcome == SearchCompletion::Failed).then_some(again);
-    state_card(title, message, retry, a, cx)
+    let card = state_card::card(title, message, a);
+    if outcome != SearchCompletion::Failed {
+        return card;
+    }
+    let again = |v: &mut Player, cx: &mut Context<Player>| v.start_search(true, cx);
+    state_card::with_retry(card, "search-retry", a, cx, again)
 }
 
 fn icon_button(id: impl Into<gpui::ElementId>, label: String, icon: &'static str) -> gpui::Stateful<Div> {
@@ -737,10 +684,10 @@ pub(in crate::desktop) fn search_view(a: &Desktop, width: f32, window: &Window, 
         .restrict_scroll_to_axis()
         .track_scroll(scroll)
         .on_scroll(cx.listener(|v, event, _, cx| {
-            let discovery = &mut v.app().discovery;
-            discovery.search.shelves.observe_page_scroll(event);
+            let a = v.app();
+            a.discovery.search.shelves.observe_page_scroll(event);
             // A menu belongs to where its button was.
-            discovery.clear_menu();
+            a.dropdown.close();
             cx.notify();
         }))
         .child(list);

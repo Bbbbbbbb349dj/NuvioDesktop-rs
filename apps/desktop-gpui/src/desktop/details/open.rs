@@ -45,18 +45,6 @@ impl Player {
             return;
         }
         let mut check: Option<Check> = None;
-        if let Page::LibraryExtras(library::Screen::SavedSection(s)) = &a.page {
-            let Some(owner) = s.card_owner(a, &kind, &id) else {
-                a.notice = Some("This title is no longer in this Saved section.".into());
-                cx.notify();
-                return;
-            };
-            if let Page::LibraryExtras(library::Screen::SavedSection(s)) = &mut a.page {
-                s.note_activation(&kind, &id);
-            }
-            let (kind, id) = (kind.clone(), id.clone());
-            check = Some(Arc::new(move |data| owner.check_card(data, &kind, &id)));
-        }
         if let Page::LibraryExtras(library::Screen::Folder(folder)) = &a.page
             && id.starts_with("tmdb:")
             && let Some(owner) = folder.tmdb_card_owner(&kind, &id)

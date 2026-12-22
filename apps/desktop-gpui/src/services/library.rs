@@ -1231,4 +1231,3 @@ pub(crate) fn test_profile_data(db: Arc<nuvio_storage::Database>, profile: i32) 
 
 pub(crate) mod archive;
 
-pub(crate) mod history;

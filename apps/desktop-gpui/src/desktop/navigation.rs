@@ -25,10 +25,6 @@ impl Desktop {
         self.native_settings.home_display_editor = None;
         self.fields.home_display_name.clear();
         self.presence.end();
-        if !matches!(page, Page::Section(Section::Library)) {
-            self.library_display.clear_cloud();
-            self.fields.clear_cloud_library_search();
-        }
         self.auto_stream = None;
         self.poster_width_options = false;
         self.preview.clear();
@@ -36,7 +32,8 @@ impl Desktop {
         self.hold = None;
         self.hovers = Default::default();
         self.page_mover = Default::default();
-        self.discovery.clear_menu();
+        self.dropdown.close();
+        self.library_manager = None;
         if !matches!(page, Page::Section(Section::Home)) {
             self.resume_launch.leave_home();
             if matches!(self.page, Page::Section(Section::Home)) {
@@ -70,9 +67,6 @@ impl Desktop {
             self.fields.usenet_value.clear();
         }
 
-        if let Page::LibraryExtras(library::Screen::SavedSection(section)) = &mut self.page {
-            section.reset_actions();
-        }
         // A title that was still loading is not a page to come back to.
         if push && !matches!(self.page, Page::Opening(_)) {
             if self.back.len() >= 16 {
@@ -105,15 +99,6 @@ impl Desktop {
     }
 }
 
-type LibraryRows = (Vec<LibraryItem>, library::saved::Display);
-
-pub(super) fn read_library(d: &Data) -> Result<LibraryRows> {
-    let library = d.library()?;
-    let mut display = library::saved::Display::load(d)?;
-    display.set_watched_titles(d.library_watch_flags(&library)?);
-    Ok((library, display))
-}
-
 impl Player {
     fn show_home(&mut self, cx: &mut Context<Self>) {
         self.refresh_home(false, cx);
@@ -126,7 +111,6 @@ impl Player {
         let Some(d) = a.data.clone() else { return };
         a.navigate(Page::Section(s), false);
         a.back.clear();
-        a.history = Default::default();
         a.addons.clear();
         a.addon_remove = None;
         // A tab keeps what it showed; only what changed since then is read again.
@@ -137,25 +121,11 @@ impl Player {
                 self.resume_search(cx)
             }
             Section::Library => self.refresh_library(cx),
-            Section::History => self.load_local_history(d, cx),
             Section::Addons => self.job(async move { d.addon_list() }, cx, |v, rows, _| {
                 v.app().addons = rows
             }),
             Section::Settings => cx.notify(),
         }
-    }
-
-    fn refresh_library(&mut self, cx: &mut Context<Self>) {
-        let Some(d) = self.app().data.clone() else { return };
-        self.job(async move { read_library(&d) }, cx, |v, rows, _| {
-            v.show_library(rows)
-        })
-    }
-    pub(super) fn show_library(&mut self, (items, mut display): LibraryRows) {
-        let a = self.app();
-        a.lib = items;
-        display.keep_filters(&a.library_display);
-        a.library_display = display;
     }
 
     /// `handleRootTabClick`: the selected tab goes back to its top, and from a page of Settings
@@ -197,9 +167,6 @@ impl Player {
     }
 
     pub(super) fn back_screen(&mut self, cx: &mut Context<Self>) {
-        if self.dismiss_saved_section_actions(cx) {
-            return;
-        }
         self.collection_draft_before_back();
         if matches!(self.app().page, Page::Section(Section::Addons)) {
             settings::addons_back(self, cx);
@@ -222,11 +189,6 @@ impl Player {
                 }
                 _ => None,
             };
-            let history = if matches!(p, Page::Section(Section::History)) {
-                a.data.clone()
-            } else {
-                None
-            };
             let restore_usenet = matches!(&p, Page::Setting(s) if s == "Usenet")
                 .then(|| a.data.clone())
                 .flatten();
@@ -240,14 +202,7 @@ impl Player {
                 }
             } else if home {
                 self.show_home(cx);
-            } else if let Some(data) = history {
-                self.refresh_local_history(data, cx)
-            } else if matches!(
-                self.app().page,
-                Page::LibraryExtras(library::Screen::SavedSection(_))
-            ) {
-                self.refresh_saved_section(cx)
-            } else if matches!(self.app().page, Page::Section(Section::Library)) {
+            } else if library::saved::shown_on(&self.app().page) {
                 self.refresh_library(cx)
             } else if let Some((data, title, kept)) = restored {
                 self.restore_title(kept, cx);

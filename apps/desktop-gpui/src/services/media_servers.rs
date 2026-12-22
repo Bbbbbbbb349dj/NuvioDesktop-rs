@@ -156,16 +156,46 @@ fn address(raw: &str) -> Result<String> {
     }
     Ok(base)
 }
+/// What the app says about a failure, in English and as `ServerMessages.kt` names it.
+const FAILURES: [(ServerFailure, &str, &str); 5] = [
+    (
+        ServerFailure::AuthRequired,
+        "The server requires a new sign-in.",
+        "servers_failure_auth",
+    ),
+    (
+        ServerFailure::Forbidden,
+        "This server account does not allow that operation.",
+        "servers_error_forbidden",
+    ),
+    (
+        ServerFailure::NotFound,
+        "The requested server source does not exist.",
+        "servers_failure_not_found",
+    ),
+    (
+        ServerFailure::Unreachable,
+        "Could not reach the configured server. Check its address.",
+        "servers_failure_unreachable",
+    ),
+    (
+        ServerFailure::Unsupported,
+        "This server version or playback mode is not supported.",
+        "servers_failure_unsupported",
+    ),
+];
 fn safe_error(error: ServerError) -> String {
-    match error.failure() {
-        ServerFailure::AuthRequired => "The server requires a new sign-in.",
-        ServerFailure::Forbidden => "This server account does not allow that operation.",
-        ServerFailure::NotFound => "The requested server source does not exist.",
-        ServerFailure::Unreachable => "Could not reach the configured server. Check its address.",
-        ServerFailure::Unsupported => "This server version or playback mode is not supported.",
-        _ => "The server could not complete the request.",
-    }
-    .into()
+    let known = FAILURES.iter().find(|(failure, ..)| *failure == error.failure());
+    known
+        .map_or("The server could not complete the request.", |(_, words, _)| {
+            words
+        })
+        .into()
+}
+/// The key of the text that says the same as this error of a server.
+pub(crate) fn failure_key(error: &str) -> &'static str {
+    let known = FAILURES.iter().find(|(_, words, _)| *words == error);
+    known.map_or("servers_error_failed", |(.., key)| key)
 }
 fn provider_name(id: &str) -> &'static str {
     match id {

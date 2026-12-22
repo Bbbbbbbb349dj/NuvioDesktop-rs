@@ -1052,7 +1052,7 @@ fn real_desktop_discover_popup_keeps_results_in_place() {
         &mut app,
         win,
         "genre chip really opened its anchored popup",
-        |a| a.discovery.menu_open(),
+        |a| a.dropdown.open(),
     );
     app.update_window(win.into(), |_, w, cx| {
         w.simulate_mouse_move(point(px(950.), px(460.)), cx)
@@ -1077,38 +1077,36 @@ fn real_desktop_discover_popup_keeps_results_in_place() {
         &mut app,
         win,
         "keyboard selected Drama through the real addon",
-        |a| !a.discovery.menu_open() && !a.loading && server.queried("genre=Drama"),
+        |a| !a.dropdown.open() && !a.loading && server.queried("genre=Drama"),
     );
     click(&mut app, 352., 227.);
-    wait(&mut app, win, "active genre chip opens", |a| {
-        a.discovery.menu_open()
-    });
+    wait(&mut app, win, "active genre chip opens", |a| a.dropdown.open());
     press(&mut app, "escape");
     assert!(
         action(&mut app, win, |v, _| {
-            !v.app().discovery.menu_open() && matches!(v.app().page, Page::Section(Section::Search))
+            !v.app().dropdown.open() && matches!(v.app().page, Page::Section(Section::Search))
         }),
         "Escape must dismiss the menu rather than leaving Search"
     );
     click(&mut app, 352., 227.);
     wait(&mut app, win, "popup can reopen after Escape", |a| {
-        a.discovery.menu_open()
+        a.dropdown.open()
     });
     click(&mut app, 350., 374.);
     wait(
         &mut app,
         win,
         "pointer selected Comedy through the real addon",
-        |a| !a.discovery.menu_open() && !a.loading && server.queried("genre=Comedy"),
+        |a| !a.dropdown.open() && !a.loading && server.queried("genre=Comedy"),
     );
     click(&mut app, 352., 227.);
     wait(&mut app, win, "selected genre popup opens again", |a| {
-        a.discovery.menu_open()
+        a.dropdown.open()
     });
     click(&mut app, 950., 460.);
     assert!(
         action(&mut app, win, |v, _| {
-            !v.app().discovery.menu_open() && matches!(v.app().page, Page::Section(Section::Search))
+            !v.app().dropdown.open() && matches!(v.app().page, Page::Section(Section::Search))
         }),
         "outside click dismisses without leaving Search"
     );

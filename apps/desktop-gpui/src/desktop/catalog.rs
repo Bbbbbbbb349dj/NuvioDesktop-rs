@@ -6,7 +6,6 @@ use gpui::{Div, UniformListScrollHandle, div, prelude::*, px, uniform_list};
 use services::Catalog;
 use std::collections::VecDeque;
 mod discover;
-mod popup;
 mod search;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 pub(super) use search::{SEARCH_RESULT, SearchCompletion};
@@ -21,7 +20,6 @@ const ROW_GAP: f32 = 18.;
 pub(super) struct Discovery {
     search: search::Search,
     discover: discover::Discover,
-    popup: Option<popup::Popup>,
     /// The tab was opened, which puts the cursor in its field.
     opened: std::cell::Cell<bool>,
     catalog_screens: VecDeque<CatalogScreen>,
@@ -54,14 +52,8 @@ struct CatalogScreen {
 }
 
 impl Discovery {
-    pub(super) fn menu_open(&self) -> bool {
-        self.popup.is_some()
-    }
     pub(super) fn open(&self) {
         self.opened.set(true)
-    }
-    pub(super) fn clear_menu(&mut self) {
-        self.popup = None
     }
     fn catalog_screen(&self, rail: &Rail) -> Option<&CatalogScreen> {
         let target = CatalogKey::new(rail);
@@ -85,13 +77,6 @@ impl Discovery {
     pub(super) fn discover_settled(&self) -> bool {
         self.discover.settled()
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Filter {
-    Kind,
-    Catalog,
-    Genre,
 }
 
 /// `GridCells.FixedSize`: how many cards of the user's size stand beside each other, and how far
@@ -125,29 +110,6 @@ impl Cells {
     }
 }
 
-/// `posterGridColumnCountForViewport`.
-fn skeleton_columns(width: f32, height: f32, poster: f32) -> usize {
-    let by_width = |width: f32| match width {
-        w if w >= 1400. => 7,
-        w if w >= 1200. => 6,
-        w if w >= 1000. => 5,
-        w if w >= 840. => 4,
-        _ => 3,
-    };
-    let own = by_width(width);
-    let wide = ((width / height.max(1.) - 16. / 9.) / (32. / 9. - 16. / 9.)).clamp(0., 1.);
-    if wide <= 0. {
-        return own;
-    }
-    let reference = width.min(height * 16. / 9.);
-    let columns = by_width(reference);
-    let room = (reference - 32.).max(0.);
-    let edge = (room - GAP * (columns - 1) as f32) / columns as f32;
-    let target = edge + (poster - edge) * wide;
-    let room = (width - 32.).max(0.);
-    own.max(((room + GAP) / (target + GAP)).round() as usize)
-}
-
 fn grid(a: &Desktop, rail: &Arc<Rail>, cells: Cells, cx: &Context<Player>) -> Option<Div> {
     let state = a.discovery.catalog_screen(rail)?;
     let columns = cells.columns;
@@ -174,7 +136,8 @@ fn grid(a: &Desktop, rail: &Arc<Rail>, cells: Cells, cx: &Context<Player>) -> Op
                 let mut strip = div().flex().items_start().gap(px(GAP)).h(px(cells.pitch));
                 let cards = items.items.iter().enumerate().skip(row * columns);
                 for (n, item) in cards.take(columns) {
-                    let card = poster_card::card(("grid-card", n), item, cells.look, a, cx);
+                    let list = library::saved::list_of(&items);
+                    let card = poster_card::listed(("grid-card", n), item, cells.look, list, a, cx);
                     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
                     let card = super::catalog_fixture::catalog_hit(card, n);
                     strip = strip.child(card);
@@ -264,7 +227,7 @@ pub(super) fn screen(a: &Desktop, rail: &Arc<Rail>, width: f32, height: f32, cx:
         grid(a, rail, cells, cx).unwrap_or_else(div)
     } else if a.loading {
         // `CatalogSkeletonTile`.
-        let tiles = skeleton_columns(width, height, poster_shelf::poster_look(a).width) * 3;
+        let tiles = poster_grid::viewport_columns(width, height, poster_shelf::poster_look(a).width) * 3;
         let ground = shell::colors(a).background_elevated.to_rgb_u32();
         let radius = a
             .data
@@ -292,7 +255,8 @@ pub(super) fn screen(a: &Desktop, rail: &Arc<Rail>, width: f32, height: f32, cx:
     } else if failed {
         let title = tr(cx, "catalog_load_failed_title", "Couldn’t load this catalog");
         let message = tr(cx, "catalog_load_failed", "Unable to load catalog items.");
-        search::state_card(title, message, Some(again), a, cx)
+        let card = state_card::card(title, message, a);
+        state_card::with_retry(card, "catalog-retry", a, cx, again)
     } else {
         let title = tr(cx, "catalog_empty_title", "No titles found");
         let message = tr(
@@ -300,7 +264,7 @@ pub(super) fn screen(a: &Desktop, rail: &Arc<Rail>, width: f32, height: f32, cx:
             "catalog_empty_message",
             "This catalog did not return any items.",
         );
-        search::state_card(title, message, None, a, cx)
+        state_card::card(title, message, a)
     };
     let more = !rail.items.is_empty();
     let footer = (more && a.loading).then(|| {
@@ -333,6 +297,21 @@ pub(super) fn screen(a: &Desktop, rail: &Arc<Rail>, width: f32, height: f32, cx:
         .child(div().flex_1().min_h_0().w_full().child(body))
         .children(footer)
         .children(retry)
+}
+
+impl Desktop {
+    /// Puts other titles on the open page of [`Player::open_static_catalog`].
+    pub(super) fn show_static(&mut self, items: Vec<MetaPreview>) {
+        let Page::Catalog(rail) = &mut self.page else {
+            return;
+        };
+        let key = CatalogKey::new(rail);
+        Arc::make_mut(rail).items = items;
+        let mut kept = self.discovery.catalog_screens.iter_mut();
+        if let Some(state) = kept.find(|state| state.key == key) {
+            state.rail = rail.clone();
+        }
+    }
 }
 
 impl Player {
@@ -420,6 +399,29 @@ impl Player {
         cx.notify();
     }
 
+    /// A page of titles that are all known. `source` tells it from the addons' catalogs and `id`
+    /// from the others of its kind; both come with the words they are shown as.
+    pub(super) fn open_static_catalog(
+        &mut self,
+        (source, subtitle): (&str, &str),
+        (id, title): (&str, String),
+        items: Vec<MetaPreview>,
+        cx: &mut Context<Self>,
+    ) {
+        let rail = Rail {
+            query: String::new(),
+            genre: None,
+            skip: items.len() as u32,
+            more: false,
+            items,
+            catalog: Catalog::named(source, subtitle, id, title),
+        };
+        let key = CatalogKey::new(&rail);
+        let kept = &mut self.app().discovery.catalog_screens;
+        kept.retain(|state| state.key != key);
+        self.open_catalog(rail, cx);
+    }
+
     fn more_catalog(&mut self, probe: Option<(CatalogKey, u64, u32)>, cx: &mut Context<Self>) {
         let a = self.app();
         let Page::Catalog(rail) = &a.page else { return };
@@ -483,21 +485,5 @@ impl Player {
                 a.page = Page::Catalog(result);
             },
         );
-    }
-
-    pub(super) fn dismiss_discover_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        popup::dismiss(self, window, cx)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_very_wide_window_waits_with_more_columns() {
-        assert_eq!(skeleton_columns(1_280., 720., 176.), 6);
-        assert_eq!(skeleton_columns(700., 900., 176.), 3);
-        assert_eq!(skeleton_columns(3_440., 1_440., 176.), 11);
     }
 }

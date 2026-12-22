@@ -1,9 +1,10 @@
 //! Discover, under the search field (`SearchDiscoverContent`): one catalog by type, name and genre,
 //! whose next titles load as the page nears its end.
 use super::{
-    search::{kind_label, no_sources, state_card},
+    search::{kind_label, no_sources},
     *,
 };
+use crate::desktop::dropdown::{Dropdown, chip};
 use crate::locale::tr;
 use crate::locale_format::{Arg, text};
 use crate::services::search::Source;
@@ -291,18 +292,19 @@ fn nothing_card(nothing: Nothing, a: &Desktop, cx: &Context<Player>) -> Div {
             ),
         ),
     };
-    let again: fn(&mut Player, &mut Context<Player>) = |v, cx| v.refresh_discover(true, cx);
-    let retry = (nothing == Nothing::Failed).then_some(again);
-    state_card(title, message, retry, a, cx)
+    let card = state_card::card(title, message, a);
+    if nothing != Nothing::Failed {
+        return card;
+    }
+    let again = |v: &mut Player, cx: &mut Context<Player>| v.refresh_discover(true, cx);
+    state_card::with_retry(card, "discover-retry", a, cx, again)
 }
 
 /// The titles, of which `width` is the room.
 fn titles(a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
     let discover = &a.discovery.discover;
-    let base = poster_shelf::poster_look(a).width;
-    let columns = poster_grid::columns(width, base);
-    let room = (width - 32.).max(0.);
-    let edge = (room - poster_grid::GAP * (columns - 1) as f32) / columns as f32;
+    let columns = poster_grid::columns(width, poster_shelf::poster_look(a).width);
+    let edge = poster_grid::edge(width, columns);
     let shown = discover.result.as_ref().filter(|rail| !rail.items.is_empty());
     let Some(rail) = shown else {
         if let Some(nothing) = discover.nothing.filter(|_| !discover.loading) {
@@ -313,25 +315,13 @@ fn titles(a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
     if !a.home.feed.loading {
         a.home.skeleton_since.set(None);
     }
-    let labels = !a.data.as_ref().is_some_and(|d| d.poster.hide_labels_enabled);
-    let art = poster_grid::look(edge, Default::default()).height;
-    let grid = poster_grid::Grid {
+    let place = poster_grid::Place {
         id: "discover-grid",
-        count: rail.items.len(),
         columns,
         width,
-        estimate: art + if labels { 8. + 21.6 + 8. + 21.6 } else { 0. },
         page: &a.search_scroll,
     };
-    let (grid, below) = discover.rows.draw(
-        grid,
-        |n| {
-            let item = &rail.items[n];
-            let look = poster_grid::look(edge, item.poster_shape);
-            poster_card::card(("grid-card", n), item, look, a, cx).into_any_element()
-        },
-        cx,
-    );
+    let (grid, below) = discover.rows.titles(place, &rail.items, |_| None, a, cx);
     if rail.more && !discover.loading && below <= ROWS_LEFT {
         let player = cx.weak_entity();
         let run = discover.run;
@@ -355,42 +345,90 @@ fn titles(a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
     div().flex().flex_col().gap(px(12.)).child(grid).children(footer)
 }
 
-pub(super) fn view(a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
+/// The three chips over the titles: what kind, which of its catalogs and the genre.
+fn choices(a: &Desktop, cx: &Context<Player>) -> gpui::Stateful<Div> {
     let discover = &a.discovery.discover;
     let source = discover.source();
-    let kind = discover.kind.as_deref().map(|kind| kind_label(kind, cx));
-    let labels = [
-        (
-            Filter::Kind,
-            kind.clone()
-                .unwrap_or_else(|| tr(cx, "discover_type", "Type").into()),
+    let kinds: Vec<String> = discover.kinds().into_iter().map(str::to_owned).collect();
+    let kind = discover.kind.as_deref();
+    let kind_chip = Dropdown {
+        id: "discover-kind",
+        name: tr(cx, "discover_select_type", "Select Type"),
+        label: kind.map_or_else(
+            || tr(cx, "discover_type", "Type").into(),
+            |kind| kind_label(kind, cx),
         ),
-        (
-            Filter::Catalog,
-            source.map_or_else(
-                || tr(cx, "discover_catalog", "Catalog").into(),
-                |source| source.catalog.entry.name.clone(),
-            ),
+        options: kinds
+            .iter()
+            .map(|one| (kind_label(one, cx), kind == Some(one)))
+            .collect(),
+        enabled: !kinds.is_empty(),
+        fill: false,
+    };
+    let sources: Vec<_> = discover
+        .sources
+        .iter()
+        .filter(|source| Some(source.kind.as_str()) == kind)
+        .map(|source| (source.key.clone(), source.catalog.entry.name.clone()))
+        .collect();
+    let catalog_chip = Dropdown {
+        id: "discover-catalog",
+        name: tr(cx, "discover_select_catalog", "Select Catalog"),
+        label: source.map_or_else(
+            || tr(cx, "discover_catalog", "Catalog").into(),
+            |source| source.catalog.entry.name.clone(),
         ),
-        (
-            Filter::Genre,
-            discover
-                .genre
-                .clone()
-                .unwrap_or_else(|| tr(cx, "discover_all_genres", "All Genres").into()),
-        ),
-    ];
-    let mut choices = div()
+        options: sources
+            .iter()
+            .map(|(key, name)| (name.clone(), discover.selected.as_ref() == Some(key)))
+            .collect(),
+        enabled: !sources.is_empty(),
+        fill: false,
+    };
+    let mut genres: Vec<Option<String>> = Vec::new();
+    if let Some(extra) = source.and_then(|source| source.catalog.entry.extra("genre")) {
+        genres.extend((!extra.is_required).then_some(None));
+        genres.extend(extra.options.iter().cloned().map(Some));
+    }
+    let named = |genre: &Option<String>| {
+        let every = || tr(cx, "discover_all_genres", "All Genres").into();
+        genre.clone().unwrap_or_else(every)
+    };
+    let genre_chip = Dropdown {
+        id: "discover-genre",
+        name: tr(cx, "discover_select_genre", "Select Genre"),
+        label: named(&discover.genre),
+        options: genres
+            .iter()
+            .map(|genre| (named(genre), *genre == discover.genre))
+            .collect(),
+        enabled: !genres.is_empty(),
+        fill: false,
+    };
+    let sources: Vec<String> = sources.into_iter().map(|(key, _)| key).collect();
+    div()
         .id("discover-filters")
         .w_full()
         .flex()
         .gap(px(8.))
         .px(px(16.))
         .overflow_x_scroll()
-        .restrict_scroll_to_axis();
-    for (n, (filter, label)) in labels.into_iter().enumerate() {
-        choices = choices.child(popup::chip(a, filter, n, &label, cx));
-    }
+        .restrict_scroll_to_axis()
+        .child(chip(kind_chip, a, cx, move |v, n, cx| {
+            v.choose_discover_kind(&kinds[n], cx)
+        }))
+        .child(chip(catalog_chip, a, cx, move |v, n, cx| {
+            v.choose_discover(&sources[n], cx)
+        }))
+        .child(chip(genre_chip, a, cx, move |v, n, cx| {
+            v.choose_discover_genre(genres[n].clone(), cx)
+        }))
+}
+
+pub(super) fn view(a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
+    let discover = &a.discovery.discover;
+    let source = discover.source();
+    let kind = discover.kind.as_deref().map(|kind| kind_label(kind, cx));
     let context = source.zip(kind).map(|(source, kind)| {
         let args = [source.provider.as_str(), &kind].map(Arg::Text);
         div()
@@ -413,7 +451,7 @@ pub(super) fn view(a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
                 .text_color(rgb(0xf5f7f8))
                 .child(tr(cx, "compose_search_discover_title", "Discover")),
         )
-        .child(choices)
+        .child(choices(a, cx))
         .children(context)
         .child(div().px(px(16.)).child(titles(a, width, cx)))
 }

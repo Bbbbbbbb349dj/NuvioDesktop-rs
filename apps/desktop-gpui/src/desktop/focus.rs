@@ -10,7 +10,8 @@ impl Inputs {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Player>) -> Self {
         let mut handles = vec![];
         let mut listeners = vec![];
-        for field in [
+        let form = (0..FORM as u8).map(Field::Form);
+        let own = [
             Field::ServerAddress,
             Field::ServerUsername,
             Field::ServerPassword,
@@ -32,7 +33,8 @@ impl Inputs {
             Field::Name,
             Field::ProfileAvatar,
             Field::MetadataKey,
-        ] {
+        ];
+        for field in own.into_iter().chain(form) {
             let handle = cx.focus_handle().tab_index(0).tab_stop(true);
             listeners.push(cx.on_focus(&handle, window, move |v, _, cx| {
                 if let Some(a) = v.desktop.as_mut()

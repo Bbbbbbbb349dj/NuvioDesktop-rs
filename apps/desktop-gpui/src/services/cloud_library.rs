@@ -17,8 +17,9 @@ use std::{
     time::Duration,
 };
 
-const MAX_ITEMS: usize = 1_000;
-const MAX_FILES: usize = 100;
+/// What an account may list at most, and an entry of it.
+const MAX_ITEMS: usize = 20_000;
+const MAX_FILES: usize = 2_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Availability {
@@ -38,7 +39,6 @@ pub struct Provider {
     pub name: &'static str,
     pub unavailable: bool,
     pub items: Vec<Item>,
-    pub capped: bool,
 }
 
 #[derive(Clone)]
@@ -49,7 +49,8 @@ pub struct Item {
     pub progress_percent: Option<u8>,
     pub size: Option<u64>,
     pub files: Vec<String>,
-    pub file_count: usize,
+    /// How large each of them is, in the same order.
+    pub sizes: Vec<Option<u64>>,
     tickets: Vec<Option<Arc<CloudFileTicket>>>,
 }
 
@@ -293,8 +294,20 @@ impl Data {
         Ok((status, settings))
     }
 
+    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     pub fn cloud_inventory_availability(&self) -> Result<Availability> {
         self.cloud_credentials().map(|(availability, _)| availability)
+    }
+
+    /// Whether files can be listed, with a number that changes when other accounts are connected.
+    pub fn cloud_accounts(&self) -> Result<(Availability, u64)> {
+        use std::hash::{Hash, Hasher};
+        let (availability, settings) = self.cloud_credentials()?;
+        let mut accounts = std::hash::DefaultHasher::new();
+        for id in [TORBOX_ID, PREMIUMIZE_ID] {
+            settings.provider_api_keys.get(id).hash(&mut accounts);
+        }
+        Ok((availability, accounts.finish()))
     }
 
     pub async fn cloud_inventory(
@@ -334,7 +347,6 @@ impl Data {
                 Some(Provider {
                     name,
                     unavailable: provider.error_message.is_some(),
-                    capped: provider.items.len() > MAX_ITEMS,
                     items: provider
                         .items
                         .into_iter()
@@ -375,8 +387,12 @@ impl Data {
                                     .progress_fraction
                                     .filter(|p| p.is_finite())
                                     .map(|p| (p.clamp(0., 1.) * 100.).round() as u8),
-                                file_count: raw_files.len(),
                                 files,
+                                sizes: raw_files
+                                    .iter()
+                                    .take(MAX_FILES)
+                                    .map(|file| file.size_bytes)
+                                    .collect(),
                                 tickets,
                             }
                         })

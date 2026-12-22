@@ -1,75 +1,129 @@
-use super::super::view::{button, col, input, muted, row};
-use super::super::*;
-use crate::services::cloud_library::{Availability, CloudFileTicket, Inventory};
-use gpui::{Div, div, px, rgb};
+//! The Cloud tab of the Library: what the connected accounts keep, and the files to play from it
+//! (`CloudLibraryRow`, `CloudLibraryFilePicker`).
+use super::saved::{PAD, icon, icon_button};
+use crate::{
+    desktop::{
+        dropdown::{Dropdown, chip},
+        *,
+    },
+    locale::tr,
+    locale_format::{Arg, text},
+    services::cloud_library::{Availability, CloudFileTicket, Inventory, Item, Provider},
+};
+use gpui::{Div, FontWeight, Role, div, prelude::*, px, relative, rgb, rgba, svg};
 use nuvio_engines::cloud_library::{CloudLibraryItemType as Kind, CloudListingOrigins};
 use nuvio_net::target_guard::LocalTargetGuard;
+use std::rc::Rc;
 
 const TYPES: [Kind; 4] = [Kind::Torrent, Kind::Usenet, Kind::WebDownload, Kind::File];
-const PAGE: usize = 32;
+/// `surfaceContainerLow`.
+const CARD: u32 = 0x1d1b20;
+/// A file can be played for half an hour after the account named it.
+const FRESH: Duration = Duration::from_secs(25 * 60);
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(super) struct View {
     availability: Option<Availability>,
+    /// Tells the accounts from others, to notice a change.
+    accounts: u64,
     inventory: Option<Inventory>,
-    provider: Option<usize>,
+    read: Option<Instant>,
+    /// The accounts are being asked, or did not answer at all.
+    asking: bool,
+    failed: Option<String>,
+    run: u64,
+    provider: Option<&'static str>,
     kind: Option<Kind>,
     selected: Option<(usize, usize)>,
-    limit: usize,
-    limit_query: String,
+    rows: Rc<poster_grid::Rows>,
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     fixture_origin: Option<String>,
 }
 
 impl View {
-    fn owns_ticket(&self, ticket: &Arc<CloudFileTicket>, file: usize) -> bool {
-        self.selected
-            .and_then(|(p, i)| {
-                self.inventory
-                    .as_ref()?
-                    .providers
-                    .get(p)?
-                    .items
-                    .get(i)?
-                    .playback_ticket(file)
-            })
-            .is_some_and(|current| Arc::ptr_eq(&current, ticket))
+    /// Whether the file is one of those on this page.
+    fn owns_ticket(&self, ticket: &Arc<CloudFileTicket>) -> bool {
+        let providers = self.inventory.iter().flat_map(|found| &found.providers);
+        providers.flat_map(|provider| &provider.items).any(|item| {
+            let mut own = (0..item.files.len()).filter_map(|n| item.playback_ticket(n));
+            own.any(|own| Arc::ptr_eq(&own, ticket))
+        })
     }
-
-    fn limit_for_query(&self, query: &str) -> usize {
-        if self.limit_query == query {
-            self.limit.max(PAGE)
-        } else {
-            PAGE
-        }
+    fn chosen(&self) -> Option<&Item> {
+        let (provider, item) = self.selected?;
+        let provider = self.inventory.as_ref()?.providers.get(provider)?;
+        provider.items.get(item)
     }
-
     pub(super) fn dismiss_files(&mut self) -> bool {
         self.selected.take().is_some()
     }
+    /// The accounts the filter leaves, with their place in the inventory.
+    fn providers(&self) -> impl Iterator<Item = (usize, &Provider)> {
+        let all = self.inventory.iter().flat_map(|found| found.providers.iter());
+        all.enumerate()
+            .filter(|(_, provider)| self.provider.is_none_or(|chosen| chosen == provider.name))
+    }
+    fn kinds(&self) -> Vec<Kind> {
+        let mut kinds = TYPES.to_vec();
+        kinds.retain(|kind| {
+            self.providers()
+                .any(|(_, provider)| provider.items.iter().any(|item| item.kind == *kind))
+        });
+        kinds
+    }
+    /// The type to show: the chosen one while something has it.
+    fn kind(&self) -> Option<Kind> {
+        self.kind.filter(|kind| self.kinds().contains(kind))
+    }
+}
+
+/// The files of an entry that can be played, with their place in it.
+fn playable(item: &Item) -> Vec<(usize, Arc<CloudFileTicket>)> {
+    let tickets = (0..item.files.len()).filter_map(|n| Some((n, item.playback_ticket(n)?)));
+    tickets.collect()
 }
 
 impl Player {
+    /// `ensureCloudLibraryLoaded`: what was read stays while the accounts are the same.
     pub(super) fn open_cloud_library(&mut self, cx: &mut Context<Self>) {
         let a = self.app();
         let Some(data) = a.data.clone() else { return };
-        if !a.library_display.enter_cloud() {
-            return;
-        }
-        a.fields.clear_cloud_library_search();
-        self.job(
-            async move { data.cloud_inventory_availability() },
-            cx,
-            |v, availability, _| v.app().library_display.cloud_view.availability = Some(availability),
-        );
+        let view = &mut a.library_display.cloud_view;
+        view.selected = None;
+        view.run += 1;
+        let run = view.run;
+        let read = rt().spawn(async move { data.cloud_accounts() });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |v, cx| {
+                let Some(a) = v.desktop.as_mut() else { return };
+                let view = &mut a.library_display.cloud_view;
+                if view.run != run {
+                    return;
+                }
+                let (availability, accounts) = read
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or((Availability::Locked, 0));
+                let known = view.accounts == accounts && view.read.is_some_and(|read| read.elapsed() < FRESH);
+                view.availability = Some(availability);
+                view.accounts = accounts;
+                if availability != Availability::Connected {
+                    view.inventory = None;
+                } else if !known || view.failed.is_some() {
+                    v.fetch_cloud_library(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
-    fn play_cloud_file(&mut self, ticket: Arc<CloudFileTicket>, file: usize, cx: &mut Context<Self>) {
+    fn play_cloud_file(&mut self, ticket: Arc<CloudFileTicket>, cx: &mut Context<Self>) {
         let a = self.app();
-        if a.loading
-            || !matches!(a.page, Page::Section(Section::Library))
-            || !a.library_display.cloud_view.owns_ticket(&ticket, file)
-        {
+        let here = matches!(a.page, Page::Section(Section::Library));
+        if a.loading || !here || !a.library_display.cloud_view.owns_ticket(&ticket) {
             return;
         }
         let Some(data) = a.data.clone() else { return };
@@ -77,7 +131,7 @@ impl Player {
         self.job(async move { ticket.open(data).await }, cx, move |v, media, cx| {
             let a = v.app();
             if !matches!(a.page, Page::Section(Section::Library))
-                || !a.library_display.cloud_view.owns_ticket(&expected, file)
+                || !a.library_display.cloud_view.owns_ticket(&expected)
                 || a.data
                     .as_ref()
                     .is_none_or(|data| media.check_scope(data).is_err())
@@ -119,33 +173,48 @@ impl Player {
         cx: &mut Context<Self>,
     ) {
         let a = self.app();
-        if a.loading || a.library_display.cloud_view.availability != Some(Availability::Connected) {
+        let view = &mut a.library_display.cloud_view;
+        if view.asking || view.availability != Some(Availability::Connected) {
             return;
         }
         let Some(data) = a.data.clone() else { return };
-        let view = &mut a.library_display.cloud_view;
-        view.inventory = None;
-        view.selected = None;
-        view.provider = None;
-        view.kind = None;
-        view.limit = PAGE;
-        view.limit_query.clear();
-        self.job(
-            async move { data.cloud_inventory(origins, guard).await },
-            cx,
-            |v, inventory, _| {
-                v.app().library_display.cloud_view.inventory = Some(inventory);
-            },
-        );
+        view.run += 1;
+        view.asking = true;
+        view.failed = None;
+        let run = view.run;
+        let read = rt().spawn(async move { data.cloud_inventory(origins, guard).await });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |v, cx| {
+                let Some(a) = v.desktop.as_mut() else { return };
+                let view = &mut a.library_display.cloud_view;
+                view.asking = false;
+                if view.run != run {
+                    // The tab was opened again meanwhile, perhaps with other accounts.
+                    return v.open_cloud_library(cx);
+                }
+                view.selected = None;
+                match read.unwrap_or_else(|_| Err(String::new())) {
+                    Ok(inventory) => {
+                        view.inventory = Some(inventory);
+                        view.read = Some(Instant::now());
+                    }
+                    Err(why) => view.failed = Some(why),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 }
 
-fn caption(kind: Kind) -> &'static str {
+fn kind_name(kind: Kind, cx: &gpui::App) -> &'static str {
     match kind {
-        Kind::Torrent => "Torrents",
-        Kind::Usenet => "Usenet",
-        Kind::WebDownload => "Web downloads",
-        Kind::File => "Files",
+        Kind::Torrent => tr(cx, "cloud_library_type_torrents", "Torrents"),
+        Kind::Usenet => tr(cx, "cloud_library_type_usenet", "Usenet"),
+        Kind::WebDownload => tr(cx, "cloud_library_type_web", "Web"),
+        Kind::File => tr(cx, "cloud_library_type_files", "Files"),
     }
 }
 
@@ -157,285 +226,595 @@ fn query_key(raw: &str) -> String {
         .collect()
 }
 
-fn matches_item(item: &crate::services::cloud_library::Item, folded: &str) -> bool {
+fn matches_item(item: &Item, folded: &str) -> bool {
     folded.is_empty()
         || item.name.to_lowercase().contains(folded)
         || item.files.iter().any(|name| name.to_lowercase().contains(folded))
 }
 
-fn status_line(item: &crate::services::cloud_library::Item) -> Option<String> {
-    let label = item.status.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let progress = item.progress_percent;
-    match (label, progress) {
-        (Some(state), Some(p)) if !state.ends_with('%') => Some(format!("{state} · {p}%")),
-        (Some(state), _) => Some(state.into()),
-        (None, Some(p)) => Some(format!("{p}%")),
-        (None, None) => None,
+/// `formatCloudBytes`, with the unit's key and English name.
+fn in_units(bytes: u64) -> (String, &'static str, &'static str) {
+    const KIB: f64 = 1024.;
+    let n = bytes as f64;
+    let part = |unit: f64| format!("{:.1}", (n / unit * 10.).trunc() / 10.);
+    match n {
+        n if n >= KIB * KIB * KIB => (part(KIB * KIB * KIB), "unit_bytes_gb", "GB"),
+        n if n >= KIB * KIB => (part(KIB * KIB), "unit_bytes_mb", "MB"),
+        n if n >= KIB => (part(KIB), "unit_bytes_kb", "KB"),
+        _ => (bytes.to_string(), "unit_bytes_b", "B"),
     }
+}
+fn size(bytes: u64, cx: &gpui::App) -> String {
+    let (number, key, english) = in_units(bytes);
+    let unit = match key {
+        "unit_bytes_gb" => tr(cx, "unit_bytes_gb", "GB"),
+        "unit_bytes_mb" => tr(cx, "unit_bytes_mb", "MB"),
+        "unit_bytes_kb" => tr(cx, "unit_bytes_kb", "KB"),
+        _ => tr(cx, "unit_bytes_b", english),
+    };
+    format!("{number} {unit}")
+}
+
+/// What the account says about the entry, its size and how far it got.
+fn status_parts(item: &Item, size: impl Fn(u64) -> String) -> Vec<String> {
+    let status = item.status.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let status = status.map(|raw| {
+        let words = raw.replace('_', " ").to_lowercase();
+        let mut letters = words.chars();
+        let first = letters.next().into_iter().flat_map(char::to_uppercase);
+        first.chain(letters).collect()
+    });
+    status
+        .into_iter()
+        .chain(item.size.map(size))
+        .chain(item.progress_percent.map(|percent| format!("{percent}%")))
+        .collect()
+}
+
+fn no_files(cx: &gpui::App) -> &'static str {
+    tr(cx, "cloud_library_no_playable_files", "No playable files")
+}
+
+/// Material's own type sizes, which these cards keep.
+fn line(size: f32, tall: f32) -> Div {
+    div().text_size(px(size * 1.08)).line_height(px(tall * 1.08))
+}
+fn faint(size: f32) -> Div {
+    line(size, 16.).text_color(rgb(dialog::MUTED))
+}
+fn strong() -> Div {
+    line(14., 20.)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(dialog::TEXT))
+}
+
+fn skeleton(a: &Desktop, cx: &Context<Player>) -> Vec<Div> {
+    let since = &a.home.skeleton_since;
+    let started = since.get().unwrap_or_else(|| cx.background_executor().now());
+    since.set(Some(started));
+    let block = |radius| hero_placeholder::skeleton(radius, started, true);
+    let chip = |width: f32| div().w(px(width)).h(px(36.)).child(block(12.));
+    let bar = |share: f32, tall: f32| div().w(relative(share)).h(px(tall)).child(block(6.));
+    let row = || {
+        let copy = div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(bar(0.74, 18.))
+            .child(bar(0.9, 14.))
+            .child(bar(0.52, 12.));
+        div().px(px(12.)).py(px(6.)).child(
+            div()
+                .flex()
+                .items_start()
+                .rounded(px(12.))
+                .bg(rgb(CARD))
+                .px(px(14.))
+                .py(px(12.))
+                .child(copy)
+                .child(div().flex_none().size(px(48.)).child(block(24.))),
+        )
+    };
+    let chips = div()
+        .flex()
+        .gap(px(8.))
+        .px(px(PAD))
+        .child(chip(112.))
+        .child(chip(92.));
+    std::iter::once(chips).chain((0..3).map(|_| row())).collect()
+}
+
+fn page() -> Div {
+    div().flex().flex_col().gap(px(12.))
+}
+fn padded(card: Div) -> Div {
+    div().px(px(PAD)).child(card)
 }
 
 pub(super) fn view(view: &View, a: &Desktop, cx: &Context<Player>) -> Div {
-    let loading = a.loading;
-    let query = query_key(&a.fields.cloud_library_search);
-    let limit = view.limit_for_query(&query);
-    let mut surface = col().mt(px(18.)).gap(px(12.));
-    let state = match view.availability {
-        None if loading => Some("Checking your profile's Cloud Library settings…"),
-        None => Some("Cloud Library settings could not be read."),
-        Some(Availability::Disabled) => Some("Cloud Library is disabled for this profile."),
-        Some(Availability::Locked) => {
-            Some("Unlock the operating system credential store to access connected providers.")
+    let settings = |v: &mut Player, cx: &mut Context<Player>| v.open_setting("Integrations", cx);
+    match view.availability {
+        None => return page().children(skeleton(a, cx)),
+        Some(Availability::Disabled) => {
+            let message = "Turn on Cloud library in Connected Services settings to browse files from connected accounts.";
+            let card = state_card::card(
+                tr(cx, "cloud_library_disabled_title", "Cloud library is off"),
+                tr(cx, "cloud_library_disabled_message", message),
+                a,
+            );
+            let label = tr(cx, "cloud_library_disabled_action", "Open Connected Services");
+            let card = state_card::with_action(card, "cloud-settings", label, a, cx, settings);
+            return page().child(padded(card));
         }
-        Some(Availability::Disconnected) => Some(
-            "No TorBox or Premiumize account is connected to this profile. Connect it in the existing desktop client, then return to this tab.",
-        ),
-        Some(Availability::Connected) => None,
+        Some(found @ (Availability::Disconnected | Availability::Locked)) => {
+            let message = "Connect an account in Connected Services settings to browse playable files from your cloud library.";
+            let message = if found == Availability::Locked {
+                "Unlock the credential store of the system to reach the connected accounts."
+            } else {
+                tr(cx, "cloud_library_connect_message", message)
+            };
+            let title = tr(cx, "cloud_library_connect_title", "No cloud account connected");
+            let card = state_card::card(title, message, a);
+            let label = tr(cx, "cloud_library_connect_action", "Connect account");
+            let card = state_card::with_action(card, "cloud-settings", label, a, cx, settings);
+            return page().child(padded(card));
+        }
+        Some(Availability::Connected) => {}
+    }
+    if let Some(item) = view.chosen() {
+        return page().child(files(item, a, cx));
+    }
+    if view.inventory.is_none() && view.failed.is_none() {
+        return page().children(skeleton(a, cx));
+    }
+    if !a.home.feed.loading {
+        a.home.skeleton_since.set(None);
+    }
+    page()
+        .child(toolbar(view, a, cx))
+        .child(search(a, cx))
+        .children(entries(view, a, cx))
+}
+
+fn toolbar(view: &View, a: &Desktop, cx: &Context<Player>) -> Div {
+    let every = tr(cx, "cloud_library_provider_all", "All");
+    let mut names = vec![None];
+    let known = view.inventory.iter().flat_map(|found| &found.providers);
+    names.extend(known.map(|provider| Some(provider.name)));
+    let accounts = Dropdown {
+        id: "cloud-provider",
+        name: tr(cx, "cloud_library_select_provider", "Select Provider"),
+        label: view.provider.unwrap_or(every).into(),
+        options: names
+            .iter()
+            .map(|name| (name.unwrap_or(every).to_owned(), *name == view.provider))
+            .collect(),
+        enabled: names.len() > 1,
+        fill: false,
     };
-    if let Some(message) = state {
-        return surface.child(muted(message));
-    }
-    if loading {
-        return surface.child(muted("Loading private cloud files…"));
-    }
-    let Some(inventory) = view.inventory.as_ref() else {
-        let load = button(
-            "cloud-refresh",
-            "Load cloud files",
-            cx,
-            Player::fetch_cloud_library,
-        );
-        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-        let load = load.relative().child(fixture::mark("load"));
-        return surface
-            .child(muted(
-                "Load files already stored in your connected providers. Files play only when you choose Play.",
-            ))
-            .child(load);
+    let every = tr(cx, "cloud_library_type_all", "All");
+    let now = view.kind();
+    let mut kinds = vec![None];
+    kinds.extend(view.kinds().into_iter().map(Some));
+    let named = |kind: Option<Kind>| kind.map_or(every, |kind| kind_name(kind, cx)).to_owned();
+    let types = Dropdown {
+        id: "cloud-kind",
+        name: tr(cx, "cloud_library_select_type", "Select Type"),
+        label: named(now),
+        options: kinds.iter().map(|kind| (named(*kind), *kind == now)).collect(),
+        enabled: kinds.len() > 1,
+        fill: false,
     };
-    if let Some((provider, item)) = view.selected
-        && let Some(entry) = inventory.providers.get(provider).and_then(|p| p.items.get(item))
-    {
-        return surface
-            .child(button("cloud-back", "Back to cloud files", cx, |v, cx| {
-                let a = v.app();
-                a.cancel();
-                a.library_display.cloud_view.selected = None;
-                cx.notify();
-            }))
-            .child(div().text_xl().child(entry.name.clone()))
-            .child(muted(format!("{} files", entry.file_count)))
-            .children(entry.files.iter().enumerate().map(|(i, name)| {
-                let line = row().child(muted(name.clone()));
-                if let Some(ticket) = entry.playback_ticket(i) {
-                    let key_ticket = ticket.clone();
-                    let play = button(("cloud-play-file", i), "Play", cx, move |v, cx| {
-                        v.play_cloud_file(ticket.clone(), i, cx)
-                    })
-                    .aria_label(format!("Play {name}"))
-                    .on_key_down(cx.listener(
-                        move |v, event: &gpui::KeyDownEvent, _, cx| {
-                            if event.is_held
-                                || event.keystroke.modifiers.modified()
-                                || !matches!(event.keystroke.key.as_str(), "enter" | "space")
-                            {
-                                return;
-                            }
-                            cx.stop_propagation();
-                            v.play_cloud_file(key_ticket.clone(), i, cx);
-                        },
-                    ));
-                    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-                    let play = play.relative().child(fixture::mark("play"));
-                    line.child(play)
-                } else {
-                    line
-                }
-            }))
-            .when(entry.files.len() < entry.file_count, |surface| {
-                surface.child(muted("Showing the first 100 file names."))
-            });
-    }
-    let mut choices = row().gap(px(8.)).flex_wrap().child(button(
+    let chips = div()
+        .id("cloud-filters")
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .gap(px(8.))
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis()
+        .child(chip(accounts, a, cx, move |v, n, cx| {
+            let view = &mut v.app().library_display.cloud_view;
+            (view.provider, view.kind) = (names[n], None);
+            cx.notify();
+        }))
+        .child(chip(types, a, cx, move |v, n, cx| {
+            v.app().library_display.cloud_view.kind = kinds[n];
+            cx.notify();
+        }));
+    let refresh = icon_button(
         "cloud-refresh",
-        "Refresh cloud files",
-        cx,
-        Player::fetch_cloud_library,
-    ));
-    for (index, name) in std::iter::once((None, "All providers")).chain(
-        inventory
-            .providers
-            .iter()
-            .enumerate()
-            .map(|(i, provider)| (Some(i), provider.name)),
-    ) {
-        choices = choices.child(button(
-            ("cloud-provider", index.map_or(0, |i| i + 1)),
-            format!("{}{name}", if view.provider == index { "✓ " } else { "" }),
-            cx,
-            move |v, cx| {
-                let state = &mut v.app().library_display.cloud_view;
-                state.provider = index;
-                state.kind = None;
-                state.limit = PAGE;
-                cx.notify();
-            },
-        ));
-    }
-    surface = surface.child(choices);
-    let providers = || {
-        inventory
-            .providers
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| view.provider.is_none_or(|selected| selected == *i))
-    };
-    let mut kinds = row().gap(px(8.)).flex_wrap();
-    for (i, kind) in std::iter::once(None)
-        .chain(
-            TYPES
-                .into_iter()
-                .filter(|kind| {
-                    providers().any(|(_, provider)| provider.items.iter().any(|item| item.kind == *kind))
-                })
-                .map(Some),
-        )
-        .enumerate()
-    {
-        let name = kind.map_or("All file types", caption);
-        kinds = kinds.child(button(
-            ("cloud-kind", i),
-            format!("{}{name}", if view.kind == kind { "✓ " } else { "" }),
-            cx,
-            move |v, cx| {
-                let state = &mut v.app().library_display.cloud_view;
-                state.kind = kind;
-                state.limit = PAGE;
-                cx.notify();
-            },
-        ));
-    }
-    surface = surface.child(kinds);
-    let search = input(
-        Field::CloudLibrarySearch,
-        "cloud-library-search",
-        "Search cloud files",
+        tr(cx, "cloud_library_refresh", "Refresh cloud library"),
+        icon("nav-refresh", dialog::MUTED),
         a,
         cx,
+        Player::fetch_cloud_library,
     );
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(PAD))
+        .child(chips)
+        .child(refresh)
+}
+
+fn search(a: &Desktop, cx: &Context<Player>) -> Div {
+    let label = tr(cx, "cloud_library_search_label", "Search cloud library");
+    let typing = a.fields.focus == Some(Field::CloudLibrarySearch);
+    let filled = !a.fields.cloud_library_search.is_empty();
+    let accent = shell::colors(a).secondary.to_rgb_u32();
+    let input = super::super::view::input(Field::CloudLibrarySearch, "cloud-library-search", label, a, cx)
+        .w_full()
+        .max_w_full()
+        .h(px(56.))
+        .py(px(if typing { 14. } else { 15. }))
+        .pl(px(if typing { 51. } else { 52. }))
+        .when(filled, |input| input.pr(px(52.)))
+        .rounded(px(12.))
+        .bg(rgba(0))
+        .border_1()
+        .border_color(rgb(0x252a2a))
+        .when(typing, |input| input.border_2().border_color(rgb(accent)));
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-    let search = search.relative().child(fixture::mark("search"));
-    surface = surface.child(search);
-    if !query.is_empty() {
-        let clear = button("cloud-search-clear", "Clear search", cx, |v, cx| {
+    let input = input.relative().child(fixture::mark("search"));
+    let glass = div()
+        .absolute()
+        .left_0()
+        .top_0()
+        .w(px(48.))
+        .h(px(56.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon("nav-search", dialog::MUTED));
+    let clear = filled.then(|| {
+        let label = tr(cx, "compose_search_clear", "Clear search");
+        let clear = |v: &mut Player, cx: &mut Context<Player>| {
             let a = v.app();
             a.fields.cloud_library_search.clear();
             a.fields.focus_on(Field::CloudLibrarySearch);
-            a.library_display.cloud_view.limit = PAGE;
-            a.library_display.cloud_view.limit_query.clear();
+            cx.notify();
+        };
+        let glyph = icon("nav-close", dialog::MUTED);
+        let button = icon_button("cloud-search-clear", label, glyph, a, cx, clear);
+        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+        let button = button.child(fixture::mark("clear"));
+        div().absolute().right_0().top(px(4.)).child(button)
+    });
+    div()
+        .relative()
+        .mx(px(PAD))
+        .my(px(8.))
+        .child(input)
+        .child(glass)
+        .children(clear)
+}
+
+/// The accounts that did not answer, and what the others have.
+fn entries(view: &View, a: &Desktop, cx: &Context<Player>) -> Vec<Div> {
+    let query = query_key(&a.fields.cloud_library_search);
+    let kind = view.kind();
+    let retry = |card: Div, n: usize| {
+        let again = |v: &mut Player, cx: &mut Context<Player>| v.fetch_cloud_library(cx);
+        padded(state_card::with_retry(card, ("cloud-retry", n), a, cx, again))
+    };
+    let failure = |name: &str, why: String| {
+        let title = "Couldn't load %1$s cloud library";
+        let title = text(cx, "cloud_library_load_failed", title, &[Arg::Text(name)]);
+        state_card::card(title, why, a)
+    };
+    let unavailable = |name: &str| {
+        let words = "Cloud library is not available for %1$s.";
+        text(
+            cx,
+            "cloud_library_provider_unavailable",
+            words,
+            &[Arg::Text(name)],
+        )
+    };
+    let mut parts = Vec::new();
+    for (n, provider) in view.providers() {
+        if provider.unavailable && provider.items.is_empty() {
+            parts.push(retry(failure(provider.name, unavailable(provider.name)), n));
+        }
+    }
+    if let Some(why) = &view.failed {
+        let all = tr(cx, "library_source_cloud", "Cloud");
+        parts.push(retry(failure(all, why.clone()), usize::MAX));
+        return parts;
+    }
+    let shown: Vec<((usize, usize), &Provider, &Item)> = view
+        .providers()
+        .flat_map(|(place, provider)| {
+            let items = provider.items.iter().enumerate();
+            items.map(move |(n, item)| ((place, n), provider, item))
+        })
+        .filter(|(_, _, item)| kind.is_none_or(|kind| kind == item.kind) && matches_item(item, &query))
+        .collect();
+    if shown.is_empty() {
+        if view.asking {
+            parts.extend(skeleton(a, cx));
+        } else if parts.is_empty() {
+            let filtered = view.provider.is_some() || kind.is_some() || !query.is_empty();
+            parts.push(if filtered {
+                let message = "No playable cloud files match the current filters.";
+                padded(state_card::card(
+                    tr(cx, "cloud_library_no_matches_title", "No matching files"),
+                    tr(cx, "cloud_library_no_matches_message", message),
+                    a,
+                ))
+            } else {
+                let message = "No playable files were found in your connected cloud accounts.";
+                let card = state_card::card(
+                    tr(cx, "cloud_library_empty_title", "Nothing here yet"),
+                    tr(cx, "cloud_library_empty_message", message),
+                    a,
+                );
+                retry(card, usize::MAX)
+            });
+        }
+        return parts;
+    }
+    let list = poster_grid::Grid {
+        id: "cloud-entries",
+        count: shown.len(),
+        columns: 1,
+        width: f32::from(a.library_scroll.bounds().size.width),
+        estimate: 95.,
+        page: &a.library_scroll,
+    };
+    let cell = |n: usize| {
+        let (place, provider, item) = shown[n];
+        entry(place, provider, item, a, cx).into_any_element()
+    };
+    parts.push(view.rows.draw(list, cell, cx).0);
+    parts
+}
+
+fn entry(
+    (provider, n): (usize, usize),
+    account: &Provider,
+    item: &Item,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Div {
+    let files = playable(item);
+    let file = match files.as_slice() {
+        [] => no_files(cx).to_owned(),
+        [(only, _)] => item.files[*only].clone(),
+        several => {
+            let count = Arg::Number(several.len() as i32);
+            text(
+                cx,
+                "cloud_library_playable_file_count",
+                "%1$d playable files",
+                &[count],
+            )
+        }
+    };
+    let about = [account.name, kind_name(item.kind, cx), &file].join(" • ");
+    let mut status = status_parts(item, |bytes| size(bytes, cx));
+    if status.is_empty() {
+        status.push(if files.is_empty() {
+            no_files(cx).into()
+        } else {
+            tr(cx, "cloud_library_status_ready", "Ready to play").into()
+        });
+    }
+    let copy = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(strong().truncate().child(item.name.clone()))
+        .child(faint(12.).truncate().child(about))
+        .child(
+            faint(11.)
+                .font_weight(FontWeight::MEDIUM)
+                .truncate()
+                .child(status.join(" • ")),
+        );
+    let play = (!files.is_empty()).then(|| {
+        div()
+            .flex_none()
+            .size(px(48.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon("material:play", dialog::TEXT))
+    });
+    let progress = item.progress_percent.filter(|percent| *percent < 100);
+    let id = provider * 10_000 + n;
+    let mut card = div()
+        .id(("cloud-entry", id))
+        .aria_label(item.name.clone())
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .w_full()
+        .rounded(px(12.))
+        .bg(rgb(CARD))
+        .px(px(14.))
+        .py(px(12.))
+        .child(div().flex().items_start().child(copy).children(play))
+        .children(progress.map(|percent| progress_bar(percent, a)));
+    if !files.is_empty() {
+        let first = files[0].1.clone();
+        let several = files.len() > 1;
+        let open = Rc::new(move |v: &mut Player, cx: &mut Context<Player>| {
+            let a = v.app();
+            a.fields.blur_cloud_library_search();
+            if several {
+                a.library_display.cloud_view.selected = Some((provider, n));
+                a.library_scroll.set_offset(Default::default());
+            } else {
+                v.play_cloud_file(first.clone(), cx);
+            }
             cx.notify();
         });
-        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-        let clear = clear.relative().child(fixture::mark("clear"));
-        surface = surface.child(clear);
+        let clicked = open.clone();
+        card = card
+            .role(Role::Button)
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(|card| card.bg(rgb(0x2d2b30)))
+            .on_click(cx.listener(move |v, _, _, cx| clicked(v, cx)));
+        card = spatial::target(card, format!("cloud-entry:{id}"), a, cx, move |v, cx| open(v, cx));
     }
-    for (_, provider) in providers() {
-        if provider.unavailable {
-            surface = surface.child(muted(format!(
-                "{} could not be loaded. Check this profile's connection and retry.",
-                provider.name
-            )));
-        }
-        if provider.capped {
-            surface = surface.child(muted(format!(
-                "Showing the first 1,000 {} entries.",
-                provider.name
-            )));
-        }
-    }
-    let entries = || {
-        providers().flat_map(|(provider, origin)| {
-            origin
-                .items
-                .iter()
-                .enumerate()
-                .filter(|(_, item)| view.kind.is_none_or(|k| k == item.kind) && matches_item(item, &query))
-                .map(move |(i, item)| (provider, i, origin, item))
-        })
+    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+    let card = if item.progress_percent == Some(41) {
+        card.child(fixture::mark("second-page-result"))
+    } else if matches_item(item, "playback proof") {
+        card.child(fixture::mark("playback-proof-result"))
+    } else {
+        card
     };
-    let count = entries().count();
-    if count == 0 && providers().any(|(_, provider)| !provider.unavailable) {
-        surface = surface.child(muted(if query.is_empty() {
-            "No cloud files in this selection."
-        } else {
-            "No loaded cloud files match your search."
-        }));
-    }
-    for (provider, i, origin, item) in entries().take(limit) {
-        let size = item
-            .size
-            .and_then(|n| i64::try_from(n).ok())
-            .and_then(nuvio_core::badges::format_file_size);
-        let mut detail = format!(
-            "{} · {} · {} files",
-            origin.name,
-            caption(item.kind),
-            item.file_count
-        );
-        if let Some(size) = size {
-            detail.push_str(&format!(" · {size}"));
-        }
-        if let Some(status) = status_line(item) {
-            detail.push_str(&format!(" · {status}"));
-        }
-        let open = button(
-            ("cloud-file-details", provider * 1_000 + i),
-            "View files",
-            cx,
-            move |v, cx| {
-                let a = v.app();
-                a.fields.blur_cloud_library_search();
-                a.library_display.cloud_view.selected = Some((provider, i));
-                cx.notify();
-            },
-        );
-        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-        let open = if item.progress_percent == Some(41) {
-            open.relative().child(fixture::mark("second-page-result"))
-        } else if matches_item(item, "playback proof") {
-            open.relative().child(fixture::mark("playback-proof-result"))
-        } else {
-            open
-        };
-        surface = surface.child(
-            row()
-                .justify_between()
-                .gap(px(12.))
-                .rounded(px(10.))
-                .bg(rgb(0x202126))
-                .p_3()
-                .child(
-                    col()
-                        .min_w_0()
-                        .flex_1()
-                        .gap(px(4.))
-                        .child(div().line_clamp(2).child(item.name.clone()))
-                        .child(muted(detail).line_clamp(1)),
-                )
-                .child(open),
-        );
-    }
-    surface.when(count > limit, |surface| {
-        surface.child(button("cloud-more", "Show more", cx, move |v, cx| {
+    div().w_full().px(px(12.)).py(px(6.)).child(card)
+}
+
+/// Material's own: the track starts after a gap and ends in a dot.
+fn progress_bar(percent: u8, a: &Desktop) -> Div {
+    let palette = shell::colors(a);
+    let accent = rgb(palette.secondary.to_rgb_u32());
+    let done = f32::from(percent) / 100.;
+    let bar = || div().h(px(4.)).rounded(px(2.));
+    div()
+        .relative()
+        .flex()
+        .gap(px(4.))
+        .h(px(4.))
+        .child(bar().flex_none().w(relative(done)).bg(accent))
+        .child(
+            bar()
+                .flex_1()
+                .min_w_0()
+                .bg(rgb(palette.background_card.to_rgb_u32())),
+        )
+        .child(bar().absolute().right_0().w(px(4.)).bg(accent))
+}
+
+fn files(item: &Item, a: &Desktop, cx: &Context<Player>) -> Div {
+    let accent = shell::colors(a).secondary.to_rgb_u32();
+    let back = icon_button(
+        "cloud-back",
+        tr(cx, "action_back", "Back"),
+        icon("nav-back", dialog::TEXT),
+        a,
+        cx,
+        |v, cx| {
             let a = v.app();
-            let current = query_key(&a.fields.cloud_library_search);
-            if current == query {
-                let state = &mut a.library_display.cloud_view;
-                state.limit = state.limit_for_query(&current).saturating_add(PAGE);
-                state.limit_query = current;
-                cx.notify();
-            }
-        }))
-    })
+            a.cancel();
+            a.library_display.cloud_view.selected = None;
+            cx.notify();
+        },
+    );
+    let title = tr(cx, "cloud_library_file_picker_title", "Choose a file to play");
+    let head = div().flex().items_center().gap(px(8.)).child(back).child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(strong().truncate().child(item.name.clone()))
+            .child(faint(12.).child(title)),
+    );
+    let found = playable(item);
+    let none = found.is_empty().then(|| {
+        let message = "This item does not expose a playable video file.";
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(strong().font_weight(FontWeight::MEDIUM).child(tr(
+                cx,
+                "cloud_library_no_files_title",
+                "No playable files",
+            )))
+            .child(line(14., 20.).text_color(rgb(dialog::MUTED)).child(tr(
+                cx,
+                "cloud_library_no_files_message",
+                message,
+            )))
+    });
+    let rows = found.into_iter().map(|(n, ticket)| {
+        let name = item.files[n].clone();
+        let bytes = item.sizes.get(n).copied().flatten();
+        let play = move |v: &mut Player, cx: &mut Context<Player>| v.play_cloud_file(ticket.clone(), cx);
+        let clicked = play.clone();
+        let title = line(14., 20.)
+            .flex()
+            .items_start()
+            .gap(px(10.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(
+                svg()
+                    .path("nav-file")
+                    .flex_none()
+                    .mt(px(2.))
+                    .size(px(18.))
+                    .text_color(rgb(accent)),
+            )
+            .child(div().flex_1().min_w_0().child(name.clone()));
+        let about = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(faint(12.).child(bytes.map(|bytes| size(bytes, cx)).unwrap_or_default()))
+            .child(icon("material:play", accent));
+        let label = tr(cx, "cloud_library_play_file", "Play file");
+        let row = div()
+            .id(("cloud-play-file", n))
+            .role(Role::Button)
+            .aria_label(format!("{label}: {name}"))
+            .tab_index(0)
+            .cursor_pointer()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .w_full()
+            .rounded(px(8.))
+            .bg(rgba(0x2b293094))
+            .hover(|row| row.bg(rgb(0x37353c)))
+            .px(px(14.))
+            .py(px(12.))
+            .text_color(rgb(dialog::TEXT))
+            .on_click(cx.listener(move |v, _, _, cx| clicked(v, cx)))
+            .child(title)
+            .child(about);
+        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+        let row = row.child(fixture::mark("play"));
+        spatial::target(row, format!("cloud-file:{n}"), a, cx, play)
+    });
+    div().px(px(12.)).py(px(6.)).child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .rounded(px(12.))
+            .bg(rgb(CARD))
+            .px(px(14.))
+            .py(px(12.))
+            .child(head)
+            .children(none)
+            .children(rows),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_are_cut_and_not_rounded() {
+        assert_eq!(in_units(0).0, "0");
+        assert_eq!(in_units(1_536).0, "1.5");
+        assert_eq!(in_units(5 * 1024 * 1024 * 1024 - 1).0, "4.9");
+        assert_eq!(in_units(1_023).1, "unit_bytes_b");
+        assert_eq!(in_units(1024 * 1024).1, "unit_bytes_mb");
+    }
 }
 
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
@@ -628,17 +1007,11 @@ mod fixture {
             .unwrap();
         app.simulate_window_scale_factor_change(win.into(), 1.0);
         wait(&mut app, win, |v| v.app().data.is_some() && !v.app().loading);
+        let origin = fixture.origin.clone();
         action(&mut app, win, |v, cx| {
+            v.app().library_display.cloud_view.fixture_origin = Some(origin);
             v.section(Section::Library, cx);
-            v.open_cloud_library(cx);
-        });
-        wait(&mut app, win, |v| {
-            !v.app().loading
-                && v.app().library_display.cloud_view.availability == Some(Availability::Connected)
-        });
-        assert_eq!(fixture.count.load(Ordering::Acquire), 0);
-        action(&mut app, win, |v, cx| {
-            v.fetch_cloud_inventory(origins.clone(), guard.clone(), cx)
+            v.library_tab(super::super::saved::Tab::Cloud, cx);
         });
         wait(&mut app, win, |v| {
             v.app().library_display.cloud_view.inventory.is_some()
@@ -653,15 +1026,10 @@ mod fixture {
                     .iter()
                     .all(|p| !p.unavailable && p.items.len() == 1)
             );
-            let (index, torbox) = inventory
-                .providers
-                .iter()
-                .enumerate()
-                .find(|(_, p)| p.name == "TorBox")
-                .unwrap();
+            let torbox = inventory.providers.iter().find(|p| p.name == "TorBox").unwrap();
             assert_eq!(torbox.items[0].name, "Fixture torrent [hidden]");
             assert_eq!(torbox.items[0].files, ["Generated movie.mp4"]);
-            view.provider = Some(index);
+            view.provider = Some("TorBox");
             view.kind = Some(Kind::Torrent);
         });
         app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
@@ -671,12 +1039,6 @@ mod fixture {
             .save(base.join("cloud-library-inventory.png"))
             .unwrap();
         action(&mut app, win, |v, cx| v.section(Section::Home, cx));
-        assert!(action(&mut app, win, |v, _| v
-            .app()
-            .library_display
-            .cloud_view
-            .inventory
-            .is_none()));
 
         data.db
             .set_setting(&key(PREMIUMIZE_ID), "wrong-fixture-token")

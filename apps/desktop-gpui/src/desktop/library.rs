@@ -1,11 +1,15 @@
 //! Native library subroutes. No account data is retained outside the active view stack.
 use super::view::{button, col, heading, muted, row};
 use super::{ActivePlayback, Context, Desktop, Page, Player, Section, rt};
+mod arrange;
 mod cloud;
+mod downloads_button;
 mod downloads_view;
 pub(in crate::desktop) mod editor;
 mod editor_archive;
 pub(super) mod folder_card;
+pub(super) mod manage;
+mod servers;
 use crate::services::{
     self,
     library::{DownloadRow, FolderPage, download_config, folder_sources},
@@ -43,8 +47,6 @@ pub(super) enum Screen {
     DownloadSeries(Arc<Vec<DownloadRow>>, String, String, usize),
     DeleteDownload(DownloadRow, DownloadModalFocus),
     DownloadActions(DownloadRow, DownloadModalFocus),
-    SavedSection(saved::SavedSection),
-    RemoveSaved(Arc<nuvio_core::library::LibraryItem>),
 }
 
 #[derive(Clone)]
@@ -397,35 +399,6 @@ fn folder_contents(layout: &FolderLayout, a: &Desktop, width: f32, cx: &Context<
     view
 }
 
-pub(super) fn actions(cx: &Context<Player>) -> Div {
-    row()
-        .flex_wrap()
-        .child(button(
-            "library-calendar",
-            crate::locale::tr(cx, "calendar_title", "Calendar"),
-            cx,
-            Player::open_calendar,
-        ))
-        .child(button(
-            "library-collections",
-            crate::locale::tr(cx, "collections_header", "Collections"),
-            cx,
-            Player::open_collections,
-        ))
-        .child(button(
-            "media-servers",
-            crate::locale::tr(cx, "compose_settings_page_media_servers", "Media servers"),
-            cx,
-            |v, cx| v.open_setting("Media servers", cx),
-        ))
-        .child(button(
-            "library-downloads",
-            crate::locale::tr(cx, "compose_settings_root_downloads_title", "Downloads"),
-            cx,
-            Player::open_downloads,
-        ))
-}
-
 /// The title in the header of a page here, for the ones that have none of their own.
 pub(super) fn page_title(page: &Page, cx: &Context<Player>) -> Option<String> {
     let Page::LibraryExtras(screen) = page else {
@@ -439,7 +412,7 @@ pub(super) fn page_title(page: &Page, cx: &Context<Player>) -> Option<String> {
     }
 }
 
-pub(super) fn view(screen: &Screen, a: &Desktop, width: f32, height: f32, cx: &Context<Player>) -> Div {
+pub(super) fn view(screen: &Screen, a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
     match screen {
         Screen::Editor(e) => editor::view(e, a, cx),
         Screen::Collections(list) => {
@@ -484,21 +457,6 @@ pub(super) fn view(screen: &Screen, a: &Desktop, width: f32, height: f32, cx: &C
         }
 
         Screen::Folder(layout) => folder_contents(layout, a, width, cx),
-        Screen::SavedSection(section) => saved::render_section(section, a, width, height, cx),
-        Screen::RemoveSaved(item) => {
-            let selected = item.clone();
-            col()
-                .max_w(px(520.))
-                .child(heading(format!("Remove {} from Saved?", item.name)))
-                .child("This removes the local library entry, not its watch history or downloaded files.")
-                .child(
-                    row()
-                        .child(button("saved-remove-cancel", "Cancel", cx, Player::back_screen))
-                        .child(button("saved-remove-confirm", "Remove", cx, move |v, cx| {
-                            v.remove_saved_title(selected.clone(), cx)
-                        })),
-                )
-        }
         Screen::DeleteDownload(..) | Screen::DownloadActions(..) => a
             .back
             .iter()
@@ -608,6 +566,7 @@ impl Player {
     }
     pub(super) fn open_downloads(&mut self, cx: &mut Context<Self>) {
         let Some(d) = self.app().data.clone() else { return };
+        self.app().download_queue.unseen = false;
         self.app()
             .navigate(Page::LibraryExtras(Screen::Downloads(Arc::default(), 40)), true);
         self.job(async move { d.download_rows() }, cx, |v, rows, _| {
@@ -948,6 +907,8 @@ impl Player {
 #[derive(Default)]
 pub(super) struct DownloadQueue {
     source: Option<crate::services::library::TransferSource>,
+    /// A download ended since the downloads were looked at.
+    unseen: bool,
     task: Option<ActiveDownload>,
     pausing: bool,
     run: u64,
@@ -1095,8 +1056,9 @@ impl Player {
                 if a.download_queue.run == run && a.download_queue.owns(&id) {
                     a.download_queue.pausing = false;
                     a.download_queue.task = None;
-                    if let Ok(Err(reason)) = outcome {
-                        a.notice = Some(reason)
+                    match outcome {
+                        Ok(Err(reason)) => a.notice = Some(reason),
+                        _ => a.download_queue.unseen = true,
                     }
                     cx.notify()
                 }
@@ -1160,8 +1122,6 @@ impl Player {
 }
 
 pub(super) mod saved;
-
-pub(super) mod history;
 
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 thread_local! {

@@ -726,7 +726,6 @@ fn real_desktop_routes() {
     });
     for (section, name) in [
         (Section::Library, "library"),
-        (Section::History, "history"),
         (Section::Search, "search"),
         (Section::Addons, "addons"),
         (Section::Settings, "settings"),

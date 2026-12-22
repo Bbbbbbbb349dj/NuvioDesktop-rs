@@ -2,6 +2,7 @@
 //! No Tauri or renderer types; production never uses a test fixture or the Compose data folder.
 pub(crate) mod addon_config;
 pub(crate) mod calendar;
+pub(crate) mod catalog_settings;
 pub(crate) mod cloud_library;
 pub(crate) mod comments;
 pub(crate) mod continue_watching;
@@ -23,8 +24,6 @@ mod plugins;
 pub(crate) mod poster;
 pub(crate) mod ratings;
 pub(crate) mod resume_launch;
-pub(crate) mod catalog_settings;
-pub(crate) mod saved_movie_watch;
 pub(crate) mod search;
 pub(crate) mod settings;
 pub(crate) mod shuffle;
@@ -299,6 +298,34 @@ pub struct Data {
 pub struct Catalog {
     pub manifest: AddonManifest,
     pub entry: AddonCatalog,
+}
+impl Catalog {
+    /// A catalog that no addon has, for titles the app lists itself.
+    pub(crate) fn named(source: &str, provider: &str, id: &str, name: String) -> Self {
+        Self {
+            manifest: AddonManifest {
+                id: source.into(),
+                name: provider.into(),
+                description: String::new(),
+                version: String::new(),
+                logo_url: None,
+                resources: Vec::new(),
+                types: Vec::new(),
+                id_prefixes: Vec::new(),
+                catalogs: Vec::new(),
+                behavior_hints: Default::default(),
+                transport_url: source.into(),
+            },
+            entry: AddonCatalog {
+                kind: String::new(),
+                id: id.into(),
+                name,
+                extra: Vec::new(),
+                extra_required: Vec::new(),
+                show_in_home: None,
+            },
+        }
+    }
 }
 #[derive(Clone)]
 pub struct Rail {

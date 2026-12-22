@@ -11,7 +11,7 @@ extern crate self as tauri;
 mod host;
 pub use host::{AppHandle, Emitter, Event, Host, Listener, Manager, State, async_runtime};
 mod library;
-pub use library::{Library, Lists, Saved, Section};
+pub use library::{LISTS_CHANGED, Library, Lists, Saved, Section};
 mod title;
 pub use title::{EpisodeScope, EpisodeWatched, TitleWatched};
 pub use nuvio_gpui_tracking_macros::command;

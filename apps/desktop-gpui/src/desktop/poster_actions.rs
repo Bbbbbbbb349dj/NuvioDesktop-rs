@@ -1,11 +1,13 @@
 //! The actions of a poster anywhere in the app (`PosterActionsHost`).
 use super::{zoom_menu::Row, *};
-use crate::locale::tr;
+use crate::{locale::tr, services::tracking::library::Change};
 
 impl Player {
+    /// `list` is the list of the library the title is shown in.
     pub(super) fn open_poster_actions(
         &mut self,
         item: MetaPreview,
+        list: Option<Arc<str>>,
         source: zoom_menu::Source,
         cx: &mut Context<Self>,
     ) {
@@ -30,13 +32,23 @@ impl Player {
             }
         };
         let seen = item.clone();
-        let kept = LibraryItem::from_preview(&item, services::now());
+        let entry = &self.app().library_display;
+        let entry = entry.entry(&item.kind, &item.id).filter(|_| list.is_some());
+        let kept = entry
+            .cloned()
+            .unwrap_or_else(|| LibraryItem::from_preview(&item, services::now()));
         let listed = kept.clone();
-        let library = if saved {
+        let library = if saved || list.is_some() {
             let row = Row::new(
                 "material:deleteOutline",
                 tr(cx, "hero_remove_from_library", "Remove from library"),
-                move |v, cx| v.toggle_library(kept.clone(), true, cx),
+                move |v, cx| match &list {
+                    Some(list) => {
+                        let leave = Change::Leave(Box::new(kept.clone()), list.to_string());
+                        v.change_library(leave, Vec::new(), cx)
+                    }
+                    None => v.toggle_library(kept.clone(), true, cx),
+                },
             );
             // A service may still ask before it lets go of the title.
             if data.keeps_library() {
@@ -100,7 +112,7 @@ impl Player {
     pub(super) fn poster_changed(&mut self, cx: &mut Context<Self>) {
         match self.app().page {
             Page::Section(Section::Home) => self.refresh_home(false, cx),
-            Page::Section(Section::Library) => self.section(Section::Library, cx),
+            ref page if library::saved::shown_on(page) => self.refresh_library(cx),
             _ => cx.notify(),
         }
     }

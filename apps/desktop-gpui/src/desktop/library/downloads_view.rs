@@ -23,7 +23,7 @@ fn icon(
         .text_color(rgb(0xf7f7f8))
         .hover(|s| s.bg(rgb(0x2a2a2b)).rounded_full())
         .focus(|s| s.border_1().border_color(rgb(0xf5f5f5)).rounded_full())
-        .child(super::saved::action_glyph(symbol))
+        .child(action_glyph(symbol))
         .on_click(cx.listener(move |v, _, w, cx| {
             cx.stop_propagation();
             handler(v, w, cx)
@@ -39,6 +39,111 @@ fn icon(
         control
     };
     control
+}
+
+fn action_glyph(symbol: &'static str) -> gpui::Canvas<()> {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, w, _| {
+            let color = w.text_style().color;
+            let mut rect = |x: f32, y: f32, width: f32, height: f32| {
+                let origin = bounds.origin + gpui::point(px(x), px(y));
+                w.paint_quad(gpui::fill(
+                    gpui::Bounds::new(origin, gpui::size(px(width), px(height))),
+                    color,
+                ));
+            };
+            match symbol {
+                "folder" => {
+                    rect(3., 7., 18., 13.);
+                    rect(3., 5., 8., 3.);
+                }
+                "back" => {
+                    rect(5., 11., 15., 1.5);
+                    for i in 0..7 {
+                        rect(4. + i as f32, 11. - i as f32, 1.5, 1.5);
+                        rect(4. + i as f32, 11. + i as f32, 1.5, 1.5);
+                    }
+                }
+                "play" => {
+                    for i in 0..8 {
+                        let v = i as f32;
+                        rect(8. + v, 7. + v * 0.62, 1.35, 10. - v * 1.24);
+                    }
+                }
+                "trash" => {
+                    rect(7., 8., 10., 1.4);
+                    rect(9., 5., 6., 1.4);
+                    rect(8., 10., 1.4, 9.);
+                    rect(14.5, 10., 1.4, 9.);
+                    rect(8., 18., 8., 1.4);
+                }
+                "info" => {
+                    rect(11.25, 7., 1.5, 1.5);
+                    rect(11.25, 10., 1.5, 6.5);
+                    rect(7., 5.5, 10., 1.1);
+                    rect(7., 17.4, 10., 1.1);
+                    rect(5.5, 7., 1.1, 10.);
+                    rect(17.4, 7., 1.1, 10.);
+                }
+                "pause" => {
+                    rect(8., 6., 2.5, 12.);
+                    rect(14., 6., 2.5, 12.);
+                }
+                "clapper" => {
+                    rect(4., 9., 16., 9.);
+                    for x in [4., 9., 14.] {
+                        for i in 0..4 {
+                            rect(x + i as f32, 5. + i as f32, 2.4, 1.2);
+                        }
+                    }
+                }
+                "chevron" => {
+                    for i in 0..5 {
+                        let v = i as f32;
+                        rect(10. + v, 7. + v, 1.6, 1.6);
+                        rect(10. + v, 15. - v, 1.6, 1.6);
+                    }
+                }
+                "overflow" => {
+                    for y in [4.5, 10.5, 16.5] {
+                        rect(10.5, y, 3., 3.)
+                    }
+                }
+                "⛶" => {
+                    for (x, y) in [(1., 1.), (15., 1.), (1., 21.), (15., 21.)] {
+                        rect(x, y, 8., 1.5)
+                    }
+                    for (x, y) in [(1., 1.), (21.5, 1.), (1., 15.), (21.5, 15.)] {
+                        rect(x, y, 1.5, 7.5)
+                    }
+                }
+                "▦" => {
+                    for (x, y) in [(3., 3.), (13., 3.), (3., 13.), (13., 13.)] {
+                        rect(x, y, 8., 8.)
+                    }
+                }
+                "▤" => {
+                    for y in [4., 11., 18.] {
+                        rect(3., y, 18., 3.)
+                    }
+                }
+                "⤓" => {
+                    rect(9., 3., 6., 8.);
+                    rect(6., 10., 12., 2.);
+                    rect(8., 12., 8., 2.);
+                    rect(10., 14., 4., 2.);
+                    rect(5., 19., 14., 2.)
+                }
+                _ => {
+                    for x in [3., 10.5, 18.] {
+                        rect(x, 10.5, 3., 3.)
+                    }
+                }
+            }
+        },
+    )
+    .size(px(24.))
 }
 
 pub(super) fn view(
@@ -339,7 +444,7 @@ fn series_row(
                 .items_center()
                 .justify_center()
                 .text_color(rgb(0x9ca0a6))
-                .child(super::saved::action_glyph("chevron")),
+                .child(action_glyph("chevron")),
         )
         .focus(|s| s.border_1().border_color(rgb(0xf5f5f5)))
         .on_click(cx.listener(move |v, _, _, cx| {
@@ -523,9 +628,7 @@ fn art(d: &DownloadRow, episode: bool, a: &Desktop) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(0x9ca0a6));
     if episode {
-        fallback = fallback
-            .justify_center()
-            .child(super::saved::action_glyph("clapper"));
+        fallback = fallback.justify_center().child(action_glyph("clapper"));
     } else {
         let letters = d.title.chars().take(6).collect::<Vec<_>>();
         if is_series(d) {
@@ -577,7 +680,7 @@ fn sheet_button(
                 .child(if glyph == "×" {
                     div().child(glyph)
                 } else {
-                    div().child(super::saved::action_glyph(glyph))
+                    div().child(action_glyph(glyph))
                 }),
         )
         .child(div().text_size(px(16.)).child(text))

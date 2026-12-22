@@ -17,6 +17,9 @@ use nuvio_trackers::{
 };
 use std::sync::Arc;
 
+/// The account or the source of the library changed under a list manager.
+pub const LISTS_CHANGED: &str = mdblist_library::LIST_CONTEXT_CHANGED;
+
 /// The titles of a service's library, one section for each of its lists that has any.
 pub struct Library {
     pub source: LibrarySourceMode,
@@ -41,6 +44,10 @@ pub struct Saved {
     pub rewrites: Vec<MembershipResolution>,
     /// The status a title new to Nuvio's own library starts with.
     pub status: Option<&'static str>,
+}
+
+fn privacy(public: bool) -> &'static str {
+    if public { "PUBLIC" } else { "PRIVATE" }
 }
 
 fn provider(api: &Arc<ApiState>) -> Option<TrackingProviderId> {
@@ -270,6 +277,22 @@ impl Profile {
             mdblist_library::tabs(&self.app, &self.api),
             mdblist_library::management_context(&self.app, &self.api),
         )
+    }
+
+    pub async fn create_list(&self, context: &str, name: &str, public: bool) -> Result<(), String> {
+        mdblist_library::create_list(&self.app, &self.api, context, name, privacy(public)).await
+    }
+    pub async fn change_list(
+        &self,
+        context: &str,
+        list: &str,
+        name: &str,
+        public: bool,
+    ) -> Result<(), String> {
+        mdblist_library::update_list(&self.app, &self.api, context, list, name, privacy(public)).await
+    }
+    pub async fn delete_list(&self, context: &str, list: &str) -> Result<(), String> {
+        mdblist_library::delete_list(&self.app, &self.api, context, list).await
     }
 
     /// Reads the services that keep the progress, the history and the library again, as the account

@@ -93,7 +93,7 @@ fn feedback(change: &Change, changed: &Changed, cx: &gpui::App) -> Option<String
         return Some(rewritten(rewrite, cx));
     }
     let said = match (change, changed.status) {
-        (Change::SetLists(..), _) => return None,
+        (Change::SetLists(..) | Change::Leave(..), _) => return None,
         (Change::Remove(_), _) => tr(cx, "library_removed_toast", "Removed from library").into(),
         (Change::Save(_), None) => tr(cx, "library_added_toast", "Added to library").into(),
         (Change::Save(_), Some(status)) => {

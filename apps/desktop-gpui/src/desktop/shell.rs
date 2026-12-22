@@ -35,7 +35,6 @@ pub(super) fn main_tab(p: &Page) -> Option<Section> {
         Page::LibraryExtras(_) => None,
         Page::Setting(_) => Some(Section::Settings),
         Page::Section(s) => Some(match s {
-            Section::History => Section::Library,
             Section::Addons => Section::Settings,
             s => *s,
         }),

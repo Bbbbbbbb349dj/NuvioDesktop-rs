@@ -201,18 +201,10 @@ impl Player {
         match self.app().page.clone() {
             Page::Section(Section::Home) => self.refresh_home(false, cx),
             Page::Section(Section::Search) if news.home => self.resume_search(cx),
-            Page::Section(Section::Library) if titles => self.read_for_page(
-                |page| matches!(page, Page::Section(Section::Library)),
-                navigation::read_library,
-                |v, rows, _| v.show_library(rows),
-                cx,
-            ),
-            Page::Section(Section::History) if news.progress || news.watched => self.read_for_page(
-                |page| matches!(page, Page::Section(Section::History)),
-                Data::local_history,
-                |v, rows, _| v.app().history.rows = rows,
-                cx,
-            ),
+            page if titles && library::saved::shown_on(&page) => {
+                self.refresh_library(cx);
+                self.refresh_list_manager();
+            }
             Page::Details(_) if titles => self.read_title_again(cx),
             Page::Setting(page) if news.settings || news.home || news.collections => {
                 settings::reread(self, &page, cx)
