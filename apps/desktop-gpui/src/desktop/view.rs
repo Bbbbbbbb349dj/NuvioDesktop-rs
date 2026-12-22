@@ -22,7 +22,8 @@ pub(super) fn button(
     cx: &Context<Player>,
     action: impl Fn(&mut Player, &mut Context<Player>) + 'static,
 ) -> Stateful<Div> {
-    plain_button(id, label, cx, action).hover(|s| s.bg(rgb(0x35353d)))
+    // `--nuvio-overlay-hover` over the card color.
+    plain_button(id, label, cx, action).hover(|s| s.bg(rgb(0x313131)))
 }
 /// A button whose own colors stay the same under the pointer.
 pub(super) fn plain_button(
@@ -43,330 +44,32 @@ pub(super) fn plain_button(
         .py_2()
         .rounded(px(12.))
         .bg(rgb(shell::palette().background_card.to_rgb_u32()))
-        .focus_visible(|s| s.border_1().border_color(rgb(0xf5f2fb)))
+        .focus_visible(|s| s.border_2().border_color(rgb(0xf5f7f8)))
         .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| action(v, cx)))
         .child(label)
 }
 pub(super) use super::text_field::input;
-pub(super) fn card(
-    id: impl Into<ElementId>,
-    m: (&str, &str, &str, Option<&str>),
-    a: &Desktop,
-    cx: &Context<Player>,
-) -> Stateful<Div> {
-    card_sized(id, m, 144., a, cx)
-}
-pub(super) fn preview_card(
-    id: impl Into<ElementId>,
-    m: &MetaPreview,
-    edge: f32,
-    a: &Desktop,
-    cx: &Context<Player>,
-) -> Stateful<Div> {
-    let home = matches!(a.page, Page::Section(Section::Home))
-        || (matches!(a.page, Page::Section(Section::Search)) && !a.fields.search.trim().is_empty());
-    let poster = a.data.as_ref().map(|d| &d.poster);
-    let landscape = home && poster.is_some_and(|p| p.catalog_landscape_mode_enabled);
-    let custom_landscape = m
-        .landscape_poster
-        .as_deref()
-        .filter(|url| !url.trim().is_empty())
-        .filter(|_| !poster.is_some_and(|p| p.always_show_landscape_clearlogo));
-    let art = if landscape {
-        custom_landscape.or(m.banner.as_deref()).or(m.poster.as_deref())
-    } else {
-        m.poster.as_deref()
-    };
-    let overlay = (landscape && custom_landscape.is_none()).then_some(LandscapeOverlay {
-        logo: m.logo.as_deref().filter(|logo| !logo.trim().is_empty()),
-        title: !poster.is_some_and(|p| p.hide_labels_enabled),
-    });
-    let height = home.then(|| (edge / if landscape { 1.77 } else { 0.675 }).round());
-    let card = card_body(id, (&m.name, &m.kind, &m.id, art), edge, height, overlay, a, cx);
-    super::poster_preview::attach(card, m, a, cx)
-}
-pub(super) fn card_sized(
-    id: impl Into<ElementId>,
-    m: (&str, &str, &str, Option<&str>),
-    edge: f32,
-    a: &Desktop,
-    cx: &Context<Player>,
-) -> Stateful<Div> {
-    card_body(id, m, edge, None, None, a, cx)
-}
-struct LandscapeOverlay<'a> {
-    logo: Option<&'a str>,
-    title: bool,
-}
-fn card_body(
-    id: impl Into<ElementId>,
-    m: (&str, &str, &str, Option<&str>),
-    edge: f32,
-    home_height: Option<f32>,
-    landscape_overlay: Option<LandscapeOverlay<'_>>,
-    a: &Desktop,
-    cx: &Context<Player>,
-) -> Stateful<Div> {
-    let (name, kind, idmeta, poster) = m;
-    let saved = matches!(
-        a.page,
-        Page::Section(Section::Home | Section::Search) | Page::Catalog(_)
-    ) && a
-        .data
-        .as_ref()
-        .is_some_and(|d| d.poster.show_library_badge && d.poster_in_library(&format!("{kind}:{idmeta}")));
-    let (kind, idmeta) = (kind.to_owned(), idmeta.to_owned());
-    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-    let artwork_marker_id = idmeta.clone();
-    let catalog = matches!(a.page, Page::Catalog(_));
-    let height = home_height.unwrap_or_else(|| {
-        if catalog {
-            super::catalog::artwork_height(edge)
-        } else {
-            edge * 1.5
-        }
-    });
-    let radius = a
-        .data
-        .as_ref()
-        .map_or(12., |d| d.poster.corner_radius_dp.clamp(0, 32) as f32);
-    let palette = shell::colors(a);
-    let filler = if catalog && palette.background.to_rgb_u32() == 0x0d0d0d {
-        0x1a1a1a
-    } else {
-        palette.background_card.to_rgb_u32()
-    };
-
-    let spatial_kind = kind.clone();
-    let spatial_meta = idmeta.clone();
-    let id: ElementId = id.into();
-    let spatial_id = format!("card:{id:?}:{kind}:{idmeta}");
-    let mut c = col()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(if saved {
-            format!(
-                "{} · {}",
-                name,
-                crate::locale::tr(cx, "cd_in_library", "In library")
-            )
-        } else {
-            name.to_owned()
-        })
-        .tab_index(0)
-        .cursor_pointer()
-        .flex_none()
-        .w(px(edge))
-        .gap_1()
-        .when(home_height.is_none(), |s| s.hover(|s| s.opacity(0.86)))
-        .on_click(cx.listener(move |v, _, _, cx| v.open_details(kind.clone(), idmeta.clone(), cx)));
-    let mut tile = div()
-        .relative()
-        .w_full()
-        .h(px(height))
-        .rounded(px(radius))
-        .overflow_hidden()
-        .bg(rgb(filler));
-    if let Some((cache, url)) = a.data.as_ref().and_then(|d| d.images.clone()).zip(poster) {
-        tile = tile.child(a.artwork.panel(cache, url.to_owned(), 384, radius).size_full())
-    } else if catalog {
-        tile = tile.flex().items_center().justify_center().child(
-            div()
-                .font_family("DejaVu Sans")
-                .text_size(px(14.))
-                .text_color(rgb(0x969ca3))
-                .text_center()
-                .line_clamp(2)
-                .px_2()
-                .child(name.to_owned()),
-        )
-    }
-    if let Some(overlay) = landscape_overlay {
-        tile = tile.child(
-            div()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .h(px(height.min(76.)))
-                .bg(gpui::linear_gradient(
-                    180.,
-                    gpui::linear_color_stop(gpui::rgba(0), 0.),
-                    gpui::linear_color_stop(gpui::rgba(0x000000b8), 1.),
-                )),
-        );
-        if let Some((cache, url)) = a.data.as_ref().and_then(|d| d.images.clone()).zip(overlay.logo) {
-            let logo = div()
-                .absolute()
-                .left(px(10.))
-                .bottom(px(8.))
-                .w(px((edge * 0.58).clamp(64., 180.)))
-                .h(px((height * 0.28).clamp(22., 64.)))
-                .child(
-                    a.artwork
-                        .fitted(cache, url.to_owned(), 384, 0., gpui::ObjectFit::Contain)
-                        .size_full(),
-                );
-            #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-            let logo = logo.child(super::poster_style::fixture::card_marker(
-                "clearlogo",
-                &artwork_marker_id,
-            ));
-            tile = tile.child(logo);
-        } else if overlay.logo.is_none() && overlay.title {
-            tile = tile.child(
-                div()
-                    .absolute()
-                    .left(px(10.))
-                    .right(px(10.))
-                    .bottom(px(8.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_clamp(1)
-                    .child(name.to_owned()),
-            );
-        }
-    }
-    if saved {
-        let marker = div()
-            .absolute()
-            .top(px(6.))
-            .when(crate::locale::is_rtl(cx), |s| s.left(px(6.)))
-            .when(!crate::locale::is_rtl(cx), |s| s.right(px(6.)))
-            .size(px(20.))
-            .rounded_full()
-            .bg(rgb(palette.secondary.to_rgb_u32()))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                gpui::svg()
-                    .path("poster-saved")
-                    .text_color(rgb(palette.on_secondary.to_rgb_u32()))
-                    .size(px(12.)),
-            );
-        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-        let marker = marker.child(super::poster_style::fixture::card_marker(
-            "library-badge",
-            &artwork_marker_id,
-        ));
-        tile = tile.child(marker);
-    }
-    let label = if catalog {
-        div()
-            .mt(px(3.))
-            .font_family("DejaVu Sans")
-            .text_size(px(16.))
-            .line_height(px(20.))
-            .text_color(rgb(0xf5f7f8))
-            .truncate()
-            .child(name.to_owned())
-    } else if home_height.is_some() {
-        div()
-            .text_size(px(15.15))
-            .line_height(px(20.))
-            .truncate()
-            .child(name.to_owned())
-    } else {
-        div().text_sm().truncate().child(name.to_owned())
-    };
-    c = c.child(tile).when(
-        !a.data.as_ref().is_some_and(|d| d.poster.hide_labels_enabled),
-        |q| q.child(label),
-    );
-    super::spatial::target(c, spatial_id, a, cx, move |v, cx| {
-        v.open_details(spatial_kind.clone(), spatial_meta.clone(), cx)
-    })
-}
 pub(super) fn home_shelf(
     id: impl Into<ElementId>,
     key: super::home_scroll::ShelfKey,
     contents: Div,
+    pad: f32,
     a: &Desktop,
     cx: &Context<Player>,
 ) -> Stateful<Div> {
-    a.home.shelf_scroll.shelf(id, key, contents, &a.home.scroll, cx.listener(|v, _, _, cx| {
-        v.app().home.continue_hold = None;
-        cx.notify();
-    }))
-}
-
-/// `desktopCatalogShelfPosterBaseWidthDp`, and `landscapePosterWidth` for wide artwork.
-pub(super) fn shelf_card_width(a: &Desktop) -> f32 {
-    let style = a.data.as_ref().map(|d| &d.poster);
-    let width = (style.map_or(126, |s| s.width_dp).clamp(64, 320) as f32 * 1.4).round();
-    if style.is_some_and(|s| s.catalog_landscape_mode_enabled) {
-        (width * 180. / 110.).round()
-    } else {
-        width
-    }
-}
-
-pub(super) fn cards(rail: &Arc<Rail>, i: usize, a: &Desktop, cx: &Context<Player>) -> Div {
-    let home = matches!(a.page, Page::Section(Section::Home));
-    let search = matches!(a.page, Page::Section(Section::Search));
-    let shelf_style = home || search;
-    let edge = if shelf_style { shelf_card_width(a) } else { 144. };
-    let mut items = row();
-    for (j, m) in rail.items.iter().take(24).enumerate() {
-        items = items.child(preview_card(("tile", i * 24 + j), m, edge, a, cx))
-    }
-    let items = if home {
-        home_shelf(
-            ("shelf", i),
-            super::home_scroll::ShelfKey::Catalog {
-                provider: rail.catalog.manifest.id.clone(),
-                kind: rail.catalog.entry.kind.clone(),
-                id: rail.catalog.entry.id.clone(),
-            },
-            items,
-            a,
-            cx,
-        )
-    } else {
-        items.id(("shelf", i)).overflow_x_scroll()
-    };
-    // A render can repeat every frame. Listeners capture this immutable snapshot, not copies of all titles.
-    let c = Arc::clone(rail);
-    let label = if matches!(a.page, Page::Section(Section::Home)) {
-        services::home::shelf_title(rail, &a.home.settings)
-    } else if search {
-        super::catalog::public_search_shelf_title(rail)
-    } else {
-        rail.catalog.entry.name.clone()
-    };
-    let expanded = c.more || c.items.len() > 24;
-    let open = c.clone();
-    let mut header = row().when(shelf_style, |r| r.h(px(32.)).gap(px(8.))).child(
-        div()
-            .id(("shelf-title", i))
-            .role(Role::Button)
-            .aria_label(format!("Open {label}"))
-            .tab_index(0)
-            .cursor_pointer()
-            .when(!shelf_style, |d| d.text_xl())
-            .when(shelf_style, |d| {
-                d.text_size(px(19.45))
-                    .line_height(px(24.))
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-            })
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(label)
-            .on_click(cx.listener(move |v, _, _, cx| v.open_catalog(open.clone(), cx))),
-    );
-    if expanded {
-        header = header.child(button(
-            ("all", i),
-            crate::locale::tr(cx, "home_view_all", "See all"),
-            cx,
-            move |v, cx| v.open_catalog(c.clone(), cx),
-        ))
-    }
-    col()
-        .when(shelf_style, |c| c.gap(px(10.)).pb(px(12.)))
-        .child(header)
-        .child(items)
+    let surface = shell::colors(a).background_card.to_rgb_u32();
+    a.home.shelf_scroll.shelf(
+        id,
+        key,
+        contents,
+        &a.home.scroll,
+        pad,
+        surface,
+        cx.listener(|v, _, _, cx| {
+            v.app().hold = None;
+            cx.notify();
+        }),
+    )
 }
 
 fn addons_inline(width: f32, rail: f32) -> bool {
@@ -507,6 +210,11 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     }
     v.apply_auth_blur(window, cx);
     super::toast::sync(v, cx);
+    if v.app().zoom.is_none()
+        && let Some(focus) = v.app().focus_return.take()
+    {
+        focus.focus(window, cx);
+    }
     let player_idle = v.commands.is_none();
     let state = v.desktop.as_mut().unwrap();
     state.input_focus = Some(v.focus.clone());
@@ -566,10 +274,9 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                 cx.stop_propagation();
                 return;
             }
-            if v.app().home.continue_actions.is_some() {
+            if v.app().zoom.is_some() {
                 if event.keystroke.key == "escape" {
-                    v.app().home.continue_actions = None;
-                    cx.notify();
+                    v.close_zoom_menu(cx);
                     cx.stop_propagation();
                 }
                 return;
@@ -628,7 +335,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                             content_width,
                             (width - content_width).max(0.),
                             height,
-                            window.is_window_active() && window.is_visible(),
+                            window,
                             cx,
                         );
                         p = col()
@@ -651,14 +358,21 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                         match *shelf {
                             super::home_index::Shelf::Rail(i) => {
                                 if let Some(rail) = a.rails.get(i) {
-                                    p = p.child(cards(rail, i, a, cx).px(px(pad)));
+                                    let title = super::home::row_title(rail, &a.home.settings, cx);
+                                    let room = super::poster_shelf::Room {
+                                        width: content_width,
+                                        pad,
+                                        scrolls: &a.home.shelf_scroll,
+                                        page: &a.home.scroll,
+                                    };
+                                    p = p.child(super::poster_shelf::rail(rail, i, title, room, a, cx));
                                 }
                             }
                             super::home_index::Shelf::Collection(i) => {
                                 if let Some(collection) = a.home_collections.get(i) {
-                                    p = p.child(
-                                        super::library::home_collection_row(collection, i, a, cx).px(px(pad)),
-                                    );
+                                    p = p.child(super::library::home_collection_row(
+                                        collection, i, pad, a, cx,
+                                    ));
                                 }
                             }
                         }
@@ -868,7 +582,6 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             e.on_scroll(cx.listener(|v, event, _, cx| {
                 let home = &mut v.app().home;
                 home.shelf_scroll.observe_page_scroll(event);
-                home.continue_hold = None;
                 cx.notify();
             }))
         })
@@ -882,12 +595,34 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         let tone = tone.unwrap_or_else(|| super::scrollbar::Tone::themed(a));
         super::scrollbar::vertical("page-scrollbar", position, tone)
     });
+    let drags = matches!(
+        a.page,
+        Page::Section(Section::Home | Section::Search | Section::Library)
+            | Page::Details(_)
+            | Page::LibraryExtras(super::library::Screen::Folder(_))
+    );
+    let player = cx.weak_entity();
+    let banner = matches!(a.page, Page::Section(Section::Home)) && super::home::shows_hero_slot(a);
+    let stretch = banner.then(|| a.home.stretch.clone());
+    let wheel = stretch.as_ref().map(|stretch| stretch.area(position));
+    let drag = (scrolls && drags).then(|| {
+        a.page_mover
+            .area_under(position, gpui::Axis::Vertical, stretch, move |_, cx| {
+                let _ = player.update(cx, |v, cx| {
+                    v.app().hold = None;
+                    v.app().preview.clear();
+                    cx.notify();
+                });
+            })
+    });
     let root = root.child(
         div()
             .relative()
             .flex_1()
             .min_h_0()
             .w_full()
+            .children(drag)
+            .children(wheel)
             .child(scroller)
             .children(bar),
     );
@@ -902,7 +637,6 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .when_some(top, |r, selected| {
             r.relative().child(super::topbar::render(a, selected, width, cx))
         });
-    let root = root.when_some(super::series::menu(a, cx), |r, menu| r.relative().child(menu));
     let root = root.when_some(super::series::season_actions::menu(a, cx), |r, menu| {
         r.relative().child(menu)
     });
@@ -921,9 +655,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .when_some(super::resume_launch::overlay(a, player_idle, width, height, cx), |r, prompt| {
             r.child(prompt)
         })
-        .when_some(super::continue_watching::actions(a, window, cx), |r, p| {
-            r.child(div().absolute().inset_0().child(p))
-        })
+        .children(super::zoom_menu::overlay(a, window, cx))
         .when_some(super::library::saved::expanded_actions_overlay(a, width, height, cx), |r, sheet| r.child(sheet))
         .children(super::profile_switcher::popup(a, width, height, cx))
         .children(super::toast::busy(a))

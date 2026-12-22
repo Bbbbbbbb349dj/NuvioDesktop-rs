@@ -14,18 +14,12 @@ use std::collections::BTreeSet;
 #[path = "season_actions.rs"]
 pub(super) mod season_actions;
 
-#[path = "episode_sheet.rs"]
-mod episode_sheet;
-
 #[derive(Default)]
 pub(super) struct Ui {
     pub(super) page_scroll: ScrollHandle,
     pub(super) rail: ScrollHandle,
     pub(super) reveal_target: std::cell::Cell<bool>,
-    pub(super) menu: Option<String>,
     pub(super) season_menu: Option<season_actions::Open>,
-    pub(super) menu_focus: Option<gpui::FocusHandle>,
-    menu_opener: Option<gpui::FocusHandle>,
 }
 
 fn normalized(season: Option<i32>) -> i32 {
@@ -477,36 +471,81 @@ fn card(
         return div().flex_none().w(px(w)).child(item);
     }
 
-    let menu_id = ep.id.clone();
-    let key_id = ep.id.clone();
+    let key = format!("episode:{}", ep.id);
+    let bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>> = Default::default();
     let item = item
         .role(Role::Button)
         .aria_label(ep.title.clone())
         .tab_index(0)
         .cursor_pointer()
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |v, _, window, cx| {
-                cx.stop_propagation();
-                v.open_episode_menu(menu_id.clone(), window, cx);
-            }),
+        .when(a.zoom.as_ref().is_some_and(|menu| menu.lifts(&key)), |item| {
+            item.opacity(0.)
+        })
+        .child(
+            a.spatial
+                .ring(key.clone(), r, shell::colors(a).focus_ring.to_rgb_u32()),
         )
-        .on_key_down(cx.listener(move |v, event: &KeyDownEvent, window, cx| {
-            let mods = event.keystroke.modifiers;
-            if !event.is_held
-                && (event.keystroke.key == "menu" || event.keystroke.key == "enter" && mods.shift)
-            {
-                cx.stop_propagation();
-                v.open_episode_menu(key_id.clone(), window, cx);
+        .child(zoom_menu::measure(bounds.clone()))
+        .on_click(cx.listener(move |v, _, _, cx| {
+            // The release of a press that opened the menu is no click.
+            if v.app().zoom.is_none() {
+                pointer(v, cx)
             }
-        }))
-        .on_click(cx.listener(move |v, _, _, cx| pointer(v, cx)));
+        }));
+    let (episode, source, picture) = (ep.id.clone(), key.clone(), thumb.map(str::to_owned));
+    let (artwork, cache) = (a.artwork.clone(), a.data.as_ref().and_then(|d| d.images.clone()));
+    let name = ep.title.clone();
+    let item = zoom_menu::opens(
+        item,
+        bounds,
+        move |v, bounds, cx| {
+            let (artwork, name) = (artwork.clone(), name.clone());
+            let image = cache.clone().zip(picture.clone());
+            let cover = move |width: f32, height: f32| {
+                let scale = width / w;
+                let image = image.clone().map(|(cache, url)| {
+                    let radius = r * scale;
+                    let image = if spoiler {
+                        artwork.spoiler_panel(cache, url, 768, radius)
+                    } else {
+                        artwork.panel(cache, url, 768, radius)
+                    };
+                    image.absolute().inset_0().into_any_element()
+                });
+                let caption = div()
+                    .absolute()
+                    .left(px(s.inner * scale))
+                    .right(px(s.inner * scale))
+                    .bottom(px(s.bottom * scale))
+                    .text_color(rgb(0xffffff))
+                    .text_size(px(s.title * 1.08 * scale))
+                    .line_height(px(s.title_line * 1.08 * scale))
+                    .font_weight(FontWeight::EXTRA_BOLD)
+                    .line_clamp(2)
+                    .child(name.clone());
+                let mut parts: Vec<_> = image.into_iter().collect();
+                parts.push(fade(height).into_any_element());
+                parts.push(caption.into_any_element());
+                parts
+            };
+            let source = zoom_menu::Source {
+                key: source.clone(),
+                bounds,
+                radius: r,
+                art: None,
+                fills: false,
+                cover: std::rc::Rc::new(cover),
+            };
+            v.open_episode_actions(&episode, source, cx);
+        },
+        cx,
+    );
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     let item = item.child(episode_action_fixture::marker(format!("episode-card:{}", ep.id)));
     div()
         .flex_none()
         .w(px(w))
-        .child(spatial::target(item, format!("episode:{}", ep.id), a, cx, action))
+        .child(spatial::bare_target(item, key, a, cx, action))
 }
 
 pub(super) fn render(a: &Desktop, m: &Arc<MetaDetails>, width: f32, pad: f32, cx: &Context<Player>) -> Div {
@@ -764,43 +803,19 @@ pub(super) fn render(a: &Desktop, m: &Arc<MetaDetails>, width: f32, pad: f32, cx
 }
 
 impl Player {
-    fn open_episode_menu(&mut self, id: String, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        let focus = cx.focus_handle().tab_stop(false);
-        let ui = &mut self.app().series_ui;
-        ui.menu_opener = window.focused(cx);
-        ui.menu_focus = Some(focus.clone());
-        ui.menu = Some(id);
-        focus.focus(window, cx);
-        cx.notify();
-    }
-
-    pub(super) fn dismiss_episode_menu(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        let ui = &mut self.app().series_ui;
-        ui.menu = None;
-        ui.menu_focus = None;
-        let opener = ui.menu_opener.take().unwrap_or_else(|| self.focus.clone());
-        opener.focus(window, cx);
-        cx.notify();
-    }
-
     fn set_episode_group_watched(
         &mut self,
         meta: Arc<MetaDetails>,
         target: String,
         scope: crate::services::details::EpisodeScope,
         expected: Vec<(String, bool)>,
-        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
         let a = self.app();
-        if a.loading
-            || !matches!(&a.page, Page::Details(m) if Arc::ptr_eq(m, &meta))
-            || a.series_ui.menu.as_deref() != Some(target.as_str())
-        {
+        if a.loading || !matches!(&a.page, Page::Details(m) if Arc::ptr_eq(m, &meta)) {
             return;
         }
         let Some(data) = a.data.clone() else { return };
-        self.dismiss_episode_menu(window, cx);
         self.job(
             async move { data.toggle_episode_group(&meta, &target, scope, &expected) },
             cx,
@@ -809,108 +824,99 @@ impl Player {
             },
         );
     }
-}
 
-pub(super) fn menu(a: &Desktop, cx: &Context<Player>) -> Option<Div> {
-    use crate::{
-        locale::tr,
-        locale_format::{Arg, text},
-        services::details::{EpisodeScope, scoped_episodes},
-    };
-    let (Page::Details(meta), Some(id)) = (&a.page, &a.series_ui.menu) else {
-        return None;
-    };
-    let ep = meta.videos.iter().find(|e| &e.id == id)?;
-    let video = id.clone();
-    let m = meta.clone();
-    let action = if a.details.watched_episodes.contains(id) {
-        tr(cx, "episode_mark_unwatched", "Mark as unwatched")
-    } else {
-        tr(cx, "episode_mark_watched", "Mark as watched")
-    };
-    let season_label = label(normalized(ep.season), cx);
-    let code = ep.season.zip(ep.episode).map(|(s, e)| {
-        text(
-            cx,
-            "compose_player_episode_code_full",
-            "S%1$d E%2$d",
-            &[Arg::Number(s), Arg::Number(e)],
-        )
-    });
-    let display = match code {
-        Some(code) => format!("{code} • {season_label}"),
-        None => season_label.clone(),
-    };
-    let mut rows = col()
-        .gap_0()
-        .flex_none()
-        .px(px(7.))
-        .child(episode_sheet::action_row(
-            "episode-watched",
-            action.to_owned(),
-            "cw-icon-watched",
-            cx,
-            move |v, window, cx| {
-                v.dismiss_episode_menu(window, cx);
-                v.set_title_watched(m.clone(), Some(video.clone()), cx);
-            },
-        ));
-    let stamp = services::now();
-    for (scope, key) in [
-        (EpisodeScope::Previous, "episode-previous"),
-        (EpisodeScope::Season, "episode-season"),
-    ] {
-        let Ok(group) = scoped_episodes(meta, id, scope, stamp) else {
-            continue;
+    /// `openEpisodeOverlay`: the watched actions of the episode, of the ones before it and of its
+    /// season, and the choice of a source while the profile chooses by itself.
+    fn open_episode_actions(&mut self, id: &str, source: zoom_menu::Source, cx: &mut Context<Self>) {
+        use crate::{
+            locale::tr,
+            locale_format::{Arg, text},
+            services::details::{EpisodeScope, scoped_episodes},
         };
-        if group.is_empty() {
-            continue;
-        }
-        let expected: Vec<_> = group
-            .iter()
-            .map(|ep| (ep.id.clone(), a.details.watched_episodes.contains(&ep.id)))
-            .collect();
-        let all_seen = expected.iter().all(|(_, seen)| *seen);
-        let caption = match (scope, all_seen) {
-            (EpisodeScope::Previous, false) => {
-                tr(cx, "episode_mark_previous_watched", "Mark previous as watched").into()
+        use zoom_menu::Row;
+        let a = self.app();
+        let Page::Details(meta) = &a.page else { return };
+        let meta = meta.clone();
+        let Some(ep) = meta.videos.iter().find(|e| e.id == id).cloned() else {
+            return;
+        };
+        let seen = &a.details.watched_episodes;
+        let caption = if seen.contains(id) {
+            tr(cx, "episode_mark_unwatched", "Mark as unwatched")
+        } else {
+            tr(cx, "episode_mark_watched", "Mark as watched")
+        };
+        let (title, video) = (meta.clone(), ep.id.clone());
+        let mut rows = vec![Row::new("material:checkCircle", caption, move |v, cx| {
+            v.set_title_watched(title.clone(), Some(video.clone()), cx)
+        })];
+        let season = label(normalized(ep.season), cx);
+        let stamp = services::now();
+        for (scope, icon) in [
+            (EpisodeScope::Previous, "material:doneAll"),
+            (EpisodeScope::Season, "material:playlistAddCheckCircle"),
+        ] {
+            let Ok(group) = scoped_episodes(&meta, id, scope, stamp) else {
+                continue;
+            };
+            if group.is_empty() {
+                continue;
             }
-            (EpisodeScope::Previous, true) => tr(
+            let expected: Vec<_> = group
+                .iter()
+                .map(|ep| (ep.id.clone(), seen.contains(&ep.id)))
+                .collect();
+            let all_seen = expected.iter().all(|(_, seen)| *seen);
+            let caption = match (scope, all_seen) {
+                (EpisodeScope::Previous, false) => {
+                    tr(cx, "episode_mark_previous_watched", "Mark previous as watched").into()
+                }
+                (EpisodeScope::Previous, true) => tr(
+                    cx,
+                    "episode_mark_previous_unwatched",
+                    "Mark previous as unwatched",
+                )
+                .into(),
+                (EpisodeScope::Season, false) => text(
+                    cx,
+                    "episode_mark_season_watched",
+                    "Mark %1$s as watched",
+                    &[Arg::Text(&season)],
+                ),
+                (EpisodeScope::Season, true) => text(
+                    cx,
+                    "episode_mark_season_unwatched",
+                    "Mark %1$s as unwatched",
+                    &[Arg::Text(&season)],
+                ),
+            };
+            let (meta, target) = (meta.clone(), ep.id.clone());
+            rows.push(Row::new(icon, caption, move |v, cx| {
+                v.set_episode_group_watched(meta.clone(), target.clone(), scope, expected.clone(), cx)
+            }));
+        }
+        if a.data.as_ref().is_some_and(|data| data.chooses_sources()) {
+            let (title, video) = (meta.clone(), ep.id.clone());
+            rows.push(Row::new(
+                "material:playArrow",
+                tr(cx, "play_manually", "Play manually"),
+                move |v, cx| {
+                    v.streams(title.clone(), video.clone(), cx);
+                    v.cancel_pending_auto_stream(cx);
+                },
+            ));
+        }
+        let subtitle = match ep.season.zip(ep.episode) {
+            Some((season, episode)) => text(
                 cx,
-                "episode_mark_previous_unwatched",
-                "Mark previous as unwatched",
-            )
-            .into(),
-            (EpisodeScope::Season, false) => text(
-                cx,
-                "episode_mark_season_watched",
-                "Mark %1$s as watched",
-                &[Arg::Text(&season_label)],
+                "streams_episode_badge",
+                "S%1$d E%2$d",
+                &[Arg::Number(season), Arg::Number(episode)],
             ),
-            (EpisodeScope::Season, true) => text(
-                cx,
-                "episode_mark_season_unwatched",
-                "Mark %1$s as unwatched",
-                &[Arg::Text(&season_label)],
-            ),
+            None => season,
         };
-        let (meta, target) = (meta.clone(), id.clone());
-        let activate = move |v: &mut Player, window: &mut gpui::Window, cx: &mut Context<Player>| {
-            v.set_episode_group_watched(meta.clone(), target.clone(), scope, expected.clone(), window, cx)
-        };
-        let icon = match scope {
-            EpisodeScope::Previous => "episode-done-all",
-            EpisodeScope::Season => "episode-playlist-check",
-        };
-        rows = rows.child(episode_sheet::action_row(key, caption, icon, cx, activate));
+        self.open_zoom_menu(source, ep.title, subtitle, rows, cx);
     }
-    Some(episode_sheet::sheet(
-        ep.title.clone(),
-        display,
-        rows,
-        a.series_ui.menu_focus.as_ref()?,
-        cx,
-    ))
 }
 
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]

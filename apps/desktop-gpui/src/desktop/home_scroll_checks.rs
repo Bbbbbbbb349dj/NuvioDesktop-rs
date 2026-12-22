@@ -328,12 +328,15 @@ fn reusable_adapter_crossing_shelves_offsets_and_buttons() {
                     row = row.child(div().w(px(180.)).h_full().flex_none().bg(rgb(0x305070)));
                 }
                 let manual = self.manual.clone();
-                page = page.child(
-                    self.home
-                        .shelf(("shelf", i), key, row, &self.page, move |_, _, _| {
-                            manual.set(manual.get() + 1)
-                        }),
-                );
+                page = page.child(self.home.shelf(
+                    ("shelf", i),
+                    key,
+                    row,
+                    &self.page,
+                    0.,
+                    0x222222,
+                    move |_, _, _| manual.set(manual.get() + 1),
+                ));
             }
             page.child(div().flex_none().w_full().h(px(800.)))
         }

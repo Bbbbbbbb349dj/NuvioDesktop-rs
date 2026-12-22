@@ -27,7 +27,12 @@ fn main() {
         let code = path.file_stem().unwrap().to_str().unwrap();
         let data: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         for key in &keys {
-            if let Some(value) = data.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            // `key.one` and `key.other` are the two forms of a text that depends on a number.
+            let entry = match key.split_once('.') {
+                Some((key, form)) => data.get(key).and_then(|forms| forms.get(form)),
+                None => data.get(key),
+            };
+            if let Some(value) = entry.and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
                 rows.insert((code.to_string(), key.to_string()), value.to_string());
             } else if code == "en" {
                 panic!("unknown English native translation key {key}");

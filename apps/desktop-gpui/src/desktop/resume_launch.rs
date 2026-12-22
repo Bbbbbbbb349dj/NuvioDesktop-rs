@@ -169,7 +169,7 @@ impl Player {
                 };
                 // The exact current profile still owns the same playback target.
                 // Only now use the established normal stream-selection route.
-                v.launch_continue_item(item, false, cx);
+                v.launch_continue_item(item, false, false, cx);
             });
         })
         .detach();

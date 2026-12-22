@@ -74,7 +74,7 @@ impl Player {
         if a.data.is_none()
             || a.loading
             || a.details_menu
-            || a.series_ui.menu.is_some()
+            || a.zoom.is_some()
             || a.series_ui.season_menu.is_some()
             || a.comments.modal_open()
             || expected(a, meta, season, SeasonScope::Current).is_none()

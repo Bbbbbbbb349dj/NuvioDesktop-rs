@@ -6,8 +6,6 @@ use std::collections::HashMap;
 /// How long the featured titles wait for all of their catalogs. After that they come from the
 /// ones that have answered, so that one slow source does not hold the page's first screen.
 const HERO_WAIT: Duration = Duration::from_secs(8);
-/// Each featured title stays this long.
-const HERO_TURN: Duration = Duration::from_secs(8);
 
 struct Row {
     loaded: Loaded,
@@ -17,6 +15,8 @@ struct Row {
 
 #[derive(Default)]
 pub(in crate::desktop) struct Feed {
+    /// The addons in use, with their versions.
+    addons: Vec<(String, String)>,
     definitions: Vec<Definition>,
     loaded: HashMap<Arc<str>, Row>,
     pub(super) failed: HashSet<Arc<str>>,
@@ -29,7 +29,6 @@ pub(in crate::desktop) struct Feed {
     hero_waited: bool,
     /// The featured titles taken from collections, with what they were chosen for.
     from_collections: Option<(String, Vec<MetaPreview>)>,
-    rotation: u64,
 }
 impl Drop for Feed {
     fn drop(&mut self) {
@@ -94,12 +93,14 @@ impl Player {
                 };
                 match read {
                     Ok((spec, rows, data)) => {
-                        if let Ok(rows) = rows {
-                            a.home.continue_rows = rows;
-                        }
+                        // Another addon may know more about the series in progress.
+                        let changed = spec.as_ref().is_ok_and(|spec| spec.addons != a.home.feed.addons);
                         match spec {
                             Ok(spec) => v.apply_home_spec(spec, data, force, cx),
                             Err(_) => a.home.fail_setup(),
+                        }
+                        if let Ok(rows) = rows {
+                            v.show_continue_rows(rows, force || changed, cx);
                         }
                     }
                     Err(_) => a.home.fail_setup(),
@@ -122,9 +123,11 @@ impl Player {
         home.setup_failed = false;
         home.has_catalog_sources = spec.has_catalog_sources;
         home.trailers = spec.trailers;
+        home.hero_details.settings = Some(spec.banner);
         home.settings = spec.settings;
         home.catalog_order = std::mem::take(&mut spec.catalog_order);
         let feed = &mut home.feed;
+        feed.addons = spec.addons;
         let same = feed.definitions.len() == spec.definitions.len()
             && spec
                 .definitions
@@ -256,7 +259,7 @@ impl Player {
     fn publish_home_hero(&mut self, cx: &mut Context<Self>) {
         let home = &mut self.app().home;
         if !home.settings.hero_enabled {
-            self.set_home_slides(Vec::new());
+            self.set_home_slides(Vec::new(), cx);
             return;
         }
         if !home.feed.hero_settled() {
@@ -270,7 +273,7 @@ impl Player {
             .collect();
         let items = slides(&home.hero_rails, &home.settings);
         if !items.is_empty() || home.feed.loading {
-            self.set_home_slides(items);
+            self.set_home_slides(items, cx);
             return;
         }
         self.hero_from_collections(cx);
@@ -297,7 +300,7 @@ impl Player {
         collections.sort_by_key(place);
         if collections.is_empty() {
             home.feed.from_collections = None;
-            self.set_home_slides(Vec::new());
+            self.set_home_slides(Vec::new(), cx);
             return;
         }
         let key = format!(
@@ -309,11 +312,11 @@ impl Player {
             && *known == key
         {
             let items = items.clone();
-            self.set_home_slides(items);
+            self.set_home_slides(items, cx);
             return;
         }
         home.feed.from_collections = Some((key.clone(), Vec::new()));
-        self.set_home_slides(Vec::new());
+        self.set_home_slides(Vec::new(), cx);
         let settings = self.app().home.settings.clone();
         let work = rt().spawn(data.collection_hero(collections, settings));
         cx.spawn(async move |this, cx| {
@@ -330,44 +333,6 @@ impl Player {
                     cx.notify();
                 }
             });
-        })
-        .detach();
-    }
-
-    /// Moves the featured title on while Home is the page and nothing holds it.
-    pub(in crate::desktop) fn schedule_home_rotation(&mut self, cx: &mut Context<Self>) {
-        let token = preview_epoch();
-        let home = &mut self.app().home;
-        home.feed.rotation = token;
-        home.last_move = Some(Instant::now());
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(HERO_TURN).await;
-                let on_home = this
-                    .update(cx, |v, cx| {
-                        let Some(a) = v.desktop.as_mut().filter(|a| {
-                            a.home.feed.rotation == token && matches!(a.page, Page::Section(Section::Home))
-                        }) else {
-                            return false;
-                        };
-                        if a.home.slides.len() > 1
-                            && a.home.drag.is_none()
-                            && a.home.trailer_pending.is_none()
-                            && a.home.trailer_preview.commands.is_none()
-                            && f32::from(a.home.scroll.offset().y) > -150.
-                            && a.home.last_move.is_none_or(|t| t.elapsed() >= HERO_TURN)
-                        {
-                            a.home.index = (a.home.index + 1) % a.home.slides.len();
-                            a.home.last_move = Some(Instant::now());
-                            cx.notify();
-                        }
-                        true
-                    })
-                    .unwrap_or(false);
-                if !on_home {
-                    break;
-                }
-            }
         })
         .detach();
     }

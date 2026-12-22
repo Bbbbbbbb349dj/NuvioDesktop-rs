@@ -2215,32 +2215,16 @@ fn real_desktop_continue_watching() {
         .unwrap();
         app.run_until_parked();
     };
-    let menu_anchor = |app: &mut HeadlessAppContext| {
-        action(app, win, |v, _| {
-            v.app()
-                .home
-                .continue_actions
-                .as_ref()
-                .map(super::continue_watching::Actions::test_is_anchored)
-        })
-    };
+    let menu_anchor = |app: &mut HeadlessAppContext| action(app, win, |v, _| v.app().zoom.is_some());
     mouse(&mut app, start, true);
     app.advance_clock(Duration::from_millis(499));
-    assert_eq!(menu_anchor(&mut app), None);
+    assert!(!menu_anchor(&mut app));
     app.advance_clock(Duration::from_millis(1));
     wait(
         &mut app,
         win,
         "primary hold opened the true anchored overlay",
-        |v| {
-            v.desktop
-                .as_ref()
-                .unwrap()
-                .home
-                .continue_actions
-                .as_ref()
-                .is_some_and(super::continue_watching::Actions::test_is_anchored)
-        },
+        |v| v.desktop.as_ref().unwrap().zoom.is_some(),
     );
     app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
         .unwrap();
@@ -2248,16 +2232,17 @@ fn real_desktop_continue_watching() {
     app.advance_clock(Duration::from_millis(240));
     shot(&mut app, win, &base, "cw-actions-s2e1-native-press-settled");
     mouse(&mut app, start, false);
-    assert_eq!(
+    assert!(
         menu_anchor(&mut app),
-        Some(true),
         "releasing a long press must not activate playback"
     );
     app.update_window(win.into(), |_, w, cx| {
         w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
     })
     .unwrap();
-    assert_eq!(menu_anchor(&mut app), None);
+    // The picture goes back to its card first.
+    app.advance_clock(Duration::from_millis(400));
+    assert!(!menu_anchor(&mut app));
     mouse(&mut app, start, true);
     app.update_window(win.into(), |_, w, cx| {
         w.simulate_mouse_move(gpui::point(start.x + px(20.), start.y), cx);
@@ -2265,9 +2250,8 @@ fn real_desktop_continue_watching() {
     .unwrap();
     app.run_until_parked();
     app.advance_clock(Duration::from_millis(501));
-    assert_eq!(
-        menu_anchor(&mut app),
-        None,
+    assert!(
+        !menu_anchor(&mut app),
         "movement within the same poster cancels hold"
     );
     mouse(&mut app, gpui::point(px(1000.), px(550.)), false);
@@ -2297,10 +2281,11 @@ fn real_desktop_continue_watching() {
     }
     assert!(focused(&mut app));
     key(&mut app, "shift-f10");
-    assert_eq!(menu_anchor(&mut app), Some(false));
-    shot(&mut app, win, &base, "cw-actions-s2e1-native-unanchored");
+    assert!(menu_anchor(&mut app));
+    shot(&mut app, win, &base, "cw-actions-s2e1-native-keyboard");
     key(&mut app, "escape");
-    assert_eq!(menu_anchor(&mut app), None);
+    app.advance_clock(Duration::from_millis(400));
+    assert!(!menu_anchor(&mut app));
     assert_eq!(data.progress().unwrap().entries().len(), 2);
 
     for (index, name) in [(0, "cw-action-sheet-s2e1"), (1, "cw-action-sheet-movie")] {
@@ -2324,12 +2309,7 @@ fn real_desktop_continue_watching() {
         })
         .unwrap();
         wait(&mut app, win, "right-click Continue Watching sheet", |v| {
-            v.desktop
-                .as_ref()
-                .expect("active fixture desktop")
-                .home
-                .continue_actions
-                .is_some()
+            v.desktop.as_ref().expect("active fixture desktop").zoom.is_some()
         });
         app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
             .unwrap();
@@ -2337,37 +2317,26 @@ fn real_desktop_continue_watching() {
         shot(&mut app, win, &base, name);
         if index == 1 {
             app.update_window(win.into(), |_, w, cx| {
-                for key in ["tab", "tab", "tab", "tab"] {
+                // Details, from the beginning, watched and then Remove.
+                for key in ["tab", "tab", "tab"] {
                     w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
                 }
+                w.draw(cx).clear(cx);
             })
             .unwrap();
-            super::continue_watching::TEST_REMOVE.set(None);
-            app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
-                .unwrap();
-            let remove = super::continue_watching::TEST_REMOVE
-                .get()
-                .expect("native Remove action");
-            assert!(
-                remove.bottom() <= px(576.01),
-                "Focus must scroll Remove into view: {remove:?}"
-            );
+            super::zoom_menu::test_row("material:deleteOutline").expect("native Remove action");
             app.update_window(win.into(), |_, w, cx| {
                 w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
             })
             .unwrap();
+            app.advance_clock(Duration::from_millis(1_800));
             wait(
                 &mut app,
                 win,
                 "Remove immediately closes native action overlay",
                 |v| {
                     !v.desktop.as_ref().expect("active fixture desktop").loading
-                        && v.desktop
-                            .as_ref()
-                            .expect("active fixture desktop")
-                            .home
-                            .continue_actions
-                            .is_none()
+                        && v.desktop.as_ref().expect("active fixture desktop").zoom.is_none()
                         && v.desktop
                             .as_ref()
                             .expect("active fixture desktop")
@@ -2403,13 +2372,9 @@ fn real_desktop_continue_watching() {
             w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
         })
         .unwrap();
+        app.advance_clock(Duration::from_millis(400));
         wait(&mut app, win, "Escape closes Continue Watching sheet", |v| {
-            v.desktop
-                .as_ref()
-                .expect("active fixture desktop")
-                .home
-                .continue_actions
-                .is_none()
+            v.desktop.as_ref().expect("active fixture desktop").zoom.is_none()
         });
     }
     assert_eq!(data.progress().unwrap().entries().len(), 2);
@@ -2439,21 +2404,18 @@ fn real_desktop_continue_watching() {
         })
         .unwrap();
         wait(&mut app, win, "S2E1 actions open for Mark as watched", |v| {
-            v.desktop
-                .as_ref()
-                .is_some_and(|a| a.home.continue_actions.is_some())
+            v.desktop.as_ref().is_some_and(|a| a.zoom.is_some())
         });
         app.update_window(win.into(), |_, w, cx| {
             w.draw(cx).clear(cx);
-            for key in ["tab", "tab", "tab", "enter"] {
+            for key in ["tab", "tab", "enter"] {
                 w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
             }
         })
         .unwrap();
+        app.advance_clock(Duration::from_millis(400));
         wait(&mut app, win, "native Mark as watched closes actions", |v| {
-            v.desktop
-                .as_ref()
-                .is_some_and(|a| !a.loading && a.home.continue_actions.is_none())
+            v.desktop.as_ref().is_some_and(|a| !a.loading && a.zoom.is_none())
         });
         let watched = nuvio_trackers::WatchedState::decode(data.db.watched_payload(1).unwrap().as_deref());
         assert!(watched.is_watched("tt0000002", "series", Some(2), Some(1)));
@@ -2566,25 +2528,19 @@ fn real_desktop_continue_watching() {
     })
     .unwrap();
     wait(&mut app, win, "restart sheet after resume playback", |v| {
-        v.desktop
-            .as_ref()
-            .expect("active fixture desktop")
-            .home
-            .continue_actions
-            .is_some()
+        v.desktop.as_ref().expect("active fixture desktop").zoom.is_some()
     });
-    super::continue_watching::TEST_RESTART.set(None);
+    app.advance_clock(Duration::from_millis(900));
     app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
         .unwrap();
-    let restart = super::continue_watching::TEST_RESTART
-        .get()
-        .expect("native restart action");
+    let restart = super::zoom_menu::test_row("material:replay").expect("native restart action");
     click(
         &mut app,
         win,
         f32::from(restart.left() + restart.size.width * 0.5),
         f32::from(restart.top() + restart.size.height * 0.5),
     );
+    app.advance_clock(Duration::from_millis(400));
     wait(&mut app, win, "restart selects exact episode", |v| {
         matches!(
         &v.desktop.as_ref().expect("active fixture desktop").page, Page::Streams { video, rows, .. } if video == "tt0000002:2:1" && !rows.is_empty())

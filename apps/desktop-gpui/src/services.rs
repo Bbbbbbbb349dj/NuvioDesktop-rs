@@ -22,6 +22,7 @@ pub(crate) mod people;
 pub(crate) mod plugin_inventory;
 mod plugins;
 pub(crate) mod poster;
+pub(crate) mod ratings;
 pub(crate) mod resume_launch;
 pub(crate) mod catalog_settings;
 pub(crate) mod saved_movie_watch;
@@ -211,13 +212,14 @@ impl Host {
         data.plugin_profile = plugin_profile;
         let database = Arc::downgrade(&data.db);
         let guard = nuvio_net::target_guard::LocalTargetGuard::with_source(Arc::new(move || {
-            database
-                .upgrade()
-                .and_then(|db| db.load_addons(addon).ok())
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|a| a.enabled)
+            let Some(db) = database.upgrade() else {
+                return Vec::new();
+            };
+            let addons = db.load_addons(addon).unwrap_or_default();
+            let addons = addons.into_iter().filter(|a| a.enabled);
+            addons
                 .map(|a| a.manifest_url)
+                .chain(media_servers::home::addresses(&db, index))
                 .collect()
         }));
         data.images = Some(
@@ -271,6 +273,8 @@ pub struct Data {
     pub client: AddonClient,
     pub images: Option<nuvio_net::ImageCache>,
     poster_membership: Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
+    poster_watched: Arc<std::sync::RwLock<poster::WatchedPosters>>,
+    pub(crate) card_depth: poster::CardDepth,
     debrid: debrid::Debrid,
     searches: stream_search::Sessions,
 }
@@ -330,6 +334,8 @@ impl Data {
             poster_membership: Arc::new(std::sync::RwLock::new(
                 db.load_library_membership(profile).unwrap_or_default(),
             )),
+            poster_watched: Default::default(),
+            card_depth: poster::CardDepth::load(&db, profile),
             db,
             images: None,
             profile,
@@ -403,6 +409,9 @@ impl Data {
             .collect())
     }
     pub async fn page(&self, cat: Catalog, query: &str, genre: Option<String>, skip: u32) -> Result<Rail> {
+        if media_servers::home::connection(&cat).is_some() {
+            return self.server_page(cat, skip).await;
+        }
         // A catalog whose genre is required is requested with the genre its manifest names.
         let genre = genre.or_else(|| {
             query
@@ -469,7 +478,7 @@ impl Data {
                 .entries()
                 .iter()
                 .any(|entry| entry.parent_meta_id == id && entry.parent_meta_type == kind);
-            if !saved && !previous {
+            if !saved && !previous && !self.engines.servers.lists(id) {
                 return Err("Open the item from its media server library first.".into());
             }
             return self

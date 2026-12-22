@@ -1,15 +1,25 @@
 //! Native Home rows derived from the active profile; cache never grants playback authorization.
 use super::{Data, Result, err, now, tracking_cache::CacheStatus};
+use futures::StreamExt;
 use nuvio_core::meta::MetaDetails;
 use nuvio_storage::profile_setting_key;
 use nuvio_trackers::{
     ContinueWatchingItem, WatchedState,
-    continue_watching::merge_home_items_with_cache,
-    next_up::{NextUpCache, seeds},
+    continue_watching::{HOME_MAX_RECENT_PROGRESS_ITEMS, merge_home_items_with_cache},
+    next_up::{NextUpCache, Seed, has_usable_next_up_metadata, retry_delay_ms, seeds},
     preferences::{self, ClickAction, ContinueWatchingPreferences, SectionStyle, SortMode},
     progress::is_series_like,
     tracking::{self, TrackingProviderId, WatchProgressSource},
 };
+use std::{sync::Mutex, time::Duration};
+use tokio::sync::mpsc::Sender;
+
+/// Cards that were found show after this long at the latest, while others are still looked up.
+const FOUND: Duration = Duration::from_millis(400);
+const LOOKUPS_AT_ONCE: usize = 4;
+/// One change of the saved Next Up cards at a time, as each reads all of them and writes them back.
+static CARDS: Mutex<()> = Mutex::new(());
+const MOST_CACHED: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 pub(crate) struct Rows {
@@ -18,7 +28,48 @@ pub(crate) struct Rows {
     pub(crate) poster: nuvio_core::PosterCardStyle,
     pub(crate) items: Vec<ContinueWatchingItem>,
     pub(crate) upcoming: Vec<ContinueWatchingItem>,
+    pub(crate) lookup: Option<Lookup>,
 }
+
+impl Rows {
+    /// When the next of the episodes shown airs, which changes its card.
+    pub(crate) fn next_release(&self, now: i64) -> Option<i64> {
+        self.items
+            .iter()
+            .chain(&self.upcoming)
+            .filter_map(|item| {
+                nuvio_core::release_date::parse_episode_release_epoch_ms_in(
+                    item.released.as_deref(),
+                    &nuvio_core::release_date::SystemZone,
+                )
+            })
+            .filter(|at| *at > now)
+            .min()
+    }
+}
+
+/// Series in progress, some of which have no card for their next episode yet.
+#[derive(Clone)]
+pub(crate) struct Lookup {
+    source: &'static str,
+    candidates: Vec<Seed>,
+    show_unaired: bool,
+    pending: Vec<Seed>,
+}
+impl Lookup {
+    /// Whether this asks for what `other` asked for already.
+    pub(crate) fn repeats(&self, other: &Self) -> bool {
+        self.source == other.source
+            && self.show_unaired == other.show_unaired
+            && self.candidates == other.candidates
+    }
+    pub(crate) fn is_done(&self) -> bool {
+        self.pending.is_empty()
+    }
+}
+
+/// What a series' details say comes next: a card, or nothing.
+type Found = (Seed, Option<(i64, ContinueWatchingItem)>);
 
 #[derive(Clone, Copy)]
 pub(crate) enum Setting {
@@ -95,6 +146,11 @@ impl Data {
         ))
     }
 
+    /// Whether the app picks the source of a title nobody has watched yet.
+    pub(crate) fn chooses_sources(&self) -> bool {
+        self.auto_play(&MetaDetails::default(), "").is_some()
+    }
+
     /// Playing or marking a title again brings back its Next Up card.
     pub(crate) fn clear_next_up_dismissal(&self, id: &str) -> Result<()> {
         let mut prefs = self.continue_preferences()?;
@@ -152,10 +208,11 @@ impl Data {
         else {
             return Ok(false);
         };
+        let _alone = CARDS.lock().unwrap_or_else(|broken| broken.into_inner());
         let key = profile_setting_key("cw_enrichment_cache_nuvio_sync", self.profile);
         let old = self.db.get_setting(&key).map_err(err)?;
         let mut cache: NextUpCache = match old.as_deref() {
-            Some(data) if data.len() <= 16 * 1024 * 1024 => {
+            Some(data) if data.len() <= MOST_CACHED => {
                 serde_json::from_str(data).map_err(|_| "The saved Next Up cache could not be read.")?
             }
             Some(_) => return Err("The saved Next Up cache is too large.".into()),
@@ -183,6 +240,8 @@ impl Data {
     }
 
     pub(crate) fn continue_watching(&self) -> Result<Rows> {
+        let history = WatchedState::decode(self.db.watched_payload(self.profile).map_err(err)?.as_deref());
+        self.show_watched_posters(&history);
         let prefs = self.continue_preferences()?;
         if !prefs.is_visible {
             return Ok(Rows {
@@ -196,8 +255,7 @@ impl Data {
             .map_err(err)?;
         let poster = nuvio_core::PosterCardStyle::decode(style.as_deref());
         let mut entries = self.progress()?.entries();
-        let mut watched =
-            WatchedState::decode(self.db.watched_payload(self.profile).map_err(err)?.as_deref()).items();
+        let mut watched = history.items();
         let mut source = "nuvio_sync";
         // Never reconstruct a provider's active progress set from a stale enrichment cache.
         if let Ok(offline) = self.offline_tracking()
@@ -220,7 +278,7 @@ impl Data {
             .map_err(err)?;
         let cache: NextUpCache = raw
             .as_deref()
-            .filter(|raw| raw.len() <= 16 * 1024 * 1024)
+            .filter(|raw| raw.len() <= MOST_CACHED)
             .and_then(|raw| serde_json::from_str(raw).ok())
             .unwrap_or_default();
         let timestamp = now();
@@ -230,6 +288,21 @@ impl Data {
             prefs.is_dismissed(id)
         });
         let merged = merge_home_items_with_cache(&entries, &cache.in_progress_by_key(), &next);
+        // A service that numbers episodes its own way needs its own tracker for this.
+        let lookup = matches!(source, "nuvio_sync" | "simkl").then(|| Lookup {
+            source,
+            show_unaired: prefs.show_unaired_next_up,
+            pending: candidates
+                .iter()
+                .filter(|seed| {
+                    !next
+                        .iter()
+                        .any(|(_, item)| item.parent_meta_id == seed.id && has_usable_next_up_metadata(item))
+                })
+                .cloned()
+                .collect(),
+            candidates,
+        });
         let sorted = preferences::sort_items(merged, prefs.sort_mode, timestamp);
         let (items, upcoming) = preferences::split_upcoming(sorted, prefs.sort_mode, timestamp);
         Ok(Rows {
@@ -238,7 +311,107 @@ impl Data {
             poster,
             items,
             upcoming,
+            lookup,
         })
+    }
+
+    /// Finds the next episode of every series that has no card for it (`resolveNextUp`), and says so
+    /// through `tx` whenever there are new ones.
+    pub(crate) async fn look_up_next(self, lookup: Lookup, tx: Sender<()>) {
+        let mut pending = lookup.pending.clone();
+        for attempt in 0.. {
+            pending = self.look_up_batch(&lookup, pending, &tx).await;
+            if pending.is_empty() {
+                break;
+            }
+            let Some(delay) = retry_delay_ms(attempt, true) else {
+                break;
+            };
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
+    }
+
+    /// Returns the series whose details did not arrive.
+    async fn look_up_batch(&self, lookup: &Lookup, pending: Vec<Seed>, tx: &Sender<()>) -> Vec<Seed> {
+        let mut answers = futures::stream::iter(pending)
+            .map(|seed| async move { (self.meta(&seed.kind, &seed.id).await, seed) })
+            .buffer_unordered(LOOKUPS_AT_ONCE);
+        let (mut found, mut failed) = (Vec::new(), Vec::new());
+        let mut deadline = tokio::time::Instant::now() + FOUND;
+        loop {
+            let answer = if found.is_empty() {
+                answers.next().await
+            } else {
+                match tokio::time::timeout_at(deadline, answers.next()).await {
+                    Ok(answer) => answer,
+                    Err(_) => {
+                        self.publish_next(lookup, &mut found, tx).await;
+                        continue;
+                    }
+                }
+            };
+            let Some((meta, seed)) = answer else { break };
+            let Ok(meta) = meta else {
+                failed.push(seed);
+                continue;
+            };
+            let next = seed.resolve_candidate(
+                &meta,
+                &nuvio_core::release_date::today_iso_date(),
+                now(),
+                lookup.show_unaired,
+                None,
+            );
+            match next {
+                Ok(next) => {
+                    if next.is_none() && lookup.source == "nuvio_sync" && meta.id == seed.id {
+                        let _ = self.note_finished_series(&meta);
+                    }
+                    if found.is_empty() {
+                        deadline = tokio::time::Instant::now() + FOUND;
+                    }
+                    found.push((seed, next));
+                }
+                Err(_) => failed.push(seed),
+            }
+        }
+        self.publish_next(lookup, &mut found, tx).await;
+        failed
+    }
+
+    async fn publish_next(&self, lookup: &Lookup, found: &mut Vec<Found>, tx: &Sender<()>) {
+        let found = std::mem::take(found);
+        if self.store_next(lookup, found).unwrap_or(false) {
+            let _ = tx.send(()).await;
+        }
+    }
+
+    /// Adds cards to the saved ones. Returns whether that changed any.
+    fn store_next(&self, lookup: &Lookup, found: Vec<Found>) -> Result<bool> {
+        if found.is_empty() {
+            return Ok(false);
+        }
+        let _alone = CARDS.lock().unwrap_or_else(|broken| broken.into_inner());
+        let key = profile_setting_key(&format!("cw_enrichment_cache_{}", lookup.source), self.profile);
+        let mut cache: NextUpCache = self
+            .db
+            .get_setting(&key)
+            .map_err(err)?
+            .filter(|raw| raw.len() <= MOST_CACHED)
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        let stamp = now();
+        let mut cards = cache.restore(&lookup.candidates, stamp, lookup.show_unaired, true, |_| false);
+        for (seed, next) in found {
+            cards.retain(|(_, card)| card.parent_meta_id != seed.id);
+            cards.extend(next.filter(|_| cards.len() < HOME_MAX_RECENT_PROGRESS_ITEMS));
+        }
+        let changed = cache.replace(&lookup.candidates, &cards, stamp);
+        if changed {
+            let raw = serde_json::to_string(&cache).map_err(err)?;
+            self.db.set_setting(&key, &raw).map_err(err)?;
+        }
+        Ok(changed)
     }
 }
 
@@ -668,5 +841,75 @@ mod tests {
         assert!(b.continue_watching().unwrap().upcoming.is_empty());
         a.set_continue_preference(Setting::Unaired(false)).unwrap();
         assert!(a.continue_watching().unwrap().upcoming.is_empty());
+    }
+
+    #[test]
+    fn a_series_watched_elsewhere_gets_its_next_episode_from_its_details() {
+        let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
+        let data = Data::new(db.clone(), 1, 1).unwrap();
+        let mut seen = WatchProgressEntry::new("series", "tt1", "series", "tt1:1:1", "Fixture");
+        (seen.season_number, seen.episode_number) = (Some(1), Some(1));
+        (seen.last_position_ms, seen.duration_ms) = (100_000, 100_000);
+        (seen.last_updated_epoch_ms, seen.is_completed) = (now(), true);
+        db.update_watch_progress(1, |_| {
+            let mut state = WatchProgressState::default();
+            state.apply_external_progress(vec![seen.clone()]);
+            (Some(state.encode()), ())
+        })
+        .unwrap();
+        let rows = data.continue_watching().unwrap();
+        assert!(rows.items.is_empty());
+        let lookup = rows.lookup.unwrap();
+        assert!(!lookup.is_done() && lookup.repeats(&lookup.clone()));
+
+        let episode = |number, released: &str| MetaVideo {
+            id: format!("tt1:1:{number}"),
+            title: format!("Episode {number}"),
+            season: Some(1),
+            episode: Some(number),
+            released: Some(released.into()),
+            ..Default::default()
+        };
+        let meta = MetaDetails {
+            id: "tt1".into(),
+            kind: "series".into(),
+            name: "Fixture".into(),
+            poster: Some("poster".into()),
+            videos: vec![episode(1, "2020-01-01"), episode(2, "2020-01-08")],
+            ..Default::default()
+        };
+        let seed = lookup.pending[0].clone();
+        let next = seed
+            .resolve_candidate(&meta, "2026-01-01", now(), lookup.show_unaired, None)
+            .unwrap();
+        assert!(
+            data.store_next(&lookup, vec![(seed.clone(), next.clone())])
+                .unwrap()
+        );
+        assert!(!data.store_next(&lookup, vec![(seed, next)]).unwrap());
+        let rows = data.continue_watching().unwrap();
+        assert_eq!(rows.items.len(), 1);
+        assert_eq!(rows.items[0].video_id, "tt1:1:2");
+        assert!(rows.items[0].is_next_up);
+        // The card is known now, and the question is the same one.
+        assert!(rows.lookup.as_ref().unwrap().is_done());
+        assert!(rows.lookup.unwrap().repeats(&lookup));
+    }
+
+    #[test]
+    fn the_rows_know_when_their_next_episode_airs() {
+        let card = |released: &str| {
+            let mut item = WatchProgressEntry::new("series", "tt1", "series", "tt1:1:2", "Fixture")
+                .to_continue_watching_item();
+            item.released = Some(released.into());
+            item
+        };
+        let rows = Rows {
+            items: vec![card("2020-01-01T10:00:00Z"), card("2020-01-03T10:00:00Z")],
+            upcoming: vec![card("2020-01-02T10:00:00Z")],
+            ..Default::default()
+        };
+        assert_eq!(rows.next_release(1_577_880_000_000), Some(1_577_959_200_000));
+        assert_eq!(rows.next_release(1_700_000_000_000), None);
     }
 }

@@ -61,6 +61,35 @@ struct State {
 #[derive(Default, Clone)]
 pub(super) struct Spatial(Rc<RefCell<State>>);
 impl Spatial {
+    /// `nuvioFocusBorder`: a rounded frame just inside its parent while the target has the
+    /// keyboard's focus.
+    pub(super) fn ring(&self, id: String, radius: f32, color: u32) -> gpui::Canvas<()> {
+        let spatial = self.clone();
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let state = spatial.0.borrow();
+                let focused = window.last_input_was_keyboard()
+                    && state
+                        .nodes
+                        .get(&id)
+                        .is_some_and(|node| node.focus.is_focused(window));
+                if focused {
+                    window.paint_quad(gpui::quad(
+                        bounds,
+                        gpui::px(radius),
+                        gpui::rgba(0),
+                        gpui::px(3.),
+                        rgb(color),
+                        Default::default(),
+                    ));
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
     pub(super) fn begin(&self, scope: Option<String>, window: &Window) {
         let mut state = self.0.borrow_mut();
         let focused = state
@@ -205,9 +234,9 @@ fn scope_with_season_sheet(a: &Desktop, keep_season_sheet: bool) -> Option<Strin
         || a.fields.focus.is_some()
         || a.fields.marked.is_some()
         || a.preview.is_shown()
+        || !keep_season_sheet && a.zoom.is_some()
         || matches!(a.page, Page::Details(_))
             && (a.details_menu
-                || a.series_ui.menu.is_some()
                 || (!keep_season_sheet && a.series_ui.season_menu.is_some())
                 || a.comments.modal_open())
         || a.stream_modal()
@@ -224,6 +253,18 @@ fn scope_with_season_sheet(a: &Desktop, keep_season_sheet: bool) -> Option<Strin
 }
 
 pub(super) fn target(
+    view: Stateful<Div>,
+    id: String,
+    a: &Desktop,
+    cx: &Context<Player>,
+    action: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+) -> Stateful<Div> {
+    let ring = super::shell::colors(a).focus_ring.to_rgb_u32();
+    bare_target(view, id, a, cx, action).focus_visible(|s| s.border_2().border_color(rgb(ring)))
+}
+
+/// A target that shows its focus itself, with `Spatial::ring` around a part of it.
+pub(super) fn bare_target(
     view: Stateful<Div>,
     id: String,
     a: &Desktop,
@@ -250,7 +291,6 @@ pub(super) fn target(
     let entity = cx.weak_entity();
     view.relative()
         .track_focus(&focus)
-        .focus_visible(|s| s.border_1().border_color(rgb(0xf5f2fb)))
         .on_key_down(cx.listener(move |v, event: &KeyDownEvent, _, cx| {
             let mods = event.keystroke.modifiers;
             if !event.is_held

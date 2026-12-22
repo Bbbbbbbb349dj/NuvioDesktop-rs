@@ -4,21 +4,28 @@ use super::{
     *,
 };
 use gpui::{
-    Animation, AnimationExt, Div, FontWeight, MouseButton, ObjectFit, Role, div, linear_color_stop,
-    linear_gradient, point, px, rgb, rgba,
+    Div, FontWeight, MouseButton, ObjectFit, Role, div, linear_color_stop, linear_gradient, point, px, rgb,
+    rgba,
 };
 use nuvio_core::home_catalog::HomeCatalogSettings;
 use std::collections::HashSet;
 mod feed;
+mod hero;
+mod hero_meta;
+mod pager;
+mod progress;
+pub(super) use hero::{hero, persistent_background, shows_hero_slot};
+
+#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+pub(super) use hero::hero_background_color;
+
 #[derive(Default)]
 pub(super) struct Home {
     pub(super) trailer_preview: TrailerPreview,
     pub(super) detail_trailer: Option<super::detail_trailer::Modal>,
     pub(super) continue_rows: services::continue_watching::Rows,
+    progress: progress::Progress,
     pub(super) continue_resume: Option<super::continue_watching::Resume>,
-    pub(super) continue_actions: Option<super::continue_watching::Actions>,
-    pub(super) continue_hold: Option<super::continue_watching::Hold>,
-
     pub(super) settings: HomeCatalogSettings,
     catalog_order: Vec<String>,
     pub(super) shelves: Vec<super::home_index::Shelf>,
@@ -26,14 +33,24 @@ pub(super) struct Home {
     pub(super) skeleton_since: std::cell::Cell<Option<Instant>>,
     metadata_fade: std::cell::RefCell<super::hero_fade::HeroFade>,
     pub(super) slides: Vec<MetaPreview>,
-    index: usize,
-    last_move: Option<Instant>,
-    drag: Option<(f32, f32)>,
+    pager: pager::Pager,
+    rotation: u64,
+    hero_details: hero_meta::Details,
+    /// The last color the featured title gave the page.
+    swatch: std::cell::Cell<Option<u32>>,
+    /// The window is the one in use, and how tall the banner in it is.
+    in_front: std::cell::Cell<bool>,
+    tall: std::cell::Cell<f32>,
     pub(super) scroll: gpui::ScrollHandle,
+    /// Where the page was last drawn, and when it moved there.
+    moved: std::cell::Cell<(f32, Option<Instant>)>,
+    pub(super) stretch: super::stretch::Stretch,
     pub(super) shelf_scroll: super::home_scroll::HomeScroll,
     pub(super) feed: feed::Feed,
     hero_rails: Vec<Arc<Rail>>,
     pub(super) trailers: bool,
+    /// The sound of the trailers behind the featured titles stays as it was last chosen.
+    trailer_sound: bool,
     trailer_pending: Option<String>,
     trailer_link_lookup: Option<tokio::task::AbortHandle>,
     pub(super) complete: bool,
@@ -48,14 +65,19 @@ impl Home {
 
     pub(super) fn cancel_trailers(&mut self) {
         self.detail_trailer = None;
-        self.continue_actions = None;
-        self.continue_hold = None;
         self.trailer_preview.cancel();
         self.cancel_trailer_link();
     }
     fn fail_setup(&mut self) {
         self.setup_failed = true;
         self.feed.loading = false;
+    }
+    fn featured(&self) -> Option<&MetaPreview> {
+        self.slides.get(self.pager.index(self.slides.len()))
+    }
+    /// How far the page is from its top.
+    fn scrolled(&self) -> f32 {
+        (-f32::from(self.scroll.offset().y)).max(0.)
     }
     pub(super) fn cancel_trailer_link(&mut self) {
         self.trailer_pending = None;
@@ -84,6 +106,8 @@ fn update_shelves(a: &mut Desktop) {
 
 const PREVIEW_DELAY: Duration = Duration::from_millis(800);
 const PREVIEW_MAX: Duration = Duration::from_secs(90);
+/// The player's volume goes from 0 to 2, and 1 is the sound as it was recorded.
+const FULL_VOLUME: f64 = 1.;
 static PREVIEW_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 fn preview_epoch() -> u64 {
@@ -161,6 +185,7 @@ impl Player {
     }
 
     pub(super) fn sync_home_preview(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.follow_window(window, cx);
         let Some(a) = self.desktop.as_ref() else { return };
         if let Some(modal) = &a.home.detail_trailer {
             if !window.is_window_active() || self.commands.is_some() || !modal.matches(&a.page) {
@@ -169,15 +194,15 @@ impl Player {
             return;
         }
         let viewport = window.viewport_size();
-        let height = dimensions(viewport.width.into(), viewport.height.into()).0;
+        let height = hero::dimensions(viewport.width.into(), viewport.height.into()).0;
         let active = window.is_window_active()
             && self.commands.is_none()
             && matches!(a.page, Page::Section(Section::Home))
             && a.home.trailers
             && a.home.settings.hero_enabled
-            && a.home.drag.is_none()
-            && f32::from(a.home.scroll.offset().y) > -height * 0.35;
-        let choice = active.then(|| a.home.slides.get(a.home.index)).flatten();
+            && a.home.pager.settled(Instant::now())
+            && a.home.scrolled() < height * 0.35;
+        let choice = active.then(|| a.home.featured()).flatten();
         let Some((item, data)) = choice.zip(a.data.as_ref()) else {
             self.end_home_preview(cx);
             return;
@@ -201,8 +226,10 @@ impl Player {
         cx: &mut Context<Self>,
     ) {
         let detail = selected.is_some();
-        let preview = &mut self.app().home.trailer_preview;
-        preview.muted = true;
+        let home = &mut self.app().home;
+        let muted = detail || !home.trailer_sound;
+        let preview = &mut home.trailer_preview;
+        preview.muted = muted;
         preview.paused = true;
         preview.key = Some(key);
         preview.epoch = preview_epoch();
@@ -260,7 +287,7 @@ impl Player {
         };
         // Always start paused. The decoder sees volume before its first resume command.
         let preview = &mut self.app().home.trailer_preview;
-        let volume = if preview.muted { 0. } else { 35. };
+        let volume = if preview.muted { 0. } else { FULL_VOLUME };
         if commands.try_send(Command::Volume(volume)).is_err() {
             self.preview_open_failed(cx);
             return;
@@ -344,17 +371,16 @@ impl Player {
     }
 
     pub(super) fn toggle_preview_audio(&mut self, cx: &mut Context<Self>) {
-        let preview = &mut self.app().home.trailer_preview;
+        let home = &mut self.app().home;
+        let preview = &mut home.trailer_preview;
+        let volume = if preview.muted { FULL_VOLUME } else { 0. };
         if let Some(commands) = &preview.commands
-            && commands
-                .try_send(crate::player::Command::Volume(if preview.muted {
-                    35.
-                } else {
-                    0.
-                }))
-                .is_ok()
+            && commands.try_send(crate::player::Command::Volume(volume)).is_ok()
         {
             preview.muted = !preview.muted;
+            if home.detail_trailer.is_none() {
+                home.trailer_sound = !preview.muted;
+            }
             cx.notify();
         }
     }
@@ -434,6 +460,50 @@ fn slides(rails: &[Arc<Rail>], settings: &HomeCatalogSettings) -> Vec<MetaPrevie
     }
     items.into_iter().take(8).cloned().collect()
 }
+impl Desktop {
+    /// What the rows on screen call the title with this id.
+    pub(super) fn title_on_home(&self, id: &str) -> String {
+        let opened = match &self.page {
+            Page::Catalog(rail) => Some(rail),
+            _ => None,
+        };
+        let mut items = self.rails.iter().chain(opened).flat_map(|rail| &rail.items);
+        items
+            .find(|item| item.id == id)
+            .map_or(String::new(), |item| item.name.clone())
+    }
+}
+
+/// `sectionTitle`: the title the profile gave the row, a server's own, or the catalog's name with
+/// what it holds.
+pub(super) fn row_title(rail: &Rail, settings: &HomeCatalogSettings, cx: &gpui::App) -> String {
+    use crate::locale::tr;
+    if let Some(title) = services::home::custom_title(rail, settings) {
+        return title;
+    }
+    let entry = &rail.catalog.entry;
+    if let Some(server) = services::media_servers::home::resumed(&rail.catalog) {
+        return format!("{server} · {}", tr(cx, "servers_resume_row", "Continue watching"));
+    }
+    let name = match entry.name.trim() {
+        "" => rail.catalog.manifest.name.trim(),
+        name => name,
+    };
+    let server = services::media_servers::home::connection(&rail.catalog).is_some();
+    if server || !settings.show_catalog_type || entry.kind.is_empty() {
+        return name.into();
+    }
+    let kind = match entry.kind.trim().to_lowercase().as_str() {
+        "movie" => tr(cx, "media_movies", "Movies").to_owned(),
+        "series" => tr(cx, "media_series", "Series").to_owned(),
+        "anime" => tr(cx, "media_anime", "Anime").to_owned(),
+        "channel" => tr(cx, "media_channels", "Channels").to_owned(),
+        "tv" => tr(cx, "media_tv", "TV").to_owned(),
+        _ => hero_meta::capitalized(&entry.kind),
+    };
+    let args = [name, &kind].map(crate::locale_format::Arg::Text);
+    crate::locale_format::text(cx, "home_catalog_default_title", "%1$s - %2$s", &args)
+}
 pub(super) fn padding(width: f32) -> f32 {
     if width >= 1440. {
         32.
@@ -445,12 +515,6 @@ pub(super) fn padding(width: f32) -> f32 {
         16.
     }
 }
-fn dimensions(width: f32, height: f32) -> (f32, f32, f32) {
-    let u = ((width / height.max(1.) - 2.0) / (32. / 9. - 2.0)).clamp(0., 1.);
-    let h = (width * 0.56).clamp(460., 640.);
-    let p = padding(width);
-    (h + (height - h).max(0.) * u, p + (120. - p) * u, 40. + 152. * u)
-}
 /// `HomeSkeletonRow`: a title block and enough posters to overflow the row.
 pub(super) fn skeleton_row(a: &Desktop, width: f32, pad: f32, cx: &Context<Player>) -> Div {
     let since = &a.home.skeleton_since;
@@ -461,8 +525,8 @@ pub(super) fn skeleton_row(a: &Desktop, width: f32, pad: f32, cx: &Context<Playe
     let landscape = style.is_some_and(|s| s.catalog_landscape_mode_enabled);
     let labels = !style.is_some_and(|s| s.hide_labels_enabled);
     let radius = style.map_or(12., |s| s.corner_radius_dp.clamp(0, 32) as f32);
-    let edge = super::view::shelf_card_width(a);
-    let height = (edge / if landscape { 1.77 } else { 0.675 }).round();
+    let edge = super::poster_shelf::look(a).width;
+    let height = super::poster_shelf::look(a).height;
     let mut posters = div().flex().gap(px(10.)).overflow_hidden();
     for _ in 0..((width - pad).max(0.) / (edge + 10.)) as usize + 2 {
         let mut poster = div()
@@ -601,18 +665,21 @@ thread_local! {
 }
 
 impl Player {
-    fn set_home_slides(&mut self, slides: Vec<MetaPreview>) {
+    /// The title on screen stays there while it is one of the new ones.
+    fn set_home_slides(&mut self, slides: Vec<MetaPreview>, cx: &mut Context<Self>) {
         let home = &mut self.app().home;
-        let old = home.slides.get(home.index).map(MetaPreview::stable_key);
+        let keys = |slides: &[MetaPreview]| slides.iter().map(MetaPreview::stable_key).collect::<Vec<_>>();
+        let (old, new) = (keys(&home.slides), keys(&slides));
+        let shown = home.featured().map(MetaPreview::stable_key);
         home.slides = slides;
-        home.index = old
-            .as_ref()
-            .and_then(|k| home.slides.iter().position(|m| m.stable_key() == *k))
-            .unwrap_or(0);
-        if home.slides.get(home.index).map(MetaPreview::stable_key) != old {
-            home.last_move = Some(Instant::now());
-            home.cancel_trailer_link();
+        if old != new {
+            let place = new.iter().position(|key| Some(key) == shown.as_ref());
+            home.pager.place(place.unwrap_or(0));
+            if place.is_none() {
+                home.cancel_trailer_link();
+            }
         }
+        self.load_hero_details(cx);
     }
 
     fn open_home_trailer(&mut self, item: MetaPreview, cx: &mut Context<Self>) {
@@ -650,11 +717,7 @@ impl Player {
                 }
                 a.home.trailer_pending = None;
                 a.home.trailer_link_lookup = None;
-                if a.home
-                    .slides
-                    .get(a.home.index)
-                    .is_some_and(|m| m.stable_key() == k)
-                {
+                if a.home.featured().is_some_and(|m| m.stable_key() == k) {
                     if let Some(url) = url {
                         cx.open_url(&url)
                     } else {
@@ -666,15 +729,6 @@ impl Player {
         })
         .detach();
         cx.notify();
-    }
-    fn slide(&mut self, direction: isize, cx: &mut Context<Self>) {
-        let h = &mut self.app().home;
-        if !h.slides.is_empty() {
-            h.index = (h.index as isize + direction).rem_euclid(h.slides.len() as isize) as usize;
-            h.last_move = Some(Instant::now());
-            h.cancel_trailer_link();
-            cx.notify()
-        }
     }
 }
 pub(super) fn background_mode(raw: &str) -> nuvio_core::meta_screen::MetaScreenBackgroundMode {
@@ -694,459 +748,9 @@ fn base_background(a: &Desktop) -> u32 {
     }
 }
 
-pub(super) fn hero_background_color(a: &Desktop) -> u32 {
-    let base = base_background(a);
-    let Some(d) = a.data.as_ref() else {
-        return base;
-    };
-    if background_mode(&d.poster.home_background_mode)
-        == nuvio_core::meta_screen::MetaScreenBackgroundMode::Normal
-    {
-        return base;
-    }
-    let swatch = a
-        .home
-        .slides
-        .get(a.home.index)
-        .and_then(|item| item.banner.as_ref().or(item.poster.as_ref()))
-        .and_then(|url| a.artwork.detail_swatch(url));
-    // Same 42% blend used in the original HomeBackdrop/ThemeColors.
-    super::details::backdrop_tint(swatch, base)
-}
-
-pub(super) fn persistent_background(a: &Desktop) -> Option<Div> {
-    use nuvio_core::meta_screen::MetaScreenBackgroundMode as Mode;
-    if !a.home.settings.hero_enabled {
-        return None;
-    }
-    let data = a.data.as_ref()?;
-    let mode = background_mode(&data.poster.home_background_mode);
-    if mode == Mode::Normal {
-        return None;
-    }
-    let item = a.home.slides.get(a.home.index)?;
-    let color = hero_background_color(a);
-    let mut layer = div().absolute().inset_0().bg(rgb(color));
-    if mode == Mode::Cinematic
-        && let Some((cache, url)) = data
-            .images
-            .as_ref()
-            .zip(item.banner.as_ref().or(item.poster.as_ref()))
-    {
-        layer = layer
-            .child(
-                a.artwork
-                    .spoiler_panel(cache.clone(), url.clone(), 384, 0.)
-                    .absolute()
-                    .inset_0(),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(rgba((base_background(a) << 8) | 158)),
-            );
-    }
-    Some(layer)
-}
-
-pub(super) fn shows_hero_slot(a: &Desktop) -> bool {
-    let home = &a.home;
-    a.data.is_some()
-        && home.settings.hero_enabled
-        && (home.index < home.slides.len()
-            || home.feed.loading
-            || !a.rails.is_empty()
-            || a.home_collections.iter().any(|c| !c.folders.is_empty()))
-}
-
-/// `rail` is how far the artwork goes on to the left of the page, under the sidebar.
-pub(super) fn hero(
-    a: &Desktop,
-    width: f32,
-    rail: f32,
-    height: f32,
-    active: bool,
-    cx: &Context<Player>,
-) -> Option<Div> {
-    use super::{
-        hero_fade::HeroSlot,
-        hero_placeholder::{PlaceholderOptions, pending_kind, placeholder},
-    };
-    let home = &a.home;
-    let now = cx.background_executor().now();
-    let slot = if !shows_hero_slot(a) {
-        HeroSlot::NoSlot
-    } else if home.index >= home.slides.len() && home.feed.loading {
-        HeroSlot::MetadataPending
-    } else {
-        HeroSlot::Content
-    };
-    home.metadata_fade
-        .borrow_mut()
-        .update(0, slot, active && !cx.reduce_motion(), now);
-    if slot == HeroSlot::NoSlot {
-        home.placeholder_since.set(None);
-        return None;
-    }
-    let cache = a.data.as_ref()?.images.as_ref();
-    let (h, pad, bottom) = dimensions(width, height);
-    let options = || {
-        let started = home.placeholder_since.get().unwrap_or_else(|| {
-            let time = cx.background_executor().now();
-            home.placeholder_since.set(Some(time));
-            time
-        });
-        PlaceholderOptions {
-            background: base_background(a),
-            section_padding: pad,
-            bottom_padding: bottom,
-            active,
-            started,
-        }
-    };
-    // The overlay paints only the decorative skeleton. The actual controls below are
-    // created once and remain responsive during the release's 320ms exit transition.
-    let metadata_overlay = home.metadata_fade.borrow().overlay(options, now);
-    let Some(item) = home.slides.get(home.index) else {
-        if metadata_overlay.is_none() {
-            home.placeholder_since.set(None);
-        }
-        // Settled Home with real rows reserves the slot after the skeleton exits.
-        return Some(
-            div()
-                .w_full()
-                .h(px(h))
-                .relative()
-                .flex_none()
-                .children(metadata_overlay),
-        );
-    };
-    let id = item.id.clone();
-    let kind = item.kind.clone();
-    let bg = hero_background_color(a);
-    let surface = |alpha: u32| rgba(bg << 8 | alpha);
-    let backdrop = h.max(height);
-    let cinematic = a.data.as_ref().is_some_and(|d| {
-        background_mode(&d.poster.home_background_mode)
-            == nuvio_core::meta_screen::MetaScreenBackgroundMode::Cinematic
-            && item.banner.as_ref().or(item.poster.as_ref()).is_some()
-    });
-    let full = width + rail;
-    let mut stage = div()
-        .absolute()
-        .top_0()
-        .left(px(-rail))
-        .flex_none()
-        .w(px(full))
-        .h(px(backdrop))
-        .overflow_hidden()
-        .when(!cinematic, |stage| stage.bg(rgb(bg)));
-    let current_video = home.trailer_preview.frame.as_ref().filter(|_| {
-        home.trailer_preview.key.as_deref() == Some(item.stable_key().as_str())
-    });
-    let artwork = cache.zip(item.banner.as_ref().or(item.poster.as_ref()).filter(|u| !u.trim().is_empty()));
-    let waiting = current_video.is_none() && artwork.is_some_and(|(_, url)| a.artwork.variant_outcome(url, 1920).is_none());
-    if let Some(kind) = pending_kind(true, true, false, waiting, false) {
-        stage = stage.child(placeholder(kind, options()).absolute().top_0().left_0().w_full().h(px(h)));
-    } else if metadata_overlay.is_none() {
-        home.placeholder_since.set(None);
-    }
-    if let Some((c, url)) = artwork {
-        stage = stage.child(
-            a.artwork
-                .panel(c.clone(), url.clone(), 1920, 0.)
-                .absolute()
-                .inset_0()
-                .size_full(),
-        )
-    }
-    if let Some(frame) = current_video {
-        stage = stage.child(
-            gpui::img(frame.clone())
-                .absolute()
-                .inset_0()
-                .size_full()
-                .object_fit(ObjectFit::Cover),
-        );
-    }
-    // Actual release gradient stops, rendered as adjacent two-stop native GPUI fills.
-    let stops = [
-        (0., 245_u32),
-        (0.08, 230),
-        (0.16, 194),
-        (0.26, 138),
-        (0.36, 77),
-        (0.46, 31),
-        (0.54, 0),
-    ];
-    let shades = stops.map(|(stop, alpha)| (full * stop, surface(alpha)));
-    stage = stage.child(
-        gpui::canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                let scale = window.scale_factor();
-                let edge = |x| px(super::hero_placeholder::shared_edge(bounds.origin.x, x, scale));
-                for pair in shades.windows(2) {
-                    let ((start, from), (end, to)) = (pair[0], pair[1]);
-                    window.paint_quad(gpui::fill(
-                        gpui::Bounds::from_corners(
-                            point(bounds.left() + edge(start), bounds.top()),
-                            point(bounds.left() + edge(end), bounds.bottom()),
-                        ),
-                        linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.)),
-                    ));
-                }
-            },
-        )
-        .absolute()
-        .inset_0(),
-    );
-    stage = stage
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(px(backdrop.min(160.)))
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(surface(208), 0.),
-                    linear_color_stop(surface(0), 1.),
-                )),
-        )
-        .child(
-            div()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .h(px(backdrop.min(if cinematic { 420. } else { 300. })))
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(surface(0), 0.),
-                    linear_color_stop(surface(255), 1.),
-                )),
-        );
-    let mut info = col()
-        .absolute()
-        .left(px(rail + pad))
-        .bottom(px(bottom + (backdrop - h)))
-        .w(px(((width - pad - 32.) * 0.58).clamp(100., 760.)))
-        .gap_0();
-    let title = || {
-        div()
-            .text_size(px(48. * 1.08))
-            .line_height(px(52. * 1.08))
-            .font_weight(FontWeight::EXTRA_BOLD)
-            .line_clamp(3)
-            .child(item.name.clone())
-    };
-    if let Some((c, url)) = cache.zip(item.logo.as_ref().filter(|u| !u.trim().is_empty())) {
-        let status = a.artwork.variant_outcome(url, 704);
-        if status == Some(false) {
-            info = info.child(title());
-        } else {
-            let logo = a.artwork.fitted(c.clone(), url.clone(), 704, 0., ObjectFit::Contain);
-            let slot = div()
-                .relative()
-                .w(px((width * 0.42).clamp(100., 562.)))
-                .h(px(120.))
-                .overflow_hidden();
-            // The real logo canvas stays visible so its existing lazy, profile-owned
-            // request still starts. Do not lose the known title while waiting for it.
-            info = info.child(slot.when(status.is_none(), |s| s.child(title())).child(logo.absolute().inset_0()));
-        }
-    } else {
-        info = info.child(title());
-    }
-    let category = match item.kind.as_str() {
-        "movie" => crate::locale::tr(cx, "media_movie", "Movie"),
-        "series" => crate::locale::tr(cx, "media_series", "Series"),
-        "anime" => crate::locale::tr(cx, "media_anime", "Anime"),
-        s => s,
-    };
-    let mut metadata = vec![category.to_string()];
-    metadata.extend(item.genres.first().cloned());
-    metadata.extend(item.runtime.clone());
-    metadata.extend(item.release_info.clone());
-    if let Some(rating) = &item.imdb_rating {
-        metadata.push(format!("IMDb {rating}"))
-    }
-    info = info.child(
-        div()
-            .pt(px(12.))
-            .text_size(px(14. * 1.08))
-            .line_height(px(18. * 1.08))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(metadata.join("   ·   ")),
-    );
-    if let Some(desc) = item.description.as_ref().filter(|s| !s.trim().is_empty()) {
-        info = info.child(
-            div()
-                .pt(px(16.))
-                .text_size(px(16. * 1.08))
-                .line_height(px(22. * 1.08))
-                .line_clamp(4)
-                .child(desc.clone()),
-        )
-    }
-    info = info.child(
-        row()
-            .pt(px(24.))
-            .child({
-                let control = button(
-                    "hero-details",
-                    crate::locale::tr(cx, "home_view_details", "View Details"),
-                    cx,
-                    move |v, cx| v.open_details(kind.clone(), id.clone(), cx),
-                )
-                .py_0()
-                .px(px(24.))
-                .min_w(px(142.))
-                .h(px(48.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(16.2))
-                .font_weight(FontWeight::BOLD)
-                .rounded_full()
-                .bg(rgb(super::shell::colors(a).secondary.to_rgb_u32()))
-                .text_color(rgb(super::shell::colors(a).on_secondary.to_rgb_u32()));
-                #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-                let control = control.relative().child(
-                    gpui::canvas(|_, _, _| (), |b, _, _, _| HOME_HERO_DETAILS_BOUNDS.set(Some(b)))
-                        .absolute()
-                        .inset_0(),
-                );
-                control
-            })
-            .when(home.trailers, |actions| {
-                let selected = item.clone();
-                actions.child(button(
-                    "hero-trailer-link",
-                    if home.trailer_pending.is_some() {
-                        "Looking up trailer…".into()
-                    } else {
-                        format!("{} ↗", crate::locale::tr(cx, "generic_trailer", "Trailer"))
-                    },
-                    cx,
-                    move |v, cx| v.open_home_trailer(selected.clone(), cx),
-                ))
-            }),
-    );
-
-    stage = stage.child(info.with_animation(
-        ("hero-transition", home.index),
-        Animation::new(Duration::from_millis(330)),
-        |el, t| el.opacity(t),
-    ));
-    if home.slides.len() > 1 {
-        let mut dots = row()
-            .absolute()
-            .bottom(px(16. + (backdrop - h)))
-            .left(px(rail + pad))
-            .gap(px(5.));
-        for n in 0..home.slides.len() {
-            dots = dots.child(
-                div()
-                    .id(("hero-page", n))
-                    .role(Role::Button)
-                    .aria_label(format!("Show featured title {}", n + 1))
-                    .tab_index(0)
-                    .cursor_pointer()
-                    .h(px(8.))
-                    .w(px(if n == home.index { 22. } else { 8. }))
-                    .rounded_full()
-                    .bg(rgba(if n == home.index { 0xfffffff0 } else { 0xffffff66 }))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        let h = &mut v.app().home;
-                        h.index = n;
-                        h.cancel_trailer_link();
-                        h.last_move = Some(Instant::now());
-                        cx.notify()
-                    })),
-            )
-        }
-        stage = stage.child(dots);
-    }
-    if home.trailer_preview.frame.is_some() {
-        let label = if home.trailer_preview.muted {
-            "Unmute trailer"
-        } else {
-            "Mute trailer"
-        };
-        stage = stage.child(
-            button("hero-preview-mute", label, cx, Player::toggle_preview_audio)
-                .absolute()
-                .right(px(82.))
-                .top(px(32.))
-                .h(px(48.))
-                .rounded_full(),
-        );
-    }
-    stage = stage.child(
-        div()
-            .id("home-fullscreen")
-            .role(Role::Button)
-            .aria_label("Toggle fullscreen")
-            .tab_index(0)
-            .cursor_pointer()
-            .absolute()
-            .right(px(24.))
-            .top(px(32.))
-            .size(px(48.))
-            .rounded_full()
-            .bg(rgba(0x151515bb))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                gpui::svg()
-                    .path("icon-fullscreen")
-                    .size(px(24.))
-                    .text_color(rgb(0xf5f5f5)),
-            )
-            .on_click(|_, w, _| w.toggle_fullscreen()),
-    );
-    Some(
-        div().w_full().h(px(h)).relative().flex_none().child(
-            stage
-                .id("home-feature")
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|v, e: &gpui::MouseDownEvent, _, _| {
-                        v.app().home.drag = Some((e.position.x.into(), e.position.y.into()))
-                    }),
-                )
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(move |v, e: &gpui::MouseUpEvent, _, cx| {
-                        if let Some((x, y)) = v.app().home.drag.take() {
-                            let dx = f32::from(e.position.x) - x;
-                            let dy = f32::from(e.position.y) - y;
-                            if dx.abs() > width * 0.16 && dx.abs() > dy.abs() {
-                                v.slide(if dx < 0. { 1 } else { -1 }, cx);
-                                cx.stop_propagation()
-                            }
-                        }
-                    }),
-                ),
-        )
-        .children(metadata_overlay),
-    )
-}
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn normal_and_ultrawide_hero_geometry() {
-        assert_eq!(dimensions(956., 576.), (535.36, 24., 40.));
-        let wide = dimensions(3840., 1080.);
-        assert_eq!(wide.0, 1080.);
-        assert_eq!(wide.1, 120.);
-    }
     #[test]
     fn kotlin_shuffle_is_stable_and_uses_upper_bits() {
         let mut r = Shuffle::new(1);

@@ -86,6 +86,11 @@ pub(crate) fn is_rtl(cx: &App) -> bool {
         .is_some_and(|locale| is_rtl_language(locale.effective))
 }
 
+/// The language the interface is shown in.
+pub(crate) fn code(cx: &App) -> &'static str {
+    cx.try_global::<Locale>().map_or("en", |locale| locale.effective)
+}
+
 pub(crate) fn tr(cx: &App, key: &str, fallback: &'static str) -> &'static str {
     cx.try_global::<Locale>()
         .and_then(|l| l.text(key))

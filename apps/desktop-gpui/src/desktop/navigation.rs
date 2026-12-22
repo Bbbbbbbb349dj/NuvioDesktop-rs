@@ -32,6 +32,10 @@ impl Desktop {
         self.auto_stream = None;
         self.poster_width_options = false;
         self.preview.clear();
+        self.zoom = None;
+        self.hold = None;
+        self.hovers = Default::default();
+        self.page_mover = Default::default();
         self.discovery.clear_menu();
         self.comments = Default::default();
         if !matches!(page, Page::Section(Section::Home)) {
@@ -83,7 +87,6 @@ impl Desktop {
             self.topbar_hovered = false;
         }
         self.details_menu = false;
-        self.series_ui.menu = None;
         self.series_ui.season_menu = None;
         self.notice = None;
         self.panes.clear();

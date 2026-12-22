@@ -1,7 +1,10 @@
 //! Viewport-driven artwork. Only visible rectangles request data; fetch and decode never run
 //! on the GPUI thread. A profile owns the resulting atlas entries; failures are cached too.
 use super::rt;
-use gpui::{App, Canvas, ObjectFit, RenderImage, Window, canvas, px};
+use gpui::{
+    App, Bounds, Canvas, DevicePixels, ObjectFit, Pixels, RenderImage, Size, Window, canvas, point,
+    prelude::*, px, size,
+};
 use nuvio_net::ImageCache;
 use std::{
     cell::RefCell,
@@ -11,7 +14,9 @@ use std::{
     sync::Arc,
 };
 const MAX_ITEMS: usize = 160;
-const MAX_RGBA: usize = 48 * 1024 * 1024;
+/// Room for a page of posters next to three pictures as wide as the window: the featured title's and
+/// its neighbors', which have to be there when it moves on.
+const MAX_RGBA: usize = 72 * 1024 * 1024;
 type Key = (String, u32, bool);
 struct Entry {
     key: Key,
@@ -27,6 +32,43 @@ struct State {
 }
 #[derive(Clone, Default)]
 pub(super) struct Artwork(Rc<RefCell<State>>);
+
+/// How a banner's picture moves with its page and its pager.
+#[derive(Clone, Copy)]
+pub(super) struct Pan {
+    pub x: f32,
+    pub y: f32,
+    pub zoom: f32,
+    /// It grows from its top edge, and otherwise from its middle.
+    pub from_top: bool,
+}
+impl Pan {
+    /// Where a picture of this size covers `frame`: centered, and at a fifth of the height it has
+    /// too much (`object-position: center 20%`), then moved.
+    pub(super) fn cover(self, frame: Bounds<Pixels>, picture: Size<DevicePixels>) -> Bounds<Pixels> {
+        let (w, h) = (f32::from(frame.size.width), f32::from(frame.size.height));
+        let (pw, ph) = (
+            i32::from(picture.width).max(1) as f32,
+            i32::from(picture.height).max(1) as f32,
+        );
+        let scale = (w / pw).max(h / ph);
+        let (sw, sh) = (pw * scale, ph * scale);
+        let middle = if self.from_top { 0. } else { h / 2. };
+        let x = w / 2. - sw * self.zoom / 2. + self.x;
+        let y = middle + ((h - sh) * 0.2 - middle) * self.zoom + self.y;
+        Bounds::new(
+            frame.origin + point(px(x), px(y)),
+            size(px(sw * self.zoom), px(sh * self.zoom)),
+        )
+    }
+}
+
+/// `object-fit: contain` at the left edge.
+fn contain_left(frame: Bounds<Pixels>, picture: Size<DevicePixels>) -> Bounds<Pixels> {
+    let mut placed = ObjectFit::Contain.get_bounds(frame, picture);
+    placed.origin.x = frame.origin.x;
+    placed
+}
 impl Artwork {
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     pub(super) fn has_image(&self) -> bool {
@@ -85,6 +127,15 @@ impl Artwork {
             .iter()
             .find(|e| e.key.1 == 1920 && !e.key.2 && e.key.0 == url)
             .and_then(|e| e.dominant_rgb)
+    }
+    /// The best image of this artwork already decoded for the profile. Starts no request.
+    pub(super) fn decoded(&self, url: &str) -> Option<Arc<RenderImage>> {
+        let state = self.0.borrow();
+        let images = state.ready.iter().filter(|e| !e.key.2 && e.key.0 == url);
+        images
+            .filter_map(|e| Some((e.key.1, e.image.clone()?)))
+            .max_by_key(|(edge, _)| *edge)
+            .map(|(_, image)| image)
     }
     /// Width over height of an image already decoded for this profile.
     pub(super) fn aspect(&self, url: &str, edge: u32) -> Option<f32> {
@@ -212,6 +263,59 @@ impl Artwork {
         fit: ObjectFit,
         blur: bool,
     ) -> Canvas<()> {
+        self.placed(cache, (url, edge, blur), corners, move |bounds, picture| {
+            fit.get_bounds(bounds, picture)
+        })
+    }
+
+    /// The piece of a banner's picture that this canvas shows: the whole picture covers a frame that
+    /// is `height` tall and starts `above` the canvas.
+    pub(super) fn banner(
+        &self,
+        cache: ImageCache,
+        url: String,
+        pan: Pan,
+        (above, height): (f32, f32),
+    ) -> Canvas<()> {
+        self.placed(
+            cache,
+            (url, 1920, false),
+            px(0.).into(),
+            move |bounds, picture| {
+                let frame = Bounds::new(
+                    bounds.origin - point(px(0.), px(above)),
+                    size(bounds.size.width, px(height)),
+                );
+                pan.cover(frame, picture)
+            },
+        )
+    }
+
+    /// A title's logo, against the left edge.
+    pub(super) fn logo(&self, cache: ImageCache, url: String, edge: u32) -> Canvas<()> {
+        self.placed(cache, (url, edge, false), px(0.).into(), contain_left)
+    }
+
+    /// Gets a picture ready that is not on screen yet.
+    pub(super) fn prepare(&self, cache: ImageCache, url: String, edge: u32) -> Canvas<()> {
+        let state = self.clone();
+        canvas(
+            |_, _, _| (),
+            move |_, (), _, cx| {
+                state.lookup((url, edge, false), &cache, cx);
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
+    fn placed(
+        &self,
+        cache: ImageCache,
+        key: Key,
+        corners: gpui::Corners<gpui::Pixels>,
+        place: impl Fn(Bounds<Pixels>, Size<DevicePixels>) -> Bounds<Pixels> + 'static,
+    ) -> Canvas<()> {
         let state = self.clone();
         canvas(
             |_, _, _| (),
@@ -219,8 +323,8 @@ impl Artwork {
                 if !window.content_mask().bounds.intersects(&bounds) {
                     return;
                 }
-                if let Some(data) = state.lookup((url.clone(), edge, blur), &cache, cx) {
-                    let placement = fit.get_bounds(bounds, data.size(0));
+                if let Some(data) = state.lookup(key, &cache, cx) {
+                    let placement = place(bounds, data.size(0));
                     let _ = window.paint_image(bounds, placement, corners, data, 0, false);
                 }
             },
@@ -288,6 +392,33 @@ fn decode(bytes: Vec<u8>, edge: u32, blur: bool) -> Option<Decoded> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_banner_covers_its_frame_and_moves_with_the_page() {
+        let frame = Bounds::new(point(px(10.), px(20.)), size(px(1000.), px(500.)));
+        let still = Pan {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+            from_top: false,
+        };
+        // 16:9 over 2:1 is 62.5 px too tall, a fifth of which goes above.
+        let picture = size(DevicePixels(1600), DevicePixels(900));
+        let placed = still.cover(frame, picture);
+        assert_eq!(placed.origin, point(px(10.), px(7.5)));
+        assert_eq!(placed.size, size(px(1000.), px(562.5)));
+        let moved = Pan {
+            x: -30.,
+            y: 40.,
+            zoom: 1.1,
+            from_top: false,
+        }
+        .cover(frame, picture);
+        assert!((f32::from(moved.center().x) - 480.).abs() < 0.01);
+        // Its middle line stays where it was, but for the way it moved.
+        let line = |b: Bounds<Pixels>| (270. - f32::from(b.top())) / f32::from(b.size.height);
+        let pushed = |b: Bounds<Pixels>| (310. - f32::from(b.top())) / f32::from(b.size.height);
+        assert!((line(placed) - pushed(moved)).abs() < 1e-4);
+    }
     #[test]
     fn episode_spoiler_decode_blurs_without_mutating_the_original() {
         let image = image::RgbaImage::from_fn(64, 24, |x, _| {

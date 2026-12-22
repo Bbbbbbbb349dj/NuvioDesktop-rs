@@ -5,6 +5,7 @@ mod account_sync;
 mod account_view;
 mod addons;
 mod art;
+mod ash;
 mod auth;
 mod auth_interaction;
 mod auth_semantics;
@@ -22,8 +23,10 @@ mod detail_trailer;
 mod details;
 mod dialog;
 mod discord;
+mod drag_scroll;
 mod edit;
 mod external_player;
+mod fling;
 mod focus;
 mod hero_fade;
 mod hero_placeholder;
@@ -50,15 +53,19 @@ pub(crate) use party::PlaybackDock;
 mod people;
 pub(crate) mod playback_navigation;
 pub(crate) mod playback_subtitles;
+mod poster_actions;
+mod poster_card;
 mod player_drawers;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 use player_drawers::drawer_source;
 mod player_overlays;
 mod poster_preview;
+mod poster_shelf;
 mod poster_style;
 mod resume_launch;
 mod profile_picker;
 mod profile_switcher;
+mod ratings;
 mod scrollbar;
 mod series;
 mod settings;
@@ -72,11 +79,13 @@ mod startup;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod startup_fixture;
 mod streams;
+mod stretch;
 mod text_field;
 mod toast;
 mod topbar;
 mod usenet;
 mod view;
+mod zoom_menu;
 use crate::{
     Player,
     services::{self, Browse, Data, Host, Rail},
@@ -321,6 +330,15 @@ pub struct Desktop {
     party: party::Ui,
     playback_navigation: playback_navigation::Navigation,
     preview: poster_preview::Preview,
+    hovers: poster_card::Hovers,
+    covers: library::folder_card::Covers,
+    /// The actions of the card that was lifted off its row.
+    zoom: Option<zoom_menu::ZoomMenu>,
+    /// What had the keyboard before they opened, once they have closed.
+    focus_return: Option<gpui::FocusHandle>,
+    /// A press on a card that may become a long one.
+    hold: Option<zoom_menu::Hold>,
+    page_mover: drag_scroll::Mover,
     input_focus: Option<gpui::FocusHandle>,
     input_handles: Option<focus::Inputs>,
     spatial: spatial::Spatial,
@@ -425,6 +443,12 @@ impl Desktop {
             details_menu: false,
             comments: Default::default(),
             preview: Default::default(),
+            hovers: Default::default(),
+            covers: Default::default(),
+            zoom: None,
+            focus_return: None,
+            hold: None,
+            page_mover: Default::default(),
             input_focus: None,
             input_handles: None,
             spatial: Default::default(),
@@ -919,10 +943,7 @@ impl Player {
             return;
         }
         if key == "escape" {
-            if a.series_ui.menu.is_some() {
-                cx.stop_propagation();
-                self.dismiss_episode_menu(window, cx);
-            } else if a.details_menu {
+            if a.details_menu {
                 a.details_menu = false;
                 cx.stop_propagation();
             } else if a.fields.focus.take().is_none() {
