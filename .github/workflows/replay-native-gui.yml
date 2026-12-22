@@ -24,10 +24,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            tools/platform-gui
-            apps/desktop-gpui/tools/package-native
-            apps/desktop-gpui/assets
+            /tools/platform-gui/
+            /apps/desktop-gpui/tools/package-native/
+            /apps/desktop-gpui/Cargo.toml
+            /apps/desktop-gpui/assets/brand-mark.png
+            /apps/desktop/src-tauri/icons/icon.icns
       - name: Fetch only the exact existing native executable build
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
