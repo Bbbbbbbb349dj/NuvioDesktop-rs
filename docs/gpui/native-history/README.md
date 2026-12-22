@@ -20,8 +20,9 @@ numbers, media filtering, order, and Details entry points. It does not expose la
 stream URLs or credentials. Removing playback progress or unmarking a watched record
 requires a confirmation. Unmark removes the individual local mark, not saved titles or
 progress; removing progress does not change marks. A changed record is refused
-rather than overriding new playback. Removal does not contact Nuvio Sync, Trakt, Simkl
-or MDBList; another desktop client's later sync can restore a local-only deletion.
+rather than overriding new playback. A signed-in profile
+[sends the removal to the account](../native-account-sync/README.md). Trakt, Simkl
+and MDBList are not told.
 
 Reference poses render the installed Compose release with an isolated, loopback-only
 poster fixture. The modal-free vertical pose uses

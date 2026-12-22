@@ -1,4 +1,4 @@
-# Collection archives and explicit cloud sync
+# Collection archives
 
 Open **Library → Library menu → Collections → Manage collections** (or Settings → Collections).
 The editor uses the operating system file chooser for **Import JSON** and **Export JSON**.
@@ -7,18 +7,15 @@ The editor uses the operating system file chooser for **Import JSON** and **Expo
   The chosen file must end in `.json` and have a new name. Exports are written through a
   temporary regular file and do not overwrite existing files.
 - Import displays a count before replacing local collections. Cancel leaves the SQLite profile
-  unchanged. Import does not initiate a network request or upload. Typed collection validation
+  unchanged. An imported list is an edit like any other, so a signed-in profile sends it to the
+  account. Typed collection validation
   rejects invalid IDs and ambiguous duplicate IDs. Opaque fields on valid records survive.
 - Archive reads are capped at 2 MiB, and the parser validates depth and node counts. Account,
   profile, and credential-shaped fields, local file references, credential-bearing URLs, and
   HTTP(S) URL query strings/fragments are intentionally refused. This is a conservative input
   policy, not general-purpose secret detection or sanitization. If an existing archive embeds a
   private image token, replace that source with a public uncredentialed URL before using it here.
-- Registered accounts may explicitly **Download cloud collections** or **Upload collections**.
-  Each displays its replacement direction and requires confirmation. Guest sessions cannot sync.
-  The request is tied to the initiating registered identity and selected profile, the server
-  response is bounded before decoding, and a local edit made while downloading prevents a stale
-  pull from overwriting it. A missing cloud snapshot leaves the local collections unchanged.
+- A signed-in profile keeps its collections in step by itself. See [account sync](../native-account-sync/README.md).
 
 Verification:
 
@@ -27,11 +24,7 @@ Verification:
   or oversized archives. The picker test simulates OS dialog responses through GPUI's
   test platform and exercises preview, confirm, SQLite replacement and export. The
   application uses the actual native open/save APIs; physical dialogs were not tested.
-- The scoped RPC is exercised against an ephemeral loopback server and a synthetic
-  authenticated session, including account binding, profile payload and response
-  size. No real account, production endpoint or live provider was used.
 
-Cloud sync here is explicit on-demand replacement, not background merge/realtime updates.
 Native TMDB/Trakt-backed collection browsing, desktop notification lifecycle, original provider
 Library tabs and cross-OS dialog verification remain separate work.
 
