@@ -2,6 +2,11 @@
 # Invoke inside a disposable, loopback-only kernel net namespace, after Xvfb/dbus isolation.
 set -euo pipefail
 bin=$(realpath -e -- "$1")
+route=${2:-full}
+if [[ "$route" != full && "$route" != --settings-route ]]; then
+  echo 'Unsupported smoke route' >&2; exit 2
+fi
+(( $# <= 2 )) || exit 2
 helper=$(realpath -e -- "$(dirname "$0")/text-target.py")
 test "$(ip -o link show | wc -l)" -eq 1
 ip -o link show | grep -q ': lo:'
@@ -84,7 +89,11 @@ capture(){
 }
 recognize(){
   local region=$1 psm=$2
-  if [[ "$region" == sidebar ]]; then
+  if [[ "$region" == settings-row ]]; then
+    # Precisely the confirmed 192px expanded sidebar, not a crop of content.
+    ocr_width=192
+    convert "$base/client.png" -crop "${ocr_width}x${height}+0+0" +repage "$base/region.png"
+  elif [[ "$region" == sidebar ]]; then
     # Hover-expanded navigation is entirely in the leading quarter.
     # Require unique paired navigation labels before using its coordinates.
     ocr_width=$((width/4))
@@ -103,6 +112,7 @@ diagnose(){
 locate(){
   local label=$1 mode=${2:-exact} region=body xy psm i status first second ax ay bx by conflict
   [[ "$mode" != sidebar ]] || region=sidebar
+  [[ "$mode" != settings-row ]] || region=settings-row
   for ((i=0;i<20;i++)); do
     capture
     # Missing in one OCR mode is acceptable. Contradictory matches, including
@@ -122,6 +132,7 @@ locate(){
       read -r ax ay <<<"$first"; read -r bx by <<<"$second"
       if (( (ax-bx)*(ax-bx) > 100 || (ay-by)*(ay-by) > 100 )); then conflict=1; fi
     fi
+    if [[ "$mode" == settings-row && -z "$second" ]]; then conflict=1; fi
     if [[ -n "$first" && "$conflict" == 0 ]]; then
       printf '%s\n' "$first"
       return 0
@@ -143,20 +154,40 @@ click(){
   local pos x y
   pos=$(locate "$1" "${2:-exact}")
   read -r x y <<<"$pos"
+  if [[ "$route" == --settings-route ]]; then
+    # A screenshot's window handle must still belong to the same live app,
+    # remain viewable, and match the exact client dimensions before clicking.
+    local info clients expected_width expected_height actual_width actual_height active_ids
+    kill -0 "$app"; kill -0 "$wm"
+    clients=$(wmctrl -lp)
+    active_ids=$(awk -v pid="$app" -v id="$win" '$3==pid && tolower($1)==tolower(id) {print $1}' <<<"$clients")
+    [[ "$active_ids" == "$win" ]] || { echo 'App window ownership changed before click.' >&2; return 1; }
+    info=$(xwininfo -id "$win" 2>/dev/null)
+    grep -q 'Map State: IsViewable' <<<"$info"
+    read -r expected_width expected_height < <(identify -format '%w %h\n' "$base/client.png")
+    actual_width=$(awk '$1=="Width:"{print $2}' <<<"$info")
+    actual_height=$(awk '$1=="Height:"{print $2}' <<<"$info")
+    [[ "$actual_width" == "$expected_width" && "$actual_height" == "$expected_height" ]]
+    (( x >= 0 && x < actual_width && y >= 0 && y < actual_height ))
+  fi
   xdotool mousemove --window "$win" "$x" "$y" click 1
   # Do not let the hover-expanded sidebar cover body labels after navigation.
-  if [[ "${2:-exact}" == sidebar ]]; then xdotool mousemove --window "$win" 800 500; fi
+  if [[ "${2:-exact}" == sidebar || "${2:-exact}" == settings-row ]]; then xdotool mousemove --window "$win" 800 500; fi
 }
 # In the credential-free build Host::Local selects profile 1 and enters Home directly.
 # Cloud guest sign-in requires a configured server and is NOT exercised here.
 # Reveal adaptive sidebar at its measured width (68 px), without selecting a control.
 xdotool mousemove --window "$win" 30 180
-expect 'Home' sidebar
-xdotool mousemove --window "$win" 800 500
-expect 'No content sources'
-expect 'Add an addon' phrase
-xdotool mousemove --window "$win" 30 180
-click 'Settings' sidebar
+if [[ "$route" == --settings-route ]]; then
+  click 'Settings' settings-row
+else
+  expect 'Home' sidebar
+  xdotool mousemove --window "$win" 800 500
+  expect 'No content sources'
+  expect 'Add an addon' phrase
+  xdotool mousemove --window "$win" 30 180
+  click 'Settings' sidebar
+fi
 expect 'Search settings...'
 expect 'Account and sync status'
 click 'Account'
@@ -175,13 +206,18 @@ expect 'Edit profile'
 # The Settings Account page is dismissed by Escape; verify real root body returns.
 xdotool key Escape
 expect 'Search settings...'
-xdotool mousemove --window "$win" 30 180
-click 'Home' sidebar
-expect 'No content sources'
-expect 'Add an addon' phrase
+if [[ "$route" == --settings-route ]]; then
+  # The focused route ends at the actual Settings root, not an assumed Home.
+  expect 'Account and sync status'
+else
+  xdotool mousemove --window "$win" 30 180
+  click 'Home' sidebar
+  expect 'No content sources'
+  expect 'Add an addon' phrase
+fi
 wmctrl -ic "$win"
 for ((i=0;i<150;i++)); do
- if ! kill -0 "$app" 2>/dev/null; then wait "$app"; app=; echo 'Production local-profile route: Home → Settings → Account → Edit profile → Cancel → Settings → Home → clean WM close.'; exit 0; fi
+ if ! kill -0 "$app" 2>/dev/null; then wait "$app"; app=; if [[ "$route" == --settings-route ]]; then echo 'Focused production route: Settings → Account → Edit profile → Cancel → Settings → clean WM close.'; else echo 'Production local-profile route: Home → Settings → Account → Edit profile → Cancel → Settings → Home → clean WM close.'; fi; exit 0; fi
  sleep .1
 done
 echo 'App failed clean WM close' >&2; exit 1

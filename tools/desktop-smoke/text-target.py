@@ -8,10 +8,14 @@ from collections import defaultdict
 LABELS = ("Home", "No content sources", "Add an addon", "Search settings...",
           "Settings", "You", "Account", "Account and sync status",
           "This installation uses local storage.", "Edit profile",
-          "This device only", "Choose your profile color.", "Save", "Cancel",
-          "Could not load Home", "Some Home catalogs could not be loaded.", "Retry",
-          "No catalogs available", "No sources available", "No enabled sources are available for Home.")
+          "This device only", "Choose your profile color.", "Save", "Cancel")
 NAV = ("Home", "Settings")
+# Diagnostics-only fixed labels; not added to targeting allowlist.
+DIAGNOSTIC_LABELS = LABELS + ("Search", "Library", "Discover", "Addons", "Profiles",
+                             "Sign in", "Something went wrong", "Try again",
+                             "Loading", "Error", "Continue watching",
+                             "Could not load Home", "Some Home catalogs could not be loaded.", "Retry",
+                             "No catalogs available", "No sources available", "No enabled sources are available for Home.")
 
 
 def words(label):
@@ -59,11 +63,31 @@ def nav_points(rows, width, height):
     return dict(zip(NAV, (h, s)))
 
 
+def settings_row(rows, width, height):
+    """Independent Settings-only route: match genuine text in the last nav row.
+
+    The expanded production sidebar is 192 client pixels wide. Four 56px
+    rows centered vertically put Settings at h/2+84. The center must be
+    positively recognized in the interior, not an arbitrary geometric click.
+    """
+    if width != 192 or not 750 <= height <= 1000:
+        raise ValueError("unexpected Settings sidebar geometry")
+    matches = find(rows, words("Settings"), False, width, height)
+    if len(matches) > 1:
+        raise ValueError("ambiguous Settings label")
+    if not matches:
+        return None
+    x, y = matches[0]
+    if not 40 <= x <= 176 or abs(y - (height / 2 + 84)) > 18:
+        raise ValueError("Settings is not within the expected native nav row")
+    return x, y
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('tsv')
     parser.add_argument('label')
-    parser.add_argument('--mode', choices=('exact','phrase','sidebar'), default='exact')
+    parser.add_argument('--mode', choices=('exact','phrase','sidebar','settings-row'), default='exact')
     parser.add_argument('--width', type=int, required=True)
     parser.add_argument('--height', type=int, required=True)
     args = parser.parse_args()
@@ -72,7 +96,7 @@ def main():
     with open(args.tsv) as f:
         rows = list(csv.DictReader(f, delimiter='\t'))
     if args.label == '--counts':
-        for label in LABELS:
+        for label in DIAGNOSTIC_LABELS:
             points = find(rows, words(label), False, args.width, args.height)
             exact = find(rows, words(label), True, args.width, args.height)
             # Fixed labels and capped geometry only; never raw OCR.
@@ -80,6 +104,17 @@ def main():
         return 0
     if words(args.label) not in [words(label) for label in LABELS]:
         return 2
+    if args.mode == 'settings-row':
+        if args.label != 'Settings':
+            return 2
+        try:
+            found = settings_row(rows,args.width,args.height)
+        except ValueError:
+            return 2
+        if found is None:
+            return 1
+        print(*found)
+        return 0
     if args.mode == 'sidebar':
         try:
             found = nav_points(rows,args.width,args.height)

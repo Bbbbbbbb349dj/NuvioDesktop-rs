@@ -34,5 +34,31 @@ class Selector(unittest.TestCase):
         rows=[row('Add',550,400),row('an',590,400,w=20),row('addon',620,400,w=45),row('!',670,400)]
         self.assertEqual(m.find(rows,m.words('Add an addon'),False,1600,960),[(607,410)])
 
+class SettingsRoute(unittest.TestCase):
+    def test_confirmed_981_client(self):
+        # Actual observed center at (96,575), independent of Home OCR.
+        rows=[row('Settings',64,565,w=64,h=20)]
+        self.assertEqual(m.settings_row(rows,192,981),(96,575))
+    def test_other_view_height(self):
+        self.assertEqual(m.settings_row([row('Settings',64,474,w=64,h=20)],192,800),(96,484))
+    def test_settings_word_outside_expected_row(self):
+        with self.assertRaises(ValueError):
+            m.settings_row([row('Settings',64,70,w=64)],192,981)
+    def test_duplicate_rejected_even_with_correct_expected_row(self):
+        with self.assertRaises(ValueError):
+            m.settings_row([row('Settings',64,565,w=64),row('Settings',64,300,2,w=64)],192,981)
+    def test_outside_crop(self):
+        self.assertIsNone(m.settings_row([row('Settings',596,60,w=64)],192,981))
+    def test_wrong_crop_rejected(self):
+        with self.assertRaises(ValueError):
+            m.settings_row([row('Settings',64,565,w=64)],400,981)
+    def test_incomplete_or_generic_text_not_target(self):
+        self.assertIsNone(m.settings_row([row('Setting',64,565,w=64)],192,981))
+    def test_weak_confidence_not_target(self):
+        self.assertIsNone(m.settings_row([row('Settings',64,565,conf=12,w=64)],192,981))
+    def test_diagnostics_only_no_targeting_expansion(self):
+        self.assertIn('Something went wrong',m.DIAGNOSTIC_LABELS)
+        self.assertNotIn('Something went wrong',m.LABELS)
+
 if __name__ == '__main__':
     unittest.main()
