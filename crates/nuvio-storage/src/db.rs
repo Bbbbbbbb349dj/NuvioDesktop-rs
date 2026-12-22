@@ -1,6 +1,7 @@
 //! SQLite database (`nuvio.db`): WAL journal, foreign keys on, migrations tracked with
 //! `PRAGMA user_version`.
 
+mod native_resume_launch;
 mod saved_actions_guarded;
 mod saved_lookup;
 
@@ -829,6 +830,20 @@ impl Database {
             return Err(StorageError::SessionClosed);
         }
         self.update_profile_setting_json("home_catalog_settings", profile_id, update)
+    }
+
+    /// One-shot native interrupted internal-player marker. Uses the existing fixed
+    /// per-profile settings row and revocable transaction; no URLs or credentials.
+    pub fn update_native_resume_launch_payload<T>(
+        &self,
+        profile_id: i32,
+        update: impl FnOnce(&mut serde_json::Value) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        if profile_id < 1 {
+            return Err(StorageError::SessionClosed);
+        }
+        let mut connection = self.lock()?;
+        native_resume_launch::update(&mut connection, profile_id, update)
     }
 
     /// Atomic, revocable storage for the opt-in native playback activity outbox.

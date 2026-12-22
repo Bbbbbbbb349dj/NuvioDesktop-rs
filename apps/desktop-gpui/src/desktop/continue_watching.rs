@@ -1156,7 +1156,7 @@ impl Player {
         self.launch_continue_item(item, false, cx);
     }
 
-    fn launch_continue_item(&mut self, item: Item, restart: bool, cx: &mut Context<Self>) {
+    pub(super) fn launch_continue_item(&mut self, item: Item, restart: bool, cx: &mut Context<Self>) {
         if item.parent_meta_type.eq_ignore_ascii_case("cloud") || item.parent_meta_id.starts_with("cloud:") {
             self.app().notice =
                 Some("This cloud-library recording is not bound to a playable native account.".into());

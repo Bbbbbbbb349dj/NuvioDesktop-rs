@@ -418,6 +418,7 @@ impl Player {
         self.cancel_hold_speed();
         self.hold_speed = Default::default();
         self.interface = Default::default();
+        self.normal_player_departure();
         self.record_snapshot(true);
         self.clear_auto_stream();
         self.clear_party_media();

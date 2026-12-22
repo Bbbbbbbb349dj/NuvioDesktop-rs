@@ -619,6 +619,7 @@ impl Player {
                         } else if a.home.failed_providers > 0 {
                             a.notice = Some(format!("{} catalog requests failed.", a.home.failed_providers))
                         }
+                        v.maybe_resume_launch(cx);
                         cx.notify();
                     });
                 })
@@ -689,6 +690,7 @@ impl Player {
                 if let Some(rows) = rows {
                     v.app().home.continue_rows = rows;
                 }
+                v.maybe_resume_launch(cx);
                 v.schedule_home_rotation(cx);
             },
         );

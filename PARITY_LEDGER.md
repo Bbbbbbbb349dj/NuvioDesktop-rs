@@ -2,6 +2,8 @@
 
 **Current dedicated-repository status:** [native acceptance dashboard](docs/gpui/CURRENT.md). Older M1–M17 entries below retain their original scope; newer source-only milestones are not evidence of a current packaged runtime.
 
+Home now offers an eligible interrupted internal playback once, using a bounded transactional profile marker and an explicit current-target recheck. Fourteen native component/SQLite tests passed; the real application startup and release/native screenshot pair remain unverified. [Implementation and evidence](docs/gpui/dedicated-resume-on-launch.md).
+
 Expanded Saved posters now support right-click, hold and Shift+F10 actions, precise local movie watch state and removal, with current profile/source/row checks inside the transaction. 44 isolated native test executions and strict Clippy passed. Full-app and paired original verification remain open. [Evidence and limitations](docs/gpui/native-expanded-saved-actions.md).
 
 The narrow Windows software libmpv stack now cross-links from source: 13 reachable DLLs and 1,231 named imports checked; separate subtitle and renderer clients linked. No Windows playback, audible output, rights clearance or distributable package is inferred from this result. [Static evidence and recheck command](docs/gpui/windows-source-built-components.md#subsequent-checkpoint-libmpv-links-nothing-shipped).

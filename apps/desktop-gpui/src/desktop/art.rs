@@ -137,6 +137,32 @@ impl Artwork {
         .detach();
         None
     }
+    /// Paint only the current profile's already decoded artwork. No new request or LRU mutation.
+    pub(super) fn cached_panel(&self, url: String, radius: f32) -> Canvas<()> {
+        let state = self.clone();
+        let corners = px(radius).into();
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window: &mut Window, _| {
+                if !window.content_mask().bounds.intersects(&bounds) {
+                    return;
+                }
+                let image = state
+                    .0
+                    .borrow()
+                    .ready
+                    .iter()
+                    .filter(|entry| entry.key.0 == url && !entry.key.2 && entry.image.is_some())
+                    .max_by_key(|entry| entry.key.1)
+                    .and_then(|entry| entry.image.clone());
+                if let Some(image) = image {
+                    let placement = ObjectFit::Cover.get_bounds(bounds, image.size(0));
+                    let _ = window.paint_image(bounds, placement, corners, image, 0, false);
+                }
+            },
+        )
+    }
+
     pub(super) fn panel(&self, cache: ImageCache, url: String, edge: u32, radius: f32) -> Canvas<()> {
         self.fitted(cache, url, edge, radius, ObjectFit::Cover)
     }

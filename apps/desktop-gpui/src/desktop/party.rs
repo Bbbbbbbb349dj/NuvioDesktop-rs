@@ -41,6 +41,16 @@ pub(super) fn chat_label(unread: usize) -> String {
 }
 
 impl Ui {
+    /// A room or an in-progress party transition must take priority over a local launch prompt.
+    pub(super) fn blocks_resume_launch(&self) -> bool {
+        self.view.room.is_some()
+            || self.view.busy
+            || self.ending
+            || self.party_sources.is_some()
+            || self.follow_change.is_some()
+            || self.confirm_change.is_some()
+    }
+
     pub(super) fn clear_invite_lookup(&mut self) {
         self.invite_lookup = None;
     }

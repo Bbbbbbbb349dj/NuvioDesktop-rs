@@ -19,6 +19,7 @@ pub(crate) mod party;
 pub(crate) mod people;
 pub(crate) mod plugin_inventory;
 pub(crate) mod poster;
+pub(crate) mod resume_launch;
 pub(crate) mod catalog_settings;
 pub(crate) mod saved_movie_watch;
 pub(crate) mod settings;

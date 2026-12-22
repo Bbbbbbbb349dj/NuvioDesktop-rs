@@ -370,6 +370,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     if v.saved_section_menu_open() {
         v.app().preview.clear();
     }
+    let player_idle = v.commands.is_none();
     let state = v.desktop.as_mut().unwrap();
     state.input_focus = Some(v.focus.clone());
     if state.input_handles.is_none() {
@@ -421,6 +422,9 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                 return;
             }
             if v.detail_trailer_key(event, cx) {
+                return;
+            }
+            if v.resume_launch_escape(event, cx) {
                 return;
             }
             if v.saved_section_action_key(event, cx) || v.saved_section_key(None, event, cx) {
@@ -742,6 +746,9 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             r.child(p)
         })
         .when_some(super::addons::removal_dialog(a, cx), |r, modal| r.child(modal))
+        .when_some(super::resume_launch::overlay(a, player_idle, width, height, cx), |r, prompt| {
+            r.child(prompt)
+        })
         .when_some(super::continue_watching::actions(a, window, cx), |r, p| {
             r.child(div().absolute().inset_0().child(p))
         })

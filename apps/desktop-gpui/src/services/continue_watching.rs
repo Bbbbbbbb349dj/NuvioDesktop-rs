@@ -29,6 +29,7 @@ pub(crate) enum Setting {
     Furthest(bool),
     Sort(SortMode),
     Click(ClickAction),
+    ResumePrompt(bool),
 }
 
 impl Data {
@@ -58,6 +59,7 @@ impl Data {
             Setting::Furthest(v) => ("upNextFromFurthestEpisode", serde_json::json!(v)),
             Setting::Sort(v) => ("sort_mode", serde_json::json!(v)),
             Setting::Click(v) => ("click_action", serde_json::json!(v)),
+            Setting::ResumePrompt(v) => ("showResumePromptOnLaunch", serde_json::json!(v)),
         };
         values.insert(field.to_owned(), value);
         let raw = serde_json::Value::Object(values).to_string();
@@ -347,6 +349,70 @@ mod tests {
     use nuvio_core::meta::MetaVideo;
     use nuvio_trackers::{WatchProgressEntry, WatchProgressState};
     use std::sync::Arc;
+
+    #[test]
+    fn interrupted_launch_is_one_shot_scoped_and_respects_profile_preference() {
+        use crate::services::resume_launch::Marker;
+        use nuvio_trackers::WatchProgressPlaybackSession;
+        let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
+        let local = Data::new(db.clone(), 1, 1).unwrap();
+        let other = Data::new(db.clone(), 2, 1).unwrap();
+        let mut row = WatchProgressEntry::new("movie", "fixture-title", "movie", "fixture-video", "Fixture");
+        row.last_position_ms = 25_000;
+        row.duration_ms = 120_000;
+        row.last_updated_epoch_ms = now();
+        for profile in [1, 2] {
+            db.update_watch_progress(profile, |_| {
+                let mut state = WatchProgressState::default();
+                state.apply_external_progress(vec![row.clone()]);
+                (Some(state.encode()), ())
+            })
+            .unwrap();
+        }
+        let session = WatchProgressPlaybackSession {
+            profile_id: 1,
+            parent_meta_type: "movie".into(),
+            parent_meta_id: "fixture-title".into(),
+            video_id: "fixture-video".into(),
+            poster: Some("https://fixture.invalid/private-poster.png".into()),
+            provider_name: Some("Synthetic non-identity".into()),
+            ..Default::default()
+        };
+        assert!(local.consume_interrupted_playback().unwrap().is_none());
+        let marker_key = profile_setting_key("gpui_resume_launch", 1);
+        assert!(db.get_setting(&marker_key).unwrap().is_none());
+        let older = Marker::from_session(&session).unwrap();
+        let current = Marker::from_session(&session).unwrap();
+        assert!(local.mark_interrupted_playback(&older).unwrap());
+        assert!(local.mark_interrupted_playback(&current).unwrap());
+        let serialized = db
+            .get_setting(&profile_setting_key("gpui_resume_launch", 1))
+            .unwrap()
+            .unwrap();
+        let marker: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(
+            marker.as_object().unwrap().keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(),
+            std::collections::BTreeSet::from(["profile", "token", "kind", "parent", "video", "season", "episode"])
+        );
+        assert!(!serialized.contains("private-poster"));
+        assert!(!serialized.contains("Synthetic non-identity"));
+        local.clear_interrupted_playback(&older).unwrap();
+        assert!(other.consume_interrupted_playback().unwrap().is_none());
+        assert!(other.mark_interrupted_playback(&current).is_err());
+        local.set_continue_preference(Setting::ResumePrompt(false)).unwrap();
+        assert!(local.consume_interrupted_playback().unwrap().is_none());
+        local.set_continue_preference(Setting::ResumePrompt(true)).unwrap();
+        assert_eq!(
+            local.consume_interrupted_playback().unwrap().unwrap().item.video_id,
+            "fixture-video"
+        );
+        assert!(local.consume_interrupted_playback().unwrap().is_none());
+        assert!(db.get_setting(&marker_key).unwrap().is_none());
+        local.mark_interrupted_playback(&current).unwrap();
+        local.clear_interrupted_playback(&current).unwrap();
+        assert!(local.consume_interrupted_playback().unwrap().is_none());
+        assert_eq!(other.progress().unwrap().entries().len(), 1);
+    }
 
     #[test]
     fn confirmed_continue_removal_preserves_sibling_and_other_profile() {

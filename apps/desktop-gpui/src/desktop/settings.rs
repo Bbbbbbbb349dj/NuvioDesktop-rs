@@ -2508,7 +2508,25 @@ fn continue_preferences(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
             move |v, cx| update_continue(v, change, cx),
         ));
     }
-    p
+    p.child(
+        section(crate::locale::tr(cx, "settings_continue_watching_section_on_launch", "ON LAUNCH"))
+            .child(toggle(
+                "cw-resume-launch",
+                crate::locale::tr(
+                    cx,
+                    "settings_continue_watching_resume_prompt_title",
+                    "Resume prompt on launch",
+                ),
+                crate::locale::tr(
+                    cx,
+                    "settings_continue_watching_resume_prompt_description",
+                    "Show a popup to continue where you left off when opening the app after leaving from the player.",
+                ),
+                prefs.show_resume_prompt_on_launch,
+                cx,
+                |on, v, cx| update_continue(v, Setting::ResumePrompt(on), cx),
+            )),
+    )
 }
 
 fn update_continue(

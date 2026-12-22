@@ -45,6 +45,7 @@ pub(crate) mod playback_navigation;
 pub(crate) mod playback_subtitles;
 mod poster_preview;
 mod poster_style;
+mod resume_launch;
 mod profile_picker;
 mod series;
 mod settings;
@@ -284,6 +285,8 @@ pub struct Desktop {
     home_collections: Vec<nuvio_core::collections::Collection>,
     discovery: catalog::Discovery,
     home: home::Home,
+    resume_launch: resume_launch::State,
+    resume_normal_exit: Option<Arc<std::sync::atomic::AtomicBool>>,
     profile_hover: Option<i32>,
     download_queue: library::DownloadQueue,
     native_settings: settings::Screen,
@@ -363,6 +366,8 @@ impl Desktop {
             party: Default::default(),
             playback_navigation: Default::default(),
             home: Default::default(),
+            resume_launch: Default::default(),
+            resume_normal_exit: None,
             profile_hover: None,
             download_queue: Default::default(),
             discovery: Default::default(),
@@ -468,6 +473,7 @@ impl Desktop {
         self.discovery.clear_menu();
         self.comments = Default::default();
         if !matches!(page, Page::Section(Section::Home)) {
+            self.resume_launch.leave_home();
             if matches!(self.page, Page::Section(Section::Home)) {
                 self.home.leave_hero_slot();
             }
@@ -1355,25 +1361,49 @@ impl Player {
                     v.app().presence.begin(presence_allowed, &s);
                     let (tx, mut rx) = tokio::sync::watch::channel(None);
                     let cw_meta = m.clone();
+                    let marker = services::resume_launch::Marker::from_session(&s);
+                    let normal_exit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let writer_exit = normal_exit.clone();
+                    // open_config_internal stopped the previous player. The newly added
+                    // writer barrier must also settle before this session can mark its identity.
+                    let previous_writers = v.app().finishing.clone();
                     let writer = rt().spawn(async move {
+                        futures::future::join_all(previous_writers).await;
+                        let mut marked = !writer_exit.load(std::sync::atomic::Ordering::Acquire)
+                            && marker.as_ref().is_some_and(|m| d.mark_interrupted_playback(m).unwrap_or(false));
                         let mut cached_next = false;
                         while rx.changed().await.is_ok() {
                             let sample = rx.borrow_and_update().clone();
                             if let Some(p) = sample {
                                 if d.record(&s, &p).is_err() {
                                     eprintln!("Nuvio could not save playback progress.");
-                                } else if !cached_next
-                                    && (p.ended
-                                        || p.duration_ms > 0
-                                            && p.position_ms >= p.duration_ms.saturating_mul(9) / 10)
-                                {
-                                    cached_next = d
-                                        .remember_completed_series(&cw_meta, &s.video_id)
-                                        .unwrap_or(false);
+                                } else {
+                                    // Before this first ordinary progress write there may be no owned
+                                    // identity to mark. Never retain a raw launch/engine source value.
+                                    if !marked && !writer_exit.load(std::sync::atomic::Ordering::Acquire) {
+                                        marked = marker
+                                            .as_ref()
+                                            .is_some_and(|m| d.mark_interrupted_playback(m).unwrap_or(false));
+                                    }
+                                    if !cached_next
+                                        && (p.ended
+                                            || p.duration_ms > 0
+                                                && p.position_ms >= p.duration_ms.saturating_mul(9) / 10)
+                                    {
+                                        cached_next = d
+                                            .remember_completed_series(&cw_meta, &s.video_id)
+                                            .unwrap_or(false);
+                                    }
                                 }
                             }
                         }
+                        if marked && writer_exit.load(std::sync::atomic::Ordering::Acquire)
+                            && let Some(marker) = marker.as_ref()
+                        {
+                            let _ = d.clear_interrupted_playback(marker);
+                        }
                     });
+                    v.app().resume_normal_exit = Some(normal_exit);
                     v.app().active = Some(ActivePlayback {
                         _torrent: prepared.torrent,
                         usenet: prepared.usenet,
@@ -1390,6 +1420,14 @@ impl Player {
         );
         self.app().stream_opening = preparing_from_streams;
     }
+    // Closing the app with its player still open intentionally retains the marker.
+    // Normal Back/stop/handoff, unlike app quit, marks the writer to compare-and-clear.
+    pub(crate) fn normal_player_departure(&mut self) {
+        if let Some(flag) = self.desktop.as_mut().and_then(|a| a.resume_normal_exit.take()) {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
     pub(crate) fn record_snapshot(&mut self, closing: bool) {
         let p = &self.output.playback;
         if let Some(a) = self.desktop.as_mut() {
@@ -1427,6 +1465,7 @@ impl Player {
             active.paused = p.paused
         }
         if closing && let Some(a) = self.desktop.as_mut() {
+            a.resume_normal_exit = None;
             a.finishing.retain(|job| job.clone().now_or_never().is_none());
             if let Some(active) = a.active.take() {
                 drop(active.sink);
