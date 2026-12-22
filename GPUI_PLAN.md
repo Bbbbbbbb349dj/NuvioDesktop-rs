@@ -10,6 +10,14 @@ The restored source baseline is M17 (`ce51e1eda94bf6b13a13f87cba831d9e9dbceb82`)
 
 Baseline: `gpui` at `dd3ba1ad`. Visual/behavioral reference: [NuvioDesktop 0.1.44-beta](https://github.com/NuvioMedia/NuvioDesktop/releases/tag/0.1.44-beta), commit `e0625970a7e5770780c90afb5daf435492607394`. The shipped Tauri workspace is the functional fallback, not evidence that a feature works in GPUI. Keep platform, viewport, fixture, commit and result with each claim. No production accounts or private libraries are needed for the local playback fixtures.
 
+### Dedicated-repository verification checkpoint
+
+The bounded M17 source snapshot is `96a43008`. Its complete 1,502-file tree was checked against the import allowlist and expected Git modes/object IDs (1,469 exact source matches). All 46 native literal Rust asset includes resolved. [Import differences](MIGRATION_BASELINE.md) remain open parity gaps; old image fixtures and unbundled fonts have not silently been treated as passing.
+
+- Eight fresh genuine 0.1.44-beta Linux release frames (shell, Search variants, four startup states) were reproduced from the pinned package and checksum-verified compiler inputs using synthetic data and offline process isolation. A strict paired job for Search/no matches and four startup phases re-renders both applications. It fails on missing inputs, geometry over two pixels or excessive scoped pixel differences; it stores only a numeric report. A reproduced reference on its own is not a native match.
+- At `9e8413b2`, the [Apple Silicon runner](https://github.com/haaihond/nuvio-gpui/actions/runs/51018819734) linked the release ARM64 Mach-O. Its first post-build architecture probe used the wrong argument order, so its CLI and bundle were **not** verified in that attempt. Future probes check `lipo -archs`, execute both standalone/bundled CLI and validate the bundle plist and extracted executable. Neither CLI probe proves a GUI session or media playback.
+- The replacement controller earcons passed two isolated Rust unit tests; Tauri/audio-device behavior was not verified by those tests. The older project still retains its original code and assets. Full migration, release and independent review remain open.
+
 ## Read this first: current acceptance boundary
 
 **This branch is a working native application, not a certified release.** Start

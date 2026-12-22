@@ -11,7 +11,7 @@ permissions:
   contents: read
 concurrency:
   group: native-hosts-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   source:
     if: github.repository == 'haaihond/nuvio-gpui'
@@ -106,9 +106,14 @@ jobs:
         run: |
           bin="target/$TARGET/release/nuvio-gpui"
           file "$bin"
-          lipo -verify_arch arm64 "$bin"
+          test "$(lipo -archs "$bin")" = arm64
           shasum -a 256 "$bin"
           "$bin" --help
+          python3 tools/package-native/package.py macos --binary "$bin" --bundle-only --output "$RUNNER_TEMP/nuvio-bundle"
+          bundle="$RUNNER_TEMP/nuvio-bundle/Nuvio GPUI.app/Contents"
+          plutil -lint "$bundle/Info.plist"
+          cmp "$bin" "$bundle/MacOS/nuvio-gpui"
+          "$bundle/MacOS/nuvio-gpui" --help
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: native-cli-${{ matrix.target }}-${{ github.sha }}
