@@ -198,6 +198,9 @@ impl Panes {
     pub(super) fn handle(&self, pane: &str) -> ScrollHandle {
         self.0.borrow_mut().entry(pane.to_owned()).or_default().clone()
     }
+    pub(super) fn all(&self) -> Vec<ScrollHandle> {
+        self.0.borrow().values().cloned().collect()
+    }
     pub(super) fn clear(&self) {
         self.0.borrow_mut().clear();
     }

@@ -9,6 +9,7 @@ use gpui::{
 };
 use nuvio_core::home_catalog::HomeCatalogSettings;
 use std::collections::HashSet;
+mod feed;
 #[derive(Default)]
 pub(super) struct Home {
     pub(super) trailer_preview: TrailerPreview,
@@ -22,6 +23,7 @@ pub(super) struct Home {
     catalog_order: Vec<String>,
     pub(super) shelves: Vec<super::home_index::Shelf>,
     placeholder_since: std::cell::Cell<Option<Instant>>,
+    pub(super) skeleton_since: std::cell::Cell<Option<Instant>>,
     metadata_fade: std::cell::RefCell<super::hero_fade::HeroFade>,
     pub(super) slides: Vec<MetaPreview>,
     index: usize,
@@ -29,13 +31,11 @@ pub(super) struct Home {
     drag: Option<(f32, f32)>,
     pub(super) scroll: gpui::ScrollHandle,
     pub(super) shelf_scroll: super::home_scroll::HomeScroll,
-    generation: u64,
-    shelf_positions: Vec<usize>,
-    hero_rails: Vec<(usize, Arc<Rail>)>,
+    pub(super) feed: feed::Feed,
+    hero_rails: Vec<Arc<Rail>>,
     pub(super) trailers: bool,
     trailer_pending: Option<String>,
     trailer_link_lookup: Option<tokio::task::AbortHandle>,
-    failed_providers: usize,
     pub(super) complete: bool,
     has_catalog_sources: bool,
     setup_failed: bool,
@@ -53,7 +53,11 @@ impl Home {
         self.trailer_preview.cancel();
         self.cancel_trailer_link();
     }
-    fn cancel_trailer_link(&mut self) {
+    fn fail_setup(&mut self) {
+        self.setup_failed = true;
+        self.feed.loading = false;
+    }
+    pub(super) fn cancel_trailer_link(&mut self) {
         self.trailer_pending = None;
         if let Some(task) = self.trailer_link_lookup.take() {
             task.abort();
@@ -404,13 +408,13 @@ impl Shuffle {
         }
     }
 }
-fn slides(rails: &[(usize, Arc<Rail>)], settings: &HomeCatalogSettings) -> Vec<MetaPreview> {
+fn slides(rails: &[Arc<Rail>], settings: &HomeCatalogSettings) -> Vec<MetaPreview> {
     if !settings.hero_enabled {
         return vec![];
     }
     let mut keys: Vec<_> = rails
         .iter()
-        .map(|(_, r)| format!("{}|", services::settings::catalog_key(&r.catalog)))
+        .map(|r| format!("{}|", services::settings::catalog_key(&r.catalog)))
         .collect();
     keys.sort();
     let hash = keys
@@ -421,7 +425,7 @@ fn slides(rails: &[(usize, Arc<Rail>)], settings: &HomeCatalogSettings) -> Vec<M
     let mut seen = HashSet::new();
     let mut items: Vec<_> = rails
         .iter()
-        .flat_map(|(_, r)| &r.items)
+        .flat_map(|r| &r.items)
         .filter(|m| seen.insert(m.stable_key()))
         .collect();
     for i in (1..items.len()).rev() {
@@ -447,9 +451,54 @@ fn dimensions(width: f32, height: f32) -> (f32, f32, f32) {
     let p = padding(width);
     (h + (height - h).max(0.) * u, p + (120. - p) * u, 40. + 152. * u)
 }
+/// `HomeSkeletonRow`: a title block and enough posters to overflow the row.
+pub(super) fn skeleton_row(a: &Desktop, width: f32, pad: f32, cx: &Context<Player>) -> Div {
+    let since = &a.home.skeleton_since;
+    let started = since.get().unwrap_or_else(|| cx.background_executor().now());
+    since.set(Some(started));
+    let block = move |radius| super::hero_placeholder::skeleton(radius, started, true);
+    let style = a.data.as_ref().map(|d| &d.poster);
+    let landscape = style.is_some_and(|s| s.catalog_landscape_mode_enabled);
+    let labels = !style.is_some_and(|s| s.hide_labels_enabled);
+    let radius = style.map_or(12., |s| s.corner_radius_dp.clamp(0, 32) as f32);
+    let edge = super::view::shelf_card_width(a);
+    let height = (edge / if landscape { 1.77 } else { 0.675 }).round();
+    let mut posters = div().flex().gap(px(10.)).overflow_hidden();
+    for _ in 0..((width - pad).max(0.) / (edge + 10.)) as usize + 2 {
+        let mut poster = div()
+            .flex_none()
+            .w(px(edge))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(div().h(px(height)).child(block(radius)));
+        if labels {
+            poster = poster.child(div().w(px(edge * 0.82)).h(px(16.)).child(block(6.)));
+            if !landscape {
+                poster = poster.child(div().w(px(edge * 0.46)).h(px(12.)).child(block(6.)));
+            }
+        }
+        posters = posters.child(poster);
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .pl(px(pad))
+        .pb(px(12.))
+        .child(
+            div()
+                .h(px(32.))
+                .flex()
+                .items_center()
+                .child(div().w(px(128.)).h(px(16.)).child(block(6.))),
+        )
+        .child(posters)
+}
+
 pub(super) fn empty_card(a: &Desktop, pad: f32, cx: &Context<Player>) -> Option<Div> {
     let h = &a.home;
-    if a.loading
+    if h.feed.loading
         || (!h.complete && !h.setup_failed)
         || !a.rails.is_empty()
         || !h.slides.is_empty()
@@ -457,7 +506,7 @@ pub(super) fn empty_card(a: &Desktop, pad: f32, cx: &Context<Player>) -> Option<
     {
         return None;
     }
-    let failure = h.setup_failed || h.failed_providers > 0;
+    let failure = h.setup_failed || !h.feed.failed.is_empty();
     let no_sources = !h.has_catalog_sources && !failure;
     if !no_sources && (!h.continue_rows.items.is_empty() || !h.continue_rows.upcoming.is_empty()) {
         return None;
@@ -510,8 +559,8 @@ pub(super) fn empty_card(a: &Desktop, pad: f32, cx: &Context<Player>) -> Option<
             crate::locale::tr(cx, "action_retry", "Retry"),
             cx,
             |v, cx| {
-                if matches!(v.app().page, Page::Section(Section::Home)) && !v.app().loading {
-                    v.section(Section::Home, cx);
+                if !v.app().home.feed.loading {
+                    v.refresh_home(true, cx);
                 }
             },
         )
@@ -524,8 +573,11 @@ pub(super) fn empty_card(a: &Desktop, pad: f32, cx: &Context<Player>) -> Option<
         .bg(rgb(palette.secondary.to_rgb_u32()))
         .text_color(rgb(palette.on_secondary.to_rgb_u32()))
         .on_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, _, cx| {
-            if !e.is_held && matches!(e.keystroke.key.as_str(), "enter" | "space") && !v.app().loading {
-                v.section(Section::Home, cx);
+            if !e.is_held
+                && matches!(e.keystroke.key.as_str(), "enter" | "space")
+                && !v.app().home.feed.loading
+            {
+                v.refresh_home(true, cx);
                 cx.stop_propagation();
             }
         }));
@@ -549,86 +601,6 @@ thread_local! {
 }
 
 impl Player {
-    pub(super) fn start_home(&mut self, data: Data, writes: Vec<ProgressBarrier>, cx: &mut Context<Self>) {
-        self.job(
-            async move {
-                futures::future::join_all(writes).await;
-                let plan = match data.native_home_spec() {
-                    Ok(plan) => plan,
-                    Err(_) => return Ok(None),
-                };
-                let continue_rows = data.continue_watching().unwrap_or_default();
-                Ok(Some((data, plan, continue_rows)))
-            },
-            cx,
-            |v, result, cx| {
-                let a = v.app();
-                let Some((data, mut plan, continue_rows)) = result else {
-                    a.home.setup_failed = true;
-                    return;
-                };
-                a.home.has_catalog_sources = plan.has_catalog_sources;
-                a.home.settings = plan.settings.clone();
-                a.home.trailers = plan.trailers;
-                a.home.last_move = Some(Instant::now());
-                a.home.generation = a.home.generation.wrapping_add(1);
-                a.home.shelf_scroll.reset();
-                a.home_collections = plan.collections.clone();
-                a.home.catalog_order = std::mem::take(&mut plan.catalog_order);
-                update_shelves(a);
-                a.home.continue_rows = continue_rows;
-                if plan.collection_error {
-                    a.notice = Some("Could not load your saved collections.".into())
-                }
-                let token = a.generation;
-                a.loading = true;
-                let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-                let worker = rt().spawn(data.home_feed(plan, tx));
-                a.job = Some(worker.abort_handle());
-                cx.spawn(async move |weak, cx| {
-                    while let Some(event) = rx.recv().await {
-                        let alive = weak
-                            .update(cx, |v, cx| {
-                                if v.desktop.as_ref().is_none_or(|a| {
-                                    a.generation != token || !matches!(a.page, Page::Section(Section::Home))
-                                }) {
-                                    return false;
-                                }
-                                v.apply_home_event(event, cx);
-                                true
-                            })
-                            .unwrap_or(false);
-                        if !alive {
-                            worker.abort();
-                            return;
-                        }
-                    }
-                    let result = worker.await;
-                    let _ = weak.update(cx, |v, cx| {
-                        let Some(a) = v.desktop.as_mut().filter(|a| {
-                            a.generation == token && matches!(a.page, Page::Section(Section::Home))
-                        }) else {
-                            return;
-                        };
-                        a.loading = false;
-                        a.job = None;
-                        a.home.complete = result.is_ok();
-                        if result.is_err() {
-                            a.home.setup_failed = true;
-                            a.notice = Some("Catalog loading was interrupted.".into());
-                        } else if a.home.failed_providers > 0 {
-                            a.notice = Some(format!("{} catalog requests failed.", a.home.failed_providers))
-                        }
-                        v.maybe_resume_launch(cx);
-                        cx.notify();
-                    });
-                })
-                .detach();
-                v.schedule_home_rotation(cx);
-            },
-        )
-    }
-
     fn set_home_slides(&mut self, slides: Vec<MetaPreview>) {
         let home = &mut self.app().home;
         let old = home.slides.get(home.index).map(MetaPreview::stable_key);
@@ -641,97 +613,6 @@ impl Player {
             home.last_move = Some(Instant::now());
             home.cancel_trailer_link();
         }
-    }
-
-    fn apply_home_event(&mut self, event: services::home::HomeEvent, cx: &mut Context<Self>) {
-        use services::home::HomeEvent::*;
-        let a = self.app();
-        match event {
-            Rail {
-                position,
-                visible,
-                hero,
-                rail,
-            } => {
-                let rail: Arc<services::Rail> = Arc::from(rail);
-                if hero && !rail.items.is_empty() {
-                    let i = a.home.hero_rails.partition_point(|(p, _)| *p < position);
-                    a.home.hero_rails.insert(i, (position, Arc::clone(&rail)));
-                }
-                if visible && !rail.items.is_empty() {
-                    let i = a.home.shelf_positions.partition_point(|p| *p < position);
-                    a.home.shelf_positions.insert(i, position);
-                    a.rails.insert(i, rail);
-                    update_shelves(a);
-                }
-                if hero {
-                    let items = slides(&a.home.hero_rails, &a.home.settings);
-                    self.set_home_slides(items);
-                }
-            }
-            Failed => a.home.failed_providers += 1,
-            Fallback(items) => self.set_home_slides(items),
-        }
-        cx.notify();
-    }
-
-    pub(super) fn resume_home(&mut self, cx: &mut Context<Self>) {
-        let a = self.app();
-        a.home.cancel_trailer_link();
-        let Some(data) = a.data.clone() else { return };
-        let writes = a.finishing.clone();
-        self.job(
-            async move {
-                futures::future::join_all(writes).await;
-                Ok(data.continue_watching().ok())
-            },
-            cx,
-            |v, rows, cx| {
-                if let Some(rows) = rows {
-                    v.app().home.continue_rows = rows;
-                }
-                v.maybe_resume_launch(cx);
-                v.schedule_home_rotation(cx);
-            },
-        );
-    }
-    fn schedule_home_rotation(&mut self, cx: &mut Context<Self>) {
-        let token = self.app().home.generation;
-        let route = self.app().generation;
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(8)).await;
-                let alive = this
-                    .update(cx, |v, cx| {
-                        let Some(a) = v.desktop.as_mut() else { return false };
-                        if a.home.generation != token
-                            || a.generation != route
-                            || !matches!(a.page, Page::Section(Section::Home))
-                        {
-                            return false;
-                        }
-                        if a.home.slides.len() > 1
-                            && a.home.drag.is_none()
-                            && a.home.trailer_pending.is_none()
-                            && a.home.trailer_preview.commands.is_none()
-                            && f32::from(a.home.scroll.offset().y) > -150.
-                            && a.home
-                                .last_move
-                                .is_none_or(|t| t.elapsed() >= Duration::from_secs(8))
-                        {
-                            a.home.index = (a.home.index + 1) % a.home.slides.len();
-                            a.home.last_move = Some(Instant::now());
-                            cx.notify();
-                        }
-                        true
-                    })
-                    .unwrap_or(false);
-                if !alive {
-                    break;
-                }
-            }
-        })
-        .detach();
     }
 
     fn open_home_trailer(&mut self, item: MetaPreview, cx: &mut Context<Self>) {
@@ -874,7 +755,7 @@ pub(super) fn shows_hero_slot(a: &Desktop) -> bool {
     a.data.is_some()
         && home.settings.hero_enabled
         && (home.index < home.slides.len()
-            || (a.loading && !home.complete && !home.setup_failed)
+            || home.feed.loading
             || !a.rails.is_empty()
             || a.home_collections.iter().any(|c| !c.folders.is_empty()))
 }
@@ -888,14 +769,14 @@ pub(super) fn hero(a: &Desktop, width: f32, height: f32, active: bool, cx: &Cont
     let now = cx.background_executor().now();
     let slot = if !shows_hero_slot(a) {
         HeroSlot::NoSlot
-    } else if home.index >= home.slides.len() && a.loading && !home.complete && !home.setup_failed {
+    } else if home.index >= home.slides.len() && home.feed.loading {
         HeroSlot::MetadataPending
     } else {
         HeroSlot::Content
     };
     home.metadata_fade
         .borrow_mut()
-        .update(home.generation, slot, active && !cx.reduce_motion(), now);
+        .update(0, slot, active && !cx.reduce_motion(), now);
     if slot == HeroSlot::NoSlot {
         home.placeholder_since.set(None);
         return None;
@@ -1734,7 +1615,7 @@ mod native_fixture {
             .unwrap();
         };
         wait_for(&mut app, |a| {
-            !a.loading && a.home.failed_providers == 1 && a.rails.is_empty()
+            !a.home.feed.loading && a.home.feed.failed.len() == 1 && a.rails.is_empty()
         });
         app.update_window(win.into(), |_, w, cx| {
             w.simulate_mouse_move(point(px(1000.), px(703.)), cx);
@@ -1753,7 +1634,9 @@ mod native_fixture {
                 .expect("failed Home has a native Retry button"),
         );
         wait_for(&mut app, |a| {
-            !a.loading && a.home.failed_providers == 0 && a.home.slides.iter().any(|m| m.id == "tt0000043")
+            !a.home.feed.loading
+                && a.home.feed.failed.is_empty()
+                && a.home.slides.iter().any(|m| m.id == "tt0000043")
         });
         app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
             .unwrap();
@@ -1830,7 +1713,7 @@ mod native_fixture {
                 .iter()
                 .find(|r| r.catalog.manifest.id == "fixture.fast")
                 .unwrap();
-            a.loading && a.home.hero_rails.iter().any(|(_, hero)| Arc::ptr_eq(shelf, hero))
+            a.home.feed.loading && a.home.hero_rails.iter().any(|hero| Arc::ptr_eq(shelf, hero))
         }));
         app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
             .unwrap();
@@ -1845,7 +1728,8 @@ mod native_fixture {
         app.run_until_parked();
         assert!(action(&mut app, win, |v, _| {
             let a = v.app();
-            matches!(a.page, Page::Section(Section::Library)) && a.rails.is_empty()
+            // The load goes on behind another tab.
+            matches!(a.page, Page::Section(Section::Library)) && !a.rails.is_empty()
         }));
     }
 }

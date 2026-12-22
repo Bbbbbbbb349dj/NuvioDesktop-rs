@@ -112,7 +112,21 @@ async fn real_http_catalog_to_player_identity_to_sqlite_resume() {
     )
     .unwrap();
     assert_eq!(d.resume(&s).unwrap().position_ms, Some(90_000));
+    let seen = |d: &Data| {
+        nuvio_trackers::WatchedState::decode(d.db.watched_payload(d.profile).unwrap().as_deref())
+            .is_watched(&m.id, &m.kind, None, None)
+    };
+    assert!(!seen(&d));
+    let ended = PlayerPlaybackSnapshot {
+        position_ms: 300_000,
+        duration_ms: 300_000,
+        ended: true,
+        ..Default::default()
+    };
+    d.record(&s, &ended).unwrap();
+    assert!(seen(&d));
     let other = Data::new(d.db.clone(), 2, 1).unwrap();
+    assert!(!seen(&other));
     assert_eq!(other.resume(&s).unwrap().position_ms, None);
     assert!(other.record(&s, &PlayerPlaybackSnapshot::default()).is_err());
     server.join().unwrap();

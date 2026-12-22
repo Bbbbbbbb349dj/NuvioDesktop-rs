@@ -20,6 +20,7 @@ mod presentation;
 mod render_metrics;
 mod services;
 mod shortcuts;
+mod ui_scale;
 
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, ExternalPaths, FocusHandle, PathPromptOptions, Task, Window,
@@ -60,7 +61,7 @@ fn main() -> std::process::ExitCode {
 
     let failed = std::sync::Arc::new(StartupStatus::default());
     let opening_failed = failed.clone();
-    let app = gpui_platform::application().with_assets(assets::Assets);
+    let app = ui_scale::application().with_assets(assets::Assets);
     let (sender, mut events) = tokio::sync::watch::channel(None);
     app.on_open_urls(move |urls| {
         if let Some(link) = urls.iter().rev().take(32).find_map(|u| launch::app_link(u)) {
@@ -216,7 +217,7 @@ where
         },
         move |window, cx| {
             window.set_window_title("Nuvio • GPUI");
-            cx.new(|cx| {
+            let player = cx.new(|cx| {
                 let mut player = Player::new(window, cx);
                 if let Some(saved) = saved {
                     saved.install(window, cx);
@@ -231,7 +232,17 @@ where
                     launch::Launch::Help => unreachable!(),
                 }
                 player
-            })
+            });
+            // Between the app and the player the window changes scale before the next frame.
+            window
+                .observe(&player, cx, |player, window, cx| {
+                    let shown = player.read(cx).shows_app();
+                    ui_scale::follow(window, shown, cx);
+                })
+                .detach();
+            let shown = player.read(cx).shows_app();
+            ui_scale::follow(window, shown, cx);
+            player
         },
     );
     async move { opening.await.map_err(|error| format!("{error:#}")) }
@@ -284,6 +295,11 @@ struct Player {
 }
 
 impl Player {
+    /// The app is on screen, not the player, its error, or the place a floating video left.
+    fn shows_app(&self) -> bool {
+        self.desktop.is_some() && self.commands.is_none() && self.output.error.is_none()
+    }
+
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);

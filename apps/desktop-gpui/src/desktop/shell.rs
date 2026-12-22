@@ -31,8 +31,8 @@ pub(super) fn main_tab(p: &Page) -> Option<Section> {
         } else {
             Section::Library
         }),
-        Page::LibraryExtras(library::Screen::SavedSection(_)) => None,
-        Page::LibraryExtras(_) => Some(Section::Library),
+        // These cover the window, with their own way back.
+        Page::LibraryExtras(_) => None,
         Page::Setting(_) => Some(Section::Settings),
         Page::Section(s) => Some(match s {
             Section::History => Section::Library,
@@ -140,7 +140,7 @@ pub(super) fn sidebar(a: &Desktop, selected: Section, cx: &Context<Player>) -> S
             .gap(px(10.))
             .cursor_pointer()
             .overflow_hidden()
-            .on_click(cx.listener(move |v, _, _, cx| v.section(tab, cx)))
+            .on_click(cx.listener(move |v, _, _, cx| v.tab_click(tab, cx)))
             .child(slot);
         if expanded {
             item = item.child(
@@ -158,11 +158,78 @@ pub(super) fn sidebar(a: &Desktop, selected: Section, cx: &Context<Player>) -> S
             format!("nav:{i}"),
             a,
             cx,
-            move |v, cx| v.section(tab, cx),
+            move |v, cx| v.tab_click(tab, cx),
         ))
     }
     bar.child(rows)
 }
+/// `NuvioScreenHeader` of a page that covers the tabs: back, its title and full screen. It stays
+/// above the page's scroll.
+pub(super) fn page_header(title: Option<String>, a: &Desktop, pad: f32, cx: &Context<Player>) -> Div {
+    let text = 0xf5f7f8;
+    let control = |id: &'static str, label: &'static str, icon: &'static str| {
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .tab_index(0)
+            .flex_none()
+            .size(px(48.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .hover(|s| s.bg(gpui::rgba(text << 8 | 20)))
+            .focus_visible(|s| s.border_2().border_color(rgb(text)))
+            .child(svg().path(icon).size(px(24.)).text_color(rgb(text)))
+    };
+    let rtl = crate::locale::is_rtl(cx);
+    let back = control(
+        "page-back",
+        crate::locale::tr(cx, "action_back", "Back"),
+        if rtl { "settings-back-rtl" } else { "nav-back" },
+    )
+    .on_click(cx.listener(|v, _, _, cx| v.back_screen(cx)));
+    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+    let back = library::tmdb_fixture_probe(back, "expanded-back");
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .when(rtl, |r| r.flex_row_reverse())
+        .pt(px(32.))
+        .px(px(pad))
+        .pb(px(4.))
+        .child(super::spatial::target(
+            back,
+            "page:back".into(),
+            a,
+            cx,
+            |v, cx| v.back_screen(cx),
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(41.04))
+                .line_height(px(45.36))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(text))
+                .children(title),
+        )
+        .child(
+            control(
+                "page-fullscreen",
+                crate::locale::tr(cx, "action_fullscreen", "Fullscreen"),
+                "icon-fullscreen",
+            )
+            .on_click(|_, w, _| w.toggle_fullscreen()),
+        )
+}
+
 pub(super) fn appearance(a: &Desktop, cx: &Context<Player>) -> Div {
     let mut p = col()
         .child(heading(crate::locale::tr(

@@ -57,6 +57,7 @@ mod settings;
 mod shell;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod smoke;
+mod smooth_scroll;
 mod source_policy;
 mod spatial;
 mod startup;
@@ -280,6 +281,8 @@ pub struct Desktop {
     stream_filter: Option<String>,
     /// The page scroller of the screens that keep no position of their own.
     page_scroll: gpui::ScrollHandle,
+    search_scroll: gpui::ScrollHandle,
+    library_scroll: gpui::ScrollHandle,
     /// Settings panes, by page.
     panes: scrollbar::Panes,
     stream_results: streams::Results,
@@ -392,6 +395,8 @@ impl Desktop {
             poster_width_options: false,
             stream_filter: None,
             page_scroll: gpui::ScrollHandle::new(),
+            search_scroll: gpui::ScrollHandle::new(),
+            library_scroll: gpui::ScrollHandle::new(),
             panes: Default::default(),
             stream_results: Default::default(),
             stream_groups: Vec::new(),
@@ -447,6 +452,18 @@ impl Desktop {
             finishing: vec![],
             resize_write: None,
         }
+    }
+    /// The tabs of the next profile start empty.
+    fn forget_tabs(&mut self) {
+        self.home = Default::default();
+        self.home_collections.clear();
+        self.rails.clear();
+        self.lib.clear();
+        self.library_display = Default::default();
+        self.library_scroll = gpui::ScrollHandle::new();
+        self.searches.clear();
+        self.discovery = Default::default();
+        self.search_scroll = gpui::ScrollHandle::new();
     }
     fn cancel(&mut self) {
         self.generation = self.generation.wrapping_add(1);
@@ -631,6 +648,7 @@ impl Player {
             move |v, data, cx| {
                 let a = v.app();
                 a.appearance = data.appearance;
+                a.forget_tabs();
                 a.data = Some(data);
                 a.auto_profile = false;
                 a.profile_name = name;

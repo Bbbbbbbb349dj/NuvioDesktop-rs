@@ -290,21 +290,22 @@ pub(super) fn home_shelf(
     }))
 }
 
+/// `desktopCatalogShelfPosterBaseWidthDp`, and `landscapePosterWidth` for wide artwork.
+pub(super) fn shelf_card_width(a: &Desktop) -> f32 {
+    let style = a.data.as_ref().map(|d| &d.poster);
+    let width = (style.map_or(126, |s| s.width_dp).clamp(64, 320) as f32 * 1.4).round();
+    if style.is_some_and(|s| s.catalog_landscape_mode_enabled) {
+        (width * 180. / 110.).round()
+    } else {
+        width
+    }
+}
+
 pub(super) fn cards(rail: &Arc<Rail>, i: usize, a: &Desktop, cx: &Context<Player>) -> Div {
     let home = matches!(a.page, Page::Section(Section::Home));
     let search = matches!(a.page, Page::Section(Section::Search));
     let shelf_style = home || search;
-    let edge = if shelf_style {
-        let style = a.data.as_ref().map(|d| &d.poster);
-        let width = (style.map_or(126, |s| s.width_dp).clamp(64, 320) as f32 * 1.4).round();
-        if style.is_some_and(|s| s.catalog_landscape_mode_enabled) {
-            (width * 180. / 110.).round()
-        } else {
-            width
-        }
-    } else {
-        144.
-    };
+    let edge = if shelf_style { shelf_card_width(a) } else { 144. };
     let mut items = row();
     for (j, m) in rail.items.iter().take(24).enumerate() {
         items = items.child(preview_card(("tile", i * 24 + j), m, edge, a, cx))
@@ -636,6 +637,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     {
                         p = p.child(super::continue_watching::shelf(a, content_width, pad, cx));
                     }
+                    let initial = a.home.feed.loading && a.home.shelves.is_empty();
                     if is_home && let Some(empty) = super::home::empty_card(a, pad, cx) {
                         p = p.child(empty);
                     }
@@ -654,6 +656,13 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                                 }
                             }
                         }
+                    }
+                    if a.home.feed.loading {
+                        for _ in 0..if initial { 3 } else { 1 } {
+                            p = p.child(super::home::skeleton_row(a, content_width, pad, cx));
+                        }
+                    } else {
+                        a.home.skeleton_since.set(None);
                     }
                     p
                 }
@@ -786,13 +795,11 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     | Page::ConfirmLogout
             )
         {
+            let title = super::library::page_title(&a.page, cx);
+            let pad = super::home::padding(width);
             root = root.child(
-                row()
-                    .px_4()
-                    .when(side && matches!(a.page, Page::Section(Section::History)), |r| {
-                        r.ml(px(super::shell::reserved(a) + 16.))
-                    })
-                    .child(button("back", "Back", cx, |v, cx| v.back_screen(cx))),
+                super::shell::page_header(title, a, pad, cx)
+                    .when(side, |header| header.ml(px(super::shell::reserved(a)))),
             )
         }
         if !expanded_saved
@@ -809,7 +816,11 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     | Page::ConfirmLogout
             )
         {
-            page = page.p(px(if narrow { 16. } else { 32. }));
+            page = if super::library::page_title(&a.page, cx).is_some() {
+                page.px(px(super::home::padding(width))).pt(px(8.)).pb(px(18.))
+            } else {
+                page.p(px(if narrow { 16. } else { 32. }))
+            };
         }
         if side && !settings {
             page = page.ml(px(super::shell::reserved(a)))
@@ -852,11 +863,18 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         && !matches!(a.page, Page::Catalog(_));
     let position = match &a.page {
         Page::Section(Section::Home) => &a.home.scroll,
+        Page::Section(Section::Search) => &a.search_scroll,
+        Page::Section(Section::Library) => &a.library_scroll,
         Page::Details(_) => &a.series_ui.page_scroll,
         Page::LibraryExtras(super::library::Screen::Folder(folder)) => &folder.scroll,
         _ => &a.page_scroll,
     };
-    let locked = !std::ptr::eq(position, &a.page_scroll);
+    let locked = matches!(
+        a.page,
+        Page::Section(Section::Home)
+            | Page::Details(_)
+            | Page::LibraryExtras(super::library::Screen::Folder(_))
+    );
     let scroller = div()
         .id("page-scroll")
         .size_full()

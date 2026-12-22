@@ -2,7 +2,9 @@ action_back
 action_cancel
 action_delete
 action_play
+action_play_episode
 action_resume
+action_resume_episode
 action_save
 addon_title
 addons_empty_title
@@ -43,6 +45,8 @@ compose_search_placeholder
 compose_settings_page_continue_watching
 compose_settings_page_hover_preview
 compose_settings_root_downloads_title
+continue_watching_up_next
+continue_watching_up_next_episode
 home_view_details
 lang_arabic
 lang_bengali
@@ -251,7 +255,6 @@ action_collapse
 action_exit_fullscreen
 action_expand
 compose_player_episodes
-detail_btn_play
 detail_trailers_title
 details_actions_menu_label
 details_director
@@ -291,6 +294,7 @@ player_loading_preparing
 streams_active_scrapers
 streams_fetching
 streams_checking_more_addons
+compose_player_episode_code_episode_only
 compose_player_episode_code_full
 streams_episode_title_with_name
 action_retry

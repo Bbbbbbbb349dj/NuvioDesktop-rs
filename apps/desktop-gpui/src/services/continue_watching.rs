@@ -8,6 +8,7 @@ use nuvio_trackers::{
     next_up::{NextUpCache, seeds},
     preferences::{self, ClickAction, ContinueWatchingPreferences, SectionStyle, SortMode},
     progress::is_series_like,
+    tracking::{self, TrackingProviderId, WatchProgressSource},
 };
 
 #[derive(Default)]
@@ -67,6 +68,63 @@ impl Data {
         Ok(ContinueWatchingPreferences::from_payload(Some(&raw)))
     }
 
+    /// Where progress is kept: the chosen tracking service while it is connected, else this profile.
+    pub(crate) fn watch_progress_source(&self) -> Result<WatchProgressSource> {
+        let read = |key: &str| {
+            self.db
+                .get_setting(&profile_setting_key(key, self.profile))
+                .map_err(err)
+        };
+        let raw = match read(tracking::TRAKT_SETTINGS_STORAGE_KEY)? {
+            Some(raw) => raw,
+            // A profile without saved settings has never chosen a service.
+            None => match read("tracking_settings")? {
+                Some(raw) => raw,
+                None => return Ok(WatchProgressSource::NuvioSync),
+            },
+        };
+        let requested = tracking::TrackingSettings::decode(Some(&raw)).watch_progress_source;
+        let connected = self.saved_tracking_status()?;
+        Ok(tracking::effective_watch_progress_source(
+            requested,
+            |provider| match provider {
+                TrackingProviderId::Trakt => connected.trakt,
+                TrackingProviderId::Simkl => connected.simkl,
+                TrackingProviderId::MdbList => connected.mdblist,
+            },
+        ))
+    }
+
+    /// Playing or marking a title again brings back its Next Up card.
+    pub(crate) fn clear_next_up_dismissal(&self, id: &str) -> Result<()> {
+        let mut prefs = self.continue_preferences()?;
+        if prefs.remove_dismissed_for_content(id) {
+            self.store_dismissals(&prefs)?;
+        }
+        Ok(())
+    }
+
+    /// Writes only the dismissals, so that settings this app does not know stay as they are.
+    pub(super) fn store_dismissals(&self, prefs: &ContinueWatchingPreferences) -> Result<()> {
+        let key = profile_setting_key(preferences::STORAGE_KEY, self.profile);
+        let mut raw = self
+            .db
+            .get_setting(&key)
+            .map_err(err)?
+            .as_deref()
+            .map(serde_json::from_str::<serde_json::Map<String, serde_json::Value>>)
+            .transpose()
+            .map_err(err)?
+            .unwrap_or_default();
+        raw.insert(
+            "dismissedNextUpKeys".into(),
+            serde_json::json!(prefs.dismissed_next_up_keys),
+        );
+        self.db
+            .set_setting(&key, &serde_json::Value::Object(raw).to_string())
+            .map_err(err)
+    }
+
     /// Update the native local Next Up cache from verified metadata already used to play this
     /// series. No new addon request, provider credentials or stream URL is persisted here.
     pub(crate) fn remember_completed_series(&self, meta: &MetaDetails, video: &str) -> Result<bool> {
@@ -80,6 +138,9 @@ impl Data {
                 && entry.should_use_as_completed_seed_for_continue_watching()
         }) {
             return Ok(false);
+        }
+        if !self.watch_progress_source()?.owns_completed_history_projection() {
+            self.note_finished_series(meta)?;
         }
         let watched =
             WatchedState::decode(self.db.watched_payload(self.profile).map_err(err)?.as_deref()).items();
@@ -275,7 +336,11 @@ impl Data {
                     .db
                     .update_watch_progress(self.profile, |raw| {
                         let mut state = nuvio_trackers::WatchProgressState::decode(raw);
-                        let removed = state.remove_confirmed_history_entry(exact);
+                        // The whole title goes, or another episode in progress would take its place.
+                        let removed = state.entries().contains(exact)
+                            && !state
+                                .remove_progress(&exact.parent_meta_id, None, None)
+                                .is_empty();
                         (removed.then(|| state.encode()), removed)
                     })
                     .map_err(err)?;
@@ -284,27 +349,11 @@ impl Data {
                 }
             }
             (Removal::NextUp, Removal::NextUp) => {
-                let key = profile_setting_key(preferences::STORAGE_KEY, self.profile);
-                let mut raw = self
-                    .db
-                    .get_setting(&key)
-                    .map_err(err)?
-                    .as_deref()
-                    .map(serde_json::from_str::<serde_json::Map<String, serde_json::Value>>)
-                    .transpose()
-                    .map_err(err)?
-                    .unwrap_or_default();
                 let mut prefs = self.continue_preferences()?;
                 if !prefs.add_dismissed(&item.parent_meta_id) {
                     return Err(stale());
                 }
-                raw.insert(
-                    "dismissedNextUpKeys".into(),
-                    serde_json::json!(prefs.dismissed_next_up_keys),
-                );
-                self.db
-                    .set_setting(&key, &serde_json::Value::Object(raw).to_string())
-                    .map_err(err)?;
+                self.store_dismissals(&prefs)?;
             }
             _ => return Err(stale()),
         }
@@ -415,7 +464,7 @@ mod tests {
     }
 
     #[test]
-    fn confirmed_continue_removal_preserves_sibling_and_other_profile() {
+    fn confirmed_continue_removal_drops_the_whole_title_of_this_profile_only() {
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
         let local = Data::new(db.clone(), 1, 1).unwrap();
         let other = Data::new(db.clone(), 2, 2).unwrap();
@@ -449,15 +498,7 @@ mod tests {
         let selected = local.continue_removal(&card).unwrap().unwrap();
         assert_eq!(local.progress().unwrap().entries().len(), 2);
         local.remove_continue_item(&card, &selected).unwrap();
-        assert_eq!(local.progress().unwrap().entries().len(), 1);
-        assert!(
-            local
-                .progress()
-                .unwrap()
-                .entries()
-                .iter()
-                .all(|e| e.video_id != card.video_id)
-        );
+        assert!(local.progress().unwrap().entries().is_empty());
         assert_eq!(other.progress().unwrap().entries().len(), 2);
         assert!(local.remove_continue_item(&card, &selected).is_err());
     }

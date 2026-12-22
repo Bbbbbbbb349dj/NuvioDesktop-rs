@@ -51,7 +51,6 @@ pub(super) struct FolderLayout {
     title: String,
     owner: FolderSourceOwner,
     rows: bool,
-    expanded: bool,
     pub(super) scroll: ScrollHandle,
     active: usize,
     groups: Vec<FolderGroup>,
@@ -155,7 +154,6 @@ fn folder_layout(collection: &Collection, folder: &CollectionFolder, all: &str) 
             binding: None,
         },
         rows,
-        expanded: false,
         scroll: ScrollHandle::new(),
         active: 0,
         groups,
@@ -274,18 +272,7 @@ fn can_expand_folder_source(page: &FolderPage, limit: usize) -> bool {
 fn folder_contents(layout: &FolderLayout, a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
     let style = a.data.as_ref().map(|d| d.poster.clone()).unwrap_or_default();
     let preview_limit = folder_preview_limit(width, &style);
-    let mut view = col().child(heading(layout.title.clone()));
-    if layout.expanded {
-        let back = button(
-            "folder-view-all-back",
-            crate::locale::tr(cx, "action_back", "Back"),
-            cx,
-            |v, cx| v.back_screen(cx),
-        );
-        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-        let back = tmdb_fixture_probe(back, "expanded-back");
-        view = view.child(row().child(back));
-    }
+    let mut view = col();
     if layout.groups.is_empty() {
         return view.child(muted("No catalog sources in this folder."));
     }
@@ -443,19 +430,26 @@ pub(super) fn actions(cx: &Context<Player>) -> Div {
         ))
 }
 
+/// The title in the header of a page here, for the ones that have none of their own.
+pub(super) fn page_title(page: &Page, cx: &Context<Player>) -> Option<String> {
+    let Page::LibraryExtras(screen) = page else {
+        return None;
+    };
+    match screen {
+        Screen::Collections(_) => Some(crate::locale::tr(cx, "collections_header", "Collections").to_owned()),
+        Screen::Collection(collection) => Some(collection.title.clone()),
+        Screen::Folder(folder) => Some(folder.title.clone()),
+        _ => None,
+    }
+}
+
 pub(super) fn view(screen: &Screen, a: &Desktop, width: f32, height: f32, cx: &Context<Player>) -> Div {
     match screen {
         Screen::Editor(e) => editor::view(e, a, cx),
         Screen::Collections(list) => {
-            let mut view = col()
-                .child(heading(crate::locale::tr(
-                    cx,
-                    "collections_header",
-                    "Collections",
-                )))
-                .child(button("manage-collections", "Manage collections", cx, |v, cx| {
-                    v.editor_open(editor::Place::List, cx)
-                }));
+            let mut view = col().child(button("manage-collections", "Manage collections", cx, |v, cx| {
+                v.editor_open(editor::Place::List, cx)
+            }));
             if list.is_empty() && !a.loading {
                 view = view.child(muted("No collections have been configured for this profile."));
             }
@@ -473,31 +467,20 @@ pub(super) fn view(screen: &Screen, a: &Desktop, width: f32, height: f32, cx: &C
             view
         }
         Screen::Collection(c) => {
-            let title = if let Some((cache, url)) = a
+            let artwork = a
                 .data
                 .as_ref()
                 .and_then(|d| d.images.clone())
                 .zip(c.backdrop_image_url.as_ref())
-            {
-                div()
-                    .relative()
-                    .h(px(180.))
-                    .w_full()
-                    .overflow_hidden()
-                    .child(a.artwork.panel(cache, url.clone(), 768, 0.).absolute().inset_0())
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .p_3()
-                            .bg(rgb(0x0d0d0d))
-                            .child(heading(c.title.clone())),
-                    )
-            } else {
-                heading(c.title.clone())
-            };
-            let mut view = col().child(title);
+                .map(|(cache, url)| {
+                    div()
+                        .relative()
+                        .h(px(180.))
+                        .w_full()
+                        .overflow_hidden()
+                        .child(a.artwork.panel(cache, url.clone(), 768, 0.).absolute().inset_0())
+                });
+            let mut view = col().children(artwork);
             if c.folders.is_empty() {
                 view = view.child(muted("This collection has no folders."));
             }
@@ -752,7 +735,6 @@ impl Player {
             title: group.label.clone(),
             owner: layout.owner.clone(),
             rows: false,
-            expanded: true,
             scroll: ScrollHandle::new(),
             active: 0,
             groups: vec![group.clone()],
@@ -1254,7 +1236,7 @@ thread_local! {
 }
 
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-fn tmdb_fixture_probe(control: gpui::Stateful<Div>, label: &str) -> gpui::Stateful<Div> {
+pub(super) fn tmdb_fixture_probe(control: gpui::Stateful<Div>, label: &str) -> gpui::Stateful<Div> {
     let label = label.to_owned();
     control.relative().child(
         gpui::canvas(

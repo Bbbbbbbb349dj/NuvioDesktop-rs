@@ -18,6 +18,8 @@ pub(super) struct Discovery {
     kind: Option<String>,
     genre: Option<String>,
     result: Option<Arc<Rail>>,
+    /// The rows of the last search.
+    pub(super) rails: Vec<Arc<Rail>>,
     popup: Option<popup::Popup>,
     pub(super) search_tick: u64,
     search_query: Option<String>,
@@ -108,6 +110,7 @@ impl Discovery {
         self.search_query = None;
         self.search_request = None;
         self.search_completion = None;
+        self.rails.clear();
         self.server_sections.clear();
     }
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
@@ -475,7 +478,7 @@ impl Player {
                 let added = result.map(|page| {
                     let previous = current.items.len();
                     // Only a successful fetched page forks the snapshot, off the UI thread.
-                    append(Arc::make_mut(&mut current), page);
+                    Arc::make_mut(&mut current).append(page);
                     current.items.len() > previous
                 });
                 Ok((current, added))
@@ -563,7 +566,7 @@ impl Player {
                 let mut p = d.page(catalog, "", genre, skip).await?;
                 if let Some(old) = old {
                     let mut all = Arc::unwrap_or_clone(old);
-                    append(&mut all, p);
+                    all.append(p);
                     p = all
                 }
                 Ok(p)
@@ -571,6 +574,44 @@ impl Player {
             cx,
             |v, result, _| v.app().discovery.result = Some(Arc::new(result)),
         )
+    }
+    /// Back on the tab: the results or the Discover grid are still there, unless the addon they came
+    /// from is gone.
+    pub(super) fn resume_search(&mut self, cx: &mut Context<Self>) {
+        let a = self.app();
+        let Some(d) = a.data.clone() else { return };
+        let query = a.fields.search.trim();
+        let disc = &a.discovery;
+        let kept = if query.is_empty() {
+            disc.result.is_some()
+        } else {
+            disc.search_completion.is_some() && disc.search_query.as_deref() == Some(query)
+        };
+        if !kept {
+            return self.start_search(cx);
+        }
+        let shown = if query.is_empty() {
+            disc.selected.clone().into_iter().collect()
+        } else {
+            disc.rails.iter().map(|r| key(&r.catalog)).collect::<Vec<_>>()
+        };
+        self.job(
+            async move {
+                let catalogs = d.catalogs()?;
+                let known = shown.iter().all(|k| catalogs.iter().any(|c| key(c) == *k));
+                let sources: Vec<_> = catalogs.into_iter().filter(usable).collect();
+                Ok((d.search_history()?, sources, known))
+            },
+            cx,
+            |v, (searches, sources, known), cx| {
+                let a = v.app();
+                a.searches = searches;
+                a.discovery.sources = sources;
+                if !known {
+                    v.start_search(cx);
+                }
+            },
+        );
     }
     pub(super) fn start_search(&mut self, cx: &mut Context<Self>) {
         let a = self.app();
@@ -597,7 +638,6 @@ impl Player {
         a.discovery.search_tick = a.discovery.search_tick.wrapping_add(1);
         let tick = a.discovery.search_tick;
         a.cancel();
-        a.rails.clear();
         a.discovery.clear_search_results();
         if q.is_empty() {
             if a.discovery.result.is_none() {
@@ -635,7 +675,6 @@ impl Player {
             return;
         }
         a.discovery.clear_search_results();
-        a.rails.clear();
         a.discovery.search_query = Some(query.clone());
         let request = Arc::new(());
         a.discovery.search_request = Some(request.clone());
@@ -709,13 +748,6 @@ impl Player {
     pub(super) fn dismiss_discover_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         popup::dismiss(self, window, cx)
     }
-}
-pub(super) fn append(all: &mut Rail, page: Rail) {
-    let mut seen: std::collections::HashSet<_> = all.items.iter().map(MetaPreview::stable_key).collect();
-    all.items
-        .extend(page.items.into_iter().filter(|m| seen.insert(m.stable_key())));
-    all.more = page.more && page.skip > all.skip;
-    all.skip = page.skip;
 }
 fn kind_label(kind: &str) -> &str {
     match kind {
@@ -916,7 +948,7 @@ pub(super) fn search_view(a: &Desktop, width: f32, height: f32, cx: &Context<Pla
         return p.child(render(a, width, height, cx).mt(px(30.)));
     }
     let fresh = a.discovery.search_query.as_deref() == Some(q);
-    let shown = a.rails.iter().filter(|r| !r.items.is_empty());
+    let shown = a.discovery.rails.iter().filter(|r| !r.items.is_empty());
     let shelf_inset = (super::home::padding(width + 32.) - 16.).max(0.);
     let mut results = col().mt_4();
     if q.encode_utf16().count() < 2 {

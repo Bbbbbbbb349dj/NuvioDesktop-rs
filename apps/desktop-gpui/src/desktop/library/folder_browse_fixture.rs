@@ -214,7 +214,7 @@ fn real_desktop_collection_rows_view_all_exact_source() {
     let expanded = |a: &Desktop, count| {
         !a.loading
             && matches!(&a.page, Page::LibraryExtras(Screen::Folder(l))
-        if l.expanded && l.title == "Second Shelf · Drama" && l.groups.len() == 1
+        if l.title == "Second Shelf · Drama" && l.groups.len() == 1
             && l.groups[0].page.as_ref().is_some_and(|p| p.items.len() == count))
     };
     wait(&mut app, win, |a| expanded(a, 1));

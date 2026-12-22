@@ -183,7 +183,7 @@ pub(super) fn render(a: &Desktop, selected: Section, viewport: f32, cx: &Context
         let active = tab == selected;
         let profile_button = tab == Section::Settings && can_switch;
         let caption = tab.caption(cx);
-        let action = move |v: &mut Player, cx: &mut Context<Player>| v.section(tab, cx);
+        let action = move |v: &mut Player, cx: &mut Context<Player>| v.tab_click(tab, cx);
         let item = div()
             .id(("top-tab", i))
             .role(Role::Tab)

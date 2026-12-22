@@ -92,6 +92,37 @@ pub(super) fn placeholder(kind: PendingKind, options: PlaceholderOptions) -> Can
     .size_full()
 }
 
+/// One rounded block of a loading row, lit by the same sweep as the hero's.
+pub(super) fn skeleton(radius: f32, started: Instant, active: bool) -> Canvas<Frame> {
+    canvas(
+        move |bounds, window, cx| {
+            let visible = window.is_visible() && bounds.intersects(&window.content_mask().bounds);
+            let now = cx.background_executor().now();
+            let elapsed = now.saturating_duration_since(started);
+            let frame = animation(elapsed, active, visible, cx.reduce_motion());
+            if frame.animate {
+                window.request_animation_frame();
+            }
+            frame
+        },
+        move |bounds, frame, window, _| {
+            let width = f32::from(bounds.size.width);
+            let root = f32::from(window.viewport_size().width).max(width);
+            let band = root * 0.7;
+            let start = (root + band) * frame.phase - band - f32::from(bounds.origin.x);
+            let white = rgb(0xffffff);
+            // Narrow against the sweep, so its two ends are enough to shade it.
+            let brush = linear_gradient(
+                90.,
+                linear_color_stop(white.opacity(white_alpha(0., start, band)), 0.),
+                linear_color_stop(white.opacity(white_alpha(width, start, band)), 1.),
+            );
+            window.paint_quad(fill(bounds, brush).corner_radii(px(radius)));
+        },
+    )
+    .size_full()
+}
+
 /// `offset` from `origin`, on a whole device pixel. Fills that touch must share the same edge: at a
 /// fractional display scale each one is rounded on its own, and two of them would darken the same
 /// column twice.
