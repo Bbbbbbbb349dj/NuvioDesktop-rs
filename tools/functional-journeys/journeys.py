@@ -63,6 +63,11 @@ if __name__=="__main__":
     except subprocess.TimeoutExpired:
         emit({"passed":False,"error":"test-command-timeout"})
         sys.exit(1)
-    except (OSError,ValueError,TypeError):
-        emit({"passed":False,"error":"invalid-or-incomplete-test-evidence"})
+    except (OSError,ValueError,TypeError) as err:
+        known = {"output-too-large","unexpected-list-format","duplicate-listed-test","invalid-list-summary",
+                 "too-few-discovered-journeys","invalid-discovery-identifiers","duplicate-result","unexpected-result",
+                 "malformed-result","incomplete-run","inconsistent-summary","discovery-exit-nonzero",
+                 "unexpected-native-test-executable-count","invalid-native-test-executable"}
+        tag = str(err) if isinstance(err, ValueError) and str(err) in known else "invalid-or-incomplete-test-evidence"
+        emit({"passed":False,"error":tag})
         sys.exit(1)

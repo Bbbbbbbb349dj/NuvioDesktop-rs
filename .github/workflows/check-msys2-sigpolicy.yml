@@ -1,0 +1,30 @@
+name: Read-only Windows MSYS2 package policy preflight
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/check-msys2-sigpolicy.yml'
+      - 'tools/msys2-siglevel/**'
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'haaihond/nuvio-gpui'
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/msys2-siglevel
+      - name: Test effective package policy logic
+        shell: pwsh
+        run: |
+          python -B tools/msys2-siglevel/test_sigpolicy.py
+          if ($LASTEXITCODE -ne 0) { throw 'Signature policy self-test failed' }
+      - name: Read effective existing MSYS2 runner policy
+        shell: pwsh
+        run: |
+          python -B tools/msys2-siglevel/sigpolicy.py
+          if ($LASTEXITCODE -ne 0) { throw 'Required signature trust not established' }

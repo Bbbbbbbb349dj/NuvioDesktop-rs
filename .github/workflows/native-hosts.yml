@@ -5,12 +5,22 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/native-hosts.yml"
-      - "apps/desktop-gpui/**"
+      - "apps/desktop-gpui/src/**"
+      - "apps/desktop-gpui/assets/**"
+      - "apps/desktop-gpui/Cargo.*"
+      - "apps/desktop-gpui/build.rs"
+      - "apps/desktop-gpui/locales.keys"
+      - "apps/desktop-gpui/tools/test-native-decoder.py"
+      - "apps/desktop-gpui/tools/package-native/package.py"
+      - "apps/desktop/ui/public/**"
+      - "apps/desktop/src-tauri/icons/icon.icns"
+      - "tools/windows-console/verify-windows-subsystem.ps1"
+      - "tools/msys2-siglevel/sigpolicy.py"
       - "crates/**"
 permissions:
   contents: read
 concurrency:
-  group: native-hosts-${{ github.ref }}
+  group: native-hosts-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 jobs:
   native:
@@ -78,6 +88,18 @@ jobs:
           $p = Start-Process $bin -ArgumentList '--help' -NoNewWindow -PassThru
           if (!$p.WaitForExit(15000)) { $p.Kill(); throw 'CLI probe timed out' }
           if ($p.ExitCode -ne 0) { throw "CLI probe failed: $($p.ExitCode)" }
+      - name: Verify fixed Windows production subsystem, actual redirected CLI and launch
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bin=(Resolve-Path "target/$env:TARGET/release/nuvio-gpui.exe").Path
+          $digest=(Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash
+          ../../tools/windows-console/verify-windows-subsystem.ps1 -ProductionMain src/main.rs -ProductionExecutable $bin -ExpectedExecutableSha256 $digest
+          $dir=Join-Path $env:RUNNER_TEMP 'current-windows-gui-production'
+          $null=New-Item -Path $dir -ItemType Directory
+          $stage=Join-Path $dir 'nuvio-gpui.exe'
+          Copy-Item -LiteralPath $bin -Destination $stage
+          ../../tools/platform-gui/verify-windows-visible-client.ps1 -Executable $stage -ExpectedSha256 $digest
       - name: Verify macOS architecture and execute CLI
         if: runner.os == 'macOS'
         shell: bash
@@ -120,13 +142,16 @@ jobs:
             & $msys --login -c $script
             if ($LASTEXITCODE -ne 0) { throw "MSYS2 package verification or install failed: $LASTEXITCODE" }
           }
-          $signatureCheck = 'set -eu; repos="$(pacman-conf --repo-list)"; printf "%s\n" "$repos" | grep -Fx ucrt64; printf "%s\n" "$repos" | grep -Fx msys; for repo in $repos; do case "$repo" in msys|mingw32|mingw64|ucrt64|clang32|clang64|clangarm64) ;; *) echo "Unexpected enabled MSYS2 repository"; exit 1 ;; esac; level="$(pacman-conf --repo "$repo" SigLevel)"; printf "%s signature policy: %s\n" "$repo" "$level"; if printf "%s\n" "$level" | grep -Eq "(^|[[:space:]])(Never|PackageNever|Optional|PackageOptional|TrustAll|PackageTrustAll)([[:space:]]|$)"; then exit 1; fi; printf "%s\n" "$level" | grep -Eq "(^|[[:space:]])(Required|PackageRequired)([[:space:]]|$)"; done'
-          Msys $signatureCheck
+          function Assert-Msys2Policy {
+            python -B ../../tools/msys2-siglevel/sigpolicy.py
+            if ($LASTEXITCODE -ne 0) { throw 'Required official MSYS2 package signature trust not established' }
+          }
+          Assert-Msys2Policy
           # MSYS2 documented full upgrade, repeated for core updates. No partial sync/upgrade.
           Msys 'pacman -Syu --noconfirm'
           Msys 'pacman -Syu --noconfirm'
-          Msys $signatureCheck
-          Msys 'pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-mpv mingw-w64-ucrt-x86_64-ffmpeg'
+          Assert-Msys2Policy
+          Msys 'pacman -S --needed --noconfirm ucrt64/mingw-w64-ucrt-x86_64-mpv ucrt64/mingw-w64-ucrt-x86_64-ffmpeg'
           Msys 'set -eu; pacman -Q mingw-w64-ucrt-x86_64-mpv mingw-w64-ucrt-x86_64-ffmpeg; pacman -Qi mingw-w64-ucrt-x86_64-mpv mingw-w64-ucrt-x86_64-ffmpeg; pacman -Qkk mingw-w64-ucrt-x86_64-mpv mingw-w64-ucrt-x86_64-ffmpeg'
           if (!(Test-Path -LiteralPath 'C:\msys64\ucrt64\bin\libmpv-2.dll')) { throw 'Signed UCRT libmpv package is missing its declared DLL' }
           if (!(Test-Path -LiteralPath 'C:\msys64\ucrt64\bin\ffmpeg.exe')) { throw 'Signed UCRT ffmpeg package is missing its executable' }
