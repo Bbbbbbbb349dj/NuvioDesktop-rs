@@ -33,12 +33,14 @@ mod home_scroll;
 mod home_scroll_checks;
 mod home_scroll_router;
 mod intro_lookup;
+mod jelly;
 mod language;
 mod library;
 mod links;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod localized_stream_details_fixture;
 mod media_servers;
+mod motion;
 mod navigation;
 mod party;
 pub(crate) use party::PlaybackDock;
@@ -49,6 +51,7 @@ mod poster_preview;
 mod poster_style;
 mod resume_launch;
 mod profile_picker;
+mod profile_switcher;
 mod scrollbar;
 mod series;
 mod settings;
@@ -63,6 +66,7 @@ mod startup;
 mod startup_fixture;
 mod streams;
 mod text_field;
+mod toast;
 mod topbar;
 mod usenet;
 mod view;
@@ -315,8 +319,10 @@ pub struct Desktop {
     artwork: art::Artwork,
     appearance: services::Appearance,
     nav_hovered: bool,
+    nav: shell::Nav,
+    switcher: profile_switcher::Switcher,
     topbar_hovered: bool,
-    topbar_profile_press: Option<Instant>,
+    topbar: topbar::Bar,
     topbar_profile: Option<nuvio_sync::NuvioProfile>,
     auto_profile: bool,
     manage_profiles: bool,
@@ -328,6 +334,7 @@ pub struct Desktop {
     generation: u64,
     job: Option<tokio::task::AbortHandle>,
     notice: Option<String>,
+    toasts: toast::Toasts,
     fields: Fields,
     signup: bool,
     auth_ui: auth::Ui,
@@ -412,8 +419,10 @@ impl Desktop {
             artwork: Default::default(),
             appearance: Default::default(),
             nav_hovered: false,
+            nav: Default::default(),
+            switcher: Default::default(),
             topbar_hovered: false,
-            topbar_profile_press: None,
+            topbar: Default::default(),
             topbar_profile: None,
             auto_profile: true,
             manage_profiles: false,
@@ -425,6 +434,7 @@ impl Desktop {
             generation: 0,
             job: None,
             notice: None,
+            toasts: Default::default(),
             fields: Default::default(),
             signup: false,
             auth_ui: Default::default(),
@@ -630,9 +640,9 @@ impl Player {
             return;
         }
         let Some(host) = a.host.clone() else { return };
-        let profile = match &a.page {
-            Page::Profiles(state) => state.profiles.iter().find(|p| p.profile_index == index).cloned(),
-            _ => None,
+        let profiles = match &a.page {
+            Page::Profiles(state) => state.profiles.clone(),
+            _ => Vec::new(),
         };
         let pin = std::mem::take(&mut a.fields.pin);
         a.library_events.reset();
@@ -648,7 +658,8 @@ impl Player {
                 a.data = Some(data);
                 a.auto_profile = false;
                 a.profile_name = name;
-                a.topbar_profile = profile;
+                a.topbar_profile = profiles.iter().find(|p| p.profile_index == index).cloned();
+                a.switcher.profiles = profiles;
                 a.fields = Fields::default();
                 a.selected_profile = None;
                 a.back.clear();

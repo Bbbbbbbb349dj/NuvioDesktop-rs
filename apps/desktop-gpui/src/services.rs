@@ -235,6 +235,7 @@ pub struct Appearance {
     pub layout: nuvio_core::settings::DesktopNavigationLayout,
     pub style: nuvio_core::settings::NavBarStyle,
     pub amoled: bool,
+    pub glow: bool,
 }
 impl Appearance {
     fn load(db: &Database, profile: i32) -> Result<Self> {
@@ -247,6 +248,7 @@ impl Appearance {
                 read("desktop_navigation_layout")?.as_deref(),
             ),
             style: nuvio_core::settings::NavBarStyle::from_key(read("nav_bar_style")?.as_deref()),
+            glow: read("nav_bar_glow_enabled")?.as_deref() != Some("false"),
             amoled: read("theme.amoled")?.as_deref() == Some("true"),
         })
     }

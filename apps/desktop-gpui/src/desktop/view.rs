@@ -506,6 +506,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         v.app().preview.clear();
     }
     v.apply_auth_blur(window, cx);
+    super::toast::sync(v, cx);
     let player_idle = v.commands.is_none();
     let state = v.desktop.as_mut().unwrap();
     state.input_focus = Some(v.focus.clone());
@@ -559,6 +560,10 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         })
         .on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, window, cx| {
             if v.addon_removal_key(event, window, cx) {
+                return;
+            }
+            if v.switcher_key(event, cx) {
+                cx.stop_propagation();
                 return;
             }
             if v.app().home.continue_actions.is_some() {
@@ -621,6 +626,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                         let hero = super::home::hero(
                             a,
                             content_width,
+                            (width - content_width).max(0.),
                             height,
                             window.is_window_active() && window.is_visible(),
                             cx,
@@ -826,29 +832,6 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             page = page.ml(px(super::shell::reserved(a)))
         }
     }
-    let loaded_home = matches!(a.page, Page::Section(Section::Home))
-        && (super::home::shows_hero_slot(a)
-            || !a.rails.is_empty()
-            || !a.home.slides.is_empty()
-            || !a.home.continue_rows.items.is_empty()
-            || !a.home.continue_rows.upcoming.is_empty());
-    if a.loading
-        && !(matches!(a.page, Page::Streams { .. })
-            && (a.stream_fetch == super::streams::status::FetchState::Loading || a.stream_opening.is_some()))
-        && !loaded_home
-        && !full_calendar
-        && !full_editor
-        && !person_page
-        && !matches!(a.page, Page::Starting | Page::Auth | Page::Catalog(_))
-    {
-        root = root.child(muted("Loading…").px_4())
-    }
-    if !matches!(a.page, Page::Auth)
-        && !(matches!(a.page, Page::Profiles(_)) && a.selected_profile.is_some())
-        && let Some(n) = &a.notice
-    {
-        root = root.child(div().px_4().py_2().bg(rgb(0x402a34)).child(n.clone()))
-    }
     let root = root.when_some(
         matches!(a.page, Page::Section(Section::Home))
             .then(|| super::home::persistent_background(a))
@@ -914,7 +897,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     });
     let root = root
         .when_some(main.filter(|_| side), |r, selected| {
-            r.relative().child(super::shell::sidebar(a, selected, cx))
+            r.relative().child(super::shell::sidebar(a, selected, height, cx))
         })
         .when_some(top, |r, selected| {
             r.relative().child(super::topbar::render(a, selected, width, cx))
@@ -941,4 +924,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             r.child(div().absolute().inset_0().child(p))
         })
         .when_some(super::library::saved::expanded_actions_overlay(a, width, height, cx), |r, sheet| r.child(sheet))
+        .children(super::profile_switcher::popup(a, width, height, cx))
+        .children(super::toast::busy(a))
+        .children(super::toast::overlay(a))
 }

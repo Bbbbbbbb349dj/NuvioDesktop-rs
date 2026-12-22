@@ -78,7 +78,7 @@ impl Desktop {
         }
         self.fields.focus = None;
         self.fields.marked = None;
-        self.topbar_profile_press = None;
+        self.switcher.close();
         if shell::main_tab(&page).is_none() {
             self.topbar_hovered = false;
         }
