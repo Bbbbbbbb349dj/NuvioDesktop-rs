@@ -5,8 +5,10 @@
     libraryApplyMembership,
     libraryListTabs,
     libraryMembershipSnapshot,
+    libraryState,
     type LibraryListTab,
   } from "./api";
+  import { tick } from "svelte";
   import { notifyLocalLibraryChange } from "./cloud.svelte";
   import DialogButton from "./dialog/DialogButton.svelte";
   import DialogButtons from "./dialog/DialogButtons.svelte";
@@ -17,12 +19,47 @@
   import { libraryListPicker } from "./listPicker.svelte";
   import { removalConfirmation, RemovalCancelled, withRemovalConfirmation } from "./removalConfirmation.svelte";
 
-  // Port of `TrackingListPickerDialog` (`MetaDetailsScreen` / `MainAppContent` at `3bc13a527`):
-  // the membership destinations of the local library and every connected provider, with the
-  // `selectionGroup` rule of `toggleTrackingLibraryMembership`.
+  // Port of `TrackingListPickerDialog` (upstream PR #3021): the membership destinations grouped
+  // by source (the Nuvio statuses, then each provider), with the `selectionGroup` rule of
+  // `toggleTrackingLibraryMembership`. It opens scrolled to the library source's group.
   const request = $derived(libraryListPicker.request);
   let tabs = $state<LibraryListTab[]>([]);
   const destinations = $derived(tabs.filter((tab) => tab.isMembershipDestination));
+  /** `trackingMembershipSources`: the destinations by provider, in first-seen order. */
+  const sources = $derived.by(() => {
+    const groups = new Map<string | null, LibraryListTab[]>();
+    for (const tab of destinations) {
+      const group = groups.get(tab.providerId);
+      if (group) group.push(tab);
+      else groups.set(tab.providerId, [tab]);
+    }
+    return [...groups.entries()];
+  });
+  let preferredProvider = $state<string | null | undefined>(undefined);
+  let optionsElement = $state<HTMLDivElement | null>(null);
+  let scrolledFor: unknown = null;
+
+  // `preferredProviderId = librarySourceMode.providerId` (`initialFirstVisibleItemIndex`).
+  $effect(() => {
+    const current = request;
+    preferredProvider = undefined;
+    if (!current) return;
+    void libraryState()
+      .then((state) => {
+        if (current === request) preferredProvider = state.sourceMode === "LOCAL" ? null : state.sourceMode.toLowerCase();
+      })
+      .catch(() => (preferredProvider = null));
+  });
+  $effect(() => {
+    const current = request;
+    const provider = preferredProvider;
+    if (!current || provider === undefined || sources.length < 2 || scrolledFor === current) return;
+    scrolledFor = current;
+    void tick().then(() => {
+      const header = optionsElement?.querySelector<HTMLElement>(`[data-source="${provider}"]`);
+      if (header && optionsElement) optionsElement.scrollTop = header.offsetTop - optionsElement.offsetTop;
+    });
+  });
   let membership = $state<Record<string, boolean>>({});
   let pending = $state(false);
   let error = $state("");
@@ -65,12 +102,6 @@
       }
     })();
   });
-
-  /** `TrackingLibraryTab.membershipTitle`, with the titles upstream takes from resources. */
-  function membershipTitle(tab: LibraryListTab): string {
-    const title = trackingTabTitle(tab);
-    return tab.providerName ? `${tab.providerName} · ${title}` : title;
-  }
 
   /** `toggleTrackingLibraryMembership`. */
   function toggle(key: string) {
@@ -137,15 +168,20 @@
         <span>{t("compose_tracking_list_picker_loading")}</span>
       </div>
     {:else}
-      <div class="options">
-        {#each destinations as tab (tab.key)}
-          <DialogOption
-            text={membershipTitle(tab)}
-            selected={membership[tab.key] === true}
-            enabled={!busy}
-            role="checkbox"
-            onclick={() => toggle(tab.key)}
-          />
+      <div class="options" bind:this={optionsElement}>
+        {#each sources as [providerId, sourceTabs] (providerId)}
+          {#if sources.length > 1}
+            <p class="source" data-source={providerId}>{sourceTabs[0].providerName ?? t("library_title")}</p>
+          {/if}
+          {#each sourceTabs as tab (tab.key)}
+            <DialogOption
+              text={trackingTabTitle(tab)}
+              selected={membership[tab.key] === true}
+              enabled={!busy}
+              role={tab.selectionGroup !== null ? "radio" : "checkbox"}
+              onclick={() => toggle(tab.key)}
+            />
+          {/each}
         {/each}
       </div>
     {/if}
@@ -165,6 +201,17 @@
     gap: 8px;
     height: 280px;
     overflow-y: auto;
+  }
+
+  /* The source title: labelLarge in textMuted, 8 dp above (`TrackingListPickerDialog.kt`). */
+  .source {
+    flex-shrink: 0;
+    margin: 0;
+    padding-top: 8px;
+    color: var(--nuvio-text-muted);
+    font-size: calc(14px * var(--nuvio-font-scale));
+    line-height: calc(20px * var(--nuvio-font-scale));
+    font-weight: 500;
   }
 
   /* bodyMedium (14 / 20) in textMuted. */

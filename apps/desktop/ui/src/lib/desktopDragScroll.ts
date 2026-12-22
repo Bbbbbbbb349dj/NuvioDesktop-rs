@@ -8,8 +8,6 @@ const DRAG_STOP_THRESHOLD_MS = 40;
 const DRAG_VELOCITY_WINDOW_MS = 100;
 const DRAG_DIRECTION_JITTER_PX = 4;
 const DRAG_SAMPLE_CAPACITY = 32;
-const SWIPE_THRESHOLD_PX = 48;
-const SWIPE_DRAG_THRESHOLD_PX = 8;
 
 // Compose 1.13.0 `SplineBasedFloatDecayAnimationSpec` (`FlingCalculator` + `AndroidFlingSpline`).
 const FLING_FRICTION = 0.015;
@@ -161,11 +159,59 @@ export class Lsq2AxisVelocityTracker {
       collected++;
     }
     if (collected < 2) return 0;
-    const coefficients = polyFitLeastSquares(times, dataPoints, collected, 2);
+    const degree = Math.min(2, collected - 1);
+    let coefficients = polyFitLeastSquares(times, dataPoints, collected, degree);
+    if (!coefficients && degree > 1) {
+      coefficients = polyFitLeastSquares(times, dataPoints, collected, 1);
+    }
+    if (!coefficients) return 0;
     let velocity = coefficients[1] * 1000;
     if (velocity === 0 || Number.isNaN(velocity)) return 0;
     velocity = velocity > 0 ? Math.min(velocity, maxVelocity) : Math.max(velocity, -maxVelocity);
     return velocity;
+  }
+
+  /**
+   * Low-cadence fallback for touch/pen input arriving slower than Compose's 40 ms gap limit
+   * (e.g. 50 ms / 20 Hz touch or pen updates without coalesced sub-samples). Requires consistent
+   * directional motion over the recent window and returns 0 on reversed or stationary input.
+   */
+  calculateLowCadenceVelocity(
+    horizonMs = 160,
+    maxGapMs = 80,
+    maxVelocity = Number.POSITIVE_INFINITY,
+  ): number {
+    const newest = this.samples[this.index];
+    if (!newest) return 0;
+    let previous = newest;
+    let oldest = newest;
+    let i = this.index;
+    let collected = 0;
+    let expectedSign = 0;
+    while (collected < this.samples.length) {
+      const point = this.samples[i];
+      if (!point) break;
+      const age = newest.time - point.time;
+      const dt = Math.abs(point.time - previous.time);
+      if (age > horizonMs || dt > maxGapMs) break;
+      if (collected > 0) {
+        const stepDelta = previous.data - point.data;
+        if (stepDelta !== 0) {
+          const sign = Math.sign(stepDelta);
+          if (expectedSign === 0) expectedSign = sign;
+          else if (sign !== expectedSign) return 0;
+        }
+      }
+      oldest = point;
+      previous = point;
+      i = (i === 0 ? this.samples.length : i) - 1;
+      collected++;
+    }
+    const span = newest.time - oldest.time;
+    if (collected < 2 || span <= 0) return 0;
+    let velocity = ((newest.data - oldest.data) * 1000) / span;
+    if (velocity === 0 || Number.isNaN(velocity)) return 0;
+    return velocity > 0 ? Math.min(velocity, maxVelocity) : Math.max(velocity, -maxVelocity);
   }
 }
 
@@ -174,7 +220,7 @@ function polyFitLeastSquares(
   y: number[],
   count: number,
   degree: number,
-): number[] {
+): number[] | null {
   const size = degree + 1;
   const coefficients = new Array<number>(size).fill(0);
   const matrix = Array.from({ length: size }, () =>
@@ -195,7 +241,7 @@ function polyFitLeastSquares(
     for (let row = col + 1; row < size; row++) {
       if (Math.abs(matrix[row][col]) > Math.abs(matrix[pivot][col])) pivot = row;
     }
-    if (Math.abs(matrix[pivot][col]) < 1e-12) return coefficients;
+    if (Math.abs(matrix[pivot][col]) < 1e-12) return null;
     [matrix[col], matrix[pivot]] = [matrix[pivot], matrix[col]];
     const divisor = matrix[col][col];
     for (let c = col; c <= size; c++) matrix[col][c] /= divisor;
@@ -220,17 +266,214 @@ function polyFitLeastSquares(
 export const CSS_PX_PER_DP = 1;
 
 /**
- * Port of upstream `nuvioDesktopDragScroll` for horizontal scroll rails: mouse
- * drag with the upstream `DesktopDragVelocityEstimator` (Compose Lsq2 velocity +
- * 100 ms window fallback), dp-scaled thresholds, Compose spline fling decay,
- * native image-drag suppression, and click suppression for drags and for presses
- * that catch an active fling (`caughtActiveScroll`).
+ * Compose hands a pointer to the first drag handler that passes its slop: a child consumes the
+ * change and its parents see `isConsumed` and give up (`nuvioDesktopDragScroll`:
+ * `if (change.isConsumed) break`). The DOM has no consumption, so the drag actions record which
+ * one owns each pointer; the others stop tracking it. A child's window listeners run first (it
+ * saw `pointerdown` first), like Compose's child-first `Main` pass.
+ */
+const POINTER_OWNERS_KEY = Symbol.for("nuvio.dragScrollPointerOwners");
+const pointerOwners: Map<number, object> =
+  ((globalThis as Record<symbol, Map<number, object> | undefined>)[POINTER_OWNERS_KEY] ??=
+    new Map<number, object>());
+
+/**
+ * Whether the browser sends a click after a drag of this pointer. A touch drag never becomes a tap;
+ * a pen does click where the system reports it like a mouse (TCH-03). When no click comes, the next
+ * press or key clears the wait for it.
+ */
+function clickFollowsDrag(pointerType: string): boolean {
+  return pointerType !== "touch";
+}
+
+/** A pointer position at the time the input device reported it. */
+export interface PointerSample {
+  time: number;
+  x: number;
+  y: number;
+}
+
+/**
+ * The time of an input event: `event.timeStamp`, which Chromium takes from the OS input event,
+ * as Compose uses `PointerInputChange.uptimeMillis`. The time the handler runs is not the input
+ * time: on a busy main thread (a weaker PC) the moves of several frames arrive together, so the
+ * velocity trackers saw gaps over 40 ms or bursts 0 ms apart and the fling was lost (TST-14).
+ */
+export function pointerEventTime(event: Event): number {
+  const now = performance.now();
+  const time = event.timeStamp;
+  return typeof time === "number" && Number.isFinite(time) && time > 0 && Math.abs(now - time) < 60_000 ? time : now;
+}
+
+/**
+ * The samples of a move: its coalesced events (Compose's `PointerInputChange.historical`, which
+ * `VelocityTracker.addPointerInputChange` adds before the change itself) or the event alone.
+ */
+export function pointerSamples(event: PointerEvent): PointerSample[] {
+  const coalesced = typeof event.getCoalescedEvents === "function" ? event.getCoalescedEvents() : [];
+  const events = coalesced.length > 0 ? coalesced : [event];
+  const samples: PointerSample[] = [];
+  let last = -Infinity;
+  for (const item of events) {
+    const time = Math.max(last, pointerEventTime(item));
+    last = time;
+    samples.push({ time, x: item.clientX, y: item.clientY });
+  }
+  const final = samples[samples.length - 1];
+  if (final.x !== event.clientX || final.y !== event.clientY) {
+    samples.push({ time: Math.max(last, pointerEventTime(event)), x: event.clientX, y: event.clientY });
+  }
+  return samples;
+}
+
+export function claimPointer(pointerId: number, owner: object): boolean {
+  const current = pointerOwners.get(pointerId);
+  if (current !== undefined && current !== owner) return false;
+  pointerOwners.set(pointerId, owner);
+  return true;
+}
+
+function claimedByOther(pointerId: number, owner: object): boolean {
+  const current = pointerOwners.get(pointerId);
+  return current !== undefined && current !== owner;
+}
+
+export function releasePointer(pointerId: number, owner: object) {
+  if (pointerOwners.get(pointerId) === owner) pointerOwners.delete(pointerId);
+}
+
+/**
+ * Upstream `DesktopDragVelocityEstimator` (`ShelfComponents.kt:197-353`): Compose's Lsq2 velocity
+ * over the pointer path, a 40 ms stop threshold, 4 px direction jitter and a 100 ms window average
+ * that replaces a zero or reversed Lsq2 result when the window moved one way.
+ */
+export class DesktopDragVelocityEstimator {
+  private samples: Array<{ start: number; end: number; delta: number }> = [];
+  private lastEventTime = 0;
+  private lastSignificantSign = 0;
+  private pendingOppositeDelta = 0;
+  private cumulativeAxisPos = 0;
+  private readonly tracker = new Lsq2AxisVelocityTracker();
+
+  start(time: number) {
+    this.samples = [];
+    this.lastEventTime = time;
+    this.lastSignificantSign = 0;
+    this.pendingOppositeDelta = 0;
+    this.cumulativeAxisPos = 0;
+    this.tracker.reset();
+    this.tracker.addPosition(time, 0);
+  }
+
+  private pushSample(start: number, end: number, delta: number) {
+    if (end <= start) return;
+    const last = this.samples[this.samples.length - 1];
+    if (last && last.end === end) {
+      last.delta += delta;
+      return;
+    }
+    if (this.samples.length >= DRAG_SAMPLE_CAPACITY) this.samples.shift();
+    this.samples.push({ start, end, delta });
+  }
+
+  addDelta(time: number, delta: number) {
+    if (delta === 0) return;
+    const dt = time - this.lastEventTime;
+    if (dt < 0) return;
+    if (dt >= DRAG_STOP_THRESHOLD_MS) {
+      this.start(time);
+      this.lastSignificantSign = Math.sign(delta);
+      this.cumulativeAxisPos = delta;
+      this.tracker.addPosition(time, this.cumulativeAxisPos);
+      return;
+    }
+    const sign = Math.sign(delta);
+    let accepted = delta;
+    if (this.lastSignificantSign !== 0 && sign !== this.lastSignificantSign) {
+      this.pendingOppositeDelta += delta;
+      if (Math.abs(this.pendingOppositeDelta) < DRAG_DIRECTION_JITTER_PX) return;
+      accepted = this.pendingOppositeDelta;
+      this.pendingOppositeDelta = 0;
+      const previous = this.lastEventTime;
+      this.samples = [];
+      this.tracker.reset();
+      this.lastSignificantSign = Math.sign(accepted);
+      this.tracker.addPosition(previous, 0);
+      this.cumulativeAxisPos = accepted;
+      this.tracker.addPosition(time, this.cumulativeAxisPos);
+      this.pushSample(previous, time, accepted);
+      this.lastEventTime = time;
+      return;
+    }
+    this.pendingOppositeDelta = 0;
+    if (Math.abs(accepted) >= DRAG_DIRECTION_JITTER_PX || this.lastSignificantSign === 0) {
+      this.lastSignificantSign = sign;
+    }
+    const previous = this.lastEventTime;
+    this.cumulativeAxisPos += accepted;
+    this.tracker.addPosition(time, this.cumulativeAxisPos);
+    this.pushSample(previous, time, accepted);
+    this.lastEventTime = time;
+  }
+
+  calculateAxisVelocity(releaseTime: number, minVelocityPx: number, maxVelocityPx: number): number {
+    if (releaseTime - this.lastEventTime >= DRAG_STOP_THRESHOLD_MS) return 0;
+    const cutoff = releaseTime - DRAG_VELOCITY_WINDOW_MS;
+    let totalDelta = 0;
+    let firstStart = Number.POSITIVE_INFINITY;
+    let lastEnd = Number.NEGATIVE_INFINITY;
+    let expectedSign = 0;
+    let consistent = true;
+    let qualifyingSamples = 0;
+    for (const sample of this.samples) {
+      if (sample.end < cutoff || sample.delta === 0) continue;
+      const sign = Math.sign(sample.delta);
+      if (expectedSign === 0) expectedSign = sign;
+      else if (sign !== expectedSign) consistent = false;
+      totalDelta += sample.delta;
+      firstStart = Math.min(firstStart, sample.start);
+      lastEnd = Math.max(lastEnd, sample.end);
+      qualifyingSamples++;
+    }
+    let rawVelocity = this.tracker.calculateVelocity(maxVelocityPx);
+    if (qualifyingSamples > 0 && lastEnd > firstStart) {
+      const windowAverage = Math.max(
+        -maxVelocityPx,
+        Math.min(maxVelocityPx, (totalDelta * 1000) / (lastEnd - firstStart)),
+      );
+      if (
+        consistent &&
+        windowAverage !== 0 &&
+        (rawVelocity === 0 || Math.sign(rawVelocity) !== Math.sign(windowAverage))
+      ) {
+        rawVelocity = windowAverage;
+      }
+    }
+    return Math.abs(rawVelocity) >= minVelocityPx ? rawVelocity : 0;
+  }
+}
+
+/**
+ * Port of upstream `nuvioDesktopDragScroll` + Compose `scrollable(Orientation.Horizontal)` for
+ * horizontal scroll rails: mouse drag uses the upstream `DesktopDragVelocityEstimator` (8 dp slop,
+ * 50 to 8000 dp/s) and touch/pen drags follow Compose's `scrollable` (18 dp slop, Lsq2 velocity
+ * with low-cadence fallback and no cap), both with Compose spline fling decay, axis-lock with
+ * parent `desktopVerticalDragScroll`, native image-drag suppression, and click suppression for
+ * mouse and pen drags and for presses that catch an active fling (`caughtActiveScroll`).
+ *
+ * Touch: `[data-drag-scroll-x]` sets `touch-action` in `app.css` (`pan-y pinch-zoom` on its own,
+ * `pinch-zoom` inside `[data-drag-scroll-y]`), so the browser does not hijack horizontal touch
+ * drags with native panning.
  */
 export const desktopDragScroll: Action<HTMLElement> = (node) => {
+  const owner = {};
   let pointerId: number | null = null;
+  let pointerType = "mouse";
   let startX = 0;
+  let startY = 0;
   let startScrollLeft = 0;
   let lastX = 0;
+  let lastTouchMoveTime = 0;
   let isDragging = false;
   let suppressNextClick = false;
   let consumedAxis = 0;
@@ -238,13 +481,11 @@ export const desktopDragScroll: Action<HTMLElement> = (node) => {
   let slopPx = DRAG_TOUCH_SLOP_DP;
   let minFlingVelocityPx = DRAG_MIN_FLING_VELOCITY_DP_PER_SEC;
   let maxFlingVelocityPx = DRAG_MAX_FLING_VELOCITY_DP_PER_SEC;
-  let samples: Array<{ start: number; end: number; delta: number }> = [];
-  let lastEventTime = 0;
-  let lastSignificantSign = 0;
-  let pendingOppositeDelta = 0;
-  let cumulativeAxisPos = 0;
-  const tracker = new Lsq2AxisVelocityTracker();
+  const estimator = new DesktopDragVelocityEstimator();
+  const touchTracker = new Lsq2AxisVelocityTracker();
   let momentumFrame: number | null = null;
+
+  node.dataset.dragScrollX = "";
 
   function cancelMomentum() {
     if (momentumFrame !== null) {
@@ -283,149 +524,117 @@ export const desktopDragScroll: Action<HTMLElement> = (node) => {
   }
 
   function resetVelocityEstimator(time: number) {
-    samples = [];
-    lastEventTime = time;
-    lastSignificantSign = 0;
-    pendingOppositeDelta = 0;
-    cumulativeAxisPos = 0;
-    tracker.reset();
-    tracker.addPosition(time, 0);
-  }
-
-  function pushSample(start: number, end: number, delta: number) {
-    if (end <= start) return;
-    const last = samples[samples.length - 1];
-    if (last && last.end === end) {
-      last.delta += delta;
-      return;
-    }
-    if (samples.length >= DRAG_SAMPLE_CAPACITY) samples.shift();
-    samples.push({ start, end, delta });
+    estimator.start(time);
   }
 
   function addPointerDelta(time: number, delta: number) {
-    if (delta === 0) return;
-    const dt = time - lastEventTime;
-    if (dt < 0) return;
-    if (dt >= DRAG_STOP_THRESHOLD_MS) {
-      resetVelocityEstimator(time);
-      lastSignificantSign = Math.sign(delta);
-      cumulativeAxisPos = delta;
-      tracker.addPosition(time, cumulativeAxisPos);
-      return;
-    }
-    const sign = Math.sign(delta);
-    let accepted = delta;
-    if (lastSignificantSign !== 0 && sign !== lastSignificantSign) {
-      pendingOppositeDelta += delta;
-      if (Math.abs(pendingOppositeDelta) < DRAG_DIRECTION_JITTER_PX) return;
-      accepted = pendingOppositeDelta;
-      pendingOppositeDelta = 0;
-      const previous = lastEventTime;
-      samples = [];
-      tracker.reset();
-      lastSignificantSign = Math.sign(accepted);
-      tracker.addPosition(previous, 0);
-      cumulativeAxisPos = accepted;
-      tracker.addPosition(time, cumulativeAxisPos);
-      pushSample(previous, time, accepted);
-      lastEventTime = time;
-      return;
-    }
-    pendingOppositeDelta = 0;
-    if (
-      Math.abs(accepted) >= DRAG_DIRECTION_JITTER_PX ||
-      lastSignificantSign === 0
-    ) {
-      lastSignificantSign = sign;
-    }
-    const previous = lastEventTime;
-    cumulativeAxisPos += accepted;
-    tracker.addPosition(time, cumulativeAxisPos);
-    pushSample(previous, time, accepted);
-    lastEventTime = time;
+    estimator.addDelta(time, delta);
   }
 
   function calculateAxisVelocity(releaseTime: number): number {
-    if (releaseTime - lastEventTime >= DRAG_STOP_THRESHOLD_MS) return 0;
-    const cutoff = releaseTime - DRAG_VELOCITY_WINDOW_MS;
-    let totalDelta = 0;
-    let firstStart = Number.POSITIVE_INFINITY;
-    let lastEnd = Number.NEGATIVE_INFINITY;
-    let expectedSign = 0;
-    let consistent = true;
-    let qualifyingSamples = 0;
-    for (const sample of samples) {
-      if (sample.end < cutoff || sample.delta === 0) continue;
-      const sign = Math.sign(sample.delta);
-      if (expectedSign === 0) expectedSign = sign;
-      else if (sign !== expectedSign) consistent = false;
-      totalDelta += sample.delta;
-      firstStart = Math.min(firstStart, sample.start);
-      lastEnd = Math.max(lastEnd, sample.end);
-      qualifyingSamples++;
+    if (pointerType === "mouse") {
+      return estimator.calculateAxisVelocity(releaseTime, minFlingVelocityPx, maxFlingVelocityPx);
     }
-    const lsqVelocity = tracker.calculateVelocity(maxFlingVelocityPx);
-    let rawVelocity = lsqVelocity;
-    if (qualifyingSamples > 0 && lastEnd > firstStart) {
-      const windowAverage = Math.max(
-        -maxFlingVelocityPx,
-        Math.min(
-          maxFlingVelocityPx,
-          (totalDelta * 1000) / (lastEnd - firstStart),
-        ),
-      );
-      if (
-        consistent &&
-        windowAverage !== 0 &&
-        (rawVelocity === 0 || Math.sign(rawVelocity) !== Math.sign(windowAverage))
-      ) {
-        rawVelocity = windowAverage;
-      }
-    }
-    return Math.abs(rawVelocity) >= minFlingVelocityPx ? rawVelocity : 0;
+    const velocity = calculateTouchAxisVelocity(touchTracker, lastTouchMoveTime, releaseTime);
+    return Math.abs(velocity) > FLING_MIN_ABS_VELOCITY ? velocity : 0;
   }
 
   function onPointerDown(event: PointerEvent) {
-    if (event.pointerType !== "mouse" || event.button !== 0) return;
+    if (event.button !== 0 || event.isPrimary === false) return;
+    suppressNextClick = false;
+    const nextPointerType = event.pointerType || "mouse";
+    if (nextPointerType !== "mouse" && nextPointerType !== "touch" && nextPointerType !== "pen") return;
+    if (
+      typeof Element !== "undefined" &&
+      event.target instanceof Element &&
+      event.target.closest(VERTICAL_DRAG_EXCLUDED)
+    ) {
+      cancelMomentum();
+      return;
+    }
+    if (claimedByOther(event.pointerId, owner)) return;
+    pointerType = nextPointerType;
+    const mouse = pointerType === "mouse";
     const caughtActiveScroll = momentumFrame !== null;
     cancelMomentum();
     suppressNextClick = caughtActiveScroll;
     density = CSS_PX_PER_DP;
-    slopPx = DRAG_TOUCH_SLOP_DP * density;
+    slopPx = (mouse ? Math.min(COMPOSE_TOUCH_SLOP_DP, DRAG_TOUCH_SLOP_DP) : COMPOSE_TOUCH_SLOP_DP) * density;
     minFlingVelocityPx = DRAG_MIN_FLING_VELOCITY_DP_PER_SEC * density;
     maxFlingVelocityPx = DRAG_MAX_FLING_VELOCITY_DP_PER_SEC * density;
     pointerId = event.pointerId;
     startX = event.clientX;
+    startY = event.clientY;
     lastX = event.clientX;
     startScrollLeft = node.scrollLeft;
     consumedAxis = 0;
-    resetVelocityEstimator(performance.now());
+    const downTime = pointerEventTime(event);
+    lastTouchMoveTime = downTime;
+    resetVelocityEstimator(downTime);
+    touchTracker.reset();
+    touchTracker.addPosition(downTime, 0);
     isDragging = caughtActiveScroll;
     if (isDragging) {
+      claimPointer(event.pointerId, owner);
       clearSelectionIn(node);
       node.style.userSelect = "none";
-      node.style.cursor = "grabbing";
+      if (mouse) node.style.cursor = "grabbing";
     }
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
+  }
+
+  function stopTracking() {
+    if (pointerId !== null) releasePointer(pointerId, owner);
+    if (isDragging) {
+      node.style.userSelect = "";
+      node.style.cursor = "";
+    }
+    pointerId = null;
+    isDragging = false;
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", onPointerUp);
+    window.removeEventListener("pointercancel", onPointerCancel);
   }
 
   function onPointerMove(event: PointerEvent) {
     if (pointerId === null || event.pointerId !== pointerId) return;
-    const now = performance.now();
+    // A parent list took the pointer (a vertical drag over this row).
+    if (!isDragging && claimedByOther(pointerId, owner)) {
+      stopTracking();
+      return;
+    }
     const dx = event.clientX - startX;
     const axisDelta = event.clientX - lastX;
-    lastX = event.clientX;
-    addPointerDelta(now, axisDelta);
+    for (const sample of pointerSamples(event)) {
+      const sampleDelta = sample.x - lastX;
+      addPointerDelta(sample.time, sampleDelta);
+      if (sampleDelta !== 0) {
+        touchTracker.addPosition(sample.time, sample.x - startX);
+        lastTouchMoveTime = sample.time;
+      }
+      lastX = sample.x;
+    }
     if (!isDragging) {
       const totalAlong = dx;
-      if (Math.abs(totalAlong) >= slopPx) {
+      const along = Math.abs(totalAlong);
+      const across = Math.abs(event.clientY - startY);
+      // `horizontal && acrossAxis >= slopPx && acrossAxis > alongAxis -> break`: a vertical drag
+      // belongs to the list around the row (TST-10, TST-33).
+      if (across >= slopPx && across > along) {
+        stopTracking();
+        return;
+      }
+      if (along >= slopPx && along >= across) {
+        if (!claimPointer(pointerId, owner)) {
+          stopTracking();
+          return;
+        }
         isDragging = true;
         clearSelectionIn(node);
         node.style.userSelect = "none";
-        node.style.cursor = "grabbing";
+        if (pointerType === "mouse") node.style.cursor = "grabbing";
         consumedAxis = totalAlong - Math.sign(totalAlong) * slopPx;
         node.scrollLeft = startScrollLeft - consumedAxis;
         event.preventDefault();
@@ -437,23 +646,22 @@ export const desktopDragScroll: Action<HTMLElement> = (node) => {
     node.scrollLeft = startScrollLeft - consumedAxis;
   }
 
-  function onPointerUp(event: PointerEvent) {
+  function release(event: PointerEvent, fling: boolean) {
     if (pointerId === null || event.pointerId !== pointerId) return;
-    const releaseTime = performance.now();
-    const axisVelocity = isDragging ? calculateAxisVelocity(releaseTime) : 0;
-    if (isDragging) {
-      suppressNextClick = true;
-      node.style.userSelect = "";
-      node.style.cursor = "";
+    const wasDragging = isDragging;
+    // `releaseTimeMs = change.uptimeMillis` (`ShelfComponents.kt:555`).
+    const releaseTime = pointerEventTime(event);
+    const axisVelocity = wasDragging && fling ? calculateAxisVelocity(releaseTime) : 0;
+    stopTracking();
+    if (wasDragging) {
+      if (clickFollowsDrag(pointerType)) suppressNextClick = true;
       // LTR horizontal direction = -1: scroll offset moves opposite to pointer velocity.
       if (axisVelocity !== 0) startMomentum(-axisVelocity);
     }
-    pointerId = null;
-    isDragging = false;
-    window.removeEventListener("pointermove", onPointerMove);
-    window.removeEventListener("pointerup", onPointerUp);
-    window.removeEventListener("pointercancel", onPointerUp);
   }
+
+  const onPointerUp = (event: PointerEvent) => release(event, true);
+  const onPointerCancel = (event: PointerEvent) => release(event, false);
 
   function onClickCapture(event: MouseEvent) {
     if (!suppressNextClick) return;
@@ -466,23 +674,29 @@ export const desktopDragScroll: Action<HTMLElement> = (node) => {
     event.preventDefault();
   }
 
+  function onKeyDown(event: KeyboardEvent) {
+    suppressNextClick = false;
+    if (FLING_CANCEL_KEYS.has(event.key.toLowerCase())) cancelMomentum();
+  }
+
   node.addEventListener("pointerdown", onPointerDown);
   node.addEventListener("click", onClickCapture, true);
   node.addEventListener("dragstart", onDragStart);
   node.addEventListener("wheel", cancelMomentum, { passive: true });
+  window.addEventListener("keydown", onKeyDown, true);
   const unblockSelection = blockTextSelection(node);
 
   return {
     destroy() {
       unblockSelection();
       cancelMomentum();
+      stopTracking();
+      delete node.dataset.dragScrollX;
       node.removeEventListener("pointerdown", onPointerDown);
       node.removeEventListener("click", onClickCapture, true);
       node.removeEventListener("dragstart", onDragStart);
       node.removeEventListener("wheel", cancelMomentum);
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerUp);
+      window.removeEventListener("keydown", onKeyDown, true);
     },
   };
 };
@@ -518,91 +732,127 @@ export function clearSelectionIn(node: HTMLElement) {
 
 export type DesktopDragSwipeOptions = {
   enabled?: boolean;
-  onDragMove?: (dx: number, width: number) => void;
-  onDragEnd?: (dx: number, velocityPxPerSec: number, width: number) => void;
-  onPrevious?: () => void;
-  onNext?: () => void;
+  /** `dispatchRawDelta`: how far the pages moved, which leaves out the movement spent on the slop. */
+  onDragMove?: (pagerDx: number, width: number) => void;
+  /** The whole horizontal movement and the release velocity; both 0 for a cancelled gesture. */
+  onDragEnd?: (totalDx: number, velocityPxPerSec: number, width: number) => void;
 };
 
 /**
- * Mouse horizontal swipe-drag for paged banners (such as the Home hero carousel):
- * reports live horizontal drag offset + release velocity, prevents native image
- * drag ghosting, and suppresses the trailing click when a drag occurred.
+ * Port of `homeHeroPagerGesture` (`HomeHeroSection.kt:1389-1464`): a horizontal drag of the primary
+ * mouse button, a finger or a pen moves the pages of a banner (the Home hero). It starts past the
+ * 18 dp touch slop when the movement is more horizontal than vertical; a vertical one belongs to
+ * the list around the banner. The release reports the whole movement and the Lsq2 velocity. Native
+ * image drags are prevented and the click after a drag is swallowed.
+ *
+ * Touch: `[data-drag-swipe]` keeps the browser from panning the banner natively (`app.css`), which
+ * would cancel the pointer after a few moves.
  */
 export const desktopDragSwipe: Action<HTMLElement, DesktopDragSwipeOptions> = (node, initial) => {
+  const owner = {};
   let options = initial;
   let pointerId: number | null = null;
+  let pointerType = "mouse";
   let startX = 0;
   let startY = 0;
   let lastX = 0;
-  let lastTime = 0;
-  let velocity = 0;
-  let lastDx = 0;
+  let lastMoveTime = 0;
+  let pagerDx = 0;
   let isDragging = false;
   let suppressNextClick = false;
+  const tracker = new Lsq2AxisVelocityTracker();
+
+  node.dataset.dragSwipe = "";
 
   function onPointerDown(event: PointerEvent) {
     if (options.enabled === false) return;
-    if (event.pointerType !== "mouse" || event.button !== 0) return;
+    if (event.button !== 0 || event.isPrimary === false) return;
+    pointerType = event.pointerType || "mouse";
     pointerId = event.pointerId;
     startX = event.clientX;
     startY = event.clientY;
     lastX = event.clientX;
-    lastTime = performance.now();
-    velocity = 0;
-    lastDx = 0;
+    pagerDx = 0;
     isDragging = false;
     suppressNextClick = false;
+    lastMoveTime = pointerEventTime(event);
+    tracker.reset();
+    tracker.addPosition(lastMoveTime, 0);
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
+  }
+
+  function stopTracking() {
+    if (pointerId !== null) releasePointer(pointerId, owner);
+    if (isDragging) {
+      node.style.userSelect = "";
+      node.style.cursor = "";
+    }
+    pointerId = null;
+    isDragging = false;
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", onPointerUp);
+    window.removeEventListener("pointercancel", onPointerCancel);
   }
 
   function onPointerMove(event: PointerEvent) {
     if (pointerId === null || event.pointerId !== pointerId) return;
-    const now = performance.now();
-    const dt = Math.max(1, now - lastTime);
-    const dx = event.clientX - startX;
-    const dy = event.clientY - startY;
-    velocity = ((event.clientX - lastX) / dt) * 1000;
-    lastX = event.clientX;
-    lastTime = now;
-    lastDx = dx;
-    if (!isDragging && Math.abs(dx) >= SWIPE_DRAG_THRESHOLD_PX && Math.abs(dx) > Math.abs(dy)) {
+    // The list around the banner took a vertical drag (TST-10).
+    if (!isDragging && claimedByOther(pointerId, owner)) {
+      stopTracking();
+      return;
+    }
+    const delta = event.clientX - lastX;
+    for (const sample of pointerSamples(event)) {
+      tracker.addPosition(sample.time, sample.x - startX);
+      if (sample.x !== lastX) lastMoveTime = sample.time;
+      lastX = sample.x;
+    }
+    if (!isDragging) {
+      const along = Math.abs(event.clientX - startX);
+      const across = Math.abs(event.clientY - startY);
+      const slop = COMPOSE_TOUCH_SLOP_DP * CSS_PX_PER_DP;
+      if (across > slop && across > along) {
+        stopTracking();
+        return;
+      }
+      if (along <= slop || along <= across) return;
+      if (!claimPointer(event.pointerId, owner)) {
+        stopTracking();
+        return;
+      }
       isDragging = true;
       clearSelectionIn(node);
       node.style.userSelect = "none";
-      node.style.cursor = "grabbing";
+      if (pointerType === "mouse") node.style.cursor = "grabbing";
     }
-    if (isDragging) {
-      event.preventDefault();
-      options.onDragMove?.(dx, node.clientWidth);
-    }
+    event.preventDefault();
+    pagerDx += delta;
+    options.onDragMove?.(pagerDx, node.clientWidth);
   }
 
-  function onPointerUp(event: PointerEvent) {
-    if (pointerId === null || event.pointerId !== pointerId) return;
-    if (isDragging) {
-      suppressNextClick = true;
-      node.style.userSelect = "";
-      node.style.cursor = "";
-      const width = node.clientWidth;
-      if (options.onDragEnd) {
-        options.onDragEnd(lastDx, velocity, width);
-      } else if (lastDx <= -SWIPE_THRESHOLD_PX) {
-        options.onNext?.();
-      } else if (lastDx >= SWIPE_THRESHOLD_PX) {
-        options.onPrevious?.();
-      }
-    }
-    pointerId = null;
-    isDragging = false;
-    lastDx = 0;
-    velocity = 0;
-    window.removeEventListener("pointermove", onPointerMove);
-    window.removeEventListener("pointerup", onPointerUp);
-    window.removeEventListener("pointercancel", onPointerUp);
+  /** `velocityTracker.calculateVelocity().x`, whose newest sample is the release itself. */
+  function releaseVelocity(event: PointerEvent): number {
+    const releaseTime = pointerEventTime(event);
+    if (pointerType !== "mouse") return calculateTouchAxisVelocity(tracker, lastMoveTime, releaseTime);
+    if (releaseTime > lastMoveTime) tracker.addPosition(releaseTime, event.clientX - startX);
+    return tracker.calculateVelocity();
   }
+
+  function release(event: PointerEvent, cancelled: boolean) {
+    if (pointerId === null || event.pointerId !== pointerId) return;
+    const wasDragging = isDragging;
+    stopTracking();
+    if (!wasDragging) return;
+    if (clickFollowsDrag(pointerType)) suppressNextClick = true;
+    // A cancelled gesture goes back to the page it started from; upstream leaves the pager between
+    // two pages until its next automatic turn (`PARITY_LEDGER.md`).
+    options.onDragEnd?.(cancelled ? 0 : event.clientX - startX, cancelled ? 0 : releaseVelocity(event), node.clientWidth);
+  }
+
+  const onPointerUp = (event: PointerEvent) => release(event, false);
+  const onPointerCancel = (event: PointerEvent) => release(event, true);
 
   function onClickCapture(event: MouseEvent) {
     if (!suppressNextClick) return;
@@ -615,9 +865,15 @@ export const desktopDragSwipe: Action<HTMLElement, DesktopDragSwipeOptions> = (n
     event.preventDefault();
   }
 
+  // A drag released outside the banner sends it no click: the next one can come from a key.
+  function onKeyDown() {
+    suppressNextClick = false;
+  }
+
   node.addEventListener("pointerdown", onPointerDown);
   node.addEventListener("click", onClickCapture, true);
   node.addEventListener("dragstart", onDragStart);
+  window.addEventListener("keydown", onKeyDown, true);
   const unblockSelection = blockTextSelection(node);
 
   return {
@@ -626,12 +882,376 @@ export const desktopDragSwipe: Action<HTMLElement, DesktopDragSwipeOptions> = (n
     },
     destroy() {
       unblockSelection();
+      stopTracking();
+      delete node.dataset.dragSwipe;
       node.removeEventListener("pointerdown", onPointerDown);
       node.removeEventListener("click", onClickCapture, true);
       node.removeEventListener("dragstart", onDragStart);
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerUp);
+      window.removeEventListener("keydown", onKeyDown, true);
+    },
+  };
+};
+
+/** `DefaultViewConfiguration.touchSlop` on desktop: 18 dp (Compose UI 1.13.0). */
+const COMPOSE_TOUCH_SLOP_DP = 18;
+/** `DefaultFlingBehavior.performFling`: no decay below 1 px/s. */
+const FLING_MIN_ABS_VELOCITY = 1;
+/**
+ * Touch/pen release staleness threshold: matches Compose's 100 ms sample horizon so a slow drag
+ * stopped before lifting never flings, while tolerating Windows synthetic touch/pen UP delivery
+ * latency (measured 43–65 ms on `InjectSyntheticPointerInput`).
+ */
+const TOUCH_RELEASE_STOP_MS = DRAG_VELOCITY_WINDOW_MS;
+/**
+ * Only keys that scroll or navigate cancel an active fling, matching Compose's `MutatorMutex`
+ * (`ShelfComponents.kt:424-452`). Bare modifier keys (e.g. Right Shift auto-repeat every ~30 ms
+ * while using a Windows touch simulator) must never cancel a fling.
+ */
+const FLING_CANCEL_KEYS = new Set([
+  "arrowup",
+  "arrowdown",
+  "arrowleft",
+  "arrowright",
+  "pageup",
+  "pagedown",
+  "home",
+  "end",
+  " ",
+  "spacebar",
+  "tab",
+]);
+function calculateTouchAxisVelocity(
+  tracker: Lsq2AxisVelocityTracker,
+  lastMoveTime: number,
+  releaseTime: number,
+): number {
+  if (releaseTime - lastMoveTime >= TOUCH_RELEASE_STOP_MS) return 0;
+  const lsq2 = tracker.calculateVelocity();
+  if (lsq2 !== 0) return lsq2;
+  return tracker.calculateLowCadenceVelocity();
+}
+
+/** Pointer targets that keep the press for themselves (text selection, sliders, scrollbars). */
+const VERTICAL_DRAG_EXCLUDED =
+  "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='slider'], [role='scrollbar'], [data-drag-scroll-ignore]";
+const MODAL_LAYER = '[role="dialog"], [aria-modal="true"]';
+
+export type DragScrollSource = "user" | "fling";
+
+/**
+ * The parts of a Compose `NestedScrollConnection` a vertical list dispatches to (Home and
+ * Details give their `HeroStretchOverscroll`). Values are along the pointer axis, positive when
+ * the pointer moves down, as `dispatchPreScroll`/`dispatchPostScroll` receive them.
+ */
+export interface DragNestedScrollConnection {
+  onPreScroll?(availableY: number, source: DragScrollSource): number;
+  onPostScroll?(availableY: number, source: DragScrollSource): number;
+  onPreFling?(velocityY: number): number;
+  onPostFling?(velocityY: number): number;
+}
+
+export type DesktopVerticalDragScrollOptions = {
+  /** `"window"`: the screen scrolls the document (Home, Details, Library, Search). Default: the node. */
+  scroller?: "self" | "window";
+  connection?: () => DragNestedScrollConnection | null | undefined;
+  /** `ScrollableState.isScrollInProgress` for the drag and its fling. */
+  onScrollInProgress?: (active: boolean) => void;
+};
+
+function canScrollVertically(element: Element): boolean {
+  const style = getComputedStyle(element);
+  if (style.overflowY !== "auto" && style.overflowY !== "scroll") return false;
+  return (element as HTMLElement).scrollHeight > (element as HTMLElement).clientHeight + 1;
+}
+
+/**
+ * TST-10/11: `nuvioDesktopDragScroll(state, Orientation.Vertical)` on the main vertical lists
+ * (`NuvioScreen` for Home, Library, Search and the settings pages, `MetaDetailsScreen`,
+ * `SettingsScreen`): a mouse drag past an 8 dp slop scrolls the list through its nested scroll
+ * chain and flings on release with the upstream velocity estimator (50 to 8000 dp/s) and the
+ * Compose spline decay. Touch and pen drags follow Compose's own `scrollable` (mouse drags are
+ * excluded there, `CanDragCalculation`): an 18 dp slop along the axis, the Lsq2 velocity with no
+ * cap, and the same fling. A press during a fling stops it and starts dragging at once, and the
+ * click after a drag or after such a press is swallowed. The wheel is not handled here (`PARITY_LEDGER.md`, app-wide
+ * mouse-wheel scrolling); a wheel turn or a key press stops a fling.
+ *
+ * Touch: `[data-drag-scroll-y]` makes `app.css` allow only horizontal panning inside the list, so
+ * the browser leaves vertical touch drags to this action (horizontal rows still pan natively).
+ */
+export const desktopVerticalDragScroll: Action<HTMLElement, DesktopVerticalDragScrollOptions | undefined> = (
+  node,
+  initial,
+) => {
+  const owner = {};
+  let options: DesktopVerticalDragScrollOptions = initial ?? {};
+  let pointerId: number | null = null;
+  let pointerType = "mouse";
+  let scrollTarget: HTMLElement | null = null;
+  let useConnection = false;
+  let startX = 0;
+  let startY = 0;
+  let lastY = 0;
+  let lastTouchMoveTime = 0;
+  let dragging = false;
+  let suppressNextClick = false;
+  let virtualTop = 0;
+  let momentumFrame: number | null = null;
+  let inProgress = false;
+  const estimator = new DesktopDragVelocityEstimator();
+  const touchTracker = new Lsq2AxisVelocityTracker();
+
+  node.dataset.dragScrollY = "";
+
+  const documentScroller = () => (document.scrollingElement as HTMLElement | null) ?? document.documentElement;
+  const mainScroller = () => (options.scroller === "window" ? documentScroller() : node);
+
+  function setInProgress(active: boolean) {
+    if (inProgress === active) return;
+    inProgress = active;
+    options.onScrollInProgress?.(active);
+  }
+
+  /** `ScrollScope.scrollBy` on the list: returns the offset change the scroller took. */
+  function scrollBy(delta: number): number {
+    const element = scrollTarget;
+    if (!element || delta === 0) return 0;
+    const max = Math.max(0, element.scrollHeight - element.clientHeight);
+    if (Math.abs(element.scrollTop - virtualTop) > 1) virtualTop = element.scrollTop;
+    const from = virtualTop;
+    const to = Math.min(max, Math.max(0, from + delta));
+    virtualTop = to;
+    element.scrollTop = to;
+    return to - from;
+  }
+
+  /** `dispatchNestedScroll` (`ShelfComponents.kt:405-422`); `direction` is -1 for a vertical list. */
+  function dispatchNestedScroll(availableDelta: number, source: DragScrollSource): number {
+    const connection = useConnection ? options.connection?.() : null;
+    const preConsumed = connection?.onPreScroll?.(availableDelta, source) ?? 0;
+    const leftForSelf = availableDelta - preConsumed;
+    const selfConsumed = -scrollBy(-leftForSelf);
+    const leftAfterSelf = leftForSelf - selfConsumed;
+    const postConsumed = connection?.onPostScroll?.(leftAfterSelf, source) ?? 0;
+    return preConsumed + selfConsumed + postConsumed;
+  }
+
+  function cancelMomentum() {
+    if (momentumFrame !== null) {
+      cancelAnimationFrame(momentumFrame);
+      momentumFrame = null;
+      setInProgress(false);
+    }
+  }
+
+  /** `performNestedFling` (`ShelfComponents.kt:424-452`) with `DefaultFlingBehavior`. */
+  function performNestedFling(velocity: number) {
+    const connection = useConnection ? options.connection?.() : null;
+    const preConsumed = connection?.onPreFling?.(velocity) ?? 0;
+    const velocityLeft = velocity - preConsumed;
+    const initialFlingSpeed = -velocityLeft;
+    const finish = (remainingFlingSpeed: number) => {
+      momentumFrame = null;
+      setInProgress(false);
+      (useConnection ? options.connection?.() : null)?.onPostFling?.(-remainingFlingSpeed);
+    };
+    if (Math.abs(initialFlingSpeed) <= FLING_MIN_ABS_VELOCITY || typeof requestAnimationFrame !== "function") {
+      finish(initialFlingSpeed);
+      return;
+    }
+    const info = splineFlingInfo(initialFlingSpeed, CSS_PX_PER_DP);
+    if (!(info.duration > 0) || !Number.isFinite(info.distance)) {
+      finish(0);
+      return;
+    }
+    let startTime: number | null = null;
+    let lastValue = 0;
+    const step = (now: number) => {
+      if (startTime === null) startTime = now;
+      const elapsed = Math.min(info.duration, Math.max(0, now - startTime));
+      const value = info.position(elapsed);
+      const delta = value - lastValue;
+      lastValue = value;
+      // `nestedScope.scrollBy(delta)` and `if (abs(delta - consumed) > 0.5f) cancelAnimation()`.
+      const consumed = delta === 0 ? 0 : -dispatchNestedScroll(-delta, "fling");
+      if (Math.abs(delta - consumed) > 0.5) {
+        finish(info.velocity(elapsed));
+        return;
+      }
+      if (elapsed >= info.duration) {
+        finish(0);
+        return;
+      }
+      momentumFrame = requestAnimationFrame(step);
+    };
+    setInProgress(true);
+    momentumFrame = requestAnimationFrame(step);
+  }
+
+  function stopTracking() {
+    if (pointerId !== null) releasePointer(pointerId, owner);
+    pointerId = null;
+    dragging = false;
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", onPointerUp);
+    window.removeEventListener("pointercancel", onPointerCancel);
+  }
+
+  /** The scroller a press drags, or null when the press is not this list's. */
+  function resolveTarget(target: Element): HTMLElement | null {
+    if (target.closest(VERTICAL_DRAG_EXCLUDED)) return null;
+    // A dialog or sheet layer above the list owns its presses (it is not this list).
+    const modal = target.closest(MODAL_LAYER);
+    if (modal && node !== modal && node.contains(modal)) return null;
+    const main = mainScroller();
+    for (let element = target as Element | null; element && element !== node && element !== main; element = element.parentElement) {
+      // A nested vertical list scrolls first: touch drags move it (the browser does not, see the
+      // `touch-action` rule), mouse drags stay with it as before.
+      if (canScrollVertically(element)) return pointerType === "mouse" ? null : (element as HTMLElement);
+    }
+    return main;
+  }
+
+  function onPointerDown(event: PointerEvent) {
+    pointerType = event.pointerType || "mouse";
+    if (event.button !== 0 || !event.isPrimary) return;
+    suppressNextClick = false;
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    // TST-34: drag handles, sliders, scrollbars and inputs own their press even when the list is
+    // actively flinging; stop momentum cleanly without capturing the pointer.
+    if (target.closest(VERTICAL_DRAG_EXCLUDED)) {
+      cancelMomentum();
+      return;
+    }
+    const caughtActiveScroll = momentumFrame !== null;
+    const resolved = caughtActiveScroll ? scrollTarget : resolveTarget(target);
+    if (!resolved) return;
+    if (claimedByOther(event.pointerId, owner)) return;
+    cancelMomentum();
+    scrollTarget = resolved;
+    useConnection = resolved === mainScroller();
+    virtualTop = resolved.scrollTop;
+    pointerId = event.pointerId;
+    startX = event.clientX;
+    startY = event.clientY;
+    lastY = event.clientY;
+    const downTime = pointerEventTime(event);
+    lastTouchMoveTime = downTime;
+    estimator.start(downTime);
+    touchTracker.reset();
+    touchTracker.addPosition(downTime, 0);
+    // The press only stops the list, with a finger too: `scrollable` consumes it
+    // (`startDragImmediately`), so the card under it gets no click (TCH-02).
+    suppressNextClick = caughtActiveScroll;
+    dragging = caughtActiveScroll;
+    if (dragging) {
+      claimPointer(event.pointerId, owner);
+      setInProgress(true);
+      clearSelectionIn(node);
+    }
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
+  }
+
+  function onPointerMove(event: PointerEvent) {
+    if (pointerId === null || event.pointerId !== pointerId) return;
+    if (!dragging && claimedByOther(pointerId, owner)) {
+      stopTracking();
+      return;
+    }
+    const axisDelta = event.clientY - lastY;
+    for (const sample of pointerSamples(event)) {
+      const sampleDelta = sample.y - lastY;
+      estimator.addDelta(sample.time, sampleDelta);
+      if (sampleDelta !== 0) {
+        touchTracker.addPosition(sample.time, sample.y - startY);
+        lastTouchMoveTime = sample.time;
+      }
+      lastY = sample.y;
+    }
+    if (!dragging) {
+      const totalAlong = event.clientY - startY;
+      const along = Math.abs(totalAlong);
+      const across = Math.abs(event.clientX - startX);
+      const mouse = pointerType === "mouse";
+      // Mouse: `min(touchSlop, 8 dp)` and `alongAxis >= acrossAxis`; touch: Compose's
+      // orientation-locked slop counts the vertical axis only.
+      const slop = (mouse ? Math.min(COMPOSE_TOUCH_SLOP_DP, DRAG_TOUCH_SLOP_DP) : COMPOSE_TOUCH_SLOP_DP) * CSS_PX_PER_DP;
+      if (along < slop || (mouse && along < across)) return;
+      if (!claimPointer(pointerId, owner)) {
+        stopTracking();
+        return;
+      }
+      dragging = true;
+      setInProgress(true);
+      clearSelectionIn(node);
+      event.preventDefault();
+      const postSlopDelta = totalAlong - Math.sign(totalAlong) * slop;
+      if (postSlopDelta !== 0) dispatchNestedScroll(postSlopDelta, "user");
+      return;
+    }
+    event.preventDefault();
+    if (axisDelta !== 0) dispatchNestedScroll(axisDelta, "user");
+  }
+
+  function calculateTouchVelocity(releaseTime: number): number {
+    return calculateTouchAxisVelocity(touchTracker, lastTouchMoveTime, releaseTime);
+  }
+
+  function release(event: PointerEvent, fling: boolean) {
+    if (pointerId === null || event.pointerId !== pointerId) return;
+    const wasDragging = dragging;
+    let velocity = 0;
+    if (wasDragging && fling) {
+      const releaseTime = pointerEventTime(event);
+      velocity =
+        pointerType === "mouse"
+          ? estimator.calculateAxisVelocity(
+              releaseTime,
+              DRAG_MIN_FLING_VELOCITY_DP_PER_SEC * CSS_PX_PER_DP,
+              DRAG_MAX_FLING_VELOCITY_DP_PER_SEC * CSS_PX_PER_DP,
+            )
+          : calculateTouchVelocity(releaseTime);
+    }
+    stopTracking();
+    if (!wasDragging) return;
+    if (clickFollowsDrag(pointerType)) suppressNextClick = true;
+    performNestedFling(velocity);
+  }
+
+  const onPointerUp = (event: PointerEvent) => release(event, true);
+  const onPointerCancel = (event: PointerEvent) => release(event, false);
+
+  function onClickCapture(event: MouseEvent) {
+    if (!suppressNextClick) return;
+    suppressNextClick = false;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  function onKeyDown(event: KeyboardEvent) {
+    suppressNextClick = false;
+    if (FLING_CANCEL_KEYS.has(event.key.toLowerCase())) cancelMomentum();
+  }
+
+  node.addEventListener("pointerdown", onPointerDown);
+  node.addEventListener("click", onClickCapture, true);
+  node.addEventListener("wheel", cancelMomentum, { passive: true });
+  window.addEventListener("keydown", onKeyDown, true);
+
+  return {
+    update(next) {
+      options = next ?? {};
+    },
+    destroy() {
+      cancelMomentum();
+      stopTracking();
+      delete node.dataset.dragScrollY;
+      node.removeEventListener("pointerdown", onPointerDown);
+      node.removeEventListener("click", onClickCapture, true);
+      node.removeEventListener("wheel", cancelMomentum);
+      window.removeEventListener("keydown", onKeyDown, true);
     },
   };
 };

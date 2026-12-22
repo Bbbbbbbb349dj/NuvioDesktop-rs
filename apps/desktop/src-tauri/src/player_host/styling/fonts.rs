@@ -1,21 +1,63 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     fs,
     io::{self, Read, Write},
     path::Path,
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
 const LIMIT: u64 = 10 * 1024 * 1024;
 
-#[derive(Serialize, Deserialize, Clone)]
+/// The manifest is read, moved to content ids and rewritten in one step: the settings page and a
+/// starting player can ask at the same time.
+static MANIFEST: Mutex<()> = Mutex::new(());
+
+fn manifest() -> MutexGuard<'static, ()> {
+    MANIFEST.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Font {
     pub id: String,
     pub name: String,
+    #[serde(default, rename = "legacyIds", skip_serializing_if = "Vec::is_empty")]
+    pub legacy_ids: Vec<String>,
+}
+
+/// Same file, same id on every device: a UUIDv8 built from the file's SHA-256 (`subtitleFontId`).
+pub(crate) fn font_id(bytes: &[u8]) -> String {
+    let mut hash = [0; 16];
+    hash.copy_from_slice(&Sha256::digest(bytes)[..16]);
+    hash[6] = (hash[6] & 0x0f) | 0x80;
+    hash[8] = (hash[8] & 0x3f) | 0x80;
+    format!("custom-{}", Uuid::from_bytes(hash))
+}
+
+/// Maps an id saved before ids were derived from the file to the id the same font has now.
+pub(crate) fn current_id(root: &Path, id: &str) -> String {
+    if !id.starts_with("custom-") {
+        return id.to_owned();
+    }
+    installed(root)
+        .ok()
+        .and_then(|fonts| {
+            fonts
+                .into_iter()
+                .find(|font| font.legacy_ids.iter().any(|old| old == id))
+        })
+        .map_or_else(|| id.to_owned(), |font| font.id)
 }
 
 pub(crate) fn installed(root: &Path) -> io::Result<Vec<Font>> {
+    let _manifest = manifest();
+    read_manifest(root)
+}
+
+fn read_manifest(root: &Path) -> io::Result<Vec<Font>> {
     let bytes = match fs::read(root.join("fonts.json")) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         result => result?,
@@ -25,9 +67,37 @@ pub(crate) fn installed(root: &Path) -> io::Result<Vec<Font>> {
         font.id
             .strip_prefix("custom-")
             .is_some_and(|id| Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id))
-            && root.join(&font.id).is_file()
     });
+    let mut fonts = migrate_legacy_ids(root, fonts)?;
+    fonts.retain(|font| root.join(&font.id).is_file());
     Ok(fonts)
+}
+
+/// Random ids made the synced font choice point to a file missing on every other device.
+fn migrate_legacy_ids(root: &Path, fonts: Vec<Font>) -> io::Result<Vec<Font>> {
+    // The version nibble: only ids derived from the file are UUIDv8.
+    let is_content_id = |id: &str| id.as_bytes().get("custom-".len() + 14) == Some(&b'8');
+    if fonts.iter().all(|font| is_content_id(&font.id)) {
+        return Ok(fonts);
+    }
+    let mut migrated = Vec::new();
+    let mut seen = HashSet::new();
+    for mut font in fonts {
+        if !is_content_id(&font.id)
+            && let Ok(bytes) = fs::read(root.join(&font.id))
+        {
+            let id = font_id(&bytes);
+            write(root, &id, &bytes)?;
+            let _ = fs::remove_file(root.join(&font.id));
+            let old = std::mem::replace(&mut font.id, id);
+            font.legacy_ids.push(old);
+        }
+        if seen.insert(font.id.clone()) {
+            migrated.push(font);
+        }
+    }
+    write(root, "fonts.json", &serde_json::to_vec(&migrated)?)?;
+    Ok(migrated)
 }
 
 pub(crate) fn family(bytes: &[u8]) -> io::Result<String> {
@@ -56,13 +126,12 @@ pub(crate) fn import(root: &Path, path: &Path) -> io::Result<String> {
     fs::File::open(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
     family(&bytes)?;
     fs::create_dir_all(root)?;
-    let mut fonts = installed(root)?;
-    for font in &fonts {
-        if fs::read(root.join(&font.id))? == bytes {
-            return Ok(font.id.clone());
-        }
+    let _manifest = manifest();
+    let mut fonts = read_manifest(root)?;
+    let id = font_id(&bytes);
+    if fonts.iter().any(|font| font.id == id) {
+        return Ok(id);
     }
-    let id = format!("custom-{}", Uuid::new_v4());
     let name = path
         .file_stem()
         .unwrap_or_default()
@@ -71,7 +140,11 @@ pub(crate) fn import(root: &Path, path: &Path) -> io::Result<String> {
         .chars()
         .take(80)
         .collect();
-    fonts.push(Font { id: id.clone(), name });
+    fonts.push(Font {
+        id: id.clone(),
+        name,
+        legacy_ids: Vec::new(),
+    });
     write(root, &id, &bytes)?;
     if let Err(error) = write(root, "fonts.json", &serde_json::to_vec(&fonts)?) {
         let _ = fs::remove_file(root.join(&id));
@@ -81,7 +154,8 @@ pub(crate) fn import(root: &Path, path: &Path) -> io::Result<String> {
 }
 
 pub(crate) fn remove(root: &Path, id: &str) -> io::Result<()> {
-    let mut fonts = installed(root)?;
+    let _manifest = manifest();
+    let mut fonts = read_manifest(root)?;
     if let Some(index) = fonts.iter().position(|font| font.id == id) {
         fonts.remove(index);
         write(root, "fonts.json", &serde_json::to_vec(&fonts)?)?;

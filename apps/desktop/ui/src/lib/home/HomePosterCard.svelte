@@ -276,6 +276,7 @@
   /* Material `labelSmall` (not overridden by `NuvioTypography`): 11 sp / 16 sp, Medium. */
   .detail {
     color: var(--nuvio-text-muted);
+    font-family: system-ui, sans-serif;
     font-size: calc(11px * var(--nuvio-font-scale));
     line-height: calc(16px * var(--nuvio-font-scale));
     font-weight: 500;

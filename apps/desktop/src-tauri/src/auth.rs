@@ -218,6 +218,17 @@ impl Shell {
         Ok(shell)
     }
 
+    /// A local-mode shell (no account service): an active account backed by `root/nuvio.db`.
+    #[cfg(test)]
+    pub(crate) fn open_local(root: PathBuf, cache: PathBuf) -> Result<Self, String> {
+        Self::from_config(root, cache, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sign_out_for_tests(&self) {
+        self.disconnect(|| {});
+    }
+
     pub fn active(&self) -> Option<Arc<ApiState>> {
         self.api.read().expect("API lock").clone()
     }
@@ -439,22 +450,46 @@ pub async fn auth_submit(
     signup: bool,
 ) -> Result<Status, String> {
     let _guard = shell.transition.lock().await;
-    let accounts = shell.configured()?;
+    let accounts = shell.configured().map_err(|error| {
+        log::warn!("email sign-in or sign-up failed: {error}");
+        String::new()
+    })?;
     if email.trim().is_empty() || password.encode_utf16().count() < 6 {
-        return Err("Invalid credentials".into());
+        // The form never submits these (`AuthScreen` checks the same); the generic message.
+        return Err(String::new());
     }
-    if signup {
-        accounts
-            .sign_up(&email, &password)
-            .await
-            .map_err(|error| error.to_string())?;
+    let result = if signup {
+        accounts.sign_up(&email, &password).await.map(|_| ())
     } else {
-        accounts
-            .sign_in(&email, &password)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
+        accounts.sign_in(&email, &password).await.map(|_| ())
+    };
+    result.map_err(|error| submit_failure(signup, error))?;
     status_and_sync(&app, &shell).await
+}
+
+/// `signInWithEmail` / `signUpWithEmail` failures. Upstream logs the exception (`log.e(e)`); this
+/// logs only a reason (never the e-mail, the password, tokens or the service address). The error
+/// is the text the form shows: the server's description (`safeAuthErrorDescription()`), or empty
+/// for the generic `auth_sign_in_failed` / `auth_sign_up_failed` (a network failure, a rejection
+/// without a description, an unreadable answer).
+fn submit_failure(signup: bool, error: AuthError) -> String {
+    let action = if signup { "sign-up" } else { "sign-in" };
+    log::warn!("email {action} failed: {}", submit_failure_reason(&error));
+    match error {
+        AuthError::RejectedDetail(_, description) => description,
+        _ => String::new(),
+    }
+}
+
+fn submit_failure_reason(error: &AuthError) -> String {
+    match error {
+        AuthError::Transport => "network error, the account service did not answer".to_owned(),
+        AuthError::Rejected(status) => format!("rejected with HTTP {status}, no description"),
+        AuthError::RejectedDetail(status, _) => {
+            format!("rejected with HTTP {status} and a server description")
+        }
+        other => other.to_string(),
+    }
 }
 
 #[tauri::command]
@@ -640,6 +675,32 @@ fn server_switch_error(error: &AuthError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_in_failures_show_only_the_server_description() {
+        let detail = AuthError::RejectedDetail(400, "Invalid login credentials".into());
+        assert_eq!(submit_failure(false, detail), "Invalid login credentials");
+        for error in [
+            AuthError::Transport,
+            AuthError::Rejected(500),
+            AuthError::InvalidResponse,
+            AuthError::Configuration,
+        ] {
+            assert_eq!(submit_failure(false, error), "", "generic message");
+        }
+        assert_eq!(
+            submit_failure_reason(&AuthError::RejectedDetail(400, "private text".into())),
+            "rejected with HTTP 400 and a server description"
+        );
+        assert_eq!(
+            submit_failure_reason(&AuthError::Transport),
+            "network error, the account service did not answer"
+        );
+        assert_eq!(
+            submit_failure_reason(&AuthError::Rejected(503)),
+            "rejected with HTTP 503, no description"
+        );
+    }
 
     #[tokio::test]
     async fn local_startup_keeps_the_existing_database() {

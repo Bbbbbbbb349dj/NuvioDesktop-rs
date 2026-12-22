@@ -303,13 +303,15 @@
     fill: var(--nuvio-accent);
   }
 
-  :global(.row) {
+  /* Only this section's row: an unscoped `:global(.row)` gave every `.row` of the app a
+     horizontal scroller (LXV-14). */
+  .trailers :global(.row) {
     display: flex;
     overflow-x: auto;
     scrollbar-width: none;
   }
 
-  :global(.row)::-webkit-scrollbar {
+  .trailers :global(.row)::-webkit-scrollbar {
     display: none;
   }
 

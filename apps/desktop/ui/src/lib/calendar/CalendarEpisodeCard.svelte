@@ -163,7 +163,9 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  :global(.status) {
+  /* Only this card's status badge: an unscoped `:global(.status)` moved every `.status` element
+     of the app to the top-right corner of its positioned ancestor (LXV-14). */
+  .card > :global(.status) {
     position: absolute;
     top: 7px;
     right: 7px;

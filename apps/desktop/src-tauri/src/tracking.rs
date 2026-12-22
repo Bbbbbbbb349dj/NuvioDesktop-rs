@@ -26,6 +26,8 @@ pub struct TrackingSettingsUiState {
     pub more_like_this_source: MoreLikeThisSource,
     pub continue_watching_days_cap: i32,
     pub simkl_anime_id_preference: SimklAnimeIdPreference,
+    #[serde(rename = "mdbListWatchedThresholdPercent")]
+    pub mdblist_watched_threshold_percent: i32,
     pub rating_source: Option<TrackingProviderId>,
     pub connected_providers: Vec<TrackingProviderId>,
 }
@@ -105,6 +107,7 @@ fn build_ui_state(api: &ApiState) -> TrackingSettingsUiState {
         more_like_this_source: settings.more_like_this_source,
         continue_watching_days_cap: settings.continue_watching_days_cap,
         simkl_anime_id_preference: settings.simkl_anime_id_preference,
+        mdblist_watched_threshold_percent: settings.mdblist_watched_threshold_percent,
         rating_source: settings.rating_source,
         connected_providers,
     }

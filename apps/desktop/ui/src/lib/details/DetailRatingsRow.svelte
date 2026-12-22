@@ -1,8 +1,8 @@
 <script lang="ts" module>
   import type { MetaExternalRating } from "../api";
 
-  // `DetailMetaInfo.kt` at `upstream/Dev` @ `3bc13a527`: `ratingVisuals` (display order, logo,
-  // logo width, value color, format) and `RottenTomatoesStatus` (`RottenTomatoesRating.kt`).
+  // `DetailMetaInfo.kt` at `upstream/Dev` @ `7ecfd69ec`: `ratingVisuals` (logo, logo width,
+  // value color, format) and `RottenTomatoesStatus` (`RottenTomatoesRating.kt`).
 
   type RatingVisuals = {
     source: string;
@@ -33,7 +33,7 @@
       valueColor: "#F5C518",
       format: formatOneDecimal,
     },
-    { source: "tmdb", displayNameKey: "source_tmdb", logo: "rating_tmdb", logoWidth: 16, valueColor: "#01B4E4", format: formatWhole },
+    { source: "tmdb", displayNameKey: "source_tmdb", logo: "rating_tmdb_small", logoWidth: 16, valueColor: "#01B4E4", format: formatWhole },
     { source: "trakt", displayNameKey: "source_trakt", logo: "rating_trakt", logoWidth: 16, valueColor: "#ED1C24", format: formatWhole },
     {
       source: "letterboxd",
@@ -76,6 +76,7 @@
       format: formatWhole,
     },
   ];
+  const VISUALS_BY_SOURCE = new Map(RATING_VISUALS.map((visuals) => [visuals.source, visuals]));
 
   type RottenTomatoesStatus = "FRESH" | "ROTTEN" | "CERTIFIED_FRESH" | "HOT" | "STALE" | "VERIFIED_HOT";
 
@@ -117,33 +118,43 @@
   import { t } from "../i18n.svelte";
 
   import { desktopDragScroll } from "../desktopDragScroll";
+  import { orderRatingsForDisplay } from "./ratingDisplay";
 
-  // `DetailRatingsRow` / `RatingsRow`: the ratings in display order, 14 dp apart, each a logo
-  // (16 dp high, 24 dp for certified/verified), 4 dp, and the value in titleSmall Bold.
-  let { ratings, maxItems = Number.POSITIVE_INFINITY }: { ratings: MetaExternalRating[]; maxItems?: number } =
-    $props();
+  // `DetailRatingsRow` / `RatingsRow`: the ratings in the user's provider order, 14 dp apart, each
+  // a logo (16 dp high, 24 dp for certified/verified), 4 dp, and the value in titleSmall Bold.
+  let {
+    ratings,
+    order = [],
+    maxItems = Number.POSITIVE_INFINITY,
+  }: { ratings: MetaExternalRating[]; order?: string[]; maxItems?: number } = $props();
 
-  const availableLogos = new Set(["rating_imdb", "rating_tmdb", "rating_trakt", "rating_letterboxd", "rating_metacritic"]);
+  // Only these provider logos are bundled in this repository (IMPORT_ASSETS.tsv).
+  const availableLogos = new Map([
+    ["rating_imdb", "rating_imdb"],
+    ["rating_tmdb_small", "rating_tmdb"],
+    ["rating_trakt", "rating_trakt"],
+    ["rating_letterboxd", "rating_letterboxd"],
+    ["rating_metacritic", "rating_metacritic"],
+  ]);
 
-  const ordered = $derived.by(() => {
-    const bySource = new Map(ratings.map((rating) => [rating.source, rating]));
-    return RATING_VISUALS.flatMap((visuals) => {
-      const rating = bySource.get(visuals.source);
-      if (!rating) return [];
+  const ordered = $derived(
+    orderRatingsForDisplay(ratings, order, maxItems).flatMap((rating) => {
+      const visuals = VISUALS_BY_SOURCE.get(rating.source);
+      if (!visuals) return [];
       const status = rottenTomatoesStatus(rating);
-      const logoKey = logoFor(visuals, status);
+      const logoFile = availableLogos.get(logoFor(visuals, status));
       const logoHeight = status === "CERTIFIED_FRESH" || status === "VERIFIED_HOT" ? 24 : 16;
       return [
         {
           visuals,
           text: visuals.format(rating.value),
-          logo: availableLogos.has(logoKey) ? `/images/${logoKey}.png` : null,
+          logo: logoFile ? `/images/${logoFile}.png` : null,
           logoHeight,
           logoWidth: Math.max(visuals.logoWidth, logoHeight),
         },
       ];
-    }).slice(0, maxItems);
-  });
+    }),
+  );
 </script>
 
 {#if ordered.length > 0}

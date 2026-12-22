@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { streamBadgeMatchKey, mergeStreamBadgeMatches } from "../apps/desktop/ui/src/lib/streamBadges.ts";
+import { readFileSync } from "node:fs";
+import {
+  streamBadgeMatchKey,
+  mergeStreamBadgeMatches,
+  streamBadgeEventMatches,
+} from "../apps/desktop/ui/src/lib/streamBadges.ts";
 
 const stream = (name, url = "https://example.test/a.mp4", badges = []) => ({
   name,
@@ -24,4 +29,26 @@ test("match key ignores url and merge adds badges by key without touching others
   assert.equal(merged[1], untouched);
   const groups = [group, untouched];
   assert.equal(mergeStreamBadgeMatches(groups, "a", { unknown: [{ name: "NOPE" }] }), groups);
+});
+
+// An episode is searched with its video id (STR-11), and the backend sends the matched badges under
+// that id; the Streams panel compared them with the series id and dropped every one for episodes.
+test("badge events are taken for the id the search was sent with, also for an episode", () => {
+  const episodeSearch = { kind: "series", id: "tt0000001:1:1", season: 1, episode: 1 };
+  const event = (id, season = 1, episode = 1) => ({ kind: "series", id, season, episode, matched: {} });
+  assert.equal(streamBadgeEventMatches(event("tt0000001:1:1"), episodeSearch), true);
+  assert.equal(streamBadgeEventMatches(event("tt0000001"), episodeSearch), false, "the series id is not the search");
+  assert.equal(streamBadgeEventMatches(event("tt0000001:1:2", 1, 2), episodeSearch), false, "another episode");
+  assert.equal(streamBadgeEventMatches(event("tt0000001:1:1"), null), false, "no search yet");
+  const movieSearch = { kind: "movie", id: "tt0000002", season: null, episode: null };
+  assert.equal(
+    streamBadgeEventMatches({ kind: "movie", id: "tt0000002", season: null, episode: null }, movieSearch),
+    true,
+  );
+
+  const panel = readFileSync(new URL("../apps/desktop/ui/src/views/StreamsPanel.svelte", import.meta.url), "utf8");
+  assert.match(panel, /const id = targetId;\n\s*badgeSearch = \{ kind, id, season: episode\?\.season \?\? null, episode: episode\?\.episode \?\? null \};/);
+  assert.match(panel, /if \(!streamBadgeEventMatches\(payload, badgeSearch\)\) return;/);
+  assert.match(panel, /streamsBadgesCancel\(badgeSearch\.kind, badgeSearch\.id, badgeSearch\.season, badgeSearch\.episode\)/);
+  assert.doesNotMatch(panel, /payload\.id !== meta\.id/);
 });

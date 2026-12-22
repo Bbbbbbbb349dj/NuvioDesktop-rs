@@ -148,8 +148,8 @@ mod services {
         pub required: bool,
     }
     impl Entry {
-        pub fn has_required_extra(&self) -> bool {
-            self.required
+        pub fn shows_on_home(&self) -> bool {
+            !self.required
         }
     }
     #[derive(Clone)]

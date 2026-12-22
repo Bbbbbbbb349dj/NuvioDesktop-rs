@@ -8,6 +8,7 @@
   import { fastOutSlowInEasing } from "../motion";
   import ShelfRow from "../ShelfRow.svelte";
   import Icon from "../Icon.svelte";
+  import { ratingLogo } from "./ratingDisplay";
   import { storageKey } from "../session.svelte";
   import {
     imageUrl,
@@ -91,19 +92,32 @@
     if (anchor) onEpisodeLongPress(video, anchor);
   }
 
+  let pressOrigin: { x: number; y: number } | null = null;
+
   function onPointerDown(event: PointerEvent, action: () => void) {
     if (event.button !== 0) return;
     pressElement = event.currentTarget as HTMLElement;
     longPressed = false;
+    pressOrigin = { x: event.clientX, y: event.clientY };
     clearTimeout(pressTimer);
     pressTimer = setTimeout(() => {
       longPressed = true;
+      pressOrigin = null;
       action();
     }, LONG_PRESS_MS);
   }
 
+  // A press that moves past the 8 dp slop is a drag (the row's or, TST-10, the page's), which
+  // consumes the pointer in Compose and cancels the long press, as on the poster and Continue
+  // Watching cards.
+  function onPressPointerMove(event: PointerEvent) {
+    if (!pressOrigin) return;
+    if (Math.hypot(event.clientX - pressOrigin.x, event.clientY - pressOrigin.y) > 8) cancelPress();
+  }
+
   function cancelPress() {
     clearTimeout(pressTimer);
+    pressOrigin = null;
   }
 
   function onPressClick(action: () => void) {
@@ -316,6 +330,8 @@
   }
 </script>
 
+<svelte:window onpointermove={onPressPointerMove} />
+
 <div class="series" class:on-backdrop={onBackdrop} style={`--page-pad:${pagePadding}px`}>
   {#if seasons.length > 1}
     <!-- `SeriesSeasonSelector` -->
@@ -453,7 +469,7 @@
                   {#if dateLabel}<span class="list-date">{dateLabel}</span>{/if}
                   {#if ratingLabel}
                     <span class="episode-rating">
-                      {#if APP_FEATURE_POLICY.imdbRatingLogoEnabled}<img src="/images/rating_imdb.png" alt={t("source_imdb")} style="width:24px;height:12px" />{/if}{ratingLabel}
+                      {#if APP_FEATURE_POLICY.imdbRatingLogoEnabled}<img {...ratingLogo("rating_imdb")} alt={t("source_imdb")} style="width:24px;height:12px" />{/if}{ratingLabel}
                     </span>
                   {/if}
                 </span>
@@ -550,7 +566,7 @@
                   <span class="episode-rating">
                     {#if APP_FEATURE_POLICY.imdbRatingLogoEnabled}
                       <img
-                        src="/images/rating_imdb.png"
+                        {...ratingLogo("rating_imdb")}
                         alt={t("source_imdb")}
                         style={`width:${card.logoW}px;height:${card.logoH}px`}
                       />
@@ -925,6 +941,7 @@
   /* `EpisodeAvailabilityBadge`: 0xCC5D4037, 4 dp corners, 6 × 3 dp, labelSmall SemiBold white,
      one line. */
   .availability-badge {
+    font-family: system-ui, sans-serif;
     position: absolute;
     z-index: 1;
     padding: 3px 6px;
@@ -960,6 +977,7 @@
 
   /* bodySmall, white 0.86. */
   .episode-overview {
+    font-family: system-ui, sans-serif;
     color: rgb(255 255 255 / 86%);
     display: -webkit-box;
     -webkit-box-orient: vertical;

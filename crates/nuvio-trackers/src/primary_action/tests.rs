@@ -94,6 +94,38 @@ fn resume_prompt_next_episode_needs_no_artwork() {
     assert!(next_released_episode(&meta, 1, 3, TODAY, NOW).is_none());
 }
 
+// Upstream PR #3008 (`decideSeriesPrimaryAction_prefers_resume_when_watchedRecord_is_behind`).
+#[test]
+fn a_completion_behind_the_resume_keeps_it_in_furthest_mode_only() {
+    let videos = (1..=5)
+        .map(|episode| video(&format!("ep{episode}"), 2, episode, Some("2026-03-01")))
+        .collect();
+    let meta = show(videos);
+    let resume = [progress(2, 4, 100, 15_000, false)];
+    let decide = |watched: &[WatchedItem], prefer_furthest: bool| {
+        series_primary_action(
+            &meta,
+            &resume,
+            watched,
+            |_| false,
+            TODAY,
+            NOW,
+            prefer_furthest,
+            false,
+            false,
+        )
+        .expect("action")
+    };
+    let kept = decide(&[mark(2, 2, 300)], true);
+    assert_eq!(kept.label, "Resume S2 E4");
+    assert_eq!(kept.resume_position_ms, Some(15_000));
+    // Recency mode: any newer completion retires the resume.
+    let recency = decide(&[mark(2, 2, 300)], false);
+    assert_eq!(recency.label, "Next Up \u{2022} S2 E3");
+    // The same episode, newer, retires it in furthest mode too.
+    assert_eq!(decide(&[mark(2, 4, 300)], true).label, "Next Up \u{2022} S2 E5");
+}
+
 #[test]
 fn restarts_completed_series_from_first_episode() {
     let meta = MetaDetails {

@@ -23,6 +23,9 @@ use tokio::sync::watch;
 
 use crate::api::ApiState;
 
+/// Log target of the stream search timings (TST-18): one line per step, never a URL.
+pub(crate) const LOG: &str = "nuvio::streams";
+
 /// `COMPLETED_TTL_MS`.
 pub(crate) const COMPLETED_TTL: Duration = Duration::from_secs(15 * 60);
 /// `MAX_SESSIONS`.
@@ -85,6 +88,8 @@ impl StreamLoadCompletion {
 #[derive(Clone, Default)]
 struct Progress {
     completions: Vec<Arc<StreamLoadCompletion>>,
+    /// When each completion was reported, for the timing log.
+    reported_at: Vec<Instant>,
     complete: bool,
 }
 
@@ -129,9 +134,10 @@ impl Reporter {
             return;
         }
         let completion = Arc::new(completion);
-        self.0
-            .progress
-            .send_modify(|progress| progress.completions.push(completion));
+        self.0.progress.send_modify(|progress| {
+            progress.completions.push(completion);
+            progress.reported_at.push(Instant::now());
+        });
     }
 }
 
@@ -139,16 +145,32 @@ impl Reporter {
 pub(crate) struct StreamSearchSubscription {
     receiver: watch::Receiver<Progress>,
     emitted: usize,
+    /// The results that were in when this listener joined.
+    held: usize,
 }
 
 impl StreamSearchSubscription {
+    fn new(receiver: watch::Receiver<Progress>) -> Self {
+        let held = receiver.borrow().completions.len();
+        Self {
+            receiver,
+            emitted: 0,
+            held,
+        }
+    }
+
     pub(crate) async fn next(&mut self) -> Option<Arc<StreamLoadCompletion>> {
+        self.next_with_wait().await.map(|(completion, _)| completion)
+    }
+
+    /// [`Self::next`] and how long the result waited for it since it was reported; `None` for
+    /// a result that was already in when this listener joined.
+    pub(crate) async fn next_with_wait(&mut self) -> Option<(Arc<StreamLoadCompletion>, Option<Duration>)> {
         loop {
             {
                 let progress = self.receiver.borrow_and_update();
-                if let Some(completion) = progress.completions.get(self.emitted) {
-                    self.emitted += 1;
-                    return Some(Arc::clone(completion));
+                if let Some(next) = take_next(&progress, &mut self.emitted, self.held) {
+                    return Some(next);
                 }
                 if progress.complete {
                     return None;
@@ -156,14 +178,25 @@ impl StreamSearchSubscription {
             }
             if self.receiver.changed().await.is_err() {
                 let progress = self.receiver.borrow();
-                let completion = progress.completions.get(self.emitted).cloned();
-                if completion.is_some() {
-                    self.emitted += 1;
-                }
-                return completion;
+                return take_next(&progress, &mut self.emitted, self.held);
             }
         }
     }
+}
+
+/// The result after the `emitted` ones, and how long it waited since it was reported (`None`
+/// for the `held` ones, in before the listener joined).
+fn take_next(
+    progress: &Progress,
+    emitted: &mut usize,
+    held: usize,
+) -> Option<(Arc<StreamLoadCompletion>, Option<Duration>)> {
+    let completion = Arc::clone(progress.completions.get(*emitted)?);
+    let waited = (*emitted >= held)
+        .then(|| progress.reported_at.get(*emitted).map(Instant::elapsed))
+        .flatten();
+    *emitted += 1;
+    Some((completion, waited))
 }
 
 type Clock = Box<dyn Fn() -> Instant + Send + Sync>;
@@ -200,32 +233,68 @@ impl StreamSearchSessions {
     {
         let (session, created) = {
             let mut sessions = self.lock();
-            self.remove_expired_locked(&mut sessions);
-            remove_obsolete_locked(&mut sessions, &key);
+            let expired = self.remove_expired_locked(&mut sessions);
+            let obsolete = remove_obsolete_locked(&mut sessions, &key);
             let position = sessions.iter().position(|(existing, _)| *existing == key);
             match position {
                 Some(index) if force_refresh => {
                     let (_, session) = sessions.remove(index);
                     session.cancel();
+                    log::info!(
+                        target: LOG,
+                        "search session miss for {} {}: refresh asked",
+                        key.kind,
+                        key.video_id
+                    );
                     self.insert_locked(&mut sessions, key.clone())
                 }
                 Some(index) => {
-                    log::debug!("joining source search for {} {}", key.kind, key.video_id);
-                    (Arc::clone(&sessions[index].1), false)
+                    let held = &sessions[index].1;
+                    // TST-28: a cache hit, told apart from a new search in the testers' logs.
+                    log::info!(
+                        target: LOG,
+                        "search session reused for {} {} ({} results in, {})",
+                        key.kind,
+                        key.video_id,
+                        held.progress.borrow().completions.len(),
+                        match held.completed_at() {
+                            Some(at) => format!(
+                                "finished {} s ago",
+                                (self.clock)().saturating_duration_since(at).as_secs()
+                            ),
+                            None => "still running".to_owned(),
+                        }
+                    );
+                    (Arc::clone(held), false)
                 }
-                None => self.insert_locked(&mut sessions, key.clone()),
+                None => {
+                    log::info!(
+                        target: LOG,
+                        "search session miss for {} {}: {}{}",
+                        key.kind,
+                        key.video_id,
+                        miss_reason(&key, &expired, &obsolete),
+                        if force_refresh { " (refresh asked)" } else { "" }
+                    );
+                    self.insert_locked(&mut sessions, key.clone())
+                }
             }
         };
-        let subscription = StreamSearchSubscription {
-            receiver: session.progress.subscribe(),
-            emitted: 0,
-        };
+        let subscription = StreamSearchSubscription::new(session.progress.subscribe());
         if created {
             let store = Arc::clone(self);
             let running = Arc::clone(&session);
             let work = launch(Reporter(Arc::clone(&session)));
+            let started = Instant::now();
             let handle = tauri::async_runtime::spawn(async move {
                 work.await;
+                log::info!(
+                    target: LOG,
+                    "source search for {} {} finished after {} ms",
+                    key.kind,
+                    key.video_id,
+                    started.elapsed().as_millis()
+                );
                 store.complete(&key, &running);
             });
             let mut task = session.task.lock().unwrap_or_else(|e| e.into_inner());
@@ -291,17 +360,24 @@ impl StreamSearchSessions {
         }
     }
 
-    fn remove_expired_locked(&self, sessions: &mut Vec<(StreamSearchKey, Arc<Session>)>) {
+    /// Drops the searches finished more than the TTL ago and returns their keys.
+    fn remove_expired_locked(
+        &self,
+        sessions: &mut Vec<(StreamSearchKey, Arc<Session>)>,
+    ) -> Vec<StreamSearchKey> {
         let now = (self.clock)();
-        sessions.retain(|(_, session)| {
+        let mut removed = Vec::new();
+        sessions.retain(|(key, session)| {
             let expired = session
                 .completed_at()
                 .is_some_and(|completed_at| now.saturating_duration_since(completed_at) >= COMPLETED_TTL);
             if expired {
                 session.cancel();
+                removed.push(key.clone());
             }
             !expired
         });
+        removed
     }
 
     #[cfg(test)]
@@ -311,17 +387,59 @@ impl StreamSearchSessions {
 }
 
 /// `removeObsoleteLocked`: another profile's searches, and searches for the same episode with an
-/// older source setup, are dropped.
-fn remove_obsolete_locked(sessions: &mut Vec<(StreamSearchKey, Arc<Session>)>, requested: &StreamSearchKey) {
+/// older source setup, are dropped. Returns the dropped keys.
+fn remove_obsolete_locked(
+    sessions: &mut Vec<(StreamSearchKey, Arc<Session>)>,
+    requested: &StreamSearchKey,
+) -> Vec<StreamSearchKey> {
+    let mut removed = Vec::new();
     sessions.retain(|(existing, session)| {
         let other_profile = existing.profile_id != requested.profile_id;
         let older_setup = existing.same_episode(requested)
             && existing.source_configuration != requested.source_configuration;
         if other_profile || older_setup {
             session.cancel();
+            removed.push(existing.clone());
         }
         !(other_profile || older_setup)
     });
+    removed
+}
+
+/// Why no held search answered `key` (TST-28), without the addon URLs the setup carries: the
+/// held one expired, was made with another source setup (which kinds of source changed), or
+/// none was held for this title and episode.
+fn miss_reason(key: &StreamSearchKey, expired: &[StreamSearchKey], obsolete: &[StreamSearchKey]) -> String {
+    if expired.iter().any(|held| held == key) {
+        return format!("the held search expired ({} min)", COMPLETED_TTL.as_secs() / 60);
+    }
+    if let Some(older) = obsolete
+        .iter()
+        .find(|held| held.profile_id == key.profile_id && held.same_episode(key))
+    {
+        return format!(
+            "the held search used another source setup ({} changed)",
+            changed_source_kinds(&older.source_configuration, &key.source_configuration).join(", ")
+        );
+    }
+    "no search held for it".to_owned()
+}
+
+/// The kinds of source (`addon`, `server`, `usenet`, `plugin`, `debrid`) whose entries differ
+/// between two `sourceConfiguration`s.
+fn changed_source_kinds(before: &str, after: &str) -> Vec<&'static str> {
+    const KINDS: [&str; 5] = ["addon", "server", "usenet", "plugin", "debrid"];
+    let entries = |configuration: &str, kind: &str| -> Vec<String> {
+        configuration
+            .split('|')
+            .filter(|part| part.split(':').next() == Some(kind))
+            .map(str::to_owned)
+            .collect()
+    };
+    KINDS
+        .into_iter()
+        .filter(|kind| entries(before, kind) != entries(after, kind))
+        .collect()
 }
 
 fn shared() -> &'static Arc<StreamSearchSessions> {
@@ -332,6 +450,35 @@ fn shared() -> &'static Arc<StreamSearchSessions> {
 /// Drops every held search: the profile changed or the account's data was wiped.
 pub(crate) fn clear() {
     shared().clear();
+}
+
+/// Keeps a webview-supplied label to letters, digits and `_ - : .` (64 characters at most).
+/// Redacted first: without its separators, a URL or a configuration inside an addon's id is no
+/// longer recognised by the log (LOG-08).
+fn clean_label(text: &str) -> String {
+    crate::logging::redact_line(text)
+        .chars()
+        .filter(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | ':' | '.' | ' ')
+        })
+        .take(64)
+        .collect()
+}
+
+/// A timing the webview measured (the Streams panel from opening to its first streams on screen):
+/// the webview's own console never reaches the log file. Async, so it never runs on the main
+/// thread the webview paints with.
+#[tauri::command]
+pub async fn streams_ui_timing(scope: String, step: String, elapsed_ms: f64, count: Option<u32>) {
+    log::info!(
+        target: "nuvio::ui",
+        "{} - {}: {:.0} ms{} [{} ms since start]",
+        clean_label(&scope),
+        clean_label(&step),
+        elapsed_ms.max(0.0),
+        count.map(|count| format!(" ({count})")).unwrap_or_default(),
+        crate::logging::uptime_ms()
+    );
 }
 
 // ---- Targets -----------------------------------------------------------------------------------
@@ -502,6 +649,7 @@ pub(crate) async fn build_targets(
     episode: Option<i32>,
     content_id: Option<&str>,
 ) -> StreamSearchTargets {
+    let started = Instant::now();
     let is_native_server = nuvio_engines::servers::models::ServerItemRef::is_server_id(Some(video_id));
     // Built-in sources are searched on play, so a title can play even with no addon installed.
     let usenet_source = if is_native_server {
@@ -515,11 +663,23 @@ pub(crate) async fn build_targets(
         installed_stream_targets(api, kind, video_id)
     };
     let server_sources = crate::servers_streams::server_sources(api, kind, video_id, season, episode);
+    let local_ms = started.elapsed().as_millis();
+    let plugins_started = Instant::now();
     let plugin_groups = if is_native_server {
         Vec::new()
     } else {
         crate::plugins::runtime_plugin_groups(app, api, kind).await
     };
+    log::info!(
+        target: LOG,
+        "targets for {kind} {video_id}: {} addons, {} servers, {} plugin groups, built-in Usenet {} \
+         ({local_ms} ms, plugins {} ms)",
+        stream_addons.len(),
+        server_sources.len(),
+        plugin_groups.len(),
+        if usenet_source.is_some() { "on" } else { "off" },
+        plugins_started.elapsed().as_millis(),
+    );
     StreamSearchTargets {
         kind: kind.to_owned(),
         video_id: video_id.to_owned(),
@@ -570,9 +730,16 @@ pub(crate) fn launch_stream_search_tasks(
         tasks.push(
             async move {
                 let addon_id = addon.addon_id.clone();
+                let started = Instant::now();
                 let completion = match api
                     .client
-                    .fetch_streams(&addon.manifest, &targets.kind, &targets.video_id, None)
+                    .fetch_streams(
+                        &addon.manifest,
+                        &targets.kind,
+                        &targets.video_id,
+                        force_refresh,
+                        None,
+                    )
                     .await
                 {
                     Ok(streams) => {
@@ -586,10 +753,20 @@ pub(crate) fn launch_stream_search_tasks(
                             .collect();
                         // `withDebridAvailability`: once per search, so every screen joining it
                         // gets the checked streams.
+                        let checked = Instant::now();
                         let streams = nuvio_engines::debrid::availability::with_debrid_availability(
                             streams, &settings, &apis,
                         )
                         .await;
+                        let checked = checked.elapsed();
+                        if checked >= Duration::from_millis(50) {
+                            log::info!(
+                                target: LOG,
+                                "addon \"{}\": debrid cache check took {} ms",
+                                addon.addon_name,
+                                checked.as_millis()
+                            );
+                        }
                         StreamLoadCompletion::Addon {
                             addon_id,
                             streams,
@@ -604,10 +781,11 @@ pub(crate) fn launch_stream_search_tasks(
                         loading: false,
                     },
                     Err(failure) => {
-                        log::debug!(
-                            "streams from {} ({}) failed: {}",
+                        log::info!(
+                            target: LOG,
+                            "addon \"{}\" failed after {} ms: {}",
                             addon.addon_name,
-                            addon.manifest_url,
+                            started.elapsed().as_millis(),
                             crate::api::addon_failure_summary(&failure)
                         );
                         StreamLoadCompletion::Addon {
@@ -628,6 +806,7 @@ pub(crate) fn launch_stream_search_tasks(
         let addon_id = source.addon_id.clone();
         tasks.push(
             async move {
+                let started = Instant::now();
                 let result = crate::servers_streams::streams_for_addon(
                     &api,
                     &targets.kind,
@@ -643,6 +822,13 @@ pub(crate) fn launch_stream_search_tasks(
                     Err(ServerError::Cancelled) => (Vec::new(), None),
                     Err(error) => (Vec::new(), Some(SourceFailure::Server(error.failure()))),
                 };
+                log::info!(
+                    target: LOG,
+                    "server source answered after {} ms: {} streams{}",
+                    started.elapsed().as_millis(),
+                    streams.len(),
+                    if error.is_some() { " (failed)" } else { "" }
+                );
                 reporter.report(StreamLoadCompletion::Addon {
                     addon_id,
                     streams,
@@ -660,6 +846,7 @@ pub(crate) fn launch_stream_search_tasks(
                 (scraper.clone(), group.addon_id.clone(), group.addon_name.clone());
             tasks.push(
                 async move {
+                    let started = Instant::now();
                     let streams = crate::plugins::execute_scraper_streams(
                         &api,
                         &scraper,
@@ -671,6 +858,13 @@ pub(crate) fn launch_stream_search_tasks(
                         targets.episode,
                     )
                     .await;
+                    log::info!(
+                        target: LOG,
+                        "plugin scraper \"{}\" answered after {} ms: {} streams",
+                        scraper.name,
+                        started.elapsed().as_millis(),
+                        streams.len()
+                    );
                     reporter.report(StreamLoadCompletion::PluginScraper {
                         addon_id,
                         streams,
@@ -686,7 +880,15 @@ pub(crate) fn launch_stream_search_tasks(
         // Each update replaces the group; it stays loading until every indexer answered.
         tasks.push(
             async move {
+                let started = Instant::now();
                 crate::usenet::search_stream_source(api, source, &mut |group| {
+                    log::info!(
+                        target: LOG,
+                        "built-in Usenet: {} streams{} after {} ms",
+                        group.streams.len(),
+                        if group.is_loading { ", still searching" } else { "" },
+                        started.elapsed().as_millis()
+                    );
                     reporter.report(StreamLoadCompletion::Addon {
                         addon_id: group.addon_id,
                         streams: group.streams,

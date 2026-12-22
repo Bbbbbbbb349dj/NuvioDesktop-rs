@@ -110,6 +110,13 @@ def run(args, work):
                HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1",
                NO_PROXY="localhost,127.0.0.1")
     env.pop("NUVIO_RS_AUTOPLAY", None)
+    # A clean profile opens maximized (SC-03, upstream `Main.kt:93-114`). The HUD checks
+    # measure a WINDOWED viewport, so start from a saved floating placement of that size.
+    state = Path(env["XDG_CONFIG_HOME"]) / "nuvio-rs"
+    state.mkdir(mode=0o700)
+    (state / "window_state.json").write_text(
+        '{"wasMaximized":false,"geometry":{"x":40,"y":40,'
+        f'"width":{WINDOWED[0]},"height":{WINDOWED[1]}}}}}')
     if not args.shell:
         clip = work / "synthetic playback.mkv"
         sp.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=12",

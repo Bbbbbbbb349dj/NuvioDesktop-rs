@@ -2,7 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
-import { pipPlaceholderVisible } from "../apps/desktop/ui/src/lib/pipOverlay.ts";
+import {
+  nativePlayerState,
+  pipPlaceholderVisible,
+  playerBackdropVisible,
+} from "../apps/desktop/ui/src/lib/pipOverlay.ts";
 import {
   accentGradientStops,
   playerControlsThemeOverrides,
@@ -14,6 +18,49 @@ test("PiP placeholder is shown only while the player is open and in PiP", () => 
   assert.equal(pipPlaceholderVisible(true, false), false);
   assert.equal(pipPlaceholderVisible(false, true), false);
   assert.equal(pipPlaceholderVisible(false, false), false);
+});
+
+// TST-35: the native player is a transparent HUD over the video. A source that gives no frame left
+// the Streams panel showing through it; upstream's player route is black.
+test("the app window is black behind the native player unless it is in PiP", () => {
+  assert.equal(playerBackdropVisible(true, false), true);
+  assert.equal(playerBackdropVisible(true, true), false);
+  assert.equal(playerBackdropVisible(false, false), false);
+  assert.equal(playerBackdropVisible(false, true), false);
+});
+
+test("a source switch keeps the player screen until the host reports its outcome", () => {
+  const state = (open, reason, inPip = false) => nativePlayerState({ open, reason, inPip });
+  assert.deepEqual(state(true, "opened"), { open: true, inPip: false });
+  assert.deepEqual(state(false, "replaced"), { open: true, inPip: false });
+  assert.deepEqual(state(false, "replaced", true), { open: true, inPip: true });
+  assert.deepEqual(state(false, "open-failed"), { open: false, inPip: false });
+  assert.deepEqual(state(false, "back", true), { open: false, inPip: false });
+  assert.deepEqual(nativePlayerState({ open: false }), { open: false, inPip: false });
+
+  // The host side of that contract: once "replaced" was sent, a failed open says so.
+  const host = readFileSync(new URL("../apps/desktop/src-tauri/src/player_host.rs", import.meta.url), "utf8");
+  const replaced = host.indexOf("self.close(app, CLOSE_REASON_REPLACED);");
+  const opened = host.indexOf('self.emit_state(app, session, true, "opened", None);', replaced);
+  assert.ok(replaced > 0 && opened > replaced);
+  const between = host.slice(replaced, opened);
+  assert.doesNotMatch(between, /\?;/, "an early return would leave the app window black");
+  const returns = [...between.matchAll(/\breturn Err\(/g)];
+  assert.equal(returns.length, 1);
+  assert.match(between, /self\.abandon_failed_open\(app, session\);\s*return Err\(/);
+});
+
+test("App.svelte draws the backdrop opaque and over every app layer", () => {
+  const app = readFileSync(new URL("../apps/desktop/ui/src/App.svelte", import.meta.url), "utf8");
+  assert.match(
+    app,
+    /\{:else if playerBackdropVisible\(nativePlayerOpen, nativePlayerInPip\)\}\s*<div class="player-backdrop" aria-hidden="true"><\/div>/,
+  );
+  const rule = app.match(/\n {2}\.player-backdrop \{([^}]*)\}/)?.[1] ?? "";
+  assert.match(rule, /position: fixed;/);
+  assert.match(rule, /inset: 0;/);
+  assert.match(rule, /z-index: 2147483647;/);
+  assert.match(rule, /background: #000;/);
 });
 
 test("player controls theme follows the app palette like PlayerScreenRuntimeUi", () => {

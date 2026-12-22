@@ -83,8 +83,11 @@
       password = "";
       session.status = result;
       if (signup && !result.user) signup = false;
-    } catch {
-      error = signup ? t("auth_sign_up_failed") : t("auth_sign_in_failed");
+    } catch (failure) {
+      // `safeAuthErrorDescription() ?: auth_sign_in_failed`: `auth_submit` fails with the
+      // server's description, or with nothing for the generic message.
+      const description = !guest && typeof failure === "string" ? failure.trim() : "";
+      error = description || (signup ? t("auth_sign_up_failed") : t("auth_sign_in_failed"));
     } finally {
       busy = false;
     }
@@ -206,7 +209,7 @@
   .pane { width: var(--pane); background: #ffffff06; box-shadow: inset 1px 0 rgb(255 255 255 / 7%); padding-inline: clamp(48px, calc(.14 * var(--pane)), 96px); }
   form { margin-block: auto; padding-block: 24px; flex-shrink: 0; }
   .link { display: grid; gap: calc(10 * var(--unit)); text-align: center; margin-top: calc(26 * var(--unit)); font-size: calc(13 * var(--unit) * var(--nuvio-font-scale)); color: #969ca3; }
-  .link strong { padding: 18px; border-radius: 16px; border: 1px solid #ffffff14; background: #ffffff0a; color: #f5f7f8; font-size: calc(26 * var(--unit) * var(--nuvio-font-scale)); line-height: calc(30 * var(--unit) * var(--nuvio-font-scale)); letter-spacing: calc(2.5 * var(--unit) * var(--nuvio-font-scale)); user-select: text; }
+  .link strong { padding: 18px; border-radius: 16px; border: 1px solid #ffffff14; background: #ffffff0a; color: #f5f7f8; font-size: calc(26 * var(--unit) * var(--nuvio-font-scale)); line-height: calc(30 * var(--unit) * var(--nuvio-font-scale)); letter-spacing: calc(2.5 * var(--unit) * var(--nuvio-font-scale)); }
   .link .primary { margin-top: calc(2 * var(--unit)); overflow-wrap: anywhere; }
   h2 { font-size: calc(30 * var(--unit) * var(--nuvio-font-scale)); line-height: 1.1; }
   .backend { margin-top: 8px; overflow-wrap: anywhere; font-size: calc(14px * var(--nuvio-font-scale)); }

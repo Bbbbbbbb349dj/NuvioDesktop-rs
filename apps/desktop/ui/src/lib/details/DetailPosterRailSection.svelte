@@ -71,8 +71,12 @@
     style:--hover-inset="{HOVER_INSET}px"
   >
     {#if title}
-      <!-- `NuvioShelfSectionHeader` -->
-      <h2 class="rail-title">{title}</h2>
+      <!-- `NuvioShelfSectionHeader`: the title and, after `controlGap`, the 40 dp view-all pill, which
+           stays in the row at alpha 0 when there is no view-all action (WIN-08). -->
+      <div class="rail-header">
+        <h2 class="rail-title">{title}</h2>
+        <span class="view-all-placeholder" aria-hidden="true"></span>
+      </div>
     {/if}
     <div class="row" use:desktopDragScroll>
       {#each items as item, index (`${item.type}:${item.id}#${index}`)}
@@ -114,10 +118,27 @@
     gap: 10px;
   }
 
-  /* `NuvioShelfSectionHeader`: `titleLarge` 18 sp / 24 sp, SemiBold, one line. */
-  .rail-title {
-    margin: 0;
+  /* `NuvioShelfSectionHeader`: a row centred on the invisible 40 dp view-all pill, 8 dp after the
+     title, so the header is 40 dp tall; without it the rails sat 10 dp too close to their title
+     and the title 5 dp too high (WIN-08). */
+  .rail-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     padding: 0 var(--header-pad);
+  }
+
+  .view-all-placeholder {
+    flex: none;
+    width: 40px;
+    height: 40px;
+  }
+
+  /* `titleLarge` 18 sp / 24 sp, SemiBold, one line. */
+  .rail-title {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
     color: var(--nuvio-text);
     font-size: calc(18px * var(--nuvio-font-scale));
     line-height: calc(24px * var(--nuvio-font-scale));

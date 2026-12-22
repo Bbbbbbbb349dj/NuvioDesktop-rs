@@ -25,6 +25,9 @@ import BrandWordmark from "./lib/BrandWordmark.svelte";
   import { startCloudEvents } from "./lib/cloud.svelte";
   import { startControllerNavigation } from "./lib/controller.svelte";
   import { installDesktopAppFullscreenShortcut } from "./lib/appFullscreenShortcut";
+  import { syncDesktopTrayLabels } from "./lib/desktopTray.svelte";
+  import { continueWatchingItems } from "./lib/api";
+  import { warmContinueWatching } from "./lib/home/continueWatchingWarm";
   import { playerToggleFullscreen } from "./lib/bridge";
   import {
     ensureNetworkStatusStarted,
@@ -97,6 +100,9 @@ import BrandWordmark from "./lib/BrandWordmark.svelte";
 
   // `installDesktopAppFullscreenShortcuts(window)` for the main window (TST-05).
   onMount(() => installDesktopAppFullscreenShortcut(() => void playerToggleFullscreen()));
+
+  // `DisposableEffect(..., trayOpenLabel, trayQuitLabel)` (`Main.kt:189-195`): again with the language.
+  $effect(() => void syncDesktopTrayLabels(t("desktop_tray_open"), t("desktop_tray_quit")));
 
   onMount(() => {
     startCloudEvents();
@@ -211,12 +217,18 @@ import BrandWordmark from "./lib/BrandWordmark.svelte";
     return true;
   }
 
-  /** `selectProfile`: switches the data commands, then shows the main content for it. */
+  /** `selectProfile`: switches the data commands, warms what Home's first composition reads
+   *  (`warmProfileBoundRepositories`, AppGate.kt:246-261), then shows the main content for it. */
   async function selectProfile(profile: NuvioProfile) {
     selecting = true;
     try {
       await switchProfile(profile.profile_index);
       session.profile = profile.profile_index;
+      // TST-31: `ContinueWatchingEnrichmentCache.warm(activeProfileId)`: Home's first render has
+      // the Continue Watching rows instead of adding them after it appears.
+      await warmContinueWatching(profile.profile_index, (visit) =>
+        continueWatchingItems(false, networkStatus.condition === "Online", visit),
+      );
       mainContentReady = false;
       gate = "main";
       autoSkip = false;

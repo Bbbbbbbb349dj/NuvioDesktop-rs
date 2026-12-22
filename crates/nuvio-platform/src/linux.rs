@@ -158,6 +158,21 @@ pub fn set_borderless_fullscreen(token: RawWindow, fullscreen: bool) -> Result<b
     Ok(fullscreen)
 }
 
+/// TST-24: minimises the window (`gtk_window_iconify`; `xdg_toplevel.set_minimized` on native
+/// Wayland) or brings it back (`gtk_window_deiconify` and `gtk_window_present`; native Wayland
+/// has no unminimise request, the presentation asks for activation, which GNOME grants while
+/// one of the app's windows has the focus).
+pub fn set_minimized(token: RawWindow, minimized: bool) -> Result<(), PlatformError> {
+    let window = linux_window(token).ok_or(PlatformError::InvalidWindow)?;
+    if minimized {
+        window.iconify();
+    } else {
+        window.deiconify();
+        window.present();
+    }
+    Ok(())
+}
+
 pub fn toggle_borderless_fullscreen(token: RawWindow) -> Result<bool, PlatformError> {
     set_borderless_fullscreen(token, !is_borderless_fullscreen(token))
 }

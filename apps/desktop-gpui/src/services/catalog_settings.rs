@@ -47,7 +47,7 @@ fn load_definitions(data: &Data) -> Result<Definitions> {
         }
         let name = addon.display_title();
         let Some(manifest) = addon.manifest else { continue };
-        for e in manifest.catalogs.iter().filter(|e| !e.has_required_extra()) {
+        for e in manifest.catalogs.iter().filter(|e| e.shows_on_home()) {
             let key = format!("{}:{}:{}", manifest.id, e.kind, e.id);
             if seen.insert(key.clone()) {
                 output.rows.push(Definition {
@@ -179,7 +179,7 @@ pub(crate) fn home_order(
     let mut seen = BTreeSet::new();
     let mut owners = BTreeMap::new();
     let mut definitions = Vec::new();
-    for c in catalogs.iter().filter(|c| !c.entry.has_required_extra()) {
+    for c in catalogs.iter().filter(|c| c.entry.shows_on_home()) {
         let key = super::settings::catalog_key(c);
         if !seen.insert(key.clone()) {
             continue;

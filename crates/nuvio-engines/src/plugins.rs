@@ -9,7 +9,7 @@
 use std::cell::RefCell;
 use std::io::Read;
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use aes::cipher::{BlockDecrypt, BlockDecryptMut, BlockEncrypt, BlockEncryptMut, KeyIvInit};
@@ -36,12 +36,151 @@ const POLYFILLS_JS: &str = include_str!("../assets/plugins/polyfills.js");
 const CALL_JS: &str = include_str!("../assets/plugins/call.js");
 const SETTINGS_CALL_JS: &str = include_str!("../assets/plugins/settings_call.js");
 
-const SLEEP_PREFIX_JS: &str = r#"
+/// `__plugin_sleep` and `__native_fetch` are `asyncFunction`s upstream (`HostFunctions.kt`,
+/// `FetchBridge.kt`): each returns a promise at once and settles it when its coroutine ends, so a
+/// timer never blocks the script and the fetches a plugin starts together run together (TST-17).
+/// Here each returns a promise whose resolver waits in `__plugin_pending` until the event loop in
+/// [`run_plugin`] settles it by id; no JS value is held on the Rust side.
+const EVENT_LOOP_PREFIX_JS: &str = r#"
+var __plugin_pending = Object.create(null);
+var __plugin_pending_next = 0;
+globalThis.__plugin_settle = function(id, value) {
+    var resolve = __plugin_pending[id];
+    if (resolve === undefined) return;
+    delete __plugin_pending[id];
+    resolve(value);
+};
+function __plugin_async_call(start) {
+    return new Promise(function(resolve) {
+        var id = ++__plugin_pending_next;
+        __plugin_pending[id] = resolve;
+        start(id);
+    });
+}
 globalThis.__plugin_sleep = function(ms) {
-    __plugin_sleep_block(ms);
-    return Promise.resolve();
+    var args = arguments;
+    return __plugin_async_call(function(id) {
+        __plugin_timer_start.apply(null, [id].concat(Array.prototype.slice.call(args)));
+    });
+};
+globalThis.__native_fetch = function() {
+    var args = arguments;
+    return __plugin_async_call(function(id) {
+        __plugin_fetch_start.apply(null, [id].concat(Array.prototype.slice.call(args)));
+    });
 };
 "#;
+
+/// The IO pool the fetches of every plugin share: upstream runs `httpRequestRaw` on
+/// `Dispatchers.IO`, 64 threads by default.
+const MAX_CONCURRENT_PLUGIN_FETCHES: usize = 64;
+
+static PLUGIN_FETCH_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+
+fn fetch_semaphore() -> Arc<Semaphore> {
+    Arc::clone(PLUGIN_FETCH_SEMAPHORE.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_PLUGIN_FETCHES))))
+}
+
+/// Runs one blocking fetch off the script's thread: on the Tokio blocking pool when a runtime
+/// is current (the app, `execute_plugin`), else on a thread of its own.
+fn spawn_fetch_worker(work: impl FnOnce() + Send + 'static) {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            let permits = fetch_semaphore();
+            handle.spawn(async move {
+                let _permit = permits.acquire_owned().await;
+                let _ = tokio::task::spawn_blocking(work).await;
+            });
+        }
+        Err(_) => {
+            std::thread::spawn(work);
+        }
+    }
+}
+
+/// What a plugin is waiting for: its timers and its fetches in flight.
+struct PendingWork {
+    /// `(due, order, id)`: timers with the same due time fire in the order they were set.
+    timers: Vec<(Instant, u64, f64)>,
+    order: u64,
+    fetches_in_flight: usize,
+    results_tx: std::sync::mpsc::Sender<(f64, String)>,
+    results_rx: std::sync::mpsc::Receiver<(f64, String)>,
+}
+
+/// The next thing that settles one of the plugin's promises.
+#[derive(Debug, PartialEq)]
+enum LoopEvent {
+    Timer(f64),
+    Fetch(f64, String),
+    /// Nothing is pending: a promise still unsettled can never settle.
+    Idle,
+    /// The plugin's time is up.
+    Deadline,
+}
+
+impl PendingWork {
+    fn new() -> Self {
+        let (results_tx, results_rx) = std::sync::mpsc::channel();
+        Self {
+            timers: Vec::new(),
+            order: 0,
+            fetches_in_flight: 0,
+            results_tx,
+            results_rx,
+        }
+    }
+
+    fn add_timer(&mut self, id: f64, delay_ms: u64) {
+        self.order += 1;
+        self.timers
+            .push((Instant::now() + Duration::from_millis(delay_ms), self.order, id));
+    }
+
+    fn take_due_timer(&mut self, now: Instant) -> Option<f64> {
+        let (index, _) = self
+            .timers
+            .iter()
+            .enumerate()
+            .filter(|(_, (due, _, _))| *due <= now)
+            .min_by_key(|(_, (due, order, _))| (*due, *order))?;
+        Some(self.timers.remove(index).2)
+    }
+
+    fn next_timer_due(&self) -> Option<Instant> {
+        self.timers.iter().map(|(due, _, _)| *due).min()
+    }
+
+    /// Waits for the next event: a finished fetch, a due timer, the deadline, or none left.
+    fn next_event(&mut self, deadline: Instant) -> LoopEvent {
+        loop {
+            if let Ok((id, response)) = self.results_rx.try_recv() {
+                self.fetches_in_flight = self.fetches_in_flight.saturating_sub(1);
+                return LoopEvent::Fetch(id, response);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return LoopEvent::Deadline;
+            }
+            if let Some(id) = self.take_due_timer(now) {
+                return LoopEvent::Timer(id);
+            }
+            if self.timers.is_empty() && self.fetches_in_flight == 0 {
+                return LoopEvent::Idle;
+            }
+            let wake = self.next_timer_due().map_or(deadline, |due| due.min(deadline));
+            let wait = wake.saturating_duration_since(now);
+            if self.fetches_in_flight > 0 {
+                if let Ok((id, response)) = self.results_rx.recv_timeout(wait) {
+                    self.fetches_in_flight = self.fetches_in_flight.saturating_sub(1);
+                    return LoopEvent::Fetch(id, response);
+                }
+            } else {
+                std::thread::sleep(wait);
+            }
+        }
+    }
+}
 
 static PLUGIN_SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
 
@@ -134,14 +273,37 @@ fn run_plugin(
     tmdb_api_key: &str,
     kind: CallKind,
 ) -> Result<Option<String>, String> {
+    run_plugin_until(
+        code,
+        scraper_id,
+        settings_json,
+        call_args_json,
+        tmdb_api_key,
+        kind,
+        Instant::now() + Duration::from_millis(PLUGIN_TIMEOUT_MS),
+    )
+}
+
+/// [`run_plugin`] with its deadline passed in. The script runs, then its event loop: queued
+/// jobs, then each due timer and each finished fetch settle their promise, until the result is
+/// captured, nothing is left to wait for, or the deadline passes.
+fn run_plugin_until(
+    code: &str,
+    scraper_id: &str,
+    settings_json: &str,
+    call_args_json: &str,
+    tmdb_api_key: &str,
+    kind: CallKind,
+    deadline: Instant,
+) -> Result<Option<String>, String> {
     let runtime = Runtime::new().map_err(|error| error.to_string())?;
     runtime.set_max_stack_size(4 * 1024 * 1024);
     runtime.set_memory_limit(256 * 1024 * 1024);
-    let deadline = Instant::now() + Duration::from_millis(PLUGIN_TIMEOUT_MS);
     runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
     let context = Context::full(&runtime).map_err(|error| error.to_string())?;
     context.with(|ctx| {
         let captured: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let pending = Rc::new(RefCell::new(PendingWork::new()));
         register_host(
             &ctx,
             scraper_id,
@@ -149,10 +311,10 @@ fn run_plugin(
             call_args_json,
             tmdb_api_key,
             &captured,
-            deadline,
+            &pending,
         )
         .map_err(|error| error.to_string())?;
-        ctx.eval::<(), _>(SLEEP_PREFIX_JS)
+        ctx.eval::<(), _>(EVENT_LOOP_PREFIX_JS)
             .map_err(|error| error.to_string())?;
         ctx.eval::<(), _>(POLYFILLS_JS)
             .map_err(|error| error.to_string())?;
@@ -167,19 +329,26 @@ fn run_plugin(
         };
         ctx.eval::<(), _>(script)
             .map_err(|error| error.to_string())?;
-        // Sync host functions resolve promises in-place; pump the job queue until the
-        // capture callback (or the interrupt handler) stops execution.
         loop {
-            if captured.borrow().is_some() || Instant::now() >= deadline {
+            // A job that throws stops the drain; the next call goes on with the jobs left
+            // (an interrupt at the deadline ends the loop below).
+            let _ = ctx.drain_jobs();
+            if captured.borrow().is_some() {
                 break;
             }
-            match ctx.drain_jobs() {
-                Ok(()) => {
-                    if captured.borrow().is_none() {
-                        break;
-                    }
+            let event = pending.borrow_mut().next_event(deadline);
+            let settle = |arguments: (f64, Option<String>)| -> Result<(), String> {
+                let settle: Function = ctx.globals().get("__plugin_settle").map_err(|error| error.to_string())?;
+                match arguments {
+                    (id, Some(response)) => settle.call::<_, ()>((id, response)),
+                    (id, None) => settle.call::<_, ()>((id,)),
                 }
-                Err(_) => break,
+                .map_err(|error| error.to_string())
+            };
+            match event {
+                LoopEvent::Timer(id) => settle((id, None))?,
+                LoopEvent::Fetch(id, response) => settle((id, Some(response)))?,
+                LoopEvent::Idle | LoopEvent::Deadline => break,
             }
         }
         Ok(captured.borrow_mut().take())
@@ -195,6 +364,13 @@ fn js_string<'js>(value: &Value<'js>) -> String {
 
 pub(crate) fn arg_string<'js>(args: &[Value<'js>], index: usize) -> String {
     args.get(index).map(js_string).unwrap_or_default()
+}
+
+/// `args.getOrNull(index)?.toString()`: `None` for a missing, `null` or `undefined` argument.
+fn arg_opt_string<'js>(args: &[Value<'js>], index: usize) -> Option<String> {
+    args.get(index)
+        .filter(|value| !value.is_undefined() && !value.is_null())
+        .map(js_string)
 }
 
 fn arg_f64<'js>(args: &[Value<'js>], index: usize) -> f64 {
@@ -225,7 +401,7 @@ fn register_host<'js>(
     call_args_json: &str,
     tmdb_api_key: &str,
     captured: &Rc<RefCell<Option<String>>>,
-    deadline: Instant,
+    pending: &Rc<RefCell<PendingWork>>,
 ) -> rquickjs::Result<()> {
     let globals = ctx.globals();
     let scraper_id = scraper_id.to_owned();
@@ -267,26 +443,41 @@ fn register_host<'js>(
         })?,
     )?;
     globals.set(
-        "__plugin_sleep_block",
-        Function::new(ctx.clone(), move |args: Rest<Value>| -> Option<String> {
-            let remaining_ms = deadline.saturating_duration_since(Instant::now()).as_millis() as u64;
-            let duration = clamped_plugin_sleep_ms(arg_f64(&args.0, 0), remaining_ms);
-            if duration > 0 {
-                std::thread::sleep(Duration::from_millis(duration));
+        "__plugin_timer_start",
+        Function::new(ctx.clone(), {
+            let pending = Rc::clone(pending);
+            move |args: Rest<Value>| -> Option<String> {
+                // `(args[0] as? Number)?.toLong()?.coerceIn(0, MAX_PLUGIN_TIMER_DELAY_MS) ?: 0`.
+                let delay = clamped_plugin_sleep_ms(arg_f64(&args.0, 1), u64::MAX);
+                pending.borrow_mut().add_timer(arg_f64(&args.0, 0), delay);
+                None
             }
-            None
         })?,
     )?;
     globals.set(
-        "__native_fetch",
-        Function::new(ctx.clone(), |args: Rest<Value>| -> String {
-            let url = arg_string(&args.0, 0);
-            let method = arg_string(&args.0, 1);
-            let headers_json = arg_string(&args.0, 2);
-            let body_kind = arg_string(&args.0, 3);
-            let body = arg_string(&args.0, 4);
-            let follow_redirects = arg_bool(&args.0, 5, true);
-            native_fetch(&url, &method, &headers_json, &body_kind, &body, follow_redirects)
+        "__plugin_fetch_start",
+        Function::new(ctx.clone(), {
+            let pending = Rc::clone(pending);
+            move |args: Rest<Value>| -> Option<String> {
+                let id = arg_f64(&args.0, 0);
+                // `FetchBridge.kt:27-32`: a missing (null or undefined) argument takes its default.
+                let url = arg_opt_string(&args.0, 1).unwrap_or_default();
+                let method = arg_opt_string(&args.0, 2).unwrap_or_else(|| "GET".into());
+                let headers_json = arg_opt_string(&args.0, 3).unwrap_or_else(|| "{}".into());
+                let body_kind = arg_opt_string(&args.0, 4).unwrap_or_else(|| "none".into());
+                let body = arg_opt_string(&args.0, 5).unwrap_or_default();
+                let follow_redirects = arg_bool(&args.0, 6, true);
+                let mut pending = pending.borrow_mut();
+                pending.fetches_in_flight += 1;
+                let results = pending.results_tx.clone();
+                spawn_fetch_worker(move || {
+                    let response =
+                        native_fetch(&url, &method, &headers_json, &body_kind, &body, follow_redirects);
+                    // The plugin may have ended already: nobody listens any more.
+                    let _ = results.send((id, response));
+                });
+                None
+            }
         })?,
     )?;
     globals.set(
@@ -489,23 +680,81 @@ fn fetch_error_json(url: &str, message: &str) -> String {
     .to_string()
 }
 
-fn fetch_client(follow_redirects: bool) -> &'static reqwest::blocking::Client {
-    static FOLLOW_CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
-    static NO_REDIRECT_CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
-    let build = |policy: reqwest::redirect::Policy| {
+fn fetch_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
         reqwest::blocking::Client::builder()
+            // `httpRequestRaw` runs on the desktop OkHttp client, which resolves IPv4 first.
+            .dns_resolver(nuvio_net::ipv4_first::Ipv4FirstResolver::system())
             .connect_timeout(Duration::from_secs(60))
             // reqwest's blocking timeout wraps each wait (response head and each body read),
             // matching OkHttp's 60 s connect/read/write limits without a total transfer cap.
             .timeout(Duration::from_secs(60))
-            .redirect(policy)
+            // `perform_native_fetch` follows redirects itself, with OkHttp's rules.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::blocking::Client::new())
-    };
-    if follow_redirects {
-        FOLLOW_CLIENT.get_or_init(|| build(reqwest::redirect::Policy::limited(20)))
-    } else {
-        NO_REDIRECT_CLIENT.get_or_init(|| build(reqwest::redirect::Policy::none()))
+    })
+}
+
+/// OkHttp `RetryAndFollowUpInterceptor.MAX_FOLLOW_UPS`.
+const MAX_FOLLOW_UPS: usize = 20;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FetchRequest {
+    method: String,
+    url: reqwest::Url,
+    headers: Vec<(String, String)>,
+    body: Option<Vec<u8>>,
+}
+
+impl FetchRequest {
+    fn send(&self) -> Result<reqwest::blocking::Response, String> {
+        let method = reqwest::Method::from_bytes(self.method.as_bytes())
+            .map_err(|_| format!("Invalid HTTP method: {}", self.method))?;
+        let mut builder = fetch_client().request(method, self.url.clone());
+        for (key, value) in &self.headers {
+            let name = reqwest::header::HeaderName::from_bytes(key.as_bytes())
+                .map_err(|_| format!("Invalid header name: {key}"))?;
+            let header_value = reqwest::header::HeaderValue::from_str(value)
+                .map_err(|_| format!("Invalid header value for {key}"))?;
+            builder = builder.header(name, header_value);
+        }
+        if let Some(body) = &self.body {
+            builder = builder.body(body.clone());
+        }
+        builder.send().map_err(|error| error.without_url().to_string())
+    }
+
+    /// OkHttp `RetryAndFollowUpInterceptor.buildRedirectRequest`: the request a redirect leads to,
+    /// if any. The plugin's headers go along unchanged, `Referer` and `Cookie` included (link pages
+    /// check them, TST-37); only `Authorization` stays behind when the host changes.
+    fn redirected(&self, status: u16, location: Option<&str>) -> Option<Self> {
+        if !matches!(status, 300..=303 | 307 | 308) {
+            return None;
+        }
+        let url = self.url.join(location?).ok()?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
+        let mut next = Self { url, ..self.clone() };
+        let mut drop_header = |name: &str| next.headers.retain(|(key, _)| !key.eq_ignore_ascii_case(name));
+        if self.url.origin() != next.url.origin() {
+            drop_header("Authorization");
+        }
+        let permits_body = !matches!(self.method.as_str(), "GET" | "HEAD");
+        let keeps_method = matches!(status, 307 | 308);
+        if permits_body && !keeps_method {
+            for name in ["Transfer-Encoding", "Content-Length", "Content-Type"] {
+                drop_header(name);
+            }
+            // `redirectsToGet` / `redirectsWithBody`: only PROPFIND keeps its method, and its body.
+            if self.method != "PROPFIND" {
+                next.method = "GET".into();
+                next.body = None;
+            }
+        }
+        Some(next)
     }
 }
 
@@ -611,10 +860,7 @@ fn perform_native_fetch(
         set_header(
             &mut headers,
             "User-Agent",
-            &format!(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Nuvio/{}",
-                env!("CARGO_PKG_VERSION")
-            ),
+            &nuvio_core::app_user_agent::plugin_fetch_user_agent(),
         );
     }
     let body_bytes = match body_kind {
@@ -639,8 +885,7 @@ fn perform_native_fetch(
         }
     };
     let encoded_url = nuvio_core::plugins::encode_unsafe_http_url_characters(url);
-    let reqwest_method = reqwest::Method::from_bytes(normalized_method.as_bytes())
-        .map_err(|_| format!("Invalid HTTP method: {normalized_method}"))?;
+    let request_url = reqwest::Url::parse(&encoded_url).map_err(|error| error.to_string())?;
     let mut request_headers: Vec<(String, String)> = Vec::new();
     for (key, value) in &sanitized {
         if !key.trim().is_empty() && !value.trim().is_empty() {
@@ -662,19 +907,31 @@ fn perform_native_fetch(
         }
         request_body = Some(body_bytes.unwrap_or_else(|| body.as_bytes().to_vec()));
     }
-    let client = fetch_client(follow_redirects);
-    let mut builder = client.request(reqwest_method, encoded_url);
-    for (key, value) in &request_headers {
-        let name = reqwest::header::HeaderName::from_bytes(key.as_bytes())
-            .map_err(|_| format!("Invalid header name: {key}"))?;
-        let header_value = reqwest::header::HeaderValue::from_str(value)
-            .map_err(|_| format!("Invalid header value for {key}"))?;
-        builder = builder.header(name, header_value);
-    }
-    if let Some(bytes) = request_body {
-        builder = builder.body(bytes);
-    }
-    let response = builder.send().map_err(|error| error.without_url().to_string())?;
+    let mut request = FetchRequest {
+        method: normalized_method,
+        url: request_url,
+        headers: request_headers,
+        body: request_body,
+    };
+    let mut follow_ups = 0;
+    let response = loop {
+        let response = request.send()?;
+        let next = follow_redirects
+            .then(|| {
+                let location = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned());
+                request.redirected(response.status().as_u16(), location.as_deref())
+            })
+            .flatten();
+        let Some(next) = next else { break response };
+        follow_ups += 1;
+        if follow_ups > MAX_FOLLOW_UPS {
+            return Err(format!("Too many follow-up requests: {follow_ups}"));
+        }
+        request = next;
+    };
     let status = response.status();
     let final_url = response.url().to_string();
     let status_text = response_status_text(&response);
@@ -1198,6 +1455,25 @@ fn aes_ecb_decrypt(key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// `JsonPrimitive.contentOrNull`: a plugin may give a header or a quality as a number.
+fn primitive_content(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(text) => Some(text.clone()),
+        serde_json::Value::Number(number) => Some(number.to_string()),
+        serde_json::Value::Bool(flag) => Some(flag.to_string()),
+        serde_json::Value::Null | serde_json::Value::Array(_) | serde_json::Value::Object(_) => None,
+    }
+}
+
+fn result_headers(value: Option<&serde_json::Value>) -> Option<std::collections::BTreeMap<String, String>> {
+    let headers: std::collections::BTreeMap<String, String> = value?
+        .as_object()?
+        .iter()
+        .filter_map(|(key, value)| Some((key.clone(), primitive_content(value)?)))
+        .collect();
+    (!headers.is_empty()).then_some(headers)
+}
+
 fn parse_json_results(raw_json: &str) -> Vec<PluginRuntimeResult> {
     let response: Option<Vec<serde_json::Value>> = serde_json::from_str(raw_json).ok();
     let Some(items) = response else {
@@ -1221,21 +1497,11 @@ fn parse_json_results(raw_json: &str) -> Vec<PluginRuntimeResult> {
         let string_or_null = |key: &str| -> Option<String> {
             object
                 .get(key)
-                .and_then(|value| value.as_str())
-                .map(str::trim)
+                .and_then(primitive_content)
+                .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty() && !value.contains("[object"))
-                .map(str::to_owned)
         };
-        let headers = object
-            .get("headers")
-            .and_then(|value| value.as_object())
-            .and_then(|map| {
-                let headers: std::collections::BTreeMap<String, String> = map
-                    .iter()
-                    .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
-                    .collect();
-                (!headers.is_empty()).then_some(headers)
-            });
+        let headers = result_headers(object.get("headers"));
         let subtitles = object
             .get("subtitles")
             .and_then(|value| value.as_array())
@@ -1254,19 +1520,7 @@ fn parse_json_results(raw_json: &str) -> Vec<PluginRuntimeResult> {
                             .get("name")
                             .and_then(|value| value.as_str())
                             .map(str::to_owned);
-                        let headers =
-                            entry
-                                .get("headers")
-                                .and_then(|value| value.as_object())
-                                .and_then(|map| {
-                                    let headers: std::collections::BTreeMap<String, String> = map
-                                        .iter()
-                                        .filter_map(|(key, value)| {
-                                            value.as_str().map(|value| (key.clone(), value.to_owned()))
-                                        })
-                                        .collect();
-                                    (!headers.is_empty()).then_some(headers)
-                                });
+                        let headers = result_headers(entry.get("headers"));
                         Some(PluginSubtitleResult {
                             url,
                             language,
@@ -1295,12 +1549,12 @@ fn parse_json_results(raw_json: &str) -> Vec<PluginRuntimeResult> {
             kind: string_or_null("type"),
             seeders: object
                 .get("seeders")
-                .and_then(|value| value.as_i64())
-                .map(|value| value as i32),
+                .and_then(primitive_content)
+                .and_then(|value| value.parse().ok()),
             peers: object
                 .get("peers")
-                .and_then(|value| value.as_i64())
-                .map(|value| value as i32),
+                .and_then(primitive_content)
+                .and_then(|value| value.parse().ok()),
             info_hash: string_or_null("infoHash"),
             headers,
             subtitles,
@@ -1466,6 +1720,178 @@ mod tests {
         assert!(results[0].clear_keys.is_some());
     }
 
+    /// A loopback server that answers every request with `body<path>` after `delay`, any number
+    /// at once; `None` never answers.
+    async fn delayed_server(delay: Option<Duration>) -> std::net::SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buffer = [0u8; 4096];
+                    let read = stream.read(&mut buffer).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                    let path = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                    let Some(delay) = delay else {
+                        tokio::time::sleep(Duration::from_secs(120)).await;
+                        return;
+                    };
+                    tokio::time::sleep(delay).await;
+                    let body = format!("body{path}");
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        address
+    }
+
+    async fn run(code: String, id: &str) -> (Vec<PluginRuntimeResult>, Duration) {
+        let started = Instant::now();
+        let results = execute_plugin(
+            code,
+            "603".into(),
+            "movie".into(),
+            None,
+            None,
+            id.into(),
+            None,
+            None,
+        )
+        .await;
+        (results, started.elapsed())
+    }
+
+    /// TST-17: the fetches a plugin starts together run together, as `__native_fetch` is an
+    /// `asyncFunction` upstream. A blocking host fetch ran them one after another (4 x 400 ms).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn fetches_a_plugin_starts_together_run_together() {
+        let address = delayed_server(Some(Duration::from_millis(400))).await;
+        let code = format!(
+            r#"
+            module.exports.getStreams = async function() {{
+                var bodies = await Promise.all([1, 2, 3, 4].map(function(index) {{
+                    return fetch("http://{address}/" + index).then(function(response) {{ return response.text(); }});
+                }}));
+                return [{{ title: bodies.join(","), url: "https://example.test/a.mp4" }}];
+            }};
+            "#
+        );
+        let (results, elapsed) = run(code, "parallel-fetch-test").await;
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].title, "body/1,body/2,body/3,body/4");
+        assert!(elapsed < Duration::from_millis(1_200), "{elapsed:?}");
+    }
+
+    /// TST-17: a timer never blocks the script. A blocking `__plugin_sleep` made the usual
+    /// fetch guard (`setTimeout(abort, 5000)` cleared after the answer) and a race against a
+    /// timeout cost their full 5 s each, and fired timers in the order they were set.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn plugin_timers_never_block_the_script() {
+        let address = delayed_server(Some(Duration::from_millis(100))).await;
+        let code = format!(
+            r#"
+            module.exports.getStreams = async function() {{
+                var guard = setTimeout(function() {{}}, 5000);
+                var first = await (await fetch("http://{address}/a")).text();
+                clearTimeout(guard);
+                var raced = await Promise.race([
+                    fetch("http://{address}/b").then(function(response) {{ return response.text(); }}),
+                    new Promise(function(resolve) {{ setTimeout(function() {{ resolve("timeout"); }}, 5000); }})
+                ]);
+                var order = [];
+                await new Promise(function(done) {{
+                    setTimeout(function() {{ order.push("late"); done(); }}, 120);
+                    setTimeout(function() {{ order.push("early"); }}, 60);
+                }});
+                // `FetchBridge.kt`: a missing argument takes its default (GET, no body).
+                var direct = JSON.parse(await __native_fetch("http://{address}/c")).body;
+                return [{{ title: [first, raced, order.join(","), direct].join("|"), url: "https://example.test/a.mp4" }}];
+            }};
+            "#
+        );
+        let (results, elapsed) = run(code, "timer-test").await;
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].title, "body/a|body/b|early,late|body/c");
+        assert!(elapsed < Duration::from_millis(2_500), "{elapsed:?}");
+    }
+
+    /// TST-17: plugins run side by side (`MAX_CONCURRENT_PLUGINS` at once): six plugins that each
+    /// wait 700 ms take about 700 ms, not their sum.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn plugins_run_side_by_side() {
+        let started = Instant::now();
+        let tasks: Vec<_> = (0..6)
+            .map(|index| {
+                tokio::spawn(run(
+                    format!(
+                        r#"
+                        module.exports.getStreams = async function() {{
+                            await new Promise(function(resolve) {{ setTimeout(resolve, 700); }});
+                            return [{{ title: "plugin {index}", url: "https://example.test/{index}.mp4" }}];
+                        }};
+                        "#
+                    ),
+                    "side-by-side-test",
+                ))
+            })
+            .collect();
+        for task in tasks {
+            assert_eq!(task.await.unwrap().0.len(), 1);
+        }
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_millis(2_000), "{elapsed:?}");
+    }
+
+    /// Every plugin ends: at its deadline with timers or a fetch still pending, and at once when
+    /// it waits on a promise nothing can settle.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_plugin_always_ends_by_its_deadline() {
+        let silent = delayed_server(None).await;
+        for code in [
+            "module.exports.getStreams = function() { setInterval(function() {}, 50); return new Promise(function() {}); };".to_owned(),
+            format!(
+                "module.exports.getStreams = async function() {{ await fetch('http://{silent}/never'); return [{{ title: 'x', url: 'https://example.test/x.mp4' }}]; }};"
+            ),
+        ] {
+            let started = Instant::now();
+            let deadline = started + Duration::from_millis(400);
+            let outcome = tokio::task::spawn_blocking(move || {
+                run_plugin_until(&code, "deadline-test", "{}", "{}", "", CallKind::Execute, deadline)
+            })
+            .await
+            .unwrap();
+            let elapsed = started.elapsed();
+            assert_eq!(outcome, Ok(None));
+            assert!(elapsed >= Duration::from_millis(350) && elapsed < Duration::from_millis(1_500), "{elapsed:?}");
+        }
+        let started = Instant::now();
+        let outcome = tokio::task::spawn_blocking(|| {
+            run_plugin_until(
+                "module.exports.getStreams = function() { return new Promise(function() {}); };",
+                "idle-test",
+                "{}",
+                "{}",
+                "",
+                CallKind::Execute,
+                Instant::now() + Duration::from_secs(30),
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(outcome, Ok(None));
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
     #[test]
     fn plugin_sleep_clamps_to_timer_limit_and_deadline() {
         assert_eq!(clamped_plugin_sleep_ms(120_000.0, u64::MAX), 60_000);
@@ -1555,13 +1981,166 @@ mod tests {
         assert!(!lower.contains("accept-encoding: br"));
         assert!(!lower.contains("plugin-agent"));
         assert_eq!(lower.matches("user-agent:").count(), 1);
-        assert!(
-            lower.contains("user-agent: mozilla/5.0 (windows nt 10.0; win64; x64) applewebkit/537.36 nuvio/")
-        );
+        assert!(lower.contains(
+            "user-agent: mozilla/5.0 (windows nt 10.0; win64; x64) applewebkit/537.36 nuviodesktop/"
+        ));
         assert!(lower.contains("content-type: application/x-www-form-urlencoded"));
         assert!(!lower.contains("x-empty"));
         assert!(lower.contains("x-test: value"));
         assert!(request.ends_with("\r\n\r\nhello"));
+    }
+
+    /// Answers one request per response, in order, and returns the requests it got.
+    fn answering(responses: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            responses
+                .into_iter()
+                .map(|response| {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut request = Vec::new();
+                    let mut buffer = [0u8; 4096];
+                    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        let read = stream.read(&mut buffer).unwrap();
+                        assert_ne!(read, 0, "the request ended early");
+                        request.extend_from_slice(&buffer[..read]);
+                    }
+                    stream.write_all(response.as_bytes()).unwrap();
+                    String::from_utf8_lossy(&request).to_lowercase()
+                })
+                .collect()
+        });
+        (base, server)
+    }
+
+    fn redirect_to(status: u16, location: &str) -> String {
+        format!(
+            "HTTP/1.1 {status} Moved\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    }
+
+    // TST-37: a link page that checks the plugin's Referer and session cookie after a redirect to
+    // another host. OkHttp sends the request's own headers again; reqwest replaced the Referer by
+    // the redirecting page and dropped the Cookie.
+    #[test]
+    fn a_redirect_keeps_the_plugins_referer_and_cookie() {
+        let (files, file_server) = answering(vec![
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".into(),
+        ]);
+        let (page, page_server) = answering(vec![redirect_to(302, &format!("{files}/link?id=1"))]);
+        let response = perform_native_fetch(
+            &format!("{page}/page"),
+            "GET",
+            r#"{"Referer":"https://page.example/","Cookie":"session=1","Authorization":"Basic abc"}"#,
+            "none",
+            "",
+            true,
+        )
+        .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(parsed["body"], "ok");
+        assert_eq!(parsed["url"], format!("{files}/link?id=1"));
+        page_server.join().unwrap();
+        let request = &file_server.join().unwrap()[0];
+        assert!(
+            request.contains("\r\nreferer: https://page.example/\r\n"),
+            "{request}"
+        );
+        assert!(request.contains("\r\ncookie: session=1\r\n"), "{request}");
+        assert!(
+            !request.contains("authorization:"),
+            "another host gets no credentials"
+        );
+    }
+
+    #[test]
+    fn a_redirected_form_becomes_a_get_and_a_manual_redirect_is_not_followed() {
+        let (base, server) = answering(vec![
+            redirect_to(303, "/result"),
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+            redirect_to(302, "/result"),
+        ]);
+        let headers = r#"{"Content-Type":"application/json"}"#;
+        perform_native_fetch(&format!("{base}/form"), "PUT", headers, "text", "{}", true).unwrap();
+        let manual = perform_native_fetch(&format!("{base}/form"), "GET", "{}", "none", "", false).unwrap();
+        let manual: serde_json::Value = serde_json::from_str(&manual).unwrap();
+        assert_eq!(manual["status"], 302);
+        assert_eq!(manual["headers"]["location"], "/result");
+        let requests = server.join().unwrap();
+        assert!(requests[0].starts_with("put /form "));
+        assert!(requests[1].starts_with("get /result "), "{}", requests[1]);
+        assert!(!requests[1].contains("content-type:"), "{}", requests[1]);
+    }
+
+    #[test]
+    fn redirects_follow_okhttps_rules() {
+        let request = FetchRequest {
+            method: "POST".into(),
+            url: "https://page.example/a/b".parse().unwrap(),
+            headers: vec![
+                ("Content-Type".into(), "text/plain".into()),
+                ("authorization".into(), "Basic abc".into()),
+            ],
+            body: Some(b"body".to_vec()),
+        };
+        let same = request.redirected(307, Some("../c?d=1")).unwrap();
+        assert_eq!(same.url.as_str(), "https://page.example/c?d=1");
+        assert_eq!(
+            (same.method.as_str(), &same.headers, &same.body),
+            ("POST", &request.headers, &request.body)
+        );
+        let get = request.redirected(301, Some("http://page.example/a")).unwrap();
+        assert_eq!((get.method.as_str(), get.body), ("GET", None));
+        assert!(get.headers.is_empty(), "the scheme changed: {:?}", get.headers);
+        for (status, location) in [
+            (200, Some("/x")),
+            (304, Some("/x")),
+            (302, None),
+            (302, Some("intent://open")),
+        ] {
+            assert_eq!(
+                request.redirected(status, location),
+                None,
+                "{status} {location:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_redirect_loop_ends_like_okhttps() {
+        let (base, server) = answering(vec![redirect_to(302, "/again"); MAX_FOLLOW_UPS + 1]);
+        let error = perform_native_fetch(&base, "GET", "{}", "none", "", true).unwrap_err();
+        assert_eq!(error, "Too many follow-up requests: 21");
+        assert_eq!(server.join().unwrap().len(), MAX_FOLLOW_UPS + 1);
+    }
+
+    // `value.jsonPrimitive.contentOrNull` (`PluginRuntime.kt:209-213`).
+    #[test]
+    fn numbers_in_a_result_are_read_as_text() {
+        let results = parse_json_results(
+            r#"[{"url":"https://files.example/a.mkv","quality":720,"seeders":"12","peers":3,
+                "headers":{"X-Count":1,"X-Flag":true,"X-None":null,"Referer":"https://page.example/"}}]"#,
+        );
+        let result = &results[0];
+        assert_eq!(result.quality.as_deref(), Some("720"));
+        assert_eq!((result.seeders, result.peers), (Some(12), Some(3)));
+        let headers: Vec<(&str, &str)> = result
+            .headers
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(
+            headers,
+            [
+                ("Referer", "https://page.example/"),
+                ("X-Count", "1"),
+                ("X-Flag", "true")
+            ]
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -134,6 +134,7 @@ export const playerCommand = (command: PlayerCommand) => invoke<unknown>("player
 export const playerPushControls = (controls: Record<string, unknown>) =>
   invoke<void>("player_push_controls", { controls });
 export const playerToggleFullscreen = () => invoke<void>("player_toggle_fullscreen");
+export const playerFullscreenGet = () => invoke<boolean>("player_fullscreen_get");
 export const playerDiagnostics = () => invoke<Diagnostics>("player_diagnostics");
 
 export const onPlayerEvent = (callback: (payload: PlayerEventPayload) => void): Promise<UnlistenFn> =>

@@ -1,6 +1,7 @@
 //! `WatchProgressEntry` and its rules (`WatchProgressModels`, `WatchProgressRules`,
 //! `WatchingPolicies`, `SeriesContinuity`).
 
+use crate::completion::{completion_fraction_for, local_completion_threshold_for};
 use crate::identity::{newest_by_progress_key, resolve_progress_for_video};
 use crate::kotlin_cmp;
 use std::cmp::Ordering;
@@ -16,6 +17,8 @@ pub const SOURCE_LOCAL: &str = "local";
 pub const SOURCE_TRAKT_HISTORY: &str = "trakt_history";
 /// `WatchProgressSourceTraktShowProgress`.
 pub const SOURCE_TRAKT_SHOW_PROGRESS: &str = "trakt_show_progress";
+/// `WatchProgressSourceMdbListPlayback`.
+pub const SOURCE_MDBLIST_PLAYBACK: &str = "mdblist_playback";
 /// `DefaultContinueWatchingLimit` / `ContinueWatchingLimit`.
 pub const CONTINUE_WATCHING_LIMIT: usize = 20;
 
@@ -77,6 +80,10 @@ pub struct WatchProgressEntry {
     pub is_completed: bool,
     #[serde(default)]
     pub progress_percent: Option<f32>,
+    /// `completionFraction`: where this playback counts as finished, when the app knew it (the
+    /// credits marker, or the progress source's higher threshold).
+    #[serde(default)]
+    pub completion_fraction: Option<f32>,
     #[serde(default = "default_source")]
     pub source: String,
     #[serde(default)]
@@ -125,6 +132,7 @@ impl WatchProgressEntry {
             last_source_url: None,
             is_completed: false,
             progress_percent: None,
+            completion_fraction: None,
             source: default_source(),
             tracking_provider_id: None,
             tracking_provider_item_id: None,
@@ -139,11 +147,27 @@ impl WatchProgressEntry {
     }
 
     pub fn is_effectively_completed(&self) -> bool {
-        self.is_completed
-            || self
-                .normalized_progress_percent()
-                .is_some_and(|percent| percent >= COMPLETION_PERCENT_THRESHOLD)
-            || (self.duration_ms > 0 && is_progress_complete(self.last_position_ms, self.duration_ms, false))
+        self.is_completed || (!self.is_provider_playback_position() && self.is_completed_by_position())
+    }
+
+    /// `isCompletedByPosition`: the percentage, or the position against the credits marker when the
+    /// app knew one.
+    fn is_completed_by_position(&self) -> bool {
+        self.normalized_progress_percent()
+            .is_some_and(|percent| percent >= COMPLETION_PERCENT_THRESHOLD)
+            || (self.duration_ms > 0
+                && is_progress_complete(
+                    self.last_position_ms,
+                    self.duration_ms,
+                    false,
+                    self.completion_fraction.map(f64::from),
+                ))
+    }
+
+    /// `isProviderPlaybackPosition`: a paused row of a provider that judges completion itself stays
+    /// a resume point at any percentage; a recorded watch arrives as history.
+    fn is_provider_playback_position(&self) -> bool {
+        self.source == SOURCE_MDBLIST_PLAYBACK
     }
 
     pub fn progress_fraction(&self) -> f32 {
@@ -315,6 +339,27 @@ pub struct WatchProgressPlaybackSession {
     pub last_source_url: Option<String>,
 }
 
+/// What ends a playback besides the app's own 90 %, both in percent.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PlaybackCompletion {
+    /// `contentEndPercent`: the credits marker.
+    pub content_end_percent: Option<f64>,
+    /// `completionThresholdPercent` of the active progress source.
+    pub source_threshold_percent: Option<f64>,
+}
+
+impl PlaybackCompletion {
+    /// The higher of the credits marker and the source's threshold; a playback that ended is over
+    /// for the source too.
+    fn fraction(&self, ended: bool) -> Option<f64> {
+        let source = local_completion_threshold_for(self.source_threshold_percent).filter(|_| !ended);
+        match (completion_fraction_for(self.content_end_percent), source) {
+            (Some(content), Some(source)) => Some(content.max(source)),
+            (content, source) => content.or(source),
+        }
+    }
+}
+
 impl WatchProgressPlaybackSession {
     /// The entry `upsert` builds from a playback snapshot, or `None` when the position is not
     /// worth storing (`shouldStoreWatchProgress`, unless it completed).
@@ -325,9 +370,28 @@ impl WatchProgressPlaybackSession {
         ended: bool,
         now_ms: i64,
     ) -> Option<WatchProgressEntry> {
+        self.entry_with(
+            position_ms,
+            duration_ms,
+            ended,
+            now_ms,
+            PlaybackCompletion::default(),
+        )
+    }
+
+    /// `entry_at` with what is known about where the playback ends.
+    pub fn entry_with(
+        &self,
+        position_ms: i64,
+        duration_ms: i64,
+        ended: bool,
+        now_ms: i64,
+        completion: PlaybackCompletion,
+    ) -> Option<WatchProgressEntry> {
         let position = position_ms.max(0);
         let duration = duration_ms.max(0);
-        let completed = is_progress_complete(position, duration, ended);
+        let completion_fraction = completion.fraction(ended);
+        let completed = is_progress_complete(position, duration, ended, completion_fraction);
         if !completed && !should_store_progress(position, duration) {
             return None;
         }
@@ -361,6 +425,7 @@ impl WatchProgressPlaybackSession {
                     .is_some_and(|addon| addon.starts_with(SERVER_SOURCE_PREFIX))
             }),
             is_completed: completed,
+            completion_fraction: completion_fraction.map(|fraction| fraction as f32),
             ..WatchProgressEntry::new(
                 &self.content_type,
                 &self.parent_meta_id,
@@ -395,8 +460,14 @@ pub fn should_store_progress(position_ms: i64, duration_ms: i64) -> bool {
     !is_short_placeholder_duration(duration_ms) && position_ms >= PROGRESS_STORE_THRESHOLD_MS
 }
 
-/// `isProgressComplete`.
-pub fn is_progress_complete(position_ms: i64, duration_ms: i64, ended: bool) -> bool {
+/// `isProgressComplete`: `completion_fraction`, when known, is where the content really ends and
+/// replaces the usual 90 %.
+pub fn is_progress_complete(
+    position_ms: i64,
+    duration_ms: i64,
+    ended: bool,
+    completion_fraction: Option<f64>,
+) -> bool {
     if is_short_placeholder_duration(duration_ms) {
         return false;
     }
@@ -406,28 +477,12 @@ pub fn is_progress_complete(position_ms: i64, duration_ms: i64, ended: bool) -> 
     if duration_ms <= 0 {
         return false;
     }
-    position_ms as f64 / duration_ms as f64 >= COMPLETION_THRESHOLD_FRACTION
+    position_ms as f64 / duration_ms as f64 >= completion_fraction.unwrap_or(COMPLETION_THRESHOLD_FRACTION)
 }
 
 /// `isShortPlaceholderDuration`: 1 ms ..< 121 s; zero or negative takes the normal path.
 pub fn is_short_placeholder_duration(duration_ms: i64) -> bool {
     (1..MIN_REAL_CONTENT_DURATION_MS).contains(&duration_ms)
-}
-
-/// `shouldSendStopScrobble`: a stop when a start was requested or from 80% progress on.
-pub fn should_send_stop_scrobble(has_active_scrobble: bool, progress_percent: f32) -> bool {
-    has_active_scrobble || progress_percent >= 80.0
-}
-
-/// `emitTrackingScrobbleTerminal` gate: a terminal scrobble needs an active start, or a
-/// provided progress of 80% or more. A pause passes no percent, so it always needs a start.
-pub fn should_send_terminal_scrobble(has_active_scrobble: bool, provided_percent: Option<f32>) -> bool {
-    has_active_scrobble || provided_percent.unwrap_or(0.0) >= 80.0
-}
-
-/// `shouldUpdateTrackingScrobbleAfterSeek`: an active scrobble between 1% and 80%.
-pub fn should_update_tracking_scrobble_after_seek(has_active_scrobble: bool, progress_percent: f32) -> bool {
-    has_active_scrobble && (1.0..80.0).contains(&progress_percent)
 }
 
 /// The seek scrobble sequence of `scheduleProgressSyncAfterSeek`: `TrackingScrobbleCoordinator`
@@ -534,8 +589,39 @@ where
     best
 }
 
-/// `continueWatchingProgressEntries`: movies as they are, the most recent row per series,
-/// without completed rows, newest first.
+/// `selectSeriesResumeForContinueWatching` with `preferFurthestEpisode` at its default (upstream
+/// PR #3008: no caller passes the setting): the newest unfinished row with a season and episode
+/// stays unless a completion at or after its position is newer than it; then, and without such a
+/// row, the newest row of the series decides.
+fn series_resume_index(records: &[DomainRecord]) -> usize {
+    let newest = |candidates: &mut dyn Iterator<Item = usize>| {
+        candidates.fold(None, |best: Option<usize>, index| match best {
+            Some(best) if recency_cmp(&records[index], &records[best]) != Ordering::Greater => Some(best),
+            _ => Some(index),
+        })
+    };
+    let overall = newest(&mut (0..records.len())).unwrap_or(0);
+    let Some(incomplete) = newest(&mut (0..records.len()).filter(|&index| {
+        let record = &records[index];
+        !record.completed && record.season.is_some() && record.episode.is_some()
+    })) else {
+        return overall;
+    };
+    let resume = &records[incomplete];
+    let position = (resume.season.unwrap_or(0).max(0), resume.episode.unwrap_or(0));
+    let stale = records.iter().any(|completed| {
+        let (Some(season), Some(episode)) = (completed.season, completed.episode) else {
+            return false;
+        };
+        completed.completed
+            && (season.max(0), episode) >= position
+            && completed.last_updated > resume.last_updated
+    });
+    if stale { overall } else { incomplete }
+}
+
+/// `continueWatchingProgressEntries`: movies as they are, one row per series
+/// (`series_resume_index`), without completed rows, newest first.
 fn continue_watching_records(records: Vec<DomainRecord>, limit: usize) -> Vec<DomainRecord> {
     let (series, others): (Vec<_>, Vec<_>) = records.into_iter().partition(|record| {
         is_series_like(&record.content_type, false) || (record.season.is_some() && record.episode.is_some())
@@ -554,12 +640,7 @@ fn continue_watching_records(records: Vec<DomainRecord>, limit: usize) -> Vec<Do
     }
     let mut latest = Vec::new();
     for (_, mut records) in groups {
-        let mut best = 0;
-        for index in 1..records.len() {
-            if recency_cmp(&records[index], &records[best]) == Ordering::Greater {
-                best = index;
-            }
-        }
+        let best = series_resume_index(&records);
         latest.push(records.swap_remove(best));
     }
     let mut combined: Vec<DomainRecord> = others
@@ -813,8 +894,8 @@ mod tests {
         for duration in [8_000_i64, 30_000, 120_999] {
             for position in [1_000, duration * 9 / 10, duration] {
                 assert!(!should_store_progress(position, duration));
-                assert!(!is_progress_complete(position, duration, false));
-                assert!(!is_progress_complete(position, duration, true));
+                assert!(!is_progress_complete(position, duration, false, None));
+                assert!(!is_progress_complete(position, duration, true, None));
             }
             let clip = entry(Spec {
                 video_id: "error",
@@ -829,9 +910,9 @@ mod tests {
     #[test]
     fn content_at_the_minimum_duration_still_stores_and_completes_normally() {
         assert!(should_store_progress(1_000, 121_000));
-        assert!(!is_progress_complete(108_899, 121_000, false));
-        assert!(is_progress_complete(108_900, 121_000, false));
-        assert!(is_progress_complete(121_000, 121_000, true));
+        assert!(!is_progress_complete(108_899, 121_000, false, None));
+        assert!(is_progress_complete(108_900, 121_000, false, None));
+        assert!(is_progress_complete(121_000, 121_000, true, None));
     }
 
     #[tokio::test]
@@ -861,29 +942,72 @@ mod tests {
     }
 
     #[test]
-    fn scrobble_stop_and_seek_gates_match_upstream() {
-        assert!(should_send_stop_scrobble(true, 0.0));
-        assert!(!should_send_stop_scrobble(false, 79.999));
-        assert!(should_send_stop_scrobble(false, 80.0));
-        // A pause passes no percent: it is never sent without an active start.
-        assert!(should_send_terminal_scrobble(true, None));
-        assert!(!should_send_terminal_scrobble(false, None));
-        assert!(!should_send_terminal_scrobble(false, Some(79.999)));
-        // The completion stop passes its percent, so 80% on its own is enough.
-        assert!(should_send_terminal_scrobble(false, Some(80.0)));
-        assert!(should_update_tracking_scrobble_after_seek(true, 1.0));
-        assert!(!should_update_tracking_scrobble_after_seek(true, 0.5));
-        assert!(!should_update_tracking_scrobble_after_seek(true, 80.0));
-        assert!(!should_update_tracking_scrobble_after_seek(false, 50.0));
+    fn a_playback_that_stopped_before_the_credits_is_not_a_finished_watch() {
+        let mut row = WatchProgressEntry::new("series", "show", "series", "show:1:2", "Show");
+        row.last_position_ms = 940_000;
+        row.duration_ms = 1_000_000;
+        assert!(row.is_effectively_completed());
+        row.completion_fraction = Some(0.95);
+        assert!(!row.is_effectively_completed());
+        row.last_position_ms = 960_000;
+        assert!(row.is_effectively_completed());
+    }
+
+    #[test]
+    fn a_paused_provider_row_stays_a_resume_point_at_any_percentage() {
+        let mut row = WatchProgressEntry::new("movie", "tt1", "movie", "tt1", "Movie");
+        row.progress_percent = Some(96.0);
+        assert!(row.is_effectively_completed());
+        row.source = SOURCE_MDBLIST_PLAYBACK.into();
+        assert!(!row.is_effectively_completed());
+        assert!(row.is_resumable() && row.is_in_progress_for_continue_watching());
+    }
+
+    #[test]
+    fn a_local_row_follows_the_higher_of_the_credits_and_the_source_threshold() {
+        let session = WatchProgressPlaybackSession {
+            content_type: "movie".into(),
+            parent_meta_id: "tt1".into(),
+            parent_meta_type: "movie".into(),
+            video_id: "tt1".into(),
+            title: "Movie".into(),
+            ..WatchProgressPlaybackSession::default()
+        };
+        let entry = |position, ended, content_end_percent, source_threshold_percent| {
+            session
+                .entry_with(
+                    position,
+                    1_000_000,
+                    ended,
+                    1,
+                    PlaybackCompletion {
+                        content_end_percent,
+                        source_threshold_percent,
+                    },
+                )
+                .unwrap()
+        };
+        assert!(entry(920_000, false, None, None).is_completed);
+        // The threshold is no higher than the app's own bar: the 90 % decides.
+        assert!(entry(920_000, false, None, Some(80.0)).is_completed);
+        let below = entry(920_000, false, None, Some(95.0));
+        assert!(!below.is_completed && !below.is_effectively_completed());
+        assert_eq!(below.completion_fraction, Some(0.95));
+        assert!(!entry(930_000, false, Some(94.0), None).is_completed);
+        assert!(entry(950_000, false, Some(94.0), None).is_completed);
+        // Credits at 85 %: finished there, though the usual bar is at 90 %.
+        assert!(entry(860_000, false, Some(85.0), Some(80.0)).is_completed);
+        // An ended playback is over whatever the threshold says.
+        assert!(entry(920_000, true, None, Some(100.0)).is_completed);
     }
 
     #[test]
     fn completion_detects_watched_threshold_and_ended_state() {
-        assert!(is_progress_complete(920_000, 1_000_000, false));
-        assert!(is_progress_complete(900_000, 1_000_000, false));
-        assert!(!is_progress_complete(899_999, 1_000_000, false));
-        assert!(is_progress_complete(1, 0, true));
-        assert!(!is_progress_complete(200_000, 1_000_000, false));
+        assert!(is_progress_complete(920_000, 1_000_000, false, None));
+        assert!(is_progress_complete(900_000, 1_000_000, false, None));
+        assert!(!is_progress_complete(899_999, 1_000_000, false, None));
+        assert!(is_progress_complete(1, 0, true, None));
+        assert!(!is_progress_complete(200_000, 1_000_000, false, None));
     }
 
     #[test]
@@ -1064,6 +1188,36 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["active-show_s1e1"]
         );
+    }
+
+    // Upstream PR #3008: watching or marking an earlier episode keeps the resume ahead of it.
+    #[test]
+    fn a_completion_behind_the_resume_keeps_it_in_continue_watching() {
+        let resume = entry(Spec {
+            video_id: "show:1:4",
+            parent: Some("show"),
+            season: Some(1),
+            episode: Some(4),
+            position: 15_000,
+            duration: 1_200_000,
+            updated: 100,
+            ..Spec::default()
+        });
+        let videos = |entries: &[WatchProgressEntry]| {
+            continue_watching_entries(entries, CONTINUE_WATCHING_LIMIT)
+                .iter()
+                .map(|entry| entry.video_id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            videos(&[resume.clone(), ep("show:1:2", 2, 200, true)]),
+            ["show:1:4"]
+        );
+        // At or after its position and newer, the completion retires it.
+        assert!(videos(&[resume.clone(), ep("show:1:4b", 4, 200, true)]).is_empty());
+        assert!(videos(&[resume.clone(), ep("show:1:5", 5, 200, true)]).is_empty());
+        // An older completion further on does not.
+        assert_eq!(videos(&[resume, ep("show:1:5", 5, 50, true)]), ["show:1:4"]);
     }
 
     #[test]

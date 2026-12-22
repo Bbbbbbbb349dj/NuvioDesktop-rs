@@ -22,6 +22,8 @@ pub fn guarded_client(
 ) -> Result<reqwest::Client, TransferError> {
     let redirects = Arc::clone(guard);
     reqwest::Client::builder()
+        // The download's own `Referer`, not the redirecting URL.
+        .referer(false)
         .connect_timeout(REQUEST_TIMEOUT)
         .read_timeout(REQUEST_TIMEOUT)
         .no_proxy()

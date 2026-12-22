@@ -543,7 +543,7 @@ impl MdbListHttpEngine for MdbListNetworkEngine {
             ("Accept".to_string(), "application/json".to_string()),
             (
                 "User-Agent".to_string(),
-                format!("Nuvio/{}", self.configuration.app_version),
+                nuvio_core::app_user_agent::app_user_agent(),
             ),
         ];
         if let Some(token) = &request.access_token {

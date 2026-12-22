@@ -126,7 +126,67 @@ pub fn placement(app: &AppHandle) -> InitialPlacement {
 
 /// Applies the floating geometry to the (still hidden) window. Compose sizes the whole
 /// window (`WindowState.size`), Tauri the client area, so the frame is subtracted.
+///
+/// LXV-05, Linux: the frame is unknown until the window is mapped (GNOME on Wayland also
+/// counts the client-side shadow in it), so subtracting it made the window grow at every
+/// launch (52 x 89 px per launch on GNOME 46 Wayland, by the title bar on X11). Linux saves
+/// and restores GTK's own window size (`gtk_window_get_size`, which `gtk_window_resize`
+/// takes back unchanged) and fits it into the monitor's work area.
 pub fn apply_floating_geometry(window: &tauri::WebviewWindow, placement: &InitialPlacement) {
+    #[cfg(target_os = "linux")]
+    {
+        let geometry = placement.geometry.map(|g| linux_fit_to_work_area(window, g));
+        let (width, height) = geometry.map_or((DEFAULT_WINDOW_WIDTH_DP, DEFAULT_WINDOW_HEIGHT_DP), |g| {
+            (g.width, g.height)
+        });
+        let _ = window.set_size(LogicalSize::new(width.max(1.0), height.max(1.0)));
+        if let Some(geometry) = geometry {
+            let _ = window.set_position(LogicalPosition::new(geometry.x, geometry.y));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    apply_outer_geometry(window, placement);
+}
+
+/// The work area of the monitor nearest the geometry's centre, in GTK's logical pixels.
+#[cfg(target_os = "linux")]
+fn linux_fit_to_work_area(window: &tauri::WebviewWindow, geometry: WindowGeometry) -> WindowGeometry {
+    use gtk::prelude::*;
+    let Ok(gtk_window) = window.gtk_window() else {
+        return geometry;
+    };
+    let display = gtk_window.display();
+    let center_x = (geometry.x + geometry.width / 2.0) as i32;
+    let center_y = (geometry.y + geometry.height / 2.0) as i32;
+    let Some(monitor) = display
+        .monitor_at_point(center_x, center_y)
+        .or_else(|| display.primary_monitor())
+    else {
+        return geometry;
+    };
+    let area = monitor.workarea();
+    nuvio_core::desktop_window::fit_to_work_area(
+        geometry,
+        WindowGeometry {
+            x: f64::from(area.x()),
+            y: f64::from(area.y()),
+            width: f64::from(area.width()),
+            height: f64::from(area.height()),
+        },
+    )
+}
+
+/// GTK's window size in logical pixels: without the Wayland client-side shadow and title
+/// bar or the X11 window manager frame, the unit `gtk_window_resize` takes (LXV-05).
+#[cfg(target_os = "linux")]
+fn linux_window_size(window: &tauri::Window) -> Option<(f64, f64)> {
+    use gtk::prelude::*;
+    let (width, height) = window.gtk_window().ok()?.size();
+    Some((f64::from(width), f64::from(height)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn apply_outer_geometry(window: &tauri::WebviewWindow, placement: &InitialPlacement) {
     let (width, height) = placement
         .geometry
         .map_or((DEFAULT_WINDOW_WIDTH_DP, DEFAULT_WINDOW_HEIGHT_DP), |g| {
@@ -183,11 +243,15 @@ pub fn on_moved_or_resized(window: &tauri::Window) {
         (Ok(position), Ok(size)) if !maximized => {
             let position = position.to_logical::<f64>(scale);
             let size = size.to_logical::<f64>(scale);
+            #[cfg(target_os = "linux")]
+            let (width, height) = linux_window_size(window).unwrap_or((size.width, size.height));
+            #[cfg(not(target_os = "linux"))]
+            let (width, height) = (size.width, size.height);
             Some(WindowGeometry {
                 x: position.x,
                 y: position.y,
-                width: size.width,
-                height: size.height,
+                width,
+                height,
             })
         }
         _ => None,

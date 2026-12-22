@@ -316,10 +316,14 @@ pub(crate) fn provider_for_connection(
 
 #[allow(dead_code)]
 pub(crate) fn source_label(api: &ApiState, connection: &ServerConnection) -> String {
-    let provider = provider_for_connection(api, connection)
+    format!("{} · {}", provider_display_name(api, connection), connection.name)
+}
+
+/// The kind of server a connection is to (Plex, Jellyfin…).
+pub(crate) fn provider_display_name(api: &ApiState, connection: &ServerConnection) -> String {
+    provider_for_connection(api, connection)
         .map(|provider| provider.display_name().to_string())
-        .unwrap_or_else(|| connection.provider_id.clone());
-    format!("{provider} · {}", connection.name)
+        .unwrap_or_else(|| connection.provider_id.clone())
 }
 
 pub(crate) fn connection(api: &ApiState, connection_id: &str) -> Option<ServerConnection> {
@@ -755,12 +759,21 @@ fn migrate_legacy(api: &ApiState, profile_id: i32) -> Option<Vec<ServerConnectio
 pub(crate) fn load_connections(api: &ApiState) -> Vec<ServerConnection> {
     ensure_loaded(api);
     let profile_id = api.profile();
-    if let Some(raw) = read_store(api, &connections_key(profile_id))
-        && let Ok(connections) = serde_json::from_str(&raw)
-    {
-        return connections;
+    let connections = read_store(api, &connections_key(profile_id))
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_else(|| migrate_legacy(api, profile_id).unwrap_or_default());
+    hide_from_log(&connections);
+    connections
+}
+
+/// Keeps a media server's address and account out of the log file: libmpv and network errors name
+/// them in free text (LOG-07). Local network addresses stay readable.
+fn hide_from_log(connections: &[ServerConnection]) {
+    use nuvio_net::log_privacy::{Private, protect, protect_server_url};
+    for connection in connections {
+        protect_server_url(&connection.address);
+        protect(Private::User, &connection.user_name);
     }
-    migrate_legacy(api, profile_id).unwrap_or_default()
 }
 
 fn persist_connections(api: &ApiState, connections: &[ServerConnection]) -> Result<(), String> {
@@ -806,6 +819,7 @@ fn read_credential(api: &ApiState, reference: &str) -> Option<String> {
         return Some(token);
     }
     let token = read_store(api, &credential_key(reference))?;
+    nuvio_net::log_privacy::protect(nuvio_net::log_privacy::Private::Secret, &token);
     runtime()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -815,6 +829,7 @@ fn read_credential(api: &ApiState, reference: &str) -> Option<String> {
 }
 
 fn write_credential(api: &ApiState, reference: &str, token: &str) -> Result<(), String> {
+    nuvio_net::log_privacy::protect(nuvio_net::log_privacy::Private::Secret, token);
     write_store(api, &credential_key(reference), Some(token))?;
     runtime()
         .lock()
@@ -975,6 +990,12 @@ pub async fn servers_sign_in(
     let (started_generation, profile_id) = server_scope(&api);
     let provider = provider_for_id(&api, &input.provider_id)
         .ok_or_else(|| format!("unsupported provider: {}", input.provider_id))?;
+    {
+        use nuvio_net::log_privacy::{Private, protect, protect_server_url};
+        protect_server_url(&input.address);
+        protect(Private::User, input.username.as_deref().unwrap_or(""));
+        protect(Private::Secret, input.password.as_deref().unwrap_or(""));
+    }
     let sign_in = provider
         .sign_in(
             &input.address,
@@ -1358,6 +1379,27 @@ mod tests {
         };
         store_connection(api, &connection, token).unwrap();
         connection
+    }
+
+    /// LOG-07: a stored server's address, account and token never reach the log in free text.
+    #[tokio::test]
+    async fn stored_servers_are_hidden_from_the_log() {
+        let _guard = test_lock().lock().await;
+        reset_test_runtime();
+        let dir = tempfile::tempdir().unwrap();
+        let api = state(dir.path());
+        let mut connection = install(&api, Arc::new(RenewingProvider::new()), "opaque+hidden");
+        connection.address = "https://home-hidden.example:8443".into();
+        connection.user_name = "Jane Hidden".into();
+        store_connection(&api, &connection, "opaque+hidden").unwrap();
+        assert_eq!(load_connections(&api).len(), 1);
+        assert_eq!(
+            crate::logging::redact_line(
+                "Failed to resolve hostname home-hidden.example: jane hidden sent opaque+hidden"
+            ),
+            "Failed to resolve hostname <server>: <user> sent <secret>"
+        );
+        reset_test_runtime();
     }
 
     /// SEC-04: the image target guard allows the active profile's media servers and addons.

@@ -314,7 +314,7 @@ test("collection_editor_genre_sheet_matches_upstream", () => {
     "utf8",
   );
   assert.ok(rust.includes("pub genre_required: bool"));
-  assert.ok(rust.includes("e.is_required"));
+  assert.ok(rust.includes('cat.requires_extra("genre")'));
 });
 
 // CollectionEditorRepository.kt:253-266: adding a required-genre catalog defaults to the first
@@ -323,11 +323,13 @@ test("adding_catalog_source_uses_first_genre_when_required", () => {
   assert.equal(defaultCatalogGenre(true, ["Action", "Drama"]), "Action");
   assert.equal(defaultCatalogGenre(true, []), undefined);
   assert.equal(defaultCatalogGenre(false, ["Action", "Drama"]), undefined);
+  assert.equal(defaultCatalogGenre(true, ["Action", "Drama"], "Drama"), "Drama");
+  assert.equal(defaultCatalogGenre(false, ["Action", "Drama"], "Drama"), undefined);
   const page = readFileSync(
     new URL("../apps/desktop/ui/src/views/settings/CollectionsPage.svelte", import.meta.url),
     "utf8",
   );
-  assert.ok(page.includes("defaultCatalogGenre(cat.genreRequired, cat.genres)"));
+  assert.ok(page.includes("defaultCatalogGenre(cat.genreRequired, cat.genres, cat.defaultGenre)"));
 });
 
 // CollectionEditorScreen.kt:1025-1836,2386-2512: the TMDB and Trakt source pickers are full-screen

@@ -54,6 +54,20 @@ impl SubtitleStyleStore {
         SubtitleStyleState::load(|key| self.get(key))
     }
 
+    /// `PlayerSettingsRepository` loading: a font saved before ids came from the file content moves
+    /// to the id the same font has now. Only the appearance key is written, as upstream (the ASS
+    /// style is left as it is there too). Returns whether it saved.
+    pub(crate) fn map_legacy_font(&self, fonts_root: &std::path::Path) -> bool {
+        let saved = SubtitleStyleAppearance::decode(self.get(subtitle_style::APPEARANCE_KEY).as_deref());
+        let font_id = fonts::current_id(fonts_root, &saved.font_id);
+        if font_id == saved.font_id {
+            return false;
+        }
+        let mapped = SubtitleStyleAppearance { font_id, ..saved };
+        self.set(subtitle_style::APPEARANCE_KEY, &mapped.encode());
+        true
+    }
+
     /// `assSubtitleStyle` (`decodeAssSubtitleStyle`).
     pub(crate) fn load_ass(&self) -> SubtitleStyleState {
         SubtitleStyleState::decode_ass(self.get(subtitle_style::ASS_STYLE_KEY).as_deref())
@@ -270,6 +284,9 @@ async fn rendering_settings(app: &AppHandle, state: &ActiveApi) -> SubtitleRende
         state.notify(Change::ProfileSettings);
     }
     let store = store_of(state);
+    if map_legacy_font(app, &store) {
+        state.notify(Change::ProfileSettings);
+    }
     let read = |key: &str| state.get_setting(key).ok().flatten();
     // `AndroidPlaybackEngine.valueOf(stored) ?: ExoPlayer`.
     let engine = read(ANDROID_PLAYBACK_ENGINE_KEY).unwrap_or_default();
@@ -330,6 +347,11 @@ fn fonts_root(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     crate::app_data_dir(app)
         .map(|path| path.join("subtitle-fonts"))
         .ok_or_else(|| "no app data directory".to_owned())
+}
+
+/// [`SubtitleStyleStore::map_legacy_font`] with this device's fonts.
+pub(crate) fn map_legacy_font(app: &AppHandle, store: &SubtitleStyleStore) -> bool {
+    fonts_root(app).is_ok_and(|root| store.map_legacy_font(&root))
 }
 
 #[tauri::command]
@@ -403,6 +425,40 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::open(&dir.path().join("test.db")).unwrap());
         (dir, SubtitleStyleStore::new(db, 2))
+    }
+
+    #[test]
+    fn a_saved_legacy_font_moves_to_the_content_id() {
+        let (_dir, store) = store();
+        let fonts_root = tempfile::tempdir().unwrap();
+        let legacy = "custom-0b7c2f1e-5a3d-4c6b-9e8f-1a2b3c4d5e6f";
+        std::fs::write(fonts_root.path().join(legacy), b"font bytes").unwrap();
+        std::fs::write(
+            fonts_root.path().join("fonts.json"),
+            format!(r#"[{{"id":"{legacy}","name":"Old"}}]"#),
+        )
+        .unwrap();
+        // Nothing saved yet, or a built-in font: nothing is written.
+        assert!(!store.map_legacy_font(fonts_root.path()));
+        store.set(subtitle_style::APPEARANCE_KEY, r#"{"fontId":"serif"}"#);
+        assert!(!store.map_legacy_font(fonts_root.path()));
+
+        store.set(
+            subtitle_style::APPEARANCE_KEY,
+            &format!(r#"{{"fontId":"{legacy}","shadowEnabled":true}}"#),
+        );
+        assert!(store.map_legacy_font(fonts_root.path()));
+        let id = fonts::font_id(b"font bytes");
+        assert_eq!(
+            store.load_plain().appearance,
+            SubtitleStyleAppearance {
+                font_id: id,
+                shadow_enabled: true,
+                ..SubtitleStyleAppearance::default()
+            }
+        );
+        assert!(store.get(subtitle_style::TEXT_COLOR_KEY).is_none());
+        assert!(!store.map_legacy_font(fonts_root.path()));
     }
 
     #[test]

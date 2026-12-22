@@ -127,7 +127,8 @@ pub fn speed_label(speed: f32) -> String {
 }
 
 /// `NativePlayerController.kt:1778-1787`: the HUD hides the PiP button when `pipLabel` is
-/// empty; upstream sends `""` on platforms without PiP (Linux).
+/// empty; upstream sends `""` on platforms without PiP (Linux). The port has a GTK PiP and, by
+/// the user's decision of 2026-12-19, shows the button on Linux too (reverses PIP-05 there).
 fn pip_button_label(supported: bool, localized_label: &str) -> String {
     if !supported {
         String::new()
@@ -171,6 +172,39 @@ impl HarnessControls {
         changed
     }
 
+    /// `tryShowParentalGuide` (`PlayerScreenRuntimePlaybackActions.kt:366-373`): stores the
+    /// fetched warnings and enables the one-shot overlay when the setting is on and playback is
+    /// not already in Picture-in-Picture.
+    pub fn apply_parental_guide_loaded(&mut self, warnings: Vec<Value>, setting_enabled: bool) {
+        self.parental_warnings = warnings;
+        if setting_enabled && !self.is_in_pip {
+            self.show_parental_guide = true;
+        }
+    }
+
+    /// `PlayerScreenRuntimeUi.kt:1370-1371` (`"parentalGuideComplete"`): clears `showParentalGuide`
+    /// once the HUD animation completes so later controls pushes or HUD reloads never replay it.
+    pub fn complete_parental_guide(&mut self) -> bool {
+        if self.show_parental_guide {
+            self.show_parental_guide = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Marks the session as in Picture-in-Picture and dismisses any in-flight parental guide so
+    /// leaving PiP (including a Wayland HUD recreation) never shows it again for this playback.
+    pub fn enter_pip(&mut self) {
+        self.is_in_pip = true;
+        self.show_parental_guide = false;
+    }
+
+    /// Leaves Picture-in-Picture without re-arming `show_parental_guide`.
+    pub fn exit_pip(&mut self) {
+        self.is_in_pip = false;
+    }
+
     pub fn to_value(&self) -> Value {
         let mut value = json!({
             "title": self.title,
@@ -180,7 +214,7 @@ impl HarnessControls {
             "isFullscreen": self.is_fullscreen,
             "isInPip": self.is_in_pip,
             "pipLabel": pip_button_label(
-                cfg!(any(windows, target_os = "macos")),
+                cfg!(any(windows, target_os = "macos", target_os = "linux")),
                 &self.pip_label,
             ),
             "lockLabel": self.lock_label,
@@ -304,7 +338,7 @@ mod tests {
     }
 
     #[test]
-    fn linux_hides_the_pip_button_with_an_empty_label() {
+    fn the_pip_button_shows_where_the_port_has_pip() {
         assert_eq!(pip_button_label(false, "Picture in picture"), "");
         assert_eq!(pip_button_label(true, "Picture in picture"), "Picture in picture");
         let controls = HarnessControls {
@@ -317,7 +351,7 @@ mod tests {
         .to_value();
         assert_eq!(controls["lockLabel"], "Bloquear");
         assert_eq!(controls["unlockLabel"], "Desbloquear");
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         assert_eq!(controls["pipLabel"], "Imagem em imagem");
     }
 
@@ -437,5 +471,57 @@ mod tests {
         let mut empty = HarnessControls::default();
         empty.begin_session(HarnessControls::default());
         assert!(empty.to_value().get("party").is_none());
+    }
+
+    /// TST-21: `"parentalGuideComplete"` (`PlayerScreenRuntimeUi.kt:1370-1371`) clears
+    /// `showParentalGuide`, and entering/leaving PiP never re-arms it for the same playback.
+    #[test]
+    fn parental_guide_never_replays_after_complete_or_pip_round_trip() {
+        let warnings = vec![json!({ "label": "Violence", "severity": "Moderate" })];
+
+        // Normal start -> HUD finishes animation -> enter PiP -> exit PiP.
+        let mut controls = HarnessControls::default();
+        controls.apply_parental_guide_loaded(warnings.clone(), true);
+        assert_eq!(controls.to_value()["showParentalGuide"], true);
+        assert_eq!(controls.to_value()["parentalWarnings"], json!(warnings));
+
+        assert!(controls.complete_parental_guide());
+        assert!(
+            !controls.complete_parental_guide(),
+            "second completion is a no-op"
+        );
+        assert_eq!(controls.to_value()["showParentalGuide"], false);
+
+        controls.enter_pip();
+        assert_eq!(controls.to_value()["isInPip"], true);
+        assert_eq!(controls.to_value()["showParentalGuide"], false);
+
+        controls.exit_pip();
+        assert_eq!(controls.to_value()["isInPip"], false);
+        assert_eq!(controls.to_value()["showParentalGuide"], false);
+
+        // Entering PiP mid-animation (before `parentalGuideComplete`) -> exiting PiP also keeps it off.
+        let mut mid_anim = HarnessControls::default();
+        mid_anim.apply_parental_guide_loaded(warnings.clone(), true);
+        assert_eq!(mid_anim.to_value()["showParentalGuide"], true);
+        mid_anim.enter_pip();
+        assert_eq!(mid_anim.to_value()["showParentalGuide"], false);
+        mid_anim.exit_pip();
+        assert_eq!(mid_anim.to_value()["showParentalGuide"], false);
+
+        // Warnings arriving while already in PiP stay stored without popping up on PiP restore.
+        let mut in_pip = HarnessControls::default();
+        in_pip.enter_pip();
+        in_pip.apply_parental_guide_loaded(warnings.clone(), true);
+        assert_eq!(in_pip.to_value()["showParentalGuide"], false);
+        assert_eq!(in_pip.to_value()["parentalWarnings"], json!(warnings));
+        in_pip.exit_pip();
+        assert_eq!(in_pip.to_value()["showParentalGuide"], false);
+
+        // A new playback session starts fresh and can show the guide once again.
+        controls.begin_session(HarnessControls::default());
+        assert_eq!(controls.to_value()["showParentalGuide"], false);
+        controls.apply_parental_guide_loaded(warnings, true);
+        assert_eq!(controls.to_value()["showParentalGuide"], true);
     }
 }

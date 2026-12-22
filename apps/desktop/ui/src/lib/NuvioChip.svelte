@@ -16,23 +16,37 @@
   } = $props();
 </script>
 
-<button
-  type="button"
-  class="chip"
-  class:selected
-  disabled={!enabled}
-  aria-pressed={selected}
-  {onclick}
->
-  {label}
-</button>
+<!-- Material 3's clickable `Surface` applies `minimumInteractiveComponentSize`: the chip sits
+     centred in a box at least 48 dp tall (LXV-28). -->
+<span class="chip-target">
+  <button
+    type="button"
+    class="chip"
+    class:selected
+    disabled={!enabled}
+    aria-pressed={selected}
+    {onclick}
+  >
+    {label}
+  </button>
+</span>
 
 <style>
-  .chip {
+  .chip-target {
+    display: inline-flex;
+    align-items: center;
     max-width: 100%;
-    padding: 8px 12px;
+    min-height: 48px;
+  }
+
+  /* Compose draws the border inside the surface, so it takes no room: the padding gives way to
+     it and the chip keeps its 12 × 8 dp inset. */
+  .chip {
+    --chip-border: var(--nuvio-border-1dp, 1px);
+    max-width: 100%;
+    padding: calc(8px - var(--chip-border)) calc(12px - var(--chip-border));
     overflow: hidden;
-    border: 1px solid #3a4040;
+    border: var(--chip-border) solid #3a4040;
     border-radius: 8px;
     background: transparent;
     color: var(--nuvio-text-muted);

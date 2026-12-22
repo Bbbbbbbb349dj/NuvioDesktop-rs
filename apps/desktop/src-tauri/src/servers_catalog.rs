@@ -89,10 +89,13 @@ fn catalog(kind: &str, id: &str, name: &str, paginated: bool) -> AddonCatalog {
                 is_required: false,
                 options: Vec::new(),
                 options_limit: None,
+                default_value: None,
             }]
         } else {
             Vec::new()
         },
+        extra_required: Vec::new(),
+        show_in_home: None,
     }
 }
 

@@ -76,7 +76,6 @@ export async function invoke(command: string, args?: any): Promise<any> {
 }
 export function convertFileSrc(path: string) { return path; }
 export function transformCallback() { return 0; }
-export class Channel { onmessage = () => {}; }
 `,
   );
   writeFileSync(

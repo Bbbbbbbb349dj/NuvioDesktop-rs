@@ -19,14 +19,20 @@ use tauri::{AppHandle, Manager};
 use url::Url;
 
 use nuvio_core::PlayerPlaybackSnapshot;
+use nuvio_player::content_end::content_end_percent;
 use nuvio_trackers::WatchProgressPlaybackSession;
-use nuvio_trackers::trakt::TraktScrobbleAction;
+use nuvio_trackers::completion::TRACKING_COMPLETION_BAR_PERCENT;
+use nuvio_trackers::player_scrobbles::{PlayerScrobble, next_scrobble_playback_id};
+use nuvio_trackers::tracking_media::TrackingScrobbleAction;
 
 const MPV_HEADERS: &[&str] = &["user-agent", "referer", "referrer", "origin"];
 const VLC_HEADERS: &[&str] = &["user-agent", "referer", "referrer"];
 const SUBTITLE_FETCH_TIMEOUT_SECS: u64 = 5;
 const SUBTITLE_MAX_BYTES: usize = 4 * 1024 * 1024;
 const SUBTITLE_MAX_FILES: usize = 3;
+/// The Streams screen loading overlay while an external launch prepares subtitles
+/// (`StreamsRepository.setOverlayVisible(true, message)`); the payload is an i18n key.
+pub const EVENT_EXTERNAL_PLAYER_OVERLAY: &str = "external-player-overlay";
 const PROGRESS_SAVE_INTERVAL_MS: i64 = 10_000;
 const SEEK_DEBOUNCE_MS: i64 = 700;
 
@@ -79,6 +85,9 @@ pub struct ExternalPlaybackRequest {
     pub episode: Option<i32>,
     pub episode_title: Option<String>,
     pub skip_segments_json: Option<String>,
+    /// `contentEndSeconds`: where the credits start, when the player that opened it knows.
+    #[serde(default)]
+    pub content_end_seconds: Option<f64>,
     pub duration_ms: Option<i64>,
     pub playback_session: Option<WatchProgressPlaybackSession>,
     #[serde(default)]
@@ -226,8 +235,10 @@ impl InstalledPlayer {
             .chars()
             .filter(|c| !c.is_control())
             .collect();
+        // `.mapNotNull { localPath(it.url) }.distinct()`: every repeat goes, not only adjacent ones.
         let mut subtitles = request.local_subtitles();
-        subtitles.dedup();
+        let mut seen = std::collections::HashSet::new();
+        subtitles.retain(|path| seen.insert(path.clone()));
         let mut command = vec![self.executable.display().to_string()];
         if is_mpv {
             let prefix = if is_iina { "--mpv-" } else { "--" };
@@ -338,11 +349,12 @@ fn windows_video_handler(command: &str, name: Option<&str>) -> Option<VideoHandl
     if !executable.is_absolute() || !is_executable_file(&executable) {
         return None;
     }
+    // `executable.nameWithoutExtension`: the label keeps the file's case, the shell check ignores it.
     let stem = executable
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or_default()
-        .to_lowercase();
+        .to_string();
     const SHELL_COMMANDS: [&str; 8] = [
         "cmd",
         "explorer",
@@ -353,7 +365,7 @@ fn windows_video_handler(command: &str, name: Option<&str>) -> Option<VideoHandl
         "cscript",
         "wscript",
     ];
-    if SHELL_COMMANDS.contains(&stem.as_str()) {
+    if SHELL_COMMANDS.contains(&stem.to_lowercase().as_str()) {
         return None;
     }
     let file_name = executable
@@ -361,9 +373,9 @@ fn windows_video_handler(command: &str, name: Option<&str>) -> Option<VideoHandl
         .and_then(|name| name.to_str())
         .unwrap_or_default()
         .to_string();
+    // `name?.takeUnless { it.isBlank() || it.startsWith('@') }`: the name is not trimmed.
     let label = name
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && !value.starts_with('@'))
+        .filter(|value| !value.trim().is_empty() && !value.starts_with('@'))
         .map(str::to_string)
         .unwrap_or(stem);
     if unrelated_app.is_match(&label) || unrelated_app.is_match(&file_name) {
@@ -382,6 +394,17 @@ fn windows_video_handler(command: &str, name: Option<&str>) -> Option<VideoHandl
         name: label,
         arguments: options,
     })
+}
+
+/// `Native.toString(value).ifEmpty { null }` (`WindowsVideoPlayers.kt:85`): the text up to the
+/// first NUL. Some installers store a REG_SZ whose length counts extra NULs; `RegGetValueW` then
+/// returns them inside the reported size, and a ProgId or command with a NUL in it would match no
+/// key and no command line (TST-08).
+#[cfg(any(windows, test))]
+fn registry_string(units: &[u16]) -> Option<String> {
+    let end = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
+    let value = String::from_utf16_lossy(&units[..end]);
+    (!value.is_empty()).then_some(value)
 }
 
 #[cfg(any(windows, test))]
@@ -559,9 +582,7 @@ mod win_registry {
             if rc != 0 {
                 return None;
             }
-            let len = (size as usize / 2).saturating_sub(1);
-            let value = String::from_utf16_lossy(&buffer[..len.min(buffer.len())]);
-            (!value.is_empty()).then_some(value)
+            super::registry_string(&buffer[..(size as usize / 2).min(buffer.len())])
         }
 
         fn names(&self, path: &str, subkeys: bool) -> Vec<String> {
@@ -857,7 +878,18 @@ fn macos_video_players() -> Vec<VideoHandler> {
     Vec::new()
 }
 
+/// `runCatching { … }.getOrDefault(emptyList())` around the registry, app-list and `.desktop`
+/// scans (`WindowsVideoPlayers.kt:34,66`, `VideoHandler.kt:15-19`): a failure there leaves the
+/// known locations, PATH and the custom player (TST-08).
+fn registered_or_empty(scan: impl FnOnce() -> Vec<VideoHandler>) -> Vec<VideoHandler> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(scan)).unwrap_or_default()
+}
+
 fn platform_registered_video_players() -> Vec<VideoHandler> {
+    registered_or_empty(platform_video_handlers)
+}
+
+fn platform_video_handlers() -> Vec<VideoHandler> {
     match host_os() {
         DesktopOs::Windows => windows_video_players(),
         DesktopOs::Linux => linux_video_players(),
@@ -912,15 +944,34 @@ fn player_from_handler(handler: &VideoHandler, os: DesktopOs, custom: bool) -> O
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
     {
-        let contents = handler.executable.join("Contents");
+        // `VideoHandler.kt:73-81`: an iOS app wrapped for Apple silicon keeps its binaries and
+        // Info.plist in `WrappedBundle`; a bundle without an executable file is not a player.
+        let wrapped = Some(handler.executable.join("WrappedBundle")).filter(|path| path.is_dir());
+        let contents = wrapped
+            .clone()
+            .unwrap_or_else(|| handler.executable.join("Contents"));
         if !contents.join("Info.plist").is_file() {
             return None;
         }
-        let binaries = contents.join("MacOS");
-        ["iina-cli", "VLC", "mpv"]
-            .iter()
-            .map(|name| binaries.join(name))
-            .find(|path| is_executable_file(path))
+        let binaries = wrapped.unwrap_or_else(|| contents.join("MacOS"));
+        let files: Vec<PathBuf> = std::fs::read_dir(&binaries)
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                    .filter(|path| is_executable_file(path))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if files.is_empty() {
+            return None;
+        }
+        files
+            .into_iter()
+            .find(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| ["iina-cli", "VLC", "mpv"].contains(&name))
+            })
             .unwrap_or_else(|| handler.executable.clone())
     } else if is_executable_file(&handler.executable) {
         handler.executable.clone()
@@ -959,18 +1010,15 @@ fn player_from_handler(handler: &VideoHandler, os: DesktopOs, custom: bool) -> O
         Some("iina") => "IINA".to_string(),
         _ => handler.name.clone(),
     };
+    // `"$label (${executable.parentFile.name})"`: the folder that holds the chosen file (or bundle).
     let display_name = if custom && protocol.is_some() {
-        let parent = executable
+        let parent = handler
+            .executable
             .parent()
-            .and_then(|p| p.parent().or(Some(p)))
-            .and_then(|p| p.file_name())
-            .and_then(|n| n.to_str())
+            .and_then(|parent| parent.file_name())
+            .and_then(|name| name.to_str())
             .unwrap_or_default();
-        if !parent.is_empty() {
-            format!("{label} ({parent})")
-        } else {
-            label
-        }
+        format!("{label} ({parent})")
     } else {
         label
     };
@@ -988,6 +1036,35 @@ fn player_from_handler(handler: &VideoHandler, os: DesktopOs, custom: bool) -> O
         protocol,
         os,
     })
+}
+
+/// `java.io.File` equality: case-insensitive on Windows (`WinNTFileSystem.compare`).
+fn same_executable(os: DesktopOs, a: &Path, b: &Path) -> bool {
+    if os == DesktopOs::Windows {
+        a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase()
+    } else {
+        a == b
+    }
+}
+
+/// `ExternalPlayerPlatform.customPlayer` (`ExternalPlayerPlatform.desktop.kt:25-28`).
+fn custom_handler(path: &Path) -> VideoHandler {
+    let bundle_or_exe = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("app") || ext.eq_ignore_ascii_case("exe"));
+    let name = if bundle_or_exe {
+        path.file_stem()
+    } else {
+        path.file_name()
+    };
+    VideoHandler {
+        executable: path.to_path_buf(),
+        name: name
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_string(),
+        arguments: Vec::new(),
+    }
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -1045,15 +1122,21 @@ fn detect_installed_players_in(
                 } else {
                     "mpv/mpv.exe"
                 };
+                // `File(parent, "a/b")` stores the path with the platform separator.
+                let join = |base: &Path, relative: &str| -> PathBuf {
+                    relative
+                        .split('/')
+                        .fold(base.to_path_buf(), |path, part| path.join(part))
+                };
                 for key in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
                     if let Some(base) = env.get(key) {
-                        candidates.push(Path::new(base).join(relative));
+                        candidates.push(join(Path::new(base), relative));
                     }
                 }
                 if let Some(base) = env.get("LOCALAPPDATA") {
-                    candidates.push(Path::new(base).join("Programs").join(relative));
+                    candidates.push(join(&Path::new(base).join("Programs"), relative));
                 }
-                candidates.push(home.join(format!("scoop/apps/{id}/current/{id}.exe")));
+                candidates.push(join(home, &format!("scoop/apps/{id}/current/{id}.exe")));
             }
             DesktopOs::Linux => {
                 candidates.push(PathBuf::from("/usr/bin").join(binary));
@@ -1123,32 +1206,10 @@ fn installed_players(api: &crate::api::ApiState) -> Vec<InstalledPlayer> {
         .ok()
         .flatten()
         .filter(|path| !path.trim().is_empty())
+        && let Some(custom) = player_from_handler(&custom_handler(Path::new(&custom_path)), os, true)
     {
-        let path = PathBuf::from(custom_path);
-        let name = if path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("app") || ext.eq_ignore_ascii_case("exe"))
-        {
-            path.file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or("Custom player")
-                .to_string()
-        } else {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("Custom player")
-                .to_string()
-        };
-        let handler = VideoHandler {
-            executable: path.clone(),
-            name,
-            arguments: Vec::new(),
-        };
-        if let Some(custom) = player_from_handler(&handler, os, true) {
-            let executable = custom.executable.clone();
-            players.retain(|player| player.executable != executable);
-            players.push(custom);
-        }
+        players.retain(|player| !same_executable(os, &player.executable, &custom.executable));
+        players.push(custom);
     }
     players
 }
@@ -1252,7 +1313,7 @@ pub(crate) fn can_open_external(
 
 #[tauri::command]
 pub fn external_players_list(
-    api: tauri::State<'_, crate::auth::ActiveApi>,
+    api: crate::auth::ActiveApi,
     refresh: Option<bool>,
 ) -> Result<Vec<ExternalPlayerApp>, String> {
     let _ = refresh;
@@ -1276,7 +1337,7 @@ fn pick_custom_player_file() -> Option<PathBuf> {
 /// command runs on the main thread, where the dialog could not open from the IPC handler (TST-06).
 #[tauri::command]
 pub async fn external_player_select_custom(
-    api: tauri::State<'_, crate::auth::ActiveApi>,
+    api: crate::auth::ActiveApi,
 ) -> Result<Option<ExternalPlayerApp>, String> {
     let picked = tauri::async_runtime::spawn_blocking(pick_custom_player_file)
         .await
@@ -1285,19 +1346,17 @@ pub async fn external_player_select_custom(
         return Ok(None);
     };
     let os = host_os();
-    let name = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("Custom player")
-        .to_string();
-    let handler = VideoHandler {
-        executable: path.clone(),
-        name,
-        arguments: Vec::new(),
-    };
-    let Some(player) = player_from_handler(&handler, os, true) else {
+    let Some(player) = player_from_handler(&custom_handler(&path), os, true) else {
         return Err("invalid_external_player".to_string());
     };
+    // `selectCustomPlayer`: a file that is already an installed (or the stored custom) player
+    // selects that player and stores nothing.
+    if let Some(existing) = available_players(&api)
+        .into_iter()
+        .find(|existing| same_executable(os, &existing.executable, &player.executable))
+    {
+        return Ok(Some(existing.app));
+    }
     api.set_setting("desktop_custom_player_path", &path.display().to_string())
         .map_err(|error| error.to_string())?;
     Ok(Some(player.app))
@@ -1325,6 +1384,16 @@ fn filter_local_subtitles_by_targets(
         .collect()
 }
 
+/// `!preferredSubtitleLanguage.equals(SubtitleLanguageOption.NONE, ignoreCase = true)`.
+fn preferred_subtitle_language_set(api: &crate::api::ApiState) -> bool {
+    crate::api::load_subtitle_settings(api).is_ok_and(|settings| {
+        !settings
+            .preferred_language
+            .trim()
+            .eq_ignore_ascii_case(nuvio_player::languages::subtitle_option::NONE)
+    })
+}
+
 async fn fetch_preferred_external_subtitles(
     api: &crate::api::ApiState,
     request: &ExternalPlaybackRequest,
@@ -1337,11 +1406,15 @@ async fn fetch_preferred_external_subtitles(
     {
         return None;
     }
-    let targets = nuvio_player::languages::preferred_subtitle_targets(
+    // `preferredSubtitleTargets(...).filterNot { it == SubtitleLanguageOption.FORCED }`.
+    let targets: Vec<String> = nuvio_player::languages::preferred_subtitle_targets(
         &settings.preferred_language,
         settings.secondary_language.as_deref(),
         &nuvio_platform::device_language_tags(),
-    );
+    )
+    .into_iter()
+    .filter(|target| target != nuvio_player::languages::subtitle_option::FORCED)
+    .collect();
     if targets.is_empty() {
         return None;
     }
@@ -1352,7 +1425,9 @@ async fn fetch_preferred_external_subtitles(
     };
     let local = crate::downloads::local_subtitles_for_uri(&request.source_url);
     if !local.is_empty() {
-        return Some(filter_local_subtitles_by_targets(local, &targets));
+        // `.ifEmpty { null }`: no downloaded subtitle in those languages forwards none.
+        let list = filter_local_subtitles_by_targets(local, &targets);
+        return (!list.is_empty()).then_some(list);
     }
     let session = request.playback_session.as_ref();
     let kind = session
@@ -1399,6 +1474,10 @@ async fn prepare_subtitles(request: &mut ExternalPlaybackRequest, cache_dir: &Pa
         return Ok(());
     };
     let client = reqwest::Client::builder()
+        // `SubtitleCacheProvider` runs on the desktop OkHttp client, which names the app when the
+        // subtitle has no User-Agent of its own (PR #1517).
+        .user_agent(nuvio_core::app_user_agent::app_user_agent())
+        .referer(false)
         .timeout(Duration::from_secs(SUBTITLE_FETCH_TIMEOUT_SECS))
         .build()
         .map_err(|error| error.to_string())?;
@@ -1434,19 +1513,15 @@ async fn prepare_subtitles(request: &mut ExternalPlaybackRequest, cache_dir: &Pa
         let Ok(bytes) = response.bytes().await else {
             continue;
         };
-        if bytes.is_empty() || bytes.len() > SUBTITLE_MAX_BYTES {
+        // `body.source().request(4 MiB)` refuses a body of 4 MiB or more.
+        if bytes.is_empty() || bytes.len() >= SUBTITLE_MAX_BYTES {
             continue;
         }
         let text = String::from_utf8_lossy(&bytes).into_owned();
         if nuvio_player::autosync::parse_subtitle_cues(&text, Some(&url)).is_empty() {
             continue;
         }
-        let extension = parsed
-            .path()
-            .rsplit_once('.')
-            .map(|(_, ext)| ext.to_ascii_lowercase())
-            .filter(|ext| matches!(ext.as_str(), "srt" | "vtt" | "ass" | "ssa"))
-            .unwrap_or_else(|| "srt".to_string());
+        let extension = nuvio_player::autosync::subtitle_file_extension(&text, &url);
         let digest = Sha256::digest(url.as_bytes());
         let name = format!(
             "{}.{}",
@@ -1505,6 +1580,7 @@ async fn open_external_inner(
     api: &crate::api::ApiState,
     mut request: ExternalPlaybackRequest,
     require_enabled: bool,
+    streams_launch: bool,
 ) -> ExternalPlayerOpenResult {
     if !nuvio_core::app_feature_policy::DESKTOP.external_player_supported {
         return ExternalPlayerOpenResult::NotConfigured;
@@ -1533,20 +1609,29 @@ async fn open_external_inner(
     if player.app.id.is_empty() {
         return ExternalPlayerOpenResult::NotConfigured;
     }
-    let forward_subtitles = api
-        .get_setting("external_player_forward_subtitles")
-        .ok()
-        .flatten()
-        .is_some_and(|value| value == "true" || value == "1");
-    if forward_subtitles {
-        if request.subtitles.as_ref().is_none_or(|list| list.is_empty())
-            && let Some(list) = fetch_preferred_external_subtitles(api, &request).await
-        {
-            request.subtitles = (!list.is_empty()).then_some(list);
-        }
-    } else {
+    // `PlayerSettingsUiState.externalPlayerForwardSubtitles` (`PlayerSettingsRepository.kt:1517`):
+    // the stored switch counts only for a player with playback options (mpv, VLC, IINA).
+    let forward_subtitles = forwards_subtitles(forward_subtitles_setting(api), &player);
+    if !forward_subtitles {
         request.subtitles = None;
+    } else if streams_launch && preferred_subtitle_language_set(api) {
+        // `openExternalPlayback` + `prepareExternalPlayerLaunch` (`MainAppContent.kt:859-876`,
+        // `ExternalPlayerLaunchCoordinator.kt:47-77`): the downloaded episode's subtitles, else
+        // the addons', in the preferred languages, then a local copy of each.
+        let overlay = |message: Option<&str>| {
+            let _ = tauri::Emitter::emit(app, EVENT_EXTERNAL_PLAYER_OVERLAY, message);
+        };
+        overlay(Some("streams_loading_subtitles"));
+        overlay(Some("player_external_loading_subtitles"));
+        if request.subtitles.as_ref().is_none_or(|list| list.is_empty()) {
+            request.subtitles = fetch_preferred_external_subtitles(api, &request).await;
+        }
+        if request.subtitles.is_some() {
+            overlay(Some("player_external_downloading_subtitles"));
+        }
     }
+    // The in-player button sends the subtitles it already has (`openInExternalPlayer`,
+    // `PlayerScreenRuntimeUi.kt:1653-1697`) and only caches them.
     let cache_dir = subtitle_cache_dir(app);
     let _ = prepare_subtitles(&mut request, &cache_dir).await;
     let Some(command) = player.command(&request) else {
@@ -1564,7 +1649,17 @@ pub(crate) async fn open_external(
     api: &crate::api::ApiState,
     request: ExternalPlaybackRequest,
 ) -> ExternalPlayerOpenResult {
-    open_external_inner(app, api, request, true).await
+    open_external_inner(app, api, request, true, true).await
+}
+
+/// The stream context menu's "Open in external player" (`forceExternal`): the Streams launch
+/// without the "always open externally" gate.
+pub(crate) async fn open_external_forced(
+    app: &AppHandle,
+    api: &crate::api::ApiState,
+    request: ExternalPlaybackRequest,
+) -> ExternalPlayerOpenResult {
+    open_external_inner(app, api, request, false, true).await
 }
 
 /// In-player HUD `openInExternalPlayer` (`PlayerScreenRuntimeUi.kt:1653-1697`): the button is
@@ -1575,13 +1670,26 @@ pub(crate) async fn open_external_for_player(
     api: &crate::api::ApiState,
     request: ExternalPlaybackRequest,
 ) -> ExternalPlayerOpenResult {
-    open_external_inner(app, api, request, false).await
+    open_external_inner(app, api, request, false, false).await
+}
+
+/// `externalPlayerForwardSubtitles && externalPlayerApp?.supportsPlaybackOptions != false`.
+fn forwards_subtitles(stored: bool, player: &InstalledPlayer) -> bool {
+    stored && player.app.supports_playback_options
+}
+
+/// The stored "Forward subtitles" switch (`external_player_forward_subtitles`).
+pub(crate) fn forward_subtitles_setting(api: &crate::api::ApiState) -> bool {
+    api.get_setting("external_player_forward_subtitles")
+        .ok()
+        .flatten()
+        .is_some_and(|value| value == "true" || value == "1")
 }
 
 #[tauri::command]
 pub async fn external_player_open(
     app: AppHandle,
-    api: tauri::State<'_, crate::auth::ActiveApi>,
+    api: crate::auth::ActiveApi,
     mut request: ExternalPlaybackRequest,
 ) -> Result<ExternalPlayerOpenResult, String> {
     if let Some(session) = request.playback_session.as_mut() {
@@ -1593,7 +1701,7 @@ pub async fn external_player_open(
         complete_external_request(&mut request.duration_ms, session, api.profile(), &entries);
     }
     if request.force_external {
-        return Ok(open_external_for_player(&app, &api, request).await);
+        return Ok(open_external_forced(&app, &api, request).await);
     }
     Ok(open_external(&app, &api, request).await)
 }
@@ -1779,10 +1887,68 @@ fn should_store_progress(position_ms: i64, duration_ms: i64) -> bool {
         && !nuvio_trackers::progress::is_short_placeholder_duration(duration_ms)
 }
 
+/// The scrobble of an external playback (`sendExternalPlaybackEvent`): a playback that began past
+/// the completion bar opened no session.
+fn external_scrobble(
+    action: TrackingScrobbleAction,
+    sample: ExternalPlaybackSample,
+    start_position_ms: i64,
+    content_end_seconds: Option<f64>,
+    playback_id: i64,
+) -> PlayerScrobble {
+    let duration = sample.duration_ms as f64;
+    let start_progress_percent = (sample.duration_ms > 0 && start_position_ms > 0)
+        .then(|| start_position_ms as f64 / duration * 100.0);
+    let started_past_the_bar = start_progress_percent.unwrap_or(0.0) >= TRACKING_COMPLETION_BAR_PERCENT;
+    PlayerScrobble {
+        action,
+        progress_percent: if sample.duration_ms > 0 {
+            (sample.position_ms as f64 / duration * 100.0).clamp(0.0, 100.0)
+        } else {
+            100.0
+        },
+        content_end_percent: content_end_percent(content_end_seconds, sample.duration_ms),
+        sessionless: started_past_the_bar,
+        has_playback_session: !started_past_the_bar,
+        start_progress_percent,
+        playback_id,
+    }
+}
+
 struct LiveSink {
     app: AppHandle,
     session: WatchProgressPlaybackSession,
     addon_state: nuvio_addons::events::AddonPlayerEventState,
+    start_position_ms: i64,
+    content_end_seconds: Option<f64>,
+    playback_id: i64,
+    /// `pendingEvent`: events reach the trackers one after another.
+    events: tokio::sync::mpsc::UnboundedSender<(PlayerScrobble, bool)>,
+}
+
+/// Sends the scrobbles of one external playback in order, until its monitor ends.
+fn spawn_scrobbles(
+    app: &AppHandle,
+    session: &WatchProgressPlaybackSession,
+) -> tokio::sync::mpsc::UnboundedSender<(PlayerScrobble, bool)> {
+    let (sender, mut events) = tokio::sync::mpsc::unbounded_channel::<(PlayerScrobble, bool)>();
+    let app = app.clone();
+    let profile_id = session.profile_id;
+    let media = crate::mdblist_tracking::playback_reference(session);
+    tauri::async_runtime::spawn(async move {
+        while let Some((scrobble, seek)) = events.recv().await {
+            if !media.has_resolvable_identity() {
+                continue;
+            }
+            let event = scrobble.event(media.clone());
+            if seek {
+                crate::tracking_scrobble::scrobble_seek(&app, profile_id, scrobble.action, &event).await;
+            } else {
+                crate::tracking_scrobble::dispatch(&app, profile_id, scrobble.action, &event).await;
+            }
+        }
+    });
+    sender
 }
 
 impl LiveSink {
@@ -1795,7 +1961,13 @@ impl LiveSink {
             ended: sample.ended,
             ..Default::default()
         };
-        crate::watch_progress::record_playback(&self.app, &self.session, &snapshot, sync_remote);
+        crate::watch_progress::record_playback(
+            &self.app,
+            &self.session,
+            &snapshot,
+            sync_remote,
+            content_end_percent(self.content_end_seconds, sample.duration_ms),
+        );
     }
 
     fn finalize(&mut self, result: ExternalPlaybackResult) {
@@ -1827,7 +1999,13 @@ impl LiveSink {
             ended: !result.ended_by_user,
             ..Default::default()
         };
-        crate::watch_progress::record_playback(&self.app, &self.session, &snapshot, true);
+        crate::watch_progress::record_playback(
+            &self.app,
+            &self.session,
+            &snapshot,
+            true,
+            content_end_percent(self.content_end_seconds, result.duration_ms),
+        );
         if result.duration_ms > 0 {
             let position = if result.ended_by_user {
                 result.position_ms
@@ -1859,15 +2037,18 @@ impl LiveSink {
             ..Default::default()
         };
         let action = match event {
-            TrackerEvent::Start | TrackerEvent::SeekStart => TraktScrobbleAction::Start,
-            TrackerEvent::Pause => TraktScrobbleAction::Pause,
-            TrackerEvent::Stop | TrackerEvent::SeekStop => TraktScrobbleAction::Stop,
+            TrackerEvent::Start | TrackerEvent::SeekStart => TrackingScrobbleAction::Start,
+            TrackerEvent::Pause => TrackingScrobbleAction::Pause,
+            TrackerEvent::Stop | TrackerEvent::SeekStop => TrackingScrobbleAction::Stop,
         };
-        if seek {
-            crate::player_host::external_scrobble_seek(&self.app, &self.session, &snapshot, action);
-        } else {
-            crate::player_host::external_scrobble(&self.app, &self.session, &snapshot, action);
-        }
+        let scrobble = external_scrobble(
+            action,
+            sample,
+            self.start_position_ms,
+            self.content_end_seconds,
+            self.playback_id,
+        );
+        let _ = self.events.send((scrobble, seek));
         let addon_action = match event {
             TrackerEvent::Start | TrackerEvent::SeekStart => nuvio_addons::events::AddonPlayerAction::Start,
             TrackerEvent::Pause => nuvio_addons::events::AddonPlayerAction::Pause,
@@ -2023,9 +2204,13 @@ fn run_monitor(
     child: &mut Child,
 ) {
     let sink = RefCell::new(LiveSink {
+        events: spawn_scrobbles(&app, &session),
         app,
         session,
         addon_state: Default::default(),
+        start_position_ms: request.resume_position_ms,
+        content_end_seconds: request.content_end_seconds,
+        playback_id: next_scrobble_playback_id(now_ms()),
     });
     let mut tracker = ExternalPlaybackTracker::new(now_ms());
     let handle_sample = |sample: ExternalPlaybackSample, tracker: &mut ExternalPlaybackTracker| {
@@ -2780,6 +2965,7 @@ mod tests {
             episode: Some(2),
             episode_title: None,
             skip_segments_json: None,
+            content_end_seconds: None,
             duration_ms: None,
             playback_session: None,
             force_external: false,
@@ -2900,6 +3086,91 @@ mod tests {
         assert!(command.iter().any(|arg| arg.starts_with("--mpv-sub-files=")));
         assert!(!command.contains(&"--".to_string()));
         assert_eq!(command.last().unwrap(), "https://example.invalid/video.mp4");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// TST-09: how forwarded subtitles reach each player (`ExternalPlayerPlatform.desktop.kt:125-161`):
+    /// only local files, each once; mpv gets one `--sub-file=` per file before `--`, IINA one
+    /// `--mpv-sub-files=` list with `:` escaped, VLC only the first as `--sub-file=`, and a player
+    /// without playback options (MPC-HC, PotPlayer, WMP…) gets only the media.
+    #[test]
+    fn forwarded_subtitles_reach_each_player_as_upstream() {
+        let dir = temp_dir("forward");
+        let files: Vec<PathBuf> = ["en.srt", "pt:br.vtt", "fr.ass"]
+            .iter()
+            .map(|name| dir.join(name.replace(':', "_")))
+            .collect();
+        for file in &files {
+            std::fs::write(file, "1\n00:00:00,000 --> 00:00:01,000\nhi\n").unwrap();
+        }
+        let local = |path: &Path| SubtitleInput {
+            url: Url::from_file_path(path).unwrap().to_string(),
+            name: "n".into(),
+            lang: "en".into(),
+        };
+        let mut req = request("https://example.invalid/video.mp4");
+        req.subtitles = Some(vec![
+            local(&files[0]),
+            SubtitleInput {
+                url: "https://example.invalid/remote.srt".into(),
+                name: "r".into(),
+                lang: "en".into(),
+            },
+            local(&files[1]),
+            local(&files[0]),
+            local(&files[2]),
+        ]);
+        let paths: Vec<String> = files.iter().map(|file| file.display().to_string()).collect();
+
+        let mpv = player("mpv").command(&req).unwrap();
+        let subs: Vec<&String> = mpv.iter().filter(|arg| arg.starts_with("--sub-file=")).collect();
+        assert_eq!(
+            subs,
+            paths
+                .iter()
+                .map(|path| format!("--sub-file={path}"))
+                .collect::<Vec<_>>()
+                .iter()
+                .collect::<Vec<_>>()
+        );
+        let separator = mpv.iter().position(|arg| arg == "--").unwrap();
+        assert!(mpv.iter().position(|arg| arg.starts_with("--sub-file=")).unwrap() < separator);
+
+        let iina = player("iina").command(&req).unwrap();
+        let list = paths
+            .iter()
+            .map(|path| path.replace(':', "\\:"))
+            .collect::<Vec<_>>()
+            .join(":");
+        assert!(iina.contains(&format!("--mpv-sub-files={list}")));
+        assert!(!iina.iter().any(|arg| arg.starts_with("--sub-file=")));
+
+        let vlc = player("vlc").command(&req).unwrap();
+        assert_eq!(
+            vlc.iter()
+                .filter(|arg| arg.starts_with("--sub-file="))
+                .collect::<Vec<_>>(),
+            vec![&format!("--sub-file={}", paths[0])]
+        );
+
+        let mut basic = player("basic");
+        basic.protocol = None;
+        basic.executable = PathBuf::from("C:/Players/mpc-hc64.exe");
+        basic.arguments = vec!["/play".into()];
+        assert!(!basic.app.supports_playback_options);
+        // A basic player cannot take the stream's headers, so the stream must have none.
+        req.source_headers.clear();
+        assert_eq!(
+            basic.command(&req).unwrap(),
+            vec![
+                "C:/Players/mpc-hc64.exe",
+                "/play",
+                "https://example.invalid/video.mp4"
+            ]
+        );
+        assert!(!forwards_subtitles(true, &basic));
+        assert!(forwards_subtitles(true, &player("vlc")));
+        assert!(!forwards_subtitles(false, &player("mpv")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3488,6 +3759,441 @@ mod tests {
         assert_eq!(handlers[0].name, "GoodPlayer");
         assert_eq!(handlers[0].arguments, vec!["--flag"]);
         assert_eq!(handlers[1].executable, second_exe);
+    }
+
+    /// TST-08: `Native.toString` stops at the first NUL; a REG_SZ stored with extra NULs still
+    /// names its ProgId and command.
+    #[test]
+    fn registry_strings_stop_at_the_first_nul() {
+        let units = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        assert_eq!(registry_string(&units("VLC.mp4\0\0")).as_deref(), Some("VLC.mp4"));
+        assert_eq!(registry_string(&units("VLC.mp4")).as_deref(), Some("VLC.mp4"));
+        assert_eq!(registry_string(&units("\0junk")), None);
+        assert_eq!(registry_string(&[]), None);
+    }
+
+    /// TST-08: the Windows installs upstream detects (`VideoHandler.kt:26-67`,
+    /// `WindowsVideoPlayers.kt:34-67`), built as fake registry and folder layouts: per-user (HKCU
+    /// and `%LOCALAPPDATA%\Programs`), Program Files, scoop, a portable copy or winget link on
+    /// PATH, PotPlayer and MPC-BE through their registrations, mpv.net through OpenWithProgids,
+    /// Windows Media Player's `%L` command. A Store app (an `AppX…` ProgId with no open command)
+    /// is not detected, as upstream.
+    #[test]
+    fn windows_detection_covers_per_user_portable_and_registered_players() {
+        let dir = temp_dir("wininstalls");
+        let program_files = dir.join("Program Files");
+        let program_files_x86 = dir.join("Program Files (x86)");
+        let local = dir.join("AppData/Local");
+        let home = dir.join("User");
+        let pot = program_files.join("DAUM/PotPlayer/PotPlayerMini64.exe");
+        let mpc_be = program_files.join("MPC-BE x64/mpc-be64.exe");
+        let mpvnet = local.join("Programs/mpv.net/mpvnet.exe");
+        let wmp = program_files_x86.join("Windows Media Player/wmplayer.exe");
+        for exe in [&pot, &mpc_be, &mpvnet, &wmp] {
+            make_executable(exe);
+        }
+        let quoted = |exe: &Path, extra: &str| format!("\"{}\" {extra}\"%1\"", exe.display());
+        let put = |registry: &mut FakeRegistry, path: &str, name: &str, value: &str| {
+            registry
+                .values
+                .insert((path.to_string(), name.to_string()), value.to_string());
+        };
+        let (mut classes, mut user, mut machine) = (
+            FakeRegistry::default(),
+            FakeRegistry::default(),
+            FakeRegistry::default(),
+        );
+        // PotPlayer: HKLM RegisteredApplications → Capabilities\FileAssociations → ProgId.
+        machine.value_names.insert(
+            "Software\\RegisteredApplications".into(),
+            vec!["PotPlayer64".into()],
+        );
+        put(
+            &mut machine,
+            "Software\\RegisteredApplications",
+            "PotPlayer64",
+            "SOFTWARE\\DAUM\\PotPlayer64\\Capabilities",
+        );
+        put(
+            &mut machine,
+            "SOFTWARE\\DAUM\\PotPlayer64\\Capabilities\\FileAssociations",
+            ".mkv",
+            "PotPlayerMini64.MKV",
+        );
+        put(
+            &mut classes,
+            "PotPlayerMini64.MKV\\shell\\open\\command",
+            "",
+            &quoted(&pot, ""),
+        );
+        // MPC-BE: only `Applications\<exe>\SupportedTypes`, no FriendlyAppName.
+        classes.subkeys.insert(
+            "Applications".into(),
+            vec!["mpc-be64.exe".into(), "Store.exe".into()],
+        );
+        classes.value_names.insert(
+            "Applications\\mpc-be64.exe\\SupportedTypes".into(),
+            vec![".MP4".into()],
+        );
+        put(
+            &mut classes,
+            "Applications\\mpc-be64.exe\\shell\\open\\command",
+            "",
+            &quoted(&mpc_be, ""),
+        );
+        // A Store app: an AppX ProgId and an Applications entry without an open command.
+        classes.value_names.insert(
+            "Applications\\Store.exe\\SupportedTypes".into(),
+            vec![".mp4".into()],
+        );
+        // mpv.net (per-user install): HKCU UserChoice and OpenWithProgids.
+        put(
+            &mut user,
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.mp4\\UserChoice",
+            "ProgId",
+            "AppXk0g4vb8gvt7b93tg50ybcy892pge6jmt",
+        );
+        classes.value_names.insert(
+            ".mkv\\OpenWithProgids".into(),
+            vec![
+                "AppX6eg8h5sxqq90pv53845wmnbewywdqq5h".into(),
+                "mpv.net.mkv".into(),
+            ],
+        );
+        put(
+            &mut classes,
+            "mpv.net.mkv\\shell\\open\\command",
+            "",
+            &quoted(&mpvnet, ""),
+        );
+        // Windows Media Player: `/Open "%L"` after an expanded `%ProgramFiles(x86)%`.
+        put(&mut classes, ".avi", "", "WMP11.AssocFile.AVI");
+        put(
+            &mut classes,
+            "WMP11.AssocFile.AVI\\shell\\open\\command",
+            "",
+            &format!("\"{}\" /prefetch:8 /Open \"%L\"", wmp.display()),
+        );
+        let handlers = windows_video_players_from(&classes, &user, &machine);
+        let found: Vec<(&str, PathBuf, Vec<String>)> = handlers
+            .iter()
+            .map(|handler| {
+                (
+                    handler.name.as_str(),
+                    handler.executable.clone(),
+                    handler.arguments.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                ("PotPlayer64", pot.clone(), vec![]),
+                ("mpvnet", mpvnet.clone(), vec![]),
+                (
+                    "wmplayer",
+                    wmp.clone(),
+                    vec!["/prefetch:8".to_string(), "/Open".to_string()]
+                ),
+                ("mpc-be64", mpc_be.clone(), vec![]),
+            ]
+        );
+
+        // Known locations: VLC per user, mpv through scoop; neither registered.
+        let vlc = local.join("Programs/VideoLAN/VLC/vlc.exe");
+        let scoop_mpv = home.join("scoop/apps/mpv/current/mpv.exe");
+        for exe in [&vlc, &scoop_mpv] {
+            make_executable(exe);
+        }
+        let env = HashMap::from([
+            ("ProgramFiles".to_string(), program_files.display().to_string()),
+            (
+                "ProgramFiles(x86)".to_string(),
+                program_files_x86.display().to_string(),
+            ),
+            ("LOCALAPPDATA".to_string(), local.display().to_string()),
+        ]);
+        let players = detect_installed_players_in(DesktopOs::Windows, &env, &home, &handlers);
+        let listed: Vec<(&str, &str, &Path)> = players
+            .iter()
+            .map(|player| {
+                (
+                    player.app.id.as_str(),
+                    player.app.name.as_str(),
+                    player.executable.as_path(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            &listed[..2],
+            &[("mpv", "mpv", scoop_mpv.as_path()), ("vlc", "VLC", vlc.as_path())]
+        );
+        // Registered players follow, sorted by name, with no playback options.
+        assert_eq!(
+            players[2..]
+                .iter()
+                .map(|player| player.app.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["mpc-be64", "mpvnet", "PotPlayer64", "wmplayer"]
+        );
+        assert!(
+            players[2..]
+                .iter()
+                .all(|player| player.app.id.starts_with("app-") && !player.app.supports_playback_options)
+        );
+
+        // A portable mpv or a winget link found only on PATH.
+        let links = local.join("Microsoft/WinGet/Links");
+        make_executable(&links.join("mpv.exe"));
+        let path_only = HashMap::from([("PATH".to_string(), links.display().to_string())]);
+        let players = detect_installed_players_in(DesktopOs::Windows, &path_only, &dir.join("nobody"), &[]);
+        assert_eq!(players.len(), 1);
+        assert_eq!(players[0].executable, links.join("mpv.exe"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// TST-08 live check of the real registry and folders (read only): `cargo test -p
+    /// nuvio-desktop live_windows_detection -- --ignored --nocapture` lists what this PC offers.
+    #[test]
+    #[ignore = "reads the real Windows registry and Program Files"]
+    fn live_windows_detection_lists_the_installed_players() {
+        let env: HashMap<String, String> = [
+            "PATH",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramW6432",
+            "LOCALAPPDATA",
+        ]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
+        .collect();
+        let home = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default());
+        let players =
+            detect_installed_players_in(host_os(), &env, &home, &platform_registered_video_players());
+        for player in &players {
+            eprintln!(
+                "{} | {} | {} | {:?}",
+                player.app.id,
+                player.app.name,
+                player.executable.display(),
+                player.arguments
+            );
+        }
+    }
+
+    /// The regular installers' registry entries for VLC, SMPlayer and Windows Media Player,
+    /// with the files under Program Files.
+    fn tester_layout(
+        dir: &Path,
+    ) -> (
+        FakeRegistry,
+        FakeRegistry,
+        FakeRegistry,
+        HashMap<String, String>,
+        [PathBuf; 3],
+    ) {
+        let program_files = dir.join("Program Files");
+        let program_files_x86 = dir.join("Program Files (x86)");
+        let vlc = program_files.join("VideoLAN").join("VLC").join("vlc.exe");
+        let smplayer = program_files.join("SMPlayer").join("smplayer.exe");
+        let wmp = program_files_x86
+            .join("Windows Media Player")
+            .join("wmplayer.exe");
+        for exe in [&vlc, &smplayer, &wmp] {
+            make_executable(exe);
+        }
+        let (classes, user, mut machine) = (
+            FakeRegistry::default(),
+            FakeRegistry::default(),
+            FakeRegistry::default(),
+        );
+        let mut classes = classes;
+        let put = |registry: &mut FakeRegistry, path: &str, name: &str, value: String| {
+            registry
+                .values
+                .insert((path.to_string(), name.to_string()), value);
+        };
+        machine.value_names.insert(
+            "Software\\RegisteredApplications".into(),
+            vec!["VLC".into(), "SMPlayer".into(), "Windows Media Player".into()],
+        );
+        for (app, progid, ext, command) in [
+            (
+                "VLC",
+                "VLC.mp4",
+                ".mp4",
+                format!("\"{}\" --started-from-file \"%1\"", vlc.display()),
+            ),
+            (
+                "SMPlayer",
+                "MPlayerFileVideo",
+                ".mkv",
+                format!("\"{}\" \"%1\"", smplayer.display()),
+            ),
+            (
+                "Windows Media Player",
+                "WMP11.AssocFile.AVI",
+                ".avi",
+                format!("\"{}\" /prefetch:6 /Open \"%L\"", wmp.display()),
+            ),
+        ] {
+            let capabilities = format!("Software\\Clients\\Media\\{app}\\Capabilities");
+            put(
+                &mut machine,
+                "Software\\RegisteredApplications",
+                app,
+                capabilities.clone(),
+            );
+            put(
+                &mut machine,
+                &format!("{capabilities}\\FileAssociations"),
+                ext,
+                progid.to_string(),
+            );
+            put(
+                &mut classes,
+                &format!("{progid}\\shell\\open\\command"),
+                "",
+                command,
+            );
+        }
+        let env = HashMap::from([
+            ("ProgramFiles".to_string(), program_files.display().to_string()),
+            (
+                "ProgramFiles(x86)".to_string(),
+                program_files_x86.display().to_string(),
+            ),
+            ("ProgramW6432".to_string(), program_files.display().to_string()),
+        ]);
+        (classes, user, machine, env, [vlc, smplayer, wmp])
+    }
+
+    /// TST-08, the tester's PC: VLC and SMPlayer installed under Program Files and Windows Media
+    /// Player, all by their regular installers. Upstream lists VLC (playback options), then
+    /// SMPlayer and Windows Media Player as basic players.
+    #[test]
+    fn windows_tester_layout_lists_vlc_smplayer_and_wmp() {
+        let dir = temp_dir("testerpc");
+        let (classes, user, machine, env, [vlc, smplayer, wmp]) = tester_layout(&dir);
+        let handlers = registered_or_empty(|| windows_video_players_from(&classes, &user, &machine));
+        let players = detect_installed_players_in(DesktopOs::Windows, &env, &dir.join("User"), &handlers);
+        let listed: Vec<(&str, &str, bool, &Path)> = players
+            .iter()
+            .map(|player| {
+                (
+                    player.app.id.as_str(),
+                    player.app.name.as_str(),
+                    player.app.supports_playback_options,
+                    player.executable.as_path(),
+                )
+            })
+            .collect();
+        assert_eq!(listed[0], ("vlc", "VLC", true, vlc.as_path()));
+        assert_eq!(
+            listed[1..]
+                .iter()
+                .map(|(_, name, options, path)| (*name, *options, *path))
+                .collect::<Vec<_>>(),
+            vec![
+                ("SMPlayer", false, smplayer.as_path()),
+                ("Windows Media Player", false, wmp.as_path())
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// TST-08: a registry scan that fails still leaves VLC from Program Files (`runCatching`).
+    #[test]
+    fn a_failing_registry_scan_keeps_the_known_players() {
+        struct Failing;
+        impl RegistryReader for Failing {
+            fn read(&self, _: &str, _: &str) -> Option<String> {
+                panic!("registry read failed")
+            }
+            fn names(&self, _: &str, _: bool) -> Vec<String> {
+                vec!["Broken".into()]
+            }
+        }
+        let dir = temp_dir("failingreg");
+        let (_, _, _, env, [vlc, ..]) = tester_layout(&dir);
+        let handlers = registered_or_empty(|| windows_video_players_from(&Failing, &Failing, &Failing));
+        assert!(handlers.is_empty());
+        let players = detect_installed_players_in(DesktopOs::Windows, &env, &dir.join("User"), &handlers);
+        assert_eq!(players.len(), 1);
+        assert_eq!(
+            (players[0].app.id.as_str(), players[0].executable.as_path()),
+            ("vlc", vlc.as_path())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `customPlayer` and `toPlayer(custom = true)`: the label of a chosen mpv/VLC names the folder
+    /// that holds the file (`executable.parentFile.name`); any other file keeps its own name.
+    #[test]
+    fn custom_players_name_the_folder_that_holds_them() {
+        let dir = temp_dir("custom");
+        let vlc = dir.join("VideoLAN/VLC/vlc.exe");
+        let other = dir.join("Tools/Player Two.exe");
+        for exe in [&vlc, &other] {
+            make_executable(exe);
+        }
+        let player = player_from_handler(&custom_handler(&vlc), DesktopOs::Windows, true).unwrap();
+        assert_eq!(player.app.name, "VLC (VLC)");
+        assert!(player.app.id.starts_with("custom-"));
+        assert_eq!(player.protocol.as_deref(), Some("vlc"));
+        let player = player_from_handler(&custom_handler(&other), DesktopOs::Windows, true).unwrap();
+        assert_eq!(player.app.name, "Player Two");
+        assert!(same_executable(
+            DesktopOs::Windows,
+            &vlc,
+            Path::new(&vlc.display().to_string().to_uppercase())
+        ));
+        assert!(!same_executable(
+            DesktopOs::Linux,
+            Path::new("/a/VLC"),
+            Path::new("/a/vlc")
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `VideoHandler.kt:73-81`: a wrapped iOS app uses `WrappedBundle`, a bundle with no
+    /// executable file is not a player.
+    #[test]
+    fn mac_bundles_use_wrapped_bundles_and_need_an_executable() {
+        let dir = temp_dir("macbundle");
+        let wrapped = dir.join("Wrapped.app");
+        std::fs::create_dir_all(wrapped.join("WrappedBundle")).unwrap();
+        std::fs::write(wrapped.join("WrappedBundle/Info.plist"), "<plist/>").unwrap();
+        make_executable(&wrapped.join("WrappedBundle/Wrapped"));
+        let handler = VideoHandler {
+            executable: wrapped.clone(),
+            name: "Wrapped".into(),
+            arguments: Vec::new(),
+        };
+        let player = player_from_handler(&handler, DesktopOs::MacOs, false).unwrap();
+        assert_eq!(player.executable, wrapped);
+        let empty = dir.join("Empty.app");
+        std::fs::create_dir_all(empty.join("Contents/MacOS")).unwrap();
+        std::fs::write(empty.join("Contents/Info.plist"), "<plist/>").unwrap();
+        let handler = VideoHandler {
+            executable: empty,
+            name: "Empty".into(),
+            arguments: Vec::new(),
+        };
+        assert!(player_from_handler(&handler, DesktopOs::MacOs, false).is_none());
+        let vlc = dir.join("VLC.app");
+        std::fs::create_dir_all(vlc.join("Contents/MacOS")).unwrap();
+        std::fs::write(vlc.join("Contents/Info.plist"), "<plist/>").unwrap();
+        make_executable(&vlc.join("Contents/MacOS/VLC"));
+        let handler = VideoHandler {
+            executable: vlc.clone(),
+            name: "VLC".into(),
+            arguments: Vec::new(),
+        };
+        let player = player_from_handler(&handler, DesktopOs::MacOs, false).unwrap();
+        assert_eq!(player.executable, vlc.join("Contents/MacOS/VLC"));
+        assert_eq!(player.app.id, "vlc");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

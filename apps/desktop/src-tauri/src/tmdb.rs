@@ -43,7 +43,8 @@ pub async fn tmdb_settings_get(api: ActiveApi) -> TmdbSettings {
 }
 
 /// The `set*` setters: stores what changed, lets the profile settings blob push it and, when
-/// the personal key changed, drops the Continue Watching enrichment cache (`invalidateMetadata`).
+/// the personal key changed, drops the held metas and the Continue Watching enrichment cache
+/// (`invalidateMetadata`).
 #[tauri::command]
 pub async fn tmdb_settings_update(
     app: AppHandle,
@@ -62,6 +63,8 @@ pub async fn tmdb_settings_update(
         api.set_setting(key, value).map_err(|error| error.to_string())?;
     }
     if api_key_changed {
+        // `invalidateMetadata`: `MetaDetailsRepository.clear()` and the enrichment cache.
+        api.clear_meta_caches();
         crate::watch_progress::clear_enrichment_cache(&app, &api, api.profile());
         api.notify(Change::ProviderCredentials);
     }

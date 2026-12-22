@@ -9,7 +9,7 @@
   import DialogOption from "../../lib/dialog/DialogOption.svelte";
   import DialogSurface from "../../lib/dialog/DialogSurface.svelte";
   import LanguageSelectionDialog from "../../lib/settings/LanguageSelectionDialog.svelte";
-  import MaterialSlider from "../../lib/settings/MaterialSlider.svelte";
+  import NuvioSlider from "../../lib/settings/NuvioSlider.svelte";
   import SettingsRow from "../../lib/settings/SettingsRow.svelte";
   import SettingsSwitchRow from "../../lib/settings/SettingsSwitchRow.svelte";
   import {
@@ -326,7 +326,7 @@
               <span class="slider-title">{t("settings_playback_fallback_max_sources")}</span>
               <span class="value-box">{Math.round(maxSourcesSlider)}</span>
             </div>
-            <MaterialSlider
+            <NuvioSlider
               value={maxSourcesSlider}
               min={1}
               max={10}
@@ -342,7 +342,7 @@
               <span class="slider-title">{t("settings_playback_fallback_startup_timeout")}</span>
               <span class="value-box">{t("settings_playback_timeout_seconds", Math.round(startupTimeoutSlider))}</span>
             </div>
-            <MaterialSlider
+            <NuvioSlider
               value={startupTimeoutSlider}
               min={5}
               max={45}
@@ -366,7 +366,7 @@
             {timeoutLabel(STREAM_AUTO_PLAY_TIMEOUT_VALUES[Math.round(timeoutIndex)] ?? 0)}
           </span>
         </div>
-        <MaterialSlider
+        <NuvioSlider
           value={timeoutIndex}
           min={0}
           max={STREAM_AUTO_PLAY_TIMEOUT_VALUES.length - 1}
@@ -547,11 +547,12 @@
 {/if}
 
 <style>
+  /* The slider rows (`PlaybackStreamSettings.kt`, `PlaybackUpNextSettings.kt`, tablet): a column
+     with 18 × 10 dp padding, the title row, then the Nuvio `Slider` (LXV-22). */
   .slider-row {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 12px 18px 10px;
+    padding: 10px 18px;
   }
 
   .slider-row.disabled {
@@ -573,13 +574,13 @@
 
   .slider-title {
     color: var(--nuvio-text);
-    font-size: calc(16px * var(--nuvio-font-scale));
-    line-height: calc(24px * var(--nuvio-font-scale));
+    font-size: calc(15px * var(--nuvio-font-scale));
+    line-height: calc(22px * var(--nuvio-font-scale));
   }
 
   .slider-desc,
   .dialog-note {
-    color: var(--nuvio-text-secondary);
+    color: var(--nuvio-text-muted);
     font-size: calc(14px * var(--nuvio-font-scale));
     line-height: calc(20px * var(--nuvio-font-scale));
     margin: 0;
@@ -590,12 +591,11 @@
     line-height: calc(16px * var(--nuvio-font-scale));
   }
 
+  /* `ValueBox`: bodyMedium SemiBold in primary, no box. */
   .value-box {
-    padding: 4px 10px;
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--nuvio-text) 8%, transparent);
-    color: var(--nuvio-text);
-    font-size: calc(13px * var(--nuvio-font-scale));
+    color: var(--nuvio-accent);
+    font-size: calc(14px * var(--nuvio-font-scale));
+    line-height: calc(20px * var(--nuvio-font-scale));
     font-weight: 600;
     white-space: nowrap;
   }

@@ -89,7 +89,7 @@ test("PLH-03: the volume is remembered, saved and applied to every new player (N
 });
 
 test("PLH-06: the player sends the upstream default User-Agent and retries HTTP 403/428 once (NativePlayerController.kt:150-242)", () => {
-  assert.match(open, /let sent_headers = self\.begin_user_agent_session\(session, &source, &request\.headers\);/);
+  assert.match(open, /let sent_headers = self\.begin_user_agent_session\(\s*session,\s*&source,\s*&request\.headers,/);
   assert.match(open, /cfg\.header_lines = PlayerInitConfig::header_lines_from_pairs\(\s*sent_headers/);
   const fallback = read("apps/desktop/src-tauri/src/player_host/source_fallback.rs");
   const endFile = fnBody(fallback, "pub(super) fn on_end_file_error(");
@@ -314,4 +314,47 @@ test("a new player session keeps the Watch Party overlay, so the HUD shows the p
   assert.match(pushOverlay, /merge_controls\(json!\(\{ "party": overlay_party_value\(view, &runtime\) \}\)\)/);
   const hud = read("apps/desktop/player-ui/party.js");
   assert.match(hud, /partyButton\.hidden = !party\.available;/);
+});
+
+// TST-37 (`NativePlayerController.kt:80, 269-328`): a source picked while the last player was still
+// closing got its state cleared by the end of that close, and then showed neither errors nor video.
+test("TST-37: a player opens only after the last one is gone, and a late reopen is dropped", () => {
+  const admitted = open.indexOf("self.admit_open(reopen.as_ref())?;");
+  assert.ok(admitted > 0, "open() waits for a running teardown");
+  for (const first of ["self.is_active()", "self.session.fetch_add", "self.close(app, CLOSE_REASON_REPLACED)"]) {
+    assert.ok(open.indexOf(first) > admitted, `${first} comes after the wait`);
+  }
+  assert.match(close, /let Some\(\(player, _teardown\)\) = self\.teardowns\.begin\(\|\| lock\(&self\.player\)\.take\(\)\) else/);
+
+  // Every reopen from inside the player names the session it replaces.
+  const files = ["source_fallback", "user_agent", "server_tracks", "sources", "episodes", "next_episode_auto_play"];
+  for (const name of files) {
+    const source = read(`apps/desktop/src-tauri/src/player_host/${name}.rs`);
+    const reopens = source.match(/\.open\(&(open_)?app, (replacement|request)\)/g)?.length ?? 0;
+    const named = source.match(/reopen(:| =) Some\(super::lifecycle::Reopen/g)?.length ?? 0;
+    assert.ok(reopens > 0 && reopens === named, `${name}: ${reopens} reopens, ${named} named`);
+  }
+});
+
+test("TST-37: a playback error drops the link kept for Reuse Last Link (PlayerScreenRuntimeUi.kt:717-721)", () => {
+  const fallback = read("apps/desktop/src-tauri/src/player_host/source_fallback.rs");
+  const onError = fnBody(fallback, "pub(super) fn on_end_file_error(&self");
+  assert.match(onError, /self\.show_source_error\(app, session, message\);\s*\}$/);
+  assert.match(fnBody(fallback, "fn show_source_error(&self"), /remove_failed_link\(&api, &request\);[\s\S]*self\.show_playback_error\(message\);/);
+});
+
+// TST-37, deviation: a source that never showed a frame must not open by itself the next time.
+test("TST-37: leaving or switching before the first frame forgets the link kept for Reuse Last Link", () => {
+  assert.match(host, /fn is_user_leaving\(reason: &str\) -> bool \{\s*matches!\(reason, "back" \| "closed-by-ui" \| "window-close"\)/);
+  const left = close.indexOf("self.forget_unstarted_link(app, session, &player);");
+  assert.match(close, /if is_user_leaving\(reason\) \{\s*self\.forget_unstarted_link\(app, session, &player\);\s*\}/);
+  assert.ok(left < close.indexOf("player.dispose();"), "libmpv still answers whether a frame was shown");
+  assert.ok(left < close.indexOf("*lock(&self.source_fallback) = "), "the session's request is still known");
+  assert.match(open, /self\.forget_replaced_link\([^)]*\(Ordering::SeqCst\), &player, &request\);\s*\}\s*self\.close\(app, CLOSE_REASON_REPLACED\);/);
+
+  const fallback = read("apps/desktop/src-tauri/src/player_host/source_fallback.rs");
+  const forget = fnBody(fallback, "pub(super) fn forget_unstarted_link(");
+  assert.match(forget, /if self\.showed_a_frame\(session, player\) \{\s*return;/);
+  assert.match(forget, /log::info!\(\s*"player session \{session\}: Reuse Last Link forgets its source, which showed no video frame"/);
+  assert.match(fnBody(fallback, "pub(super) fn forget_replaced_link("), /!opens_same_source\(&request, next\)/);
 });

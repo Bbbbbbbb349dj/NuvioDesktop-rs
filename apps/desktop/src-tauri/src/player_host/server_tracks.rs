@@ -171,6 +171,7 @@ impl PlayerHost {
             replacement.start_position_ms = position_ms;
             replacement.start_progress_fraction = None;
             replacement.is_server_restart = true;
+            replacement.reopen = Some(super::lifecycle::Reopen::replacing(session));
             if let Some(progress) = replacement.progress.as_mut() {
                 progress.last_source_url = Some(playback.url.clone());
             }

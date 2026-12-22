@@ -13,6 +13,9 @@ use nuvio_core::meta::{MetaDetails, parse_runtime_minutes};
 use nuvio_core::streams::{StreamBehaviorHints, StreamItem};
 use tokio::task::JoinHandle;
 
+use crate::debrid::DebridSettings;
+use crate::debrid::presentation::render_templates;
+
 use super::kept_links;
 use super::labels::UsenetReleaseLabels;
 use super::metadata::{UsenetCatalogSource, UsenetMetadataSource, UsenetTitledSeries};
@@ -24,6 +27,7 @@ use super::newznab::protocol::{
     UsenetSearchRequest,
 };
 use super::ranking::profile::StreamRankingProfile;
+use super::result_values::{UsenetResultFacts, usenet_result_values};
 use super::stats_models::{ContentKind, SearchOutcome, UsenetStatsRecorder};
 use super::streams::{
     BUILT_IN_USENET_TYPES, USENET_BADGE_AVAILABLE, USENET_BADGE_SEASON_PACK, USENET_BADGE_STYLE_LABEL,
@@ -139,6 +143,10 @@ pub struct BuiltInUsenetService {
     pub catalog: Option<Arc<dyn UsenetCatalogSource>>,
     /// Whether results show the size badge.
     pub size_badges: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The stream formatter's templates, which debrid results use; read when
+    /// [`UsenetSourceConfiguration::use_stream_formatter`] is on. Without them results keep their
+    /// usual text.
+    pub stream_templates: Arc<dyn Fn() -> Option<DebridSettings> + Send + Sync>,
     /// `UsenetPlatform.clockTime`: a short local time of day.
     pub clock_time: Arc<dyn Fn(i64) -> String + Send + Sync>,
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -160,6 +168,10 @@ impl BuiltInUsenetService {
             return;
         }
         let text = (self.labels)();
+        let templates = config
+            .use_stream_formatter
+            .then(|| (self.stream_templates)())
+            .flatten();
         let series = kind != "movie";
         let video_id = params.video_id.as_str();
         let (id_season, id_episode) = episode_numbers(video_id);
@@ -372,6 +384,7 @@ impl BuiltInUsenetService {
                 searched,
                 profile: profile.as_ref(),
                 size_badge,
+                templates: templates.as_ref(),
                 series_facts: &series_facts,
                 season_episodes: &season_episodes,
                 now: &*self.now,
@@ -813,6 +826,25 @@ impl BuiltInUsenetService {
             .map(|profile| profile.tier_of(ranking))
             .filter(|tier| *tier >= 0)
             .map(|tier| format!("T{}", tier + 1));
+        // With the stream formatter on, its templates name and describe the result; either keeps
+        // the usual text when its template renders nothing.
+        let (formatted_name, formatted_description) =
+            ctx.templates.map_or_else(Default::default, |settings| {
+                render_templates(
+                    settings,
+                    &usenet_result_values(
+                        release,
+                        &UsenetResultFacts {
+                            episode_size: episode_share,
+                            failed: facts.failed,
+                            now: (self.now)(),
+                            bitrate: bitrate.as_deref(),
+                            tier: tier.as_deref(),
+                            addon_name: &ctx.params.group_name,
+                        },
+                    ),
+                )
+            });
         let name_parts: Vec<String> = [
             video,
             UsenetReleaseLabels::visual(&ranking.visual),
@@ -867,9 +899,17 @@ impl BuiltInUsenetService {
             badges.push(label(bluray, BLURAY_COLOR));
         }
         StreamItem {
-            name: Some(name),
+            name: Some(
+                Some(formatted_name)
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or(name),
+            ),
             title: Some(release.title.clone()),
-            description: Some(description.join("\n")),
+            description: Some(
+                Some(formatted_description)
+                    .filter(|description| !description.trim().is_empty())
+                    .unwrap_or_else(|| description.join("\n")),
+            ),
             source_name: Some(ctx.params.group_name.clone()),
             addon_name: ctx.params.group_name.clone(),
             addon_id: ctx.params.group_id.clone(),
@@ -1075,6 +1115,7 @@ struct ShowContext<'a> {
     searched: Option<(i32, i32)>,
     profile: Option<&'a StreamRankingProfile>,
     size_badge: bool,
+    templates: Option<&'a DebridSettings>,
     series_facts: &'a Arc<Mutex<Option<UsenetSearchRequest>>>,
     season_episodes: &'a Arc<Mutex<Option<HashMap<i32, i32>>>>,
     now: &'a (dyn Fn() -> i64 + Send + Sync),

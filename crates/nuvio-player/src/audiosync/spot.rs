@@ -1203,8 +1203,8 @@ impl SpotAudioSyncEngine {
                 .first()
                 .is_some_and(|segment| segment.scale != 1.0);
             (self.inner.log)(&format!(
-                "LOCK of the chosen subtitle through the recognised reference: {:?}",
-                winner.model
+                "LOCK of the chosen subtitle via {}: {:?}",
+                winner.method, winner.model
             ));
             let _ = offset;
             self.notify(AudioSyncStatus::Synced {

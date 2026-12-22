@@ -3,9 +3,11 @@
 //! the upstream Kotlin NuvioDesktop at `9419c682c`. Only a local 127.0.0.1 mock and temp
 //! databases are used: no real service, account or token.
 
+use super::tests::build_scrobble_item;
 use super::*;
 use nuvio_net::{HttpClient, ImageCache, NetConfig};
 use nuvio_storage::Database;
+use nuvio_trackers::WatchProgressPlaybackSession;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

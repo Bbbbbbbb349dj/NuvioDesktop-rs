@@ -5,8 +5,9 @@ import {
   modeUsesBackdrop, parseBackgroundMode, dominantBackdropBlendColor, homeBackdropColor, cinematicBackdropClipStyle,
   heroScrollFade, heroBackgroundScrollScale, heroDesktopBackgroundScrollTranslationY,
   artworkSampleSize, blurBackdropPixels, featherArtworkMask, desktopHeroHeight, hexToRgb,
-  detailBackdropFrame, detailCinematicScroll,
+  detailBackdropFrame, detailCinematicScroll, snapToDevicePixelsOnLinux,
 } from "../apps/desktop/ui/src/lib/home/homeBackdrop.ts";
+import { readFileSync } from "node:fs";
 
 test("background mode persistence and backdrop enable rules match upstream", () => {
   assert.equal(parseBackgroundMode("normal"), "Normal");
@@ -100,3 +101,33 @@ test("detail backdrop frame and cinematic scroll follow DesktopDetailHero", () =
   assert.ok(Math.abs(wide.artworkScale - 1.0325) < 1e-6);
   assert.equal(wide.frameOpacity, 1);
 });
+
+// LXV-06: at window scale 2 times the desktop UI zoom (2.36 device px per CSS px) an 847 px frame
+// ended at device row 1998.92, and WebKitGTK drew the backdrop's last row past the fades.
+test("LXV-06: on Linux the hero frame ends on a device pixel and the bottom fade reaches past it", () => {
+  const saved = { document: globalThis.document, window: globalThis.window };
+  try {
+    globalThis.document = { documentElement: { dataset: { platform: "linux" } } };
+    globalThis.window = { devicePixelRatio: 2.36 };
+    const snapped = snapToDevicePixelsOnLinux(847);
+    const deviceRows = snapped * 2.36;
+    assert.ok(Math.abs(deviceRows - Math.round(deviceRows)) < 1e-6, `${deviceRows} device rows`);
+    assert.ok(snapped <= 847 && 847 - snapped < 1 / 2.36);
+    globalThis.window = { devicePixelRatio: 1 };
+    assert.equal(snapToDevicePixelsOnLinux(847), 847);
+    globalThis.document.documentElement.dataset.platform = "windows";
+    globalThis.window = { devicePixelRatio: 2.36 };
+    assert.equal(snapToDevicePixelsOnLinux(847), 847);
+  } finally {
+    globalThis.document = saved.document;
+    globalThis.window = saved.window;
+  }
+  const home = readFileSync(new URL("../apps/desktop/ui/src/views/HomeView.svelte", import.meta.url), "utf8");
+  assert.ok(home.includes("`--hero-backdrop-height:${snapToDevicePixelsOnLinux(heroBackdropHeightPx)}px`"));
+  const start = home.indexOf(':global(:root[data-platform="linux"]) .hero-bottom-fade {');
+  assert.ok(start >= 0, "Linux bottom fade rule missing");
+  const rule = home.slice(start, home.indexOf("}", start));
+  assert.match(rule, /bottom: -4px;/);
+  assert.match(rule, /transform: translateZ\(0\);/);
+});
+

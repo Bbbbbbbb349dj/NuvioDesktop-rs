@@ -370,6 +370,13 @@ impl Data {
             .collect())
     }
     pub async fn page(&self, cat: Catalog, query: &str, genre: Option<String>, skip: u32) -> Result<Rail> {
+        // A catalog whose genre is required is requested with the genre its manifest names.
+        let genre = genre.or_else(|| {
+            query
+                .is_empty()
+                .then(|| cat.entry.required_genre_default())
+                .flatten()
+        });
         let req = CatalogRequest {
             genre: genre.clone(),
             search: (!query.is_empty()).then(|| query.to_string()),
@@ -399,7 +406,7 @@ impl Data {
         };
         let catalogs = catalogs.into_iter().filter(|c| {
             if query.is_empty() {
-                !c.entry.has_required_extra()
+                c.entry.shows_on_home()
             } else {
                 c.entry.supports_extra("search")
                     && !c
@@ -480,7 +487,7 @@ impl Data {
         let mut requests = Vec::new();
         for m in &manifests {
             if m.supports_resource("stream", kind, v) {
-                requests.push(self.client.fetch_streams(m, kind, v, None))
+                requests.push(self.client.fetch_streams(m, kind, v, false, None))
             }
         }
         let attempted = requests.len();

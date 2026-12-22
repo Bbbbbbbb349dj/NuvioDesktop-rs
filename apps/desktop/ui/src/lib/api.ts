@@ -1,7 +1,11 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { localizeMessage, t } from "./i18n.svelte";
 import { withRemovalConfirmation } from "./removalConfirmation.svelte";
-import { showTrackingMembershipRewriteFeedback, type MembershipResolution } from "./library/trackingMembership";
+import {
+  showTrackingMembershipRewriteFeedback,
+  type LibraryAddResult,
+  type MembershipResolution,
+} from "./library/trackingMembership";
 import { isReleaseAired } from "./release";
 import { streamInfoLabels } from "./streamInfoLabels";
 import { targetImageEdge, type ImageSurface } from "./imagePolicy";
@@ -15,6 +19,8 @@ export interface AddonExtra {
   isRequired: boolean;
   options: string[];
   optionsLimit: number | null;
+  /** The manifest's `default` value for this extra, if any. */
+  defaultValue?: string | null;
 }
 
 export interface AddonCatalog {
@@ -22,6 +28,10 @@ export interface AddonCatalog {
   id: string;
   name: string;
   extra: AddonExtra[];
+  /** Short-form `extraRequired` names. */
+  extraRequired?: string[];
+  /** The manifest's `showInHome`, or null when it declares none. */
+  showInHome?: boolean | null;
 }
 
 export interface AddonManifest {
@@ -300,6 +310,9 @@ export interface LibraryItem {
   mediaCategory?: string;
   savedAtEpochMs: number;
   rawPosterUrl?: string | null;
+  /** The Nuvio library status (upstream PR #3021); absent on provider items. */
+  status?: "WATCHING" | "PLAN_TO_WATCH" | "ON_HOLD" | "COMPLETED" | "DROPPED" | null;
+  statusUpdatedAt?: number;
 }
 
 /** A saved title as a catalog preview, so Details can open it like any other card. */
@@ -577,7 +590,7 @@ export type LibraryListTab = {
   description: string | null;
   privacy: LibraryListPrivacy | null;
 };
-/** `LibraryRepository.libraryListTabs(item)`: the local tab plus the connected providers' tabs. */
+/** `LibraryRepository.libraryListTabs(item)`: the Nuvio statuses plus the providers' tabs. */
 export const libraryListTabs = (item: LibraryItem) =>
   invoke<LibraryListTab[]>("library_list_tabs", { kind: item.type, item });
 /** `LibraryRepository.getMembershipSnapshot(item)`: list key to membership. */
@@ -595,7 +608,7 @@ export const libraryApplyMembership = (
     desiredMembership,
     confirmedRemovalProviders,
   });
-/** `LibraryRepository.removeFromList`: clears only one list (or the local library for `local`). */
+/** `LibraryRepository.removeFromList`: clears only one list (the Nuvio library for a status key). */
 export const libraryRemoveFromList = (
   item: LibraryItem,
   listKey: string,
@@ -609,11 +622,12 @@ export const libraryRemoveFromList = (
 /** `toggleSaved` → add, through `TrackingMembershipRemovalConfirmationHost` when a provider asks,
  *  then `showTrackingMembershipRewriteFeedback` (Details and the hover preview, as upstream). */
 export const libraryAdd = async (item: LibraryItem) => {
-  let rewrites: MembershipResolution[] = [];
+  let result: LibraryAddResult = { rewrites: [], addedStatus: null };
   await withRemovalConfirmation(item.name, async (confirmedRemovalProviders) => {
-    rewrites = await invoke<MembershipResolution[]>("library_add", { item, confirmedRemovalProviders });
+    result = await invoke<LibraryAddResult>("library_add", { item, confirmedRemovalProviders });
   });
-  showTrackingMembershipRewriteFeedback(rewrites);
+  showTrackingMembershipRewriteFeedback(result.rewrites);
+  return result;
 };
 /** `toggleSaved` → remove; `title` names the item in the removal confirmation. */
 export const libraryRemove = (kind: string, id: string, title?: string) =>
@@ -678,8 +692,31 @@ export interface HomeCatalogSettings {
 
 export const homeCatalogSettings = () =>
   invoke<HomeCatalogSettings>("home_catalog_settings_get");
-export const setHomeCatalogSettings = (settings: HomeCatalogSettings) =>
-  invoke<HomeCatalogSettings>("home_catalog_settings_set", { settings });
+
+/** The stored Home layout of `profile` and the revision a write must name (`home_layout.rs`). */
+export interface HomeLayoutSnapshot {
+  profile: number;
+  revision: string;
+  settings: HomeCatalogSettings;
+}
+
+/** `conflict`: the stored layout changed since `revision`; nothing was written. */
+export interface HomeLayoutWrite {
+  status: "written" | "unchanged" | "conflict";
+  snapshot: HomeLayoutSnapshot;
+}
+
+/**
+ * The only way the UI reads for a write and writes the Home layout (`lib/homeLayoutStore.ts`):
+ * a normalization stays on this device; a user change pushes when `push` is set.
+ */
+export const homeLayoutBackend = {
+  read: () => invoke<HomeLayoutSnapshot>("home_catalog_settings_read"),
+  normalize: (revision: string, settings: HomeCatalogSettings) =>
+    invoke<HomeLayoutWrite>("home_catalog_settings_normalize", { revision, settings }),
+  update: (revision: string, settings: HomeCatalogSettings, push: boolean) =>
+    invoke<HomeLayoutWrite>("home_catalog_settings_update", { revision, settings, push }),
+};
 
 /** `legacy_import`: reads `%APPDATA%\Nuvio` (never writes it) and optionally applies it. */
 export const legacyImport = (apply: boolean) =>
@@ -786,6 +823,11 @@ export const externalPlayersList = (refresh = false) =>
   invoke<ExternalPlayerApp[]>("external_players_list", { refresh });
 export const externalPlayerSelectCustom = () =>
   invoke<ExternalPlayerApp | null>("external_player_select_custom");
+/**
+ * `external-player-overlay`: the Streams loading overlay while an external launch prepares
+ * subtitles (`StreamsRepository.setOverlayVisible`); the payload is an i18n key.
+ */
+export const EVENT_EXTERNAL_PLAYER_OVERLAY = "external-player-overlay";
 export const externalPlayerOpen = (request: ExternalPlaybackRequest) =>
   invoke<ExternalPlayerOpenResult>("external_player_open", { request });
 
@@ -802,7 +844,9 @@ export const watchProgressResume = (
   parentMetaId: string | null,
   season: number | null,
   episode: number | null,
-) => invoke<StreamResume>("watch_progress_resume", { videoId, parentMetaId, season, episode });
+  /** Where to start when the video has no progress of its own (`StreamLaunch.resumePositionMs`). */
+  initialPositionMs: number | null = null,
+) => invoke<StreamResume>("watch_progress_resume", { videoId, parentMetaId, season, episode, initialPositionMs });
 
 /** `ContinueWatchingItem` for an in-progress row. */
 export interface ContinueWatchingItem {
@@ -1483,6 +1527,8 @@ export interface MdbListSettings {
   useAudience: boolean;
   useMal: boolean;
   showOnHero: boolean;
+  /** All providers in display order. */
+  ratingOrder: string[];
   accountScope: { profileId: number; generation: number } | null;
 }
 
@@ -1492,6 +1538,8 @@ export interface MdbListSettingsPatch {
   showOnHero?: boolean;
   /** `setProviderEnabled(providerId, value)`. */
   provider?: [string, boolean];
+  /** `moveRatingProvider(fromProviderId, toProviderId)`. */
+  moveRatingProvider?: [string, string];
 }
 
 export const mdblistSettingsGet = () => invoke<MdbListSettings>("mdblist_settings_get");
@@ -1528,6 +1576,8 @@ export type TrackingSettings = {
   librarySourceMode: LibrarySourceMode;
   moreLikeThisSource: MoreLikeThisSource;
   simklAnimeIdPreference: SimklAnimeIdPreference;
+  /** Where an MDBList playback counts as finished, 80 to 100 %. */
+  mdbListWatchedThresholdPercent: number;
   ratingSource: TrackingProviderId | null;
 };
 export type TrackingSettingsUiState = TrackingSettings & {
@@ -1851,6 +1901,7 @@ export type DebridSettingsView = {
   streamPreferences: DebridStreamPreferences;
   streamNameTemplate: string;
   streamDescriptionTemplate: string;
+  formatServerResults: boolean;
   providers: DebridProviderStatus[];
 };
 
@@ -1881,7 +1932,9 @@ export type DebridSettingsChange =
   | { kind: "streamPreferences"; value: DebridStreamPreferences }
   | { kind: "streamNameTemplate"; value: string }
   | { kind: "streamDescriptionTemplate"; value: string }
-  | { kind: "resetStreamTemplates" };
+  | { kind: "resetStreamTemplates" }
+  | { kind: "detailedStreamTemplates" }
+  | { kind: "formatServerResults"; value: boolean };
 
 /** `DirectDebridPlayableResult`. */
 export type DirectDebridPlayableResult =
@@ -2376,6 +2429,8 @@ export type AvailableCollectionCatalog = {
   catalogName: string;
   genres: string[];
   genreRequired: boolean;
+  /** The manifest `default` of a required `genre`. */
+  defaultGenre: string | null;
 };
 
 export type CollectionValidationResult = {
@@ -2607,6 +2662,17 @@ export const controllerSoundSetEnabled = (enabled: boolean) =>
   invoke<ControllerSoundState>("controller_sound_set_enabled", { enabled });
 export const controllerSoundPlay = (kind: "navigate" | "select" | "back") =>
   invoke<void>("controller_sound_play", { kind });
+
+/** `DesktopTraySettings` (Windows only). */
+export interface DesktopTrayState {
+  supported: boolean;
+  closeToTray: boolean;
+}
+
+export const desktopTraySetCloseToTray = (enabled: boolean) =>
+  invoke<DesktopTrayState>("desktop_tray_set_close_to_tray", { enabled });
+export const desktopTraySetLabels = (open: string, quit: string) =>
+  invoke<DesktopTrayState>("desktop_tray_set_labels", { open, quit });
 
 export interface AppLanguageState {
   selected: string;

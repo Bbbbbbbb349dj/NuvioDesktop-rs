@@ -15,10 +15,8 @@
     addonList,
     collectionsList,
     EVENT_COLLECTIONS_CHANGED,
-    homeCatalogSettings,
-    setHomeCatalogSettings,
+    homeLayoutBackend,
     type CollectionItem,
-    type HomeCatalogPreference,
     type HomeCatalogSettings,
     type ManagedAddon,
   } from "../../lib/api";
@@ -32,6 +30,7 @@
     settingsFromCatalogItems,
     type HomeCatalogItem,
   } from "../../lib/homeCatalog";
+  import { normalizeStoredLayout, updateStoredLayout } from "../../lib/homeLayoutStore";
 
   // Settings → Layout → Home Layout (`HomescreenSettingsPage.kt`). Rendered inside
   // `SettingsView`'s `.settings-root`, which carries the shared settings styles.
@@ -50,6 +49,8 @@
   let pinToast = $state("");
   let pinToastTimeout: ReturnType<typeof setTimeout> | undefined;
   let unlistenCollections: UnlistenFn | null = null;
+  /** The profile whose stored layout this page shows (LAY-03). */
+  let layoutProfile: number | null = null;
 
   const catalogDefinitions = $derived(buildHomeCatalogDefinitions(addons));
   const collectionDefinitions = $derived(buildCollectionDefinitions(collections));
@@ -81,6 +82,7 @@
       listEl: homeListEl,
       itemSelector: ".home-row",
       startIndex: index,
+      canTarget: (targetIndex) => !homeCatalogItems[targetIndex]?.isPinnedToTop,
       onStart: () => {
         homeDragFrom = index;
       },
@@ -107,12 +109,40 @@
     return JSON.stringify(left) === JSON.stringify(right);
   }
 
-  async function saveNormalized(next: HomeCatalogSettings) {
+  function normalizeForPage(settings: HomeCatalogSettings): HomeCatalogSettings {
+    return normalizeHomeCatalogSettings(settings, catalogDefinitions, collectionDefinitions);
+  }
+
+  /**
+   * `syncCatalogs` / `syncCollections`: normalize the newest stored layout and keep it on this
+   * device. Upstream never pushes a normalization (LAY-02).
+   */
+  async function normalizeStored() {
+    const stored = await normalizeStoredLayout(homeLayoutBackend, normalizeForPage, layoutProfile);
+    if (stored) homeSettings = stored.settings;
+  }
+
+  /**
+   * A user change. Upstream's setters change the one live copy, which already holds the latest
+   * pull; here `edit` runs on the newest stored layout and is redone when that layout changed
+   * before the write landed (LAY-01). `push` follows the setter's `triggerPush()`.
+   */
+  async function applyUserChange(
+    edit: (base: HomeCatalogSettings) => HomeCatalogSettings | null,
+    push: boolean,
+  ) {
+    if (!homeSettings) return;
     const previous = homeSettings;
+    const change = (settings: HomeCatalogSettings) => {
+      const base = normalizeForPage(settings);
+      const next = edit(base);
+      return next === null || sameSettings(next, base) ? null : normalizeForPage(next);
+    };
     homeError = "";
-    homeSettings = next;
+    homeSettings = change(previous) ?? previous;
     try {
-      homeSettings = await setHomeCatalogSettings(next);
+      const stored = await updateStoredLayout(homeLayoutBackend, change, push, layoutProfile);
+      homeSettings = stored ? stored.settings : previous;
     } catch (failure) {
       homeSettings = previous;
       homeError = String(failure);
@@ -121,22 +151,20 @@
 
   async function loadAll() {
     try {
-      const [addonsList, collectionsNow, settings] = await Promise.all([
+      const [addonsList, collectionsNow, layout] = await Promise.all([
         addonList(),
         collectionsList(),
-        homeCatalogSettings(),
+        homeLayoutBackend.read(),
       ]);
       addons = addonsList;
       collections = collectionsNow;
-      const normalized = normalizeHomeCatalogSettings(
-        settings,
+      layoutProfile = layout.profile;
+      homeSettings = normalizeHomeCatalogSettings(
+        layout.settings,
         buildHomeCatalogDefinitions(addonsList),
         buildCollectionDefinitions(collectionsNow),
       );
-      homeSettings = normalized;
-      if (!sameSettings(normalized, settings)) {
-        homeSettings = await setHomeCatalogSettings(normalized);
-      }
+      await normalizeStored();
     } catch (failure) {
       homeError = String(failure);
       console.warn("home settings load failed", failure);
@@ -146,12 +174,11 @@
   async function onCollectionsChanged(nextCollections: CollectionItem[]) {
     collections = nextCollections;
     if (!homeSettings) return;
-    const next = normalizeHomeCatalogSettings(
-      homeSettings,
-      catalogDefinitions,
-      collectionDefinitions,
-    );
-    if (!sameSettings(next, homeSettings)) await saveNormalized(next);
+    try {
+      await normalizeStored();
+    } catch (failure) {
+      console.warn("home settings load failed", failure);
+    }
   }
 
   onCloudChange(["addons", "home"], () => {
@@ -175,78 +202,61 @@
     clearTimeout(pinToastTimeout);
   });
 
-  async function persistSettings(nextRaw: HomeCatalogSettings) {
-    await saveNormalized(
-      normalizeHomeCatalogSettings(nextRaw, catalogDefinitions, collectionDefinitions),
-    );
-  }
-
-  function updatePreference(
-    key: string,
-    updater: (preference: HomeCatalogPreference) => HomeCatalogPreference,
-    patch: Partial<HomeCatalogSettings> = {},
-  ) {
-    if (!homeSettings) return;
-    const base = normalizeHomeCatalogSettings(
-      homeSettings,
-      catalogDefinitions,
-      collectionDefinitions,
-    );
-    const nextRaw: HomeCatalogSettings = {
-      ...base,
-      ...patch,
-      items: base.items.map((preference) =>
-        preference.key === key ? updater(preference) : preference,
-      ),
-    };
-    void persistSettings(nextRaw);
-  }
-
-  function persistCatalogItems(items: HomeCatalogItem[]) {
-    if (!homeSettings) return;
-    const base = normalizeHomeCatalogSettings(
-      homeSettings,
-      catalogDefinitions,
-      collectionDefinitions,
-    );
-    void persistSettings(settingsFromCatalogItems(base, items));
-  }
-
+  /** `setHeroEnabled` / `setFollowAddonsOrder` (no push), `setShowCatalogType` /
+   * `setHideUnreleasedContent` (push). */
   function toggleHomeFlag(
     flag: "heroEnabled" | "showCatalogType" | "hideUnreleasedContent" | "followAddonsOrder",
     value: boolean,
   ) {
-    if (!homeSettings) return;
-    const nextRaw: HomeCatalogSettings = { ...homeSettings, [flag]: value };
-    void persistSettings(nextRaw);
+    void applyUserChange(
+      (base) => ({ ...base, [flag]: value }),
+      flag === "showCatalogType" || flag === "hideUnreleasedContent",
+    );
   }
 
+  /** `setEnabled` (push). */
   function toggleHomeItem(key: string) {
     const item = homeCatalogItems.find((candidate) => candidate.key === key);
     if (!item) return;
-    updatePreference(key, (preference) => ({
-      ...preference,
-      enabled: !item.enabled,
-    }));
+    const enabled = !item.enabled;
+    void applyUserChange((base) => {
+      if (!base.items.some((preference) => preference.key === key)) return null;
+      return {
+        ...base,
+        items: base.items.map((preference) =>
+          preference.key === key ? { ...preference, enabled } : preference,
+        ),
+      };
+    }, true);
   }
 
+  /** `setHeroSourceEnabled` (`pushRemote = false`): at most two sources. */
   function toggleHomeHeroSource(key: string) {
     const item = homeCatalogItems.find((candidate) => candidate.key === key);
     if (!item || item.isCollection) return;
     if (!item.heroSourceEnabled && heroSourceCount >= HERO_SOURCE_SELECTION_LIMIT) return;
-    updatePreference(key, (preference) => ({
-      ...preference,
-      heroSourceEnabled: !preference.heroSourceEnabled,
-    }));
+    const enabled = !item.heroSourceEnabled;
+    void applyUserChange((base) => {
+      const catalogKeys = new Set(catalogDefinitions.map((definition) => definition.key));
+      const selected = base.items.filter(
+        (preference) =>
+          preference.key !== key && catalogKeys.has(preference.key) && preference.heroSourceEnabled,
+      ).length;
+      if (enabled && selected >= HERO_SOURCE_SELECTION_LIMIT) return null;
+      if (!base.items.some((preference) => preference.key === key)) return null;
+      return {
+        ...base,
+        items: base.items.map((preference) =>
+          preference.key === key ? { ...preference, heroSourceEnabled: enabled } : preference,
+        ),
+      };
+    }, false);
   }
 
+  /** Typing shows the title at once; it is stored when the field commits. */
   function setHomeTitle(key: string, title: string) {
     if (!homeSettings) return;
-    const base = normalizeHomeCatalogSettings(
-      homeSettings,
-      catalogDefinitions,
-      collectionDefinitions,
-    );
+    const base = normalizeForPage(homeSettings);
     homeSettings = {
       ...base,
       items: base.items.map((preference) =>
@@ -255,55 +265,70 @@
     };
   }
 
-  function persistHomeSettings() {
-    if (!homeSettings) return;
-    void persistSettings(homeSettings);
+  /** `setCustomTitle` (push). */
+  function persistHomeTitle(key: string, title: string) {
+    void applyUserChange((base) => {
+      if (!base.items.some((preference) => preference.key === key)) return null;
+      return {
+        ...base,
+        items: base.items.map((preference) =>
+          preference.key === key ? { ...preference, customTitle: title } : preference,
+        ),
+      };
+    }, true);
   }
 
+  /** `moveByKey` (push), on the newest stored order. */
   function moveHomeItem(from: number, to: number) {
-    if (!homeSettings) return;
-    const state = homeCatalogState(homeSettings, catalogDefinitions, collectionDefinitions);
-    const items = state.items;
-    if (from === to || from < 0 || to < 0) return;
-    if (from >= items.length || to >= items.length) return;
-    const fromItem = items[from];
-    const toItem = items[to];
-    if (state.pinnedKeys.has(fromItem.key) || state.pinnedKeys.has(toItem.key)) return;
-    if (state.normalized.followAddonsOrder) {
-      if (!fromItem.isCollection) return;
-      const reorderedKeys = dragCollectionOverAddonBlock(
-        state.effectiveKeys,
-        fromItem.key,
-        toItem.key,
-        state.collectionKeys,
-        state.pinnedKeys,
-        state.ownerOf,
-      );
-      if (!reorderedKeys) return;
-      const byKey = new Map(items.map((item) => [item.key, item]));
-      const reordered = reorderedKeys
-        .map((key) => byKey.get(key))
-        .filter((item): item is HomeCatalogItem => item !== undefined);
-      persistCatalogItems(reordered);
-      return;
-    }
-    const reordered = [...items];
-    const [moved] = reordered.splice(from, 1);
-    reordered.splice(to, 0, moved);
-    persistCatalogItems(reordered);
+    if (!homeSettings || from === to || from < 0 || to < 0) return;
+    const shown = homeCatalogState(homeSettings, catalogDefinitions, collectionDefinitions).items;
+    if (from >= shown.length || to >= shown.length) return;
+    const fromKey = shown[from].key;
+    const toKey = shown[to].key;
+    void applyUserChange((base) => {
+      const state = homeCatalogState(base, catalogDefinitions, collectionDefinitions);
+      const items = state.items;
+      const fromIndex = items.findIndex((item) => item.key === fromKey);
+      const toIndex = items.findIndex((item) => item.key === toKey);
+      if (fromIndex === -1 || toIndex === -1 || fromIndex === toIndex) return null;
+      if (state.pinnedKeys.has(fromKey) || state.pinnedKeys.has(toKey)) return null;
+      if (state.normalized.followAddonsOrder) {
+        if (!items[fromIndex].isCollection) return null;
+        const reorderedKeys = dragCollectionOverAddonBlock(
+          state.effectiveKeys,
+          fromKey,
+          toKey,
+          state.collectionKeys,
+          state.pinnedKeys,
+          state.ownerOf,
+        );
+        if (!reorderedKeys) return null;
+        const byKey = new Map(items.map((item) => [item.key, item]));
+        const reordered = reorderedKeys
+          .map((key) => byKey.get(key))
+          .filter((item): item is HomeCatalogItem => item !== undefined);
+        return settingsFromCatalogItems(state.normalized, reordered);
+      }
+      const reordered = [...items];
+      const [moved] = reordered.splice(fromIndex, 1);
+      reordered.splice(toIndex, 0, moved);
+      return settingsFromCatalogItems(state.normalized, reordered);
+    }, true);
   }
 
+  /** `resetToDefaults` (push). */
   function resetHomeLayout() {
-    if (!homeSettings) return;
-    const nextRaw: HomeCatalogSettings = {
-      ...homeSettings,
-      heroEnabled: true,
-      showCatalogType: true,
-      hideUnreleasedContent: false,
-      followAddonsOrder: false,
-      items: [],
-    };
-    void persistSettings(nextRaw);
+    void applyUserChange(
+      (base) => ({
+        ...base,
+        heroEnabled: true,
+        showCatalogType: true,
+        hideUnreleasedContent: false,
+        followAddonsOrder: false,
+        items: [],
+      }),
+      true,
+    );
   }
 </script>
 
@@ -510,6 +535,7 @@
                 type="button"
                 class="drag"
                 aria-label={t("settings_homescreen_reorder")}
+                data-drag-scroll-ignore
                 onclick={(event) => event.stopPropagation()}
                 onpointerdown={(event) => startHomeDrag(event, index)}
               >
@@ -526,7 +552,7 @@
               value={item.customTitle}
               placeholder={item.defaultTitle}
               oninput={(event) => setHomeTitle(item.key, event.currentTarget.value)}
-              onchange={persistHomeSettings}
+              onchange={(event) => persistHomeTitle(item.key, event.currentTarget.value)}
             />
           </label>
         {/if}

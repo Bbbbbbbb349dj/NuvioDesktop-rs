@@ -68,10 +68,14 @@ test("LST-04: list rows and the empty state draw the ListAlt icon", () => {
   assert.match(rule(source, "  .empty-lists"), /color: var\(--nuvio-text-muted\);/);
 });
 
-test("LST-07: picker titles use the upstream resources for the local tab, Trakt watchlist and Simkl", () => {
+test("LST-07: picker titles use the upstream resources for the local statuses, Trakt watchlist and Simkl", () => {
   const helper = read("lib/library/trackingMembership.ts");
   for (const [key, resource] of [
-    ["local", "library_local_tab_title"],
+    ['"local:status:watching"', "library_status_watching"],
+    ['"local:status:plantowatch"', "library_status_plan_to_watch"],
+    ['"local:status:hold"', "library_status_on_hold"],
+    ['"local:status:completed"', "library_status_completed"],
+    ['"local:status:dropped"', "library_status_dropped"],
     ['"trakt:watchlist"', "trakt_watchlist"],
     ['"simkl:status:watching"', "library_status_watching"],
     ['"simkl:status:plantowatch"', "library_status_plan_to_watch"],
@@ -81,9 +85,11 @@ test("LST-07: picker titles use the upstream resources for the local tab, Trakt 
   ]) {
     assert.ok(helper.includes(`${key}: "${resource}"`), `${key} -> ${resource}`);
   }
-  assert.match(picker(), /const title = trackingTabTitle\(tab\);/);
+  // Upstream PR #3021: sources are titled, the tabs are not prefixed.
+  assert.match(picker(), /text=\{trackingTabTitle\(tab\)\}/);
+  assert.match(picker(), /providerName \?\? t\("library_title"\)/);
   const en = JSON.parse(fs.readFileSync(path.join(root, "apps/desktop/ui/public/i18n/en.json"), "utf8"));
-  for (const resource of ["library_local_tab_title", "trakt_watchlist", "tracking_list_status_rewritten"]) {
+  for (const resource of ["library_title", "trakt_watchlist", "tracking_list_status_rewritten"]) {
     assert.ok(en[resource], `missing ${resource}`);
   }
 });
@@ -98,7 +104,7 @@ test("LST-08: MDBList list errors are i18n keys shown with t()", () => {
 test("LST-09: the picker and toggleSaved show the status rewrite toast", () => {
   assert.match(picker(), /showTrackingMembershipRewriteFeedback\(rewrites\);/);
   const api = read("lib/api.ts");
-  assert.match(api, /invoke<MembershipResolution\[\]>\("library_add"/);
+  assert.match(api, /invoke<LibraryAddResult>\("library_add"/);
   assert.match(api, /invoke<MembershipResolution\[\]>\("library_apply_membership"/);
   const helper = read("lib/library/trackingMembership.ts");
   assert.match(helper, /"tracking_list_status_rewritten",\s*providerName,\s*statusTitle\(rewrite\.resolvedListKey\),\s*statusTitle\(rewrite\.requestedListKey\)/);
@@ -136,7 +142,8 @@ test("LST-05: Manage Lists buttons and header follow LibraryListManagementDialog
 
 test("LST-06: picker options are DialogOptions; subtitle, error and loading texts", () => {
   const source = picker();
-  assert.match(source, /<DialogOption\s+text=\{membershipTitle\(tab\)\}[\s\S]*?enabled=\{!busy\}\s+role="checkbox"/);
+  // Upstream PR #3021: a list of one selection group is a radio button.
+  assert.match(source, /<DialogOption\s+text=\{trackingTabTitle\(tab\)\}[\s\S]*?enabled=\{!busy\}\s+role=\{tab\.selectionGroup !== null \? "radio" : "checkbox"\}/);
   assert.doesNotMatch(source, /message=\{t\("compose_tracking_list_picker_subtitle"\)\}/);
   assert.match(rule(source, "  .subtitle"), /color: var\(--nuvio-text-muted\);/);
   assert.match(rule(source, "  .error"), /font-size: calc\(12px \* var\(--nuvio-font-scale\)\);/);
@@ -163,7 +170,8 @@ test("LST-11: the picker opens on the destinations taken before it shows", () =>
   assert.match(opener, /tabs = await libraryListTabs\(item\);/);
   assert.match(opener, /libraryListPicker\.request = \{ item, tabs, onSaved \};/);
   assert.match(picker(), /const openingTabs = current\.tabs \?\? \[\];/);
-  assert.match(read("lib/PosterActionsHost.svelte"), /void openListPickerForItem\(item\);/);
+  // "Manage Lists" on a poster (upstream PR #3021).
+  assert.match(read("lib/PosterActionsHost.svelte"), /void openListPickerForItem\(target\.libraryItem \?\? item\)/);
 });
 
 test("LST-12: the hover preview Save button has no long press", () => {

@@ -79,10 +79,54 @@ fn import_deduplicates_and_removes_a_system_font_copy() {
     }
     let root = tempfile::tempdir().unwrap();
     let id = fonts::import(root.path(), &source).unwrap();
+    assert_eq!(fonts::font_id(&std::fs::read(&source).unwrap()), id);
     assert_eq!(fonts::import(root.path(), &source).unwrap(), id);
     assert_eq!(fonts::installed(root.path()).unwrap().len(), 1);
     fonts::remove(root.path(), &id).unwrap();
     assert!(!root.path().join(id).exists());
+    assert!(fonts::installed(root.path()).unwrap().is_empty());
+}
+
+/// `SubtitleFontImportTest.idMatchesTheTvApp`.
+#[test]
+fn font_id_matches_the_tv_app() {
+    assert_eq!(
+        fonts::font_id(b"abc"),
+        "custom-ba7816bf-8f01-8fea-8141-40de5dae2223"
+    );
+}
+
+/// `SubtitleFontImportTest.legacyRandomIdMovesToContentId`.
+#[test]
+fn a_legacy_random_id_moves_to_the_content_id() {
+    let root = tempfile::tempdir().unwrap();
+    let legacy = "custom-0b7c2f1e-5a3d-4c6b-9e8f-1a2b3c4d5e6f";
+    std::fs::write(root.path().join(legacy), b"font bytes").unwrap();
+    std::fs::write(
+        root.path().join("fonts.json"),
+        format!(r#"[{{"id":"{legacy}","name":"Old"}}]"#),
+    )
+    .unwrap();
+    let id = fonts::font_id(b"font bytes");
+    assert_eq!(
+        fonts::installed(root.path()).unwrap(),
+        [fonts::Font {
+            id: id.clone(),
+            name: "Old".into(),
+            legacy_ids: vec![legacy.into()],
+        }]
+    );
+    assert!(!root.path().join(legacy).exists());
+    assert_eq!(std::fs::read(root.path().join(&id)).unwrap(), b"font bytes");
+    assert_eq!(fonts::current_id(root.path(), legacy), id);
+    assert_eq!(fonts::current_id(root.path(), "serif"), "serif");
+    // The manifest keeps the old id for the next device start.
+    assert!(
+        std::fs::read_to_string(root.path().join("fonts.json"))
+            .unwrap()
+            .contains(r#""legacyIds":["custom-0b7c2f1e-5a3d-4c6b-9e8f-1a2b3c4d5e6f"]"#)
+    );
+    fonts::remove(root.path(), &id).unwrap();
     assert!(fonts::installed(root.path()).unwrap().is_empty());
 }
 

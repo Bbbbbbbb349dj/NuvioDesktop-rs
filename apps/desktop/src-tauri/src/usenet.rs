@@ -7,7 +7,9 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use nuvio_engines::usenet::model::{UsenetConfiguration, UsenetSourceConfiguration};
+use nuvio_engines::usenet::model::{
+    UsenetConfiguration, UsenetIndexer, UsenetProvider, UsenetSourceConfiguration,
+};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -439,9 +441,27 @@ fn load(api: &ApiState) {
     });
 }
 
+/// Keeps a provider's server and account and an indexer's server and key out of the log file:
+/// engine and network errors name them in free text (LOG-07).
+pub(crate) fn hide_from_log(providers: &[UsenetProvider], indexers: &[UsenetIndexer]) {
+    use nuvio_net::log_privacy::{Private, protect, protect_server_url};
+    for provider in providers {
+        protect(Private::Server, &provider.host);
+        protect(Private::User, &provider.username);
+        protect(Private::Secret, &provider.password);
+        // As the engine is given them: percent-encoded.
+        protect_server_url(&provider.server_url());
+    }
+    for indexer in indexers {
+        protect_server_url(&indexer.api_url);
+        protect(Private::Secret, &indexer.api_key);
+    }
+}
+
 /// `sourceStats.knowProviders`: the statistics learn the providers' server URLs, so engine
 /// reports, which name servers by URL, count for them.
 fn know_providers(sources: &UsenetSourceConfiguration) {
+    hide_from_log(&sources.providers, &sources.indexers);
     if let Some(platform) = crate::usenet_platform::shared() {
         use nuvio_engines::usenet::stats_models::UsenetStatsRecorder;
         platform.source_stats().know_providers(&sources.providers);
@@ -507,7 +527,6 @@ pub(crate) fn reset_for_tests() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nuvio_engines::usenet::model::{UsenetIndexer, UsenetProvider};
     use nuvio_net::{HttpClient, ImageCache, NetConfig};
     use nuvio_storage::Database;
     use std::sync::Arc;
@@ -575,6 +594,39 @@ mod tests {
         // Deleting the profile removes its credentials from this device.
         remove_profile(&api, 1);
         assert_eq!(sources(&api), UsenetSourceConfiguration::default());
+        reset_for_tests();
+    }
+
+    /// LOG-07: from the moment the sources are saved or read, their servers, accounts and keys
+    /// never reach the log in free text.
+    #[test]
+    fn stored_sources_are_hidden_from_the_log() {
+        let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        if !is_supported() {
+            return;
+        }
+        reset_for_tests();
+        let dir = tempfile::tempdir().unwrap();
+        let api = state(dir.path());
+        assert!(ui_state(&api).loaded);
+        update_sources(&api, |_| {
+            let mut sources = configured();
+            sources.providers[0].host = "news-hidden.example".into();
+            sources.providers[0].username = "Jane+Hidden".into();
+            sources.providers[0].password = "pass/hidden 1".into();
+            sources.indexers[0].api_url = "https://indexer-hidden.example/path".into();
+            sources.indexers[0].api_key = "hiddenkey".into();
+            sources
+        })
+        .unwrap();
+        let line = crate::logging::redact_line(
+            "server-1: dial tcp: lookup news-hidden.example: no such host; jane+hidden, Jane%2BHidden, \
+             pass/hidden 1; indexer-hidden.example refused hiddenkey",
+        );
+        assert_eq!(
+            line,
+            "server-1: dial tcp: lookup <server>: no such host; <user>, <user>, <secret>; <server> refused <secret>"
+        );
         reset_for_tests();
     }
 

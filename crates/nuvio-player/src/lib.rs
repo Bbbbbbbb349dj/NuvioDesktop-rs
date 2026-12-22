@@ -13,6 +13,7 @@ pub mod audiosync;
 pub mod autosync;
 pub mod backend;
 pub mod chapters;
+pub mod content_end;
 pub mod controls;
 pub mod languages;
 pub mod macos_config;

@@ -6,6 +6,7 @@
 //
 // Usage (Windows, from the repo root):
 //   node tools/review-details-chromium.mjs [path-to-msedge] [screenshot-dir]
+import { dragScrollChecks, measureDragScroll } from "./review-drag-scroll.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -117,8 +118,74 @@ const scenarios = {
   "dialog-inside-details": { ...base, dialogWheel: { notches: 4 }, dialogInside: "article.details" },
   // Control for RHS-01: with no dialog, the Details hero still stretches.
   "details-hero-stretch": { ...base, heroWheel: { notches: 4 } },
+  // TST-12: a mouse drag that starts outside the draggable rows (section title, synopsis) and
+  // crosses the episode cards and the cast row selects nothing and starts no native drag; a text
+  // field keeps its selection.
+  "drag-select": { ...series, dragSelect: true },
+  // TST-10/11: mouse and touch drags scroll the Details page with a decaying fling; the cast row,
+  // clicks, the wheel and the hero stretch keep working.
+  "drag-scroll": { ...series, dragScroll: true },
   "tabs": { ...series, settings: screenSettings({ tabLayout: true, items: screenSettings().items.map((it) => ({ ...it, tabGroup: ["EPISODES", "CAST", "TRAILERS"].includes(it.key) ? 1 : null })) }), focus: { videoId: "tt0000002:2:3", seasonNumber: 2, episodeNumber: 3 } },
 };
+
+// TST-12: mouse drags through CDP (real hit testing, native selection and drag-and-drop).
+async function dragSelectDetails(send) {
+  const evaluate = async (expression) => (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result.result?.value;
+  await evaluate(`(() => { window.__dragStarts = 0; window.addEventListener("dragstart", (e) => { if (!e.defaultPrevented) window.__dragStarts++; });
+    const input = document.createElement("input"); input.id = "tst12-input"; input.value = "Invented text field value";
+    input.style.cssText = "position:fixed;left:40px;top:40px;width:400px;height:40px;z-index:99999;font-size:18px"; (document.querySelector("article.details") ?? document.body).append(input); return true; })()`);
+  const press = (x, y) => send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+  const move = (x, y) => send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 });
+  const release = (x, y) => send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
+  const drag = async (from, to, steps = 16) => {
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: from.x, y: from.y });
+    await press(from.x, from.y);
+    for (let i = 1; i <= steps; i++) { await move(from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps); await sleep(16); }
+    await release(to.x, to.y);
+    await sleep(400);
+  };
+  const out = {};
+  // Episodes and cast: from the gap between the episode row and the cast row (outside every
+  // draggable row), up across the episode cards, and again down across the cast avatars.
+  const gap = await evaluate(`(() => { getSelection().removeAllRanges(); const ep = document.querySelector("button.episode"); const cast = document.querySelector(".cast-item");
+    if (!ep || !cast) return null; ep.scrollIntoView({ block: "center" });
+    const e = ep.getBoundingClientRect(), c = cast.getBoundingClientRect(); const rows = [...document.querySelectorAll(".shelf-scroll")];
+    let y = Math.round((e.bottom + c.top) / 2); const x = Math.round(c.left + 6);
+    for (let t = Math.round(e.bottom) + 2; t < c.top; t += 2) { const el = document.elementFromPoint(x, t); if (el && !rows.some((r) => r.contains(el))) { y = t; break; } }
+    const el = document.elementFromPoint(x, y);
+    return { x, y, ep: { x: e.left + e.width * 0.6, y: e.top + e.height * 0.6 }, cast: { x: c.left + 500, y: c.bottom - 4 },
+      pressedOn: el ? el.tagName + "." + el.className : null, insideRow: rows.some((r) => r.contains(el)) }; })()`);
+  if (!gap) return { error: "episode or cast not found" };
+  out.pressedOn = gap.pressedOn;
+  out.pressedInsideRow = gap.insideRow;
+  await drag(gap, gap.ep, 20);
+  out.episodes = await evaluate("getSelection().toString().length");
+  await evaluate("getSelection().removeAllRanges()");
+  await drag(gap, gap.cast, 20);
+  out.cast = await evaluate("getSelection().toString().length");
+  out.episodesAndCast = out.episodes + out.cast;
+  await evaluate("getSelection().removeAllRanges()");
+  // Inside the cast row: press on a name and drag down and sideways over the avatars.
+  const cast = await evaluate(`(() => { const n = document.querySelector(".cast-item .cast-name"); const r = n.getBoundingClientRect(); return { x: r.left + 4, y: r.top + r.height / 2 }; })()`);
+  await drag(cast, { x: cast.x + 30, y: cast.y + 60 }, 10);
+  out.castRow = await evaluate("getSelection().toString().length");
+  await evaluate("getSelection().removeAllRanges()");
+  // Synopsis to the hero buttons (the hero copy is not a draggable row).
+  const hero = await evaluate(`(() => { window.scrollTo(0, 0); const d = document.querySelector(".description"); if (!d) return null; const r = d.getBoundingClientRect(); return { x: r.left + 6, y: r.top + 6, x2: r.right - 10, y2: r.bottom - 6 }; })()`);
+  if (hero) { await sleep(200); await drag({ x: hero.x, y: hero.y }, { x: hero.x2, y: hero.y2 }, 12); out.synopsis = await evaluate("getSelection().toString().length"); }
+  await evaluate("getSelection().removeAllRanges()");
+  // An episode thumbnail: dragging an image starts no native drag.
+  const img = await evaluate(`(() => { const i = document.querySelector("button.episode img"); if (!i) return null; i.scrollIntoView({ block: "center" }); const r = i.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  if (img) { await sleep(200); await drag(img, { x: img.x + 3, y: img.y + 90 }, 12); }
+  out.nativeDragStarts = await evaluate("window.__dragStarts");
+  out.imageUserDrag = await evaluate(`getComputedStyle(document.querySelector("button.episode img") ?? document.body).webkitUserDrag`);
+  // A text field keeps native selection.
+  await evaluate("window.scrollTo(0, 0)");
+  await sleep(150);
+  await drag({ x: 50, y: 60 }, { x: 300, y: 60 }, 10);
+  out.inputSelected = await evaluate(`(() => { const i = document.getElementById("tst12-input"); return i.selectionEnd - i.selectionStart; })()`);
+  return out;
+}
 
 let child;
 try {
@@ -136,7 +203,7 @@ export async function invoke(command: string, args?: any): Promise<any> {
     case "library_contains": return false;
     case "meta_screen_settings_get": return s.settings;
     case "tmdb_settings_get": return { enabled: true, useMoreLikeThis: true, language: "en", apiKey: "" };
-    case "mdblist_settings_get": return { enabled: false, showOnHero: false, apiKey: "", accountScope: null };
+    case "mdblist_settings_get": return { enabled: false, showOnHero: false, apiKey: "", ratingOrder: [], accountScope: null };
     case "mdblist_meta_ratings": return { isActive: false, ratings: [] };
     case "stream_auto_play_settings_get": return { mode: "MANUAL", reuseLastLinkEnabled: false, reuseBingeGroup: false, preferBingeGroup: false };
     case "shuffle_profile_get": return s.shuffle;
@@ -185,7 +252,7 @@ const posterStyle = { widthDp: 126, heightDp: 189, cornerRadiusDp: 12, catalogLa
   alwaysShowLandscapeClearlogo: false, animatedArtworkMode: "Off", showLibraryBadge: true, homeBackgroundMode: "Off" };
 mount(DetailsView, { target: document.getElementById("app")!, props: {
   item: w.__scenario.item, posterStyle, episodeFocus: w.__scenario.focus ?? null, onBack: () => { w.__back = true; },
-  onOpenMeta: () => {}, onOpenPerson: () => {}, onOpenEntity: () => {},
+  onOpenMeta: () => {}, onOpenPerson: () => { w.__opened = (w.__opened ?? 0) + 1; }, onOpenEntity: () => {},
 } as any });
 `);
   const alias = {
@@ -262,7 +329,7 @@ ${scenario.zoom ? visualStyle(desktop, 0) : ""}</head>
 window.__scenarioData=${JSON.stringify(scenario)};</script>
 <script src="dist/h.js"></script></body></html>`);
     const port = 9300 + Math.floor(Math.random() * 500);
-    child = spawn(browser, ["--headless=new", "--disable-gpu", "--no-first-run", `--user-data-dir=${join(work, "profile-" + name)}`,
+    child = spawn(browser, ["--headless=new", "--disable-gpu", "--no-first-run", "--disable-extensions", "--disable-sync", "--no-default-browser-check", `--user-data-dir=${join(work, "profile-" + name)}`,
       "--allow-file-access-from-files", `--window-size=${scenario.width},${scenario.height}`, `--remote-debugging-port=${port}`,
       "--force-device-scale-factor=1", scenario.zoom ? "about:blank" : pathToFileURL(page).href], { stdio: "ignore" });
     let target;
@@ -297,6 +364,12 @@ window.__scenarioData=${JSON.stringify(scenario)};</script>
     results[name] = reply.result.exceptionDetails ? { error: reply.result.exceptionDetails } : reply.result.result.value;
     results[name].exceptions = logs;
     if (scenario.zoom) results[name].visual = await measureHeroWindow(send);
+    if (scenario.dragSelect) results[name].dragSelect = await dragSelectDetails(send);
+    if (scenario.dragScroll) {
+      results[name].dragScroll = await measureDragScroll(send, sleep, {
+        pointSelector: ".detail-sections", rowSelector: ".shelf-scroll:has(button.episode)", clickSelector: ".cast-row .cast-item", stretchSelector: "header.hero",
+      });
+    }
     if (scenario.textScale) {
       const expression = `(${JSON.stringify(Object.keys(scenario.textScale))}).map((s) => { const el = document.querySelector(s); if (!el) return null; const cs = getComputedStyle(el); return [parseFloat(cs.fontSize), parseFloat(cs.lineHeight)]; })`;
       const sizes = (await send("Runtime.evaluate", { expression, returnByValue: true })).result.result.value;
@@ -330,6 +403,14 @@ window.__scenarioData=${JSON.stringify(scenario)};</script>
         ...tintChecks(result.visual),
         ["HVP-05 Details uses the original image", result.visual.image.join() === "3840,2160"],
       ] : []),
+      ...(result.dragSelect ? [
+        ["TST-12 drag over the episode cards and the cast row selects nothing", result.dragSelect.episodesAndCast === 0],
+        ["TST-12 drag inside the cast row selects nothing", result.dragSelect.castRow === 0],
+        ["TST-12 drag over the synopsis selects nothing", result.dragSelect.synopsis === 0],
+        ["TST-12 no native drag ghost from images", result.dragSelect.nativeDragStarts === 0 && result.dragSelect.imageUserDrag === "none"],
+        ["TST-12 a text field still selects", result.dragSelect.inputSelected > 0],
+      ] : []),
+      ...(result.dragScroll ? dragScrollChecks(name, result.dragScroll) : []),
       ...(result.dialogWheel ? dialogWheelChecks(`${name} RHS-01`, result.dialogWheel) : []),
       ...(result.heroWheel ? heroWheelChecks(`${name} RHS-01`, result.heroWheel) : []),
       ...Object.entries(result.textScale ?? {}).map(([selector, { measured, upstream }]) => [

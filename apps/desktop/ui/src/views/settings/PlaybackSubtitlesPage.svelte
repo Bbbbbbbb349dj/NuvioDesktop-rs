@@ -11,6 +11,7 @@
   import SettingsRow from "../../lib/settings/SettingsRow.svelte";
   import SettingsSwitchRow from "../../lib/settings/SettingsSwitchRow.svelte";
   import SubtitleRenderingSection from "./SubtitleRenderingSection.svelte";
+  import { effectivePlayerSettings } from "../../lib/externalPlayerSettings";
   import { AVAILABLE_LANGUAGE_OPTIONS } from "../../lib/languageOptions";
   import {
     AUTO_SYNC_TOLERANCE_OPTIONS_MS,
@@ -21,6 +22,7 @@
     audioSyncStateGet,
     autoSyncSettingsGet,
     autoSyncSettingsSet,
+    externalPlayersList,
     playerSettingsGet,
     subtitleSettingsGet,
     subtitleSettingsSet,
@@ -62,12 +64,15 @@
   onMount(() => {
     void (async () => {
       try {
-        const [loaded, subtitleSettings, player, audioState] = await Promise.all([
+        const [loaded, subtitleSettings, storedPlayer, installedPlayers, audioState] = await Promise.all([
           autoSyncSettingsGet(),
           subtitleSettingsGet(),
           playerSettingsGet(),
+          externalPlayersList(false),
           audioSyncStateGet(),
         ]);
+        // `PlaybackSubtitleSettings.kt:60,68` read the repository's published state.
+        const player = effectivePlayerSettings(storedPlayer, installedPlayers);
         preferences = loaded;
         subtitles = subtitleSettings;
         audioSync = audioState.settings;

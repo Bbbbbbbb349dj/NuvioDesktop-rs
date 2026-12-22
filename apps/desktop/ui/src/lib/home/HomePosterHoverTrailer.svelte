@@ -46,7 +46,9 @@
 
 {#if playbackSource && playerMounted}
   <div class="trailer" style:opacity={trailerReady && !trailerFinished ? 1 : 0}>
-    {#key playbackSource}
+    <!-- `HeroTrailerPlayerSurface`'s `key(sourceUrl, sourceAudioUrl, startPositionMillis)`: the
+         URLs, not the object (a state proxy is a new object for the same source). -->
+    {#key `${playbackSource.videoUrl}\n${playbackSource.audioUrl ?? ""}\n${startPositionSeconds}`}
       <HeroTrailerPlayerSurface
         videoUrl={playbackSource.videoUrl}
         audioUrl={playbackSource.audioUrl}

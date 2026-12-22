@@ -287,7 +287,9 @@ test("LIB-17: shelves remember their scroll; re-selecting Library scrolls to the
   assert.match(block(view, "{#each horizontalDisplaySections", "{/each}"), /scrollKey=\{`library:\$\{librarySource\}:\$\{display\.type\}`\}/);
   assert.match(view, /scrollKey=\{`library-server:/);
   const app = read("App.svelte");
-  assert.match(block(app, "function navigateTab(next: Route)", "\n  }"), /next === "library" && route === "library" && onTabsRoute\) window\.scrollTo\(\{ top: 0, behavior: "smooth" \}\)/);
+  const nav = block(app, "function navigateTab(next: Route)", "\n  }");
+  assert.match(nav, /resolveRootTabClick\(route, next, tabsActive\)/);
+  assert.match(nav, /action === "homeScrollToTop" \|\| action === "libraryScrollToTop"\) \{\s*window\.scrollTo\(\{ top: 0, behavior: "smooth" \}\);/);
 });
 
 test("RLIB-01: the saved Library state and the row scroll belong to one profile and account", () => {

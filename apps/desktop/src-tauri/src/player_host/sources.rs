@@ -670,6 +670,7 @@ pub(super) async fn switch_to_source(
         progress.last_source_url = Some(replacement.source.clone());
     }
     replacement.stream = Some(stream);
+    replacement.reopen = Some(super::lifecycle::Reopen::replacing(session));
     std::thread::spawn(move || {
         let host = app.state::<PlayerHost>();
         crate::p2p::stop_active_stream(&app);

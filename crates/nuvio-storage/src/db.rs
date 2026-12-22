@@ -139,6 +139,9 @@ const MIGRATIONS: &[&str] = &[
         profile_id INTEGER PRIMARY KEY,
         payload TEXT NOT NULL
     );",
+    // v6: `StoredLibraryPayload.snapshotVersion`: a library pulled before statuses is pulled in
+    // full once more (upstream PR #3021).
+    "ALTER TABLE library_sync ADD COLUMN snapshot_version INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// The tables holding one JSON payload per profile.
@@ -542,11 +545,14 @@ impl Database {
         saved_lookup::read(&connection, profile_id, kind, id)
     }
 
-    /// Saves an item and marks it for the next library push (`LibraryLocalState.upsert`).
+    /// Saves an item and marks it for the next library push (`LibraryLocalState.upsert`): a write
+    /// without a status keeps the saved item's, a new one is dated (`withLocalStatus`).
     pub fn upsert_library_item(&self, profile_id: i32, item: &LibraryItem) -> Result<(), StorageError> {
-        let payload = serde_json::to_string(item).map_err(|e| StorageError::Serde(e.to_string()))?;
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
+        let existing = crate::library_sync::load_item(&tx, profile_id, &item.key())?;
+        let item = item.clone().with_local_status(existing.as_ref());
+        let payload = serde_json::to_string(&item).map_err(|e| StorageError::Serde(e.to_string()))?;
         tx.execute(
             "INSERT OR REPLACE INTO library_items
              (profile_id, item_key, kind, item_id, name, saved_at, payload)
@@ -666,6 +672,7 @@ impl Database {
             return Ok(None);
         };
         if !secrets::is_secret_setting_key(key) {
+            secrets::observed(key, &stored);
             return Ok(Some(stored));
         }
         let cipher = self.cipher();
@@ -682,7 +689,10 @@ impl Database {
             None => Err("no data key is available".to_string()),
         };
         match opened {
-            Ok(value) => Ok(Some(value)),
+            Ok(value) => {
+                secrets::observed(key, &value);
+                Ok(Some(value))
+            }
             Err(reason) => {
                 log::warn!("stored credential {key} cannot be read ({reason}); treating it as signed out");
                 Ok(None)
@@ -693,6 +703,7 @@ impl Database {
     /// With desktop protection enabled, a secret write requires a usable key. A failed
     /// secret store must never overwrite a sealed or legacy credential with plaintext.
     pub fn set_setting(&self, key: &str, value: &str) -> Result<(), StorageError> {
+        secrets::observed(key, value);
         let stored = match (secrets::is_secret_setting_key(key), self.cipher()) {
             (true, Some(cipher)) => secrets::seal_value(cipher.as_ref(), key, value)
                 .map_err(|error| StorageError::Io(error.to_string()))?,

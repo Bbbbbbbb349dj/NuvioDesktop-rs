@@ -3,7 +3,8 @@ use super::{Data, Result, err, now};
 use nuvio_core::PlayerPlaybackSnapshot;
 use nuvio_trackers::{
     WatchProgressPlaybackSession,
-    progress::{is_short_placeholder_duration, should_send_stop_scrobble, should_send_terminal_scrobble},
+    player_scrobbles::PlayerScrobbles,
+    progress::is_short_placeholder_duration,
     tracking_media::{self, TrackingMediaKind, TrackingScrobbleAction},
     trakt::{
         TraktAuthState, TraktClient, TraktCredentials, TraktExternalIds, TraktScrobbleAction,
@@ -306,8 +307,8 @@ impl Data {
 
 #[derive(Default)]
 struct Lifecycle {
-    started: bool,
-    active: bool,
+    scrobbles: PlayerScrobbles,
+    playing: bool,
     finished: bool,
 }
 impl Lifecycle {
@@ -322,29 +323,23 @@ impl Lifecycle {
             return None;
         }
         let progress = ((p.position_ms.max(0) as f64 / p.duration_ms as f64) * 100.).clamp(0., 100.) as f32;
-        let action = if closing || p.ended {
+        let scrobble = if closing || p.ended {
             self.finished = true;
-            if !self.started || !should_send_stop_scrobble(self.active, progress) {
-                return None;
-            }
-            self.active = false;
-            TrackingScrobbleAction::Stop
+            self.scrobbles.stop(progress, None)
         } else if p.loading {
             return None;
         } else if p.paused {
-            if !should_send_terminal_scrobble(self.active, None) {
-                return None;
-            }
-            self.active = false;
-            TrackingScrobbleAction::Pause
-        } else if !self.active {
-            self.active = true;
-            self.started = true;
-            TrackingScrobbleAction::Start
+            self.playing = false;
+            self.scrobbles.pause(progress, None)
+        } else if !self.playing {
+            self.playing = true;
+            self.scrobbles.start(progress, true, now())
         } else {
             return None;
-        };
-        Some((action.into(), progress))
+        }?;
+        // A playback resumed past the completion bar only says "watching now". The queue holds
+        // events that can record a viewing, and that viewing is already recorded.
+        (!scrobble.sessionless).then(|| (scrobble.action.into(), progress))
     }
 }
 
@@ -409,6 +404,40 @@ mod tests {
         sync::Arc,
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn a_playback_resumed_past_the_completion_bar_is_not_queued_as_another_viewing() {
+        let at = |position_ms, paused, ended| PlayerPlaybackSnapshot {
+            position_ms,
+            duration_ms: 1_000_000,
+            paused,
+            ended,
+            loading: false,
+            ..Default::default()
+        };
+        // Resumed at 90 %: it starts, pauses and ends without queueing anything.
+        let mut resumed = Lifecycle::default();
+        assert!(resumed.observe(&at(900_000, false, false), true, false).is_none());
+        assert!(resumed.observe(&at(910_000, true, false), true, false).is_none());
+        assert!(resumed.observe(&at(910_000, false, false), true, false).is_none());
+        assert!(resumed.observe(&at(1_000_000, false, true), true, false).is_none());
+        // From the beginning: one start, one pause per stop, one end.
+        let mut whole = Lifecycle::default();
+        let kinds: Vec<_> = [
+            whole.observe(&at(10_000, false, false), true, false),
+            whole.observe(&at(20_000, false, false), true, false),
+            whole.observe(&at(300_000, true, false), true, false),
+            whole.observe(&at(300_000, true, false), true, false),
+            whole.observe(&at(300_000, false, false), true, false),
+            whole.observe(&at(950_000, false, false), true, true),
+            whole.observe(&at(950_000, false, false), true, true),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|(kind, _)| kind)
+        .collect();
+        assert_eq!(kinds, [Kind::Start, Kind::Pause, Kind::Start, Kind::Stop]);
+    }
 
     fn session(profile_id: i32) -> WatchProgressPlaybackSession {
         WatchProgressPlaybackSession {

@@ -16,6 +16,7 @@
 <script lang="ts">
   import { t } from "../lib/i18n.svelte";
 
+  import { catalogSupportsPagination } from "../lib/home/homeCatalogLoad";
   import { onDestroy, onMount, tick } from "svelte";
   import {
     catalogFetch,
@@ -120,7 +121,7 @@
   );
   const loadMoreThreshold = $derived(Math.max(effectiveColumns * 3, 18));
   const supportsPagination = $derived(
-    catalog.extra.some((extra) => extra.name.toLowerCase() === "skip"),
+    catalogSupportsPagination(catalog),
   );
   const loadFailed = $derived(Boolean(errorMessage?.trim()));
   // `CatalogRepository`: Library sections use the Library pattern, collection sources the
@@ -347,7 +348,8 @@
     background: var(--nuvio-bg);
   }
 
-  /* `NuvioBackButton(48 dp, surface, onSurface, 24 dp icon)`. */
+  /* `NuvioBackButton(48 dp, surface, onSurface, 24 dp icon)`; on desktop the container is
+     transparent without `showContainerOnDesktop` (LXV-30). */
   .back {
     display: grid;
     place-items: center;
@@ -356,7 +358,7 @@
     padding: 0;
     border: 0;
     border-radius: 50%;
-    background: var(--nuvio-surface);
+    background: transparent;
     cursor: pointer;
   }
 

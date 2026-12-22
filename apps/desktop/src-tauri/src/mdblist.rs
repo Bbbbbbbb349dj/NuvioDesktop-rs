@@ -7,9 +7,7 @@
 
 use crate::api::ApiState;
 use crate::auth::{ActiveApi, Shell};
-use nuvio_core::PlayerPlaybackSnapshot;
 use nuvio_core::ui_text;
-use nuvio_trackers::WatchProgressPlaybackSession;
 use nuvio_trackers::mdblist::http::{system_now, tokio_sleep};
 use nuvio_trackers::mdblist::library::MdbListLibraryService;
 use nuvio_trackers::mdblist::ratings::{MdbListRatingsClient, MdbListRatingsRepository};
@@ -21,7 +19,6 @@ use nuvio_trackers::mdblist::{
 };
 use nuvio_trackers::tracking::TrackingProviderId;
 use nuvio_trackers::tracking_media::{TrackingRefreshIntent, TrackingScrobbleAction, TrackingScrobbleEvent};
-use nuvio_trackers::trakt::TraktScrobbleAction;
 use serde::Serialize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
@@ -674,34 +671,19 @@ pub async fn mdblist_sync_now(app: AppHandle, state: ActiveApi) -> Result<MdbLis
     Ok(ui)
 }
 
-/// Sends a MDBList scrobble (`start`, `pause` or `stop`) for the playback session when MDBList
-/// is connected (`MdbListTrackingWrites.scrobble` through `TrackingScrobbleCoordinator`).
-/// Awaited by the seek path, which has to finish the stop before the start.
-pub async fn scrobble_now(
+/// Sends a MDBList scrobble (`start`, `pause` or `stop`) when MDBList is connected
+/// (`MdbListTrackingWrites.scrobble` through `TrackingScrobbleCoordinator`).
+pub(crate) async fn scrobble_now(
     app: &AppHandle,
-    progress: &WatchProgressPlaybackSession,
-    snapshot: &PlayerPlaybackSnapshot,
-    action: TraktScrobbleAction,
+    profile_id: i32,
+    action: TrackingScrobbleAction,
+    event: &TrackingScrobbleEvent,
 ) {
-    if snapshot.duration_ms <= 0 {
-        return;
-    }
-    let media = crate::mdblist_tracking::playback_reference(progress);
-    if !media.has_resolvable_identity() {
-        return;
-    }
-    let progress_pct =
-        ((snapshot.position_ms.max(0) as f64 / snapshot.duration_ms as f64) * 100.0).clamp(0.0, 100.0) as f32;
-    let action = match action {
-        TraktScrobbleAction::Start => TrackingScrobbleAction::Start,
-        TraktScrobbleAction::Pause => TrackingScrobbleAction::Pause,
-        TraktScrobbleAction::Stop => TrackingScrobbleAction::Stop,
-    };
     let Some(api) = app.state::<Shell>().active() else {
         return;
     };
     // `MdbListTrackingWrites.scrobble` only runs for the active profile.
-    if api.profile() != progress.profile_id {
+    if api.profile() != profile_id {
         return;
     }
     if !app
@@ -713,33 +695,9 @@ pub async fn scrobble_now(
     {
         return;
     }
-    let event = TrackingScrobbleEvent {
-        media,
-        progress_percent: f64::from(progress_pct),
-    };
     if let Err(error) = crate::mdblist_tracking::scrobble(app, &api, action, event).await
         && !error.is_cancelled()
     {
         log::warn!("MDBList scrobble {} failed: {error}", action.wire_value());
     }
-}
-
-pub fn scrobble(
-    app: &AppHandle,
-    progress: &WatchProgressPlaybackSession,
-    snapshot: &PlayerPlaybackSnapshot,
-    action: TraktScrobbleAction,
-) {
-    if snapshot.duration_ms <= 0 {
-        return;
-    }
-    if !crate::mdblist_tracking::playback_reference(progress).has_resolvable_identity() {
-        return;
-    }
-    let app = app.clone();
-    let progress = progress.clone();
-    let snapshot = snapshot.clone();
-    tauri::async_runtime::spawn(async move {
-        scrobble_now(&app, &progress, &snapshot, action).await;
-    });
 }

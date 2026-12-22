@@ -203,6 +203,7 @@ async fn run(app: AppHandle, target: AutoPlayTarget) {
             unlock_label: None,
             pip_window_title: None,
             theme: inherited_theme.clone(),
+            reopen: Some(super::lifecycle::Reopen::replacing(target.session)),
         };
         let open_app = app.clone();
         std::thread::spawn(move || {
@@ -646,6 +647,7 @@ async fn run(app: AppHandle, target: AutoPlayTarget) {
         unlock_label: None,
         pip_window_title: None,
         theme: inherited_theme,
+        reopen: Some(super::lifecycle::Reopen::replacing(target.session)),
     };
     host.update_auto_play_status(false, None, None);
     let open_app = app.clone();

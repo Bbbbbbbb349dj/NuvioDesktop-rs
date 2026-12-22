@@ -22,8 +22,9 @@
     ensureControllerSoundLoaded,
     setControllerSoundEnabled,
   } from "../../lib/controllerSounds.svelte";
+  import { desktopTray, setCloseToTray } from "../../lib/desktopTray.svelte";
 
-  // Settings → Advanced (`AdvancedSettingsPage.kt`): Startup, Discord, Controller, Cache, and
+  // Settings → Advanced (`AdvancedSettingsPage.kt`): Window behavior, Startup, Discord, Controller, Cache, and
   // the port-only Import from Nuvio Compose addition. Windows OpenGL renderer (Compose/Skiko
   // only) and Sentry (no DESKTOP_DSN) are absent as in the documented desktop deviations.
   let { onTheme }: { onTheme: (next: ThemeTokens) => void } = $props();
@@ -85,6 +86,20 @@
   }
 </script>
 
+{#if desktopTray.supported}
+  <section class="settings-section">
+    <h3 class="section-label">{t("settings_advanced_section_window_behavior")}</h3>
+    <div class="group">
+      <SettingsSwitchRow
+        title={t("settings_advanced_close_to_tray")}
+        description={t("settings_advanced_close_to_tray_description")}
+        checked={desktopTray.closeToTray}
+        onchange={(enabled) => void setCloseToTray(enabled)}
+      />
+    </div>
+  </section>
+{/if}
+
 <section class="settings-section">
   <h3 class="section-label">{t("settings_advanced_section_startup")}</h3>
   <div class="group">
@@ -121,7 +136,6 @@
       onchange={(checked) => void controllerInputSet(checked).then((value) => (controllerInputEnabled = value)).catch(() => undefined)}
     />
     {#if controllerSound.supported}
-      <div class="divider"></div>
       <SettingsSwitchRow
         title={t("settings_advanced_controller_sounds")}
         description={t("settings_advanced_controller_sounds_description")}

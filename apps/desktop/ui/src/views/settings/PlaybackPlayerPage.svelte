@@ -18,17 +18,23 @@
     type ExternalPlayerApp,
     type PlayerSettings,
   } from "../../lib/api";
+  import { effectivePlayerSettings } from "../../lib/externalPlayerSettings";
 
   // Settings → Playback → Player (`PlaybackPlayerSettings.kt` @ 9419c682c): Player Preference
   // dialog, Desktop External Player App row/dialog with custom executable picker, and the
   // Forward Subtitles switch when the selected player accepts playback options. Android
   // playback engine section is not applicable on desktop.
-  let playerSettings = $state<PlayerSettings | null>(null);
+  //
+  // `stored` is what is on disk; each setter writes only its own value over it, like the
+  // `PlayerSettingsRepository` setters (TST-09: picking a basic player used to store "Forward
+  // subtitles" off for good). `playerSettings` is what the screen shows.
+  let stored = $state<PlayerSettings | null>(null);
   let availableExternalPlayers = $state<ExternalPlayerApp[]>([]);
   let playerDialogOpen = $state(false);
   let externalAppDialogOpen = $state(false);
   let invalidPlayer = $state(false);
 
+  const playerSettings = $derived(stored ? effectivePlayerSettings(stored, availableExternalPlayers) : null);
   const selectedExternalPlayer = $derived(
     availableExternalPlayers.find((player) => player.id === playerSettings?.externalPlayerId) ?? null,
   );
@@ -42,22 +48,17 @@
 
   async function loadPlayerSettings() {
     try {
-      const stored = await playerSettingsGet();
+      const loaded = await playerSettingsGet();
       availableExternalPlayers = await externalPlayersList(false);
-      // `PlayerSettingsRepository.kt:396-403`: a stored player that is not installed any more turns
-      // the preference off and falls back to the first installed player, in memory only (the
-      // stored choice comes back once that player is installed again).
-      const selected = availableExternalPlayers.find((player) => player.id === stored.externalPlayerId);
-      playerSettings = selected
-        ? stored
-        : {
-            ...stored,
-            externalPlayerEnabled: false,
-            externalPlayerId: availableExternalPlayers[0]?.id ?? null,
-          };
+      stored = loaded;
     } catch (failure) {
       console.warn("player settings failed", failure);
     }
+  }
+
+  async function save(patch: Partial<PlayerSettings>) {
+    if (!stored) return;
+    stored = await playerSettingsSet({ ...stored, ...patch });
   }
 
   async function refreshExternalPlayers() {
@@ -74,6 +75,7 @@
     externalAppDialogOpen = true;
   }
 
+  // `setExternalPlayerEnabled`: turning it on stores the selected (else first) installed player.
   async function choosePlayerPreference(external: boolean) {
     if (!playerSettings) return;
     if (external && (!APP_FEATURE_POLICY.externalPlayerSupported || !canUseExternal)) {
@@ -81,35 +83,24 @@
       return;
     }
     try {
-      let nextId = playerSettings.externalPlayerId;
       if (external) {
-        const selected = availableExternalPlayers.find((player) => player.id === nextId);
-        nextId = selected?.id ?? availableExternalPlayers[0]?.id ?? null;
+        const player = playerSettings.externalPlayerApp ?? availableExternalPlayers[0] ?? null;
+        if (!player) return;
+        await save({ externalPlayerEnabled: true, externalPlayerId: player.id });
+      } else {
+        await save({ externalPlayerEnabled: false });
       }
-      const selected = availableExternalPlayers.find((player) => player.id === nextId);
-      playerSettings = await playerSettingsSet({
-        ...playerSettings,
-        externalPlayerEnabled: external,
-        externalPlayerId: nextId,
-        externalPlayerForwardSubtitles:
-          selected?.supportsPlaybackOptions === true && playerSettings.externalPlayerForwardSubtitles,
-      });
       playerDialogOpen = false;
     } catch (failure) {
       console.warn("player preference failed", failure);
     }
   }
 
+  // `setExternalPlayerId`: only the id.
   async function selectExternalPlayer(playerId: string) {
     if (!playerSettings) return;
-    const selected = availableExternalPlayers.find((player) => player.id === playerId);
     try {
-      playerSettings = await playerSettingsSet({
-        ...playerSettings,
-        externalPlayerId: playerId,
-        externalPlayerForwardSubtitles:
-          selected?.supportsPlaybackOptions === true && playerSettings.externalPlayerForwardSubtitles,
-      });
+      await save({ externalPlayerId: playerId });
       externalAppDialogOpen = false;
     } catch (failure) {
       console.warn("external player selection failed", failure);
@@ -129,13 +120,11 @@
     }
   }
 
+  // `setExternalPlayerForwardSubtitles`: only the switch.
   async function setForwardSubtitles(checked: boolean) {
     if (!playerSettings) return;
     try {
-      playerSettings = await playerSettingsSet({
-        ...playerSettings,
-        externalPlayerForwardSubtitles: checked,
-      });
+      await save({ externalPlayerForwardSubtitles: checked });
     } catch (failure) {
       console.warn("external subtitle forwarding failed", failure);
     }

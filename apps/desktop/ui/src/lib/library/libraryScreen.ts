@@ -194,7 +194,37 @@ export function librarySectionSubtitleKey(source: LibrarySource): string {
   }[source];
 }
 
-/** `librarySectionTitleResources` (`LibrarySectionTitles.kt:17-29`). */
+/** `TrackingListStatus` in declaration order: the stored name and the wire value. */
+export const LIBRARY_STATUSES = [
+  { status: "WATCHING", wire: "watching", titleKey: "library_status_watching" },
+  { status: "PLAN_TO_WATCH", wire: "plantowatch", titleKey: "library_status_plan_to_watch" },
+  { status: "ON_HOLD", wire: "hold", titleKey: "library_status_on_hold" },
+  { status: "COMPLETED", wire: "completed", titleKey: "library_status_completed" },
+  { status: "DROPPED", wire: "dropped", titleKey: "library_status_dropped" },
+] as const;
+
+/** `LOCAL_LIBRARY_ALL_KEY`: every saved title, in the vertical layout. */
+export const LOCAL_LIBRARY_ALL_KEY = "local:all";
+
+/** `localLibraryStatusKey`. */
+export function localLibraryStatusKey(wire: string): string {
+  return `local:status:${wire}`;
+}
+
+/**
+ * `localLibraryStatusSections` (upstream PR #3021): one section per status that has titles, in
+ * the status order; a title without a status is planned. Items keep their order.
+ */
+export function localLibraryStatusSections<T extends { status?: string | null }>(
+  items: readonly T[],
+): { type: string; titleKey: string; items: T[] }[] {
+  return LIBRARY_STATUSES.flatMap(({ status, wire, titleKey }) => {
+    const matching = items.filter((item) => (item.status ?? "PLAN_TO_WATCH") === status);
+    return matching.length > 0 ? [{ type: localLibraryStatusKey(wire), titleKey, items: matching }] : [];
+  });
+}
+
+/** `librarySectionTitleResources` (`LibrarySectionTitles.kt:17-32`). */
 const LIBRARY_SECTION_TITLE_KEYS: Record<string, string> = {
   movie: "media_movies",
   series: "media_series",
@@ -206,6 +236,8 @@ const LIBRARY_SECTION_TITLE_KEYS: Record<string, string> = {
   "simkl:status:hold": "library_status_on_hold",
   "simkl:status:completed": "library_status_completed",
   "simkl:status:dropped": "library_status_dropped",
+  [LOCAL_LIBRARY_ALL_KEY]: "library_type_all",
+  ...Object.fromEntries(LIBRARY_STATUSES.map(({ wire, titleKey }) => [localLibraryStatusKey(wire), titleKey])),
 };
 
 /** `localizedLibrarySectionTitle`: the resource key for a section type, if it has one. */

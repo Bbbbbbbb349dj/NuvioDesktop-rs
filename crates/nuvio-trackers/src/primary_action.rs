@@ -125,6 +125,29 @@ fn resume_progress<'a>(
     .filter(|entry| !entry.is_completed)
 }
 
+/// `shouldPreferResume` (upstream PR #3008): with `preferFurthestEpisode`, a completion behind
+/// the resume's position never retires it; one at or after it does when it is newer. Otherwise
+/// recency alone decides.
+fn should_prefer_resume(
+    resume: &WatchProgressEntry,
+    latest: Option<CompletedEpisode>,
+    prefer_furthest: bool,
+) -> bool {
+    let Some(latest) = latest else {
+        return true;
+    };
+    if prefer_furthest {
+        let position = (
+            normalize_season(resume.season_number),
+            resume.episode_number.unwrap_or(0),
+        );
+        if (normalize_season(Some(latest.season)), latest.episode) < position {
+            return true;
+        }
+    }
+    resume.last_updated_epoch_ms > latest.marked_at
+}
+
 /// `latestCompletedSeriesEpisode`: completed progress rows and watched marks of exactly this
 /// content, the furthest or the most recent.
 fn latest_completed(
@@ -274,7 +297,7 @@ pub fn series_primary_action(
     let resume = resume_progress(kind, id, entries);
     let latest = latest_completed(kind, id, entries, &watched, prefer_furthest);
     if let Some(resume) = resume
-        && latest.is_none_or(|latest| resume.last_updated_epoch_ms > latest.marked_at)
+        && should_prefer_resume(resume, latest, prefer_furthest)
     {
         return Some(SeriesPrimaryAction {
             label: resume_label(resume.season_number, resume.episode_number),

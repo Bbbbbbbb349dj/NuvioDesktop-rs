@@ -86,8 +86,9 @@
     background: transparent;
   }
 
-  /* `weight(1f).padding(end = 12.dp).widthIn(max = 560.dp)`: the column takes the free width (so
-     the switch sits at the row's end) and only its text is capped at 560 dp. */
+  /* `weight(1f).padding(end = 12.dp).widthIn(max = 560.dp)`: the column takes the free width, so
+     the switch sits at the row's end. The 560 dp cap has no effect in Compose: `weight(1f)` hands
+     the column an exact width, and `widthIn` cannot go below incoming constraints (LXV-23). */
   .row-text {
     display: flex;
     flex: 1;
@@ -95,10 +96,6 @@
     min-width: 0;
     padding-right: 12px;
     gap: 4px;
-  }
-
-  .row-text > span {
-    max-width: 560px;
   }
 
   .row-title {
@@ -114,8 +111,12 @@
     line-height: calc(20px * var(--nuvio-font-scale));
   }
 
+  /* Material 3 `Switch` with an `onCheckedChange` reserves the 48 dp minimum interactive size,
+     so a row is never shorter than 48 dp plus its padding (LXV-24). */
   .switch-slot {
     display: inline-flex;
     flex: 0 0 auto;
+    align-items: center;
+    min-height: 48px;
   }
 </style>

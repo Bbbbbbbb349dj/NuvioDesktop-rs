@@ -7,6 +7,20 @@ export function showNoSources(
   return !hasActiveAddons && !hasServerLibraries && !hasRenderableCollectionRows;
 }
 
+/**
+ * `shouldShowInitialHomeLoading` (`HomeModels.kt:61-65`): the skeleton rows show while nothing can
+ * be shown yet and an addon manifest or the catalogs still load. After the first sign-in every
+ * pulled addon waits for its manifest: without the manifest term Home said "no sources" until the
+ * slowest one answered (TST-16).
+ */
+export function shouldShowInitialHomeLoading(
+  hasRenderableHomeRows: boolean,
+  addonManifestsLoading: boolean,
+  homeCatalogLoading: boolean,
+): boolean {
+  return !hasRenderableHomeRows && (addonManifestsLoading || homeCatalogLoading);
+}
+
 export function initialContentReady(
   hasRenderableHomeRows: boolean,
   noSources: boolean,

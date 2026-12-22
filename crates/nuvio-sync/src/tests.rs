@@ -801,6 +801,35 @@ async fn concurrent_expiry_checks_share_one_rotation_and_validation() {
     assert_eq!(left.unwrap().unwrap(), right.unwrap().unwrap());
 }
 
+/// TST-31: Home's cached Continue Watching rows ask whether a registered account owns the
+/// progress. A token refresh holds the session lock across the network (`refresh_locked`), and
+/// `cloud_database` waits for it; `has_registered_session` answers at once and follows the saved
+/// session through sign-in, sign-out and guest sessions.
+#[tokio::test]
+async fn registered_session_reads_without_the_session_lock() {
+    let server = MockServer::start().await;
+    let accounts = accounts(&server);
+    assert!(!accounts.has_registered_session());
+    login(&server, &accounts, false).await;
+    assert!(accounts.has_registered_session());
+
+    let refreshing = accounts.state.lock().await;
+    assert!(accounts.has_registered_session());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), accounts.cloud_database())
+            .await
+            .is_err(),
+        "the account database waits for the refresh"
+    );
+    drop(refreshing);
+    assert!(accounts.cloud_database().await.is_some());
+
+    let _ = accounts.sign_out().await;
+    assert!(!accounts.has_registered_session());
+    accounts.sign_in_anonymously().await.unwrap();
+    assert!(!accounts.has_registered_session());
+}
+
 mod profiles {
     use super::*;
     use crate::profiles::{ProfileCreationResult, hash_pin};
@@ -1200,6 +1229,72 @@ mod cloud {
         assert!(db.library_pending(2).unwrap().is_empty());
         // Nothing pending: no request.
         accounts.push_library(&db, 2).await.unwrap();
+    }
+
+    /// Upstream PR #3021: the statuses travel both ways, and a library pulled before them is
+    /// pulled in full once more, until the server sends them.
+    #[tokio::test]
+    async fn library_statuses_are_pulled_and_pushed() {
+        let server = MockServer::start().await;
+        let accounts = accounts(&server);
+        login(&server, &accounts, false).await;
+        let db = accounts.cloud_database().await.unwrap();
+        Mock::given(path("/rest/v1/rpc/sync_get_library_delta_cursor"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!(5)))
+            .expect(2)
+            .mount(&server)
+            .await;
+        // The first answer has no statuses, the second one does.
+        Mock::given(path("/rest/v1/rpc/sync_pull_library"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"content_id": "a", "content_type": "movie", "name": "A", "added_at": 3}
+            ])))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/rest/v1/rpc/sync_pull_library"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"content_id": "a", "content_type": "movie", "name": "A", "added_at": 3,
+                 "status": "hold", "status_updated_at": 9}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(path("/rest/v1/rpc/sync_pull_library_delta"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+        accounts.pull_library(&db, 2).await.unwrap();
+        assert!(db.library_needs_snapshot(2).unwrap());
+        accounts.pull_library(&db, 2).await.unwrap();
+        assert!(!db.library_needs_snapshot(2).unwrap());
+        let item = db.load_library(2).unwrap().remove(0);
+        assert_eq!(
+            (item.status, item.status_updated_at),
+            (Some(nuvio_core::library::TrackingListStatus::OnHold), 9)
+        );
+        // A third pull follows the delta only (the cursor is read twice in all).
+        accounts.pull_library(&db, 2).await.unwrap();
+
+        db.set_library_statuses(
+            2,
+            &[nuvio_core::library::LibraryStatusChange {
+                content_id: "a".into(),
+                content_type: "movie".into(),
+                status: nuvio_core::library::TrackingListStatus::Completed,
+                status_updated_at: 20,
+            }],
+        )
+        .unwrap();
+        Mock::given(path("/rest/v1/rpc/sync_push_library_items"))
+            .and(body_partial_json(json!({"p_items": [
+                {"content_id": "a", "status": "completed", "status_updated_at": 20}
+            ]})))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        accounts.push_library(&db, 2).await.unwrap();
+        assert!(db.library_pending(2).unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -19,6 +19,20 @@ export function ultrawideViewportProgress(widthDp: number, heightDp: number): nu
   return Math.min(1, Math.max(0, (ratio - STANDARD_DESKTOP_ASPECT) / (ULTRAWIDE_DESKTOP_ASPECT - STANDARD_DESKTOP_ASPECT)));
 }
 
+/**
+ * LXV-06: the backdrop frame height on Linux, rounded down to whole device pixels. WebKitGTK
+ * clips the 3D-transformed backdrop images to the frame rounded out to device pixels; when the
+ * frame ends inside a pixel (window scale 2 times the desktop UI zoom) the images fill that row
+ * past the fades and the mask, a thin bright line across the window under the rows. Other
+ * platforms keep the height.
+ */
+export function snapToDevicePixelsOnLinux(px: number): number {
+  if (typeof document === "undefined" || document.documentElement.dataset.platform !== "linux") return px;
+  const ratio = typeof window === "undefined" ? 1 : window.devicePixelRatio;
+  if (!Number.isFinite(ratio) || ratio <= 0) return px;
+  return Math.floor(px * ratio + 1e-6) / ratio;
+}
+
 /** `CinematicBackground` (`HeroArtwork.kt:52-82`): top-58% clip only while at the list top. */
 export function cinematicBackdropClipStyle(mode: string, atTop: boolean): string {
   return mode === "Cinematic" && atTop

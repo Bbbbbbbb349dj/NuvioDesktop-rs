@@ -33,6 +33,8 @@ pub(crate) const WIPED_DATA_ENTRIES: &[&str] = &[
     "nuvio_discord_rich_presence.properties",
     // `ControllerSoundSettingsStorage.desktop.kt:11`.
     "nuvio_controller_sound.properties",
+    // `DesktopTraySettings.desktop.kt:14` (`nuvio_desktop_tray_settings`, `1e3982b6a`).
+    "nuvio_desktop_tray_settings.properties",
     // `DesktopPlayerVolumeStorage.kt:10` (`nuvio_player_runtime`).
     "nuvio_player_runtime.properties",
     // `AppIconPlatform.desktop.kt:14` (`nuvio_app_icon`).

@@ -514,6 +514,7 @@ impl UsenetPlatform {
             .effective_api_key(crate::tmdb::bundled_api_key())
             .to_owned();
         let show_sizes = crate::api::load_stream_badge_settings(&api).show_file_size_badges;
+        let templates = crate::debrid::load_settings(&api);
         let service = BuiltInUsenetService {
             client: self.client(),
             metadata: Arc::new(ShellMetadata {
@@ -528,6 +529,7 @@ impl UsenetPlatform {
                 api: api.clone(),
             })),
             size_badges: Arc::new(move || show_sizes),
+            stream_templates: Arc::new(move || Some(templates.clone())),
             clock_time: Arc::new(clock_time),
             now: Arc::new(now_ms),
             runtime: tauri::async_runtime::handle().inner().clone(),
@@ -959,6 +961,7 @@ pub async fn usenet_test_provider(
     if provider.validate().is_err() {
         return Ok(UsenetProviderTestResult::Invalid);
     }
+    crate::usenet::hide_from_log(std::slice::from_ref(&provider), &[]);
     let tester = platform()?.tester.clone();
     tauri::async_runtime::spawn_blocking(move || tester.test(&provider, allow_private_network))
         .await
@@ -1089,6 +1092,7 @@ pub async fn usenet_test_indexer(indexer: UsenetIndexer) -> Result<bool, String>
     if indexer.validate().is_err() {
         return Ok(false);
     }
+    crate::usenet::hide_from_log(&[], std::slice::from_ref(&indexer));
     let platform = platform()?;
     let passed = platform.client().verify(&indexer).await.is_ok();
     platform.emit_status();

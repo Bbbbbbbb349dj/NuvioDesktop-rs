@@ -13,10 +13,10 @@ use base64::Engine;
 use nuvio_party::{
     ActiveParty, OwnSeek, PartyChatMessage, PartyChatService, PartyChatSnapshot, PartyChatStatus,
     PartyCompanion, PartyCompanionError, PartyCompanionState, PartyError, PartyEvent, PartyIdentity,
-    PartyMedia, PartyMemberStatus, PartyNotice, PartyRealtime, PartyRepository, PartyRepositoryConfig,
-    PartyRepositoryEvent, PartyRepositorySnapshot, PartyRpc, PartySync, PartyTimings, PlayerSyncAction,
-    PlayerSyncInput, PlayerSyncLoop, PlayerSyncMessage, PlayerSyncSnapshot, SupabasePartyRealtime,
-    SupabasePartyRpc, is_valid_party_code, normalize_party_code, party_chat_rows,
+    PartyMedia, PartyMemberStatus, PartyNotice, PartyPlayback, PartyRealtime, PartyRepository,
+    PartyRepositoryConfig, PartyRepositoryEvent, PartyRepositorySnapshot, PartyRpc, PartySync, PartyTimings,
+    PlayerSyncAction, PlayerSyncInput, PlayerSyncLoop, PlayerSyncMessage, PlayerSyncSnapshot,
+    SupabasePartyRealtime, SupabasePartyRpc, is_valid_party_code, normalize_party_code, party_chat_rows,
     party_invite_link as build_invite_link,
 };
 use serde::Serialize;
@@ -2226,6 +2226,30 @@ pub async fn party_companion_leave(
     Ok(emit_and_return(&app, &shell).await)
 }
 
+/// `openPartyMedia`'s resume position (`MainAppContent.kt:1106-1108`): where the party is now by its
+/// own clock, unless its playback is of another title.
+#[tauri::command]
+pub async fn party_expected_position(
+    shell: State<'_, PartyShell>,
+    media_key: String,
+) -> Result<Option<i64>, String> {
+    let Some(repository) = ({ shell.inner.lock().await.repository.clone() }) else {
+        return Ok(None);
+    };
+    let playback = repository.snapshot().await.playback;
+    Ok(party_position_of(
+        playback.as_ref(),
+        &media_key,
+        repository.now_ms(),
+    ))
+}
+
+fn party_position_of(playback: Option<&PartyPlayback>, media_key: &str, now_ms: i64) -> Option<i64> {
+    playback
+        .filter(|playback| playback.media_key.as_deref().is_none_or(|key| key == media_key))
+        .map(|playback| PartySync::expected_position_ms(playback, now_ms, 0))
+}
+
 #[tauri::command]
 pub fn party_invite_link(app: AppHandle, code: String) -> Result<String, String> {
     let normalized = normalize_party_code(&code);
@@ -2358,6 +2382,8 @@ async fn handle_overlay_action(app: AppHandle, action: OverlayControl) {
             emit_state_safe(&app).await;
         }
         OverlayControl::Watch => {
+            // `openPartyMedia`: the player leaves before the Streams screen of the party's title.
+            app.state::<PlayerHost>().close(&app, "party-watch");
             let _ = app.emit(
                 EVENT_PARTY_OVERLAY,
                 json!({ "event": "partyWatch", "value": 0.0 }),
@@ -2494,6 +2520,35 @@ pub(crate) fn handle_overlay_control(app: &AppHandle, name: &str, value: f64) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// KEY-02: a party title opens where the party is, never at another title's position.
+    #[test]
+    fn a_party_title_opens_at_the_party_position() {
+        let playback = PartyPlayback {
+            position_ms: 60_000,
+            rate: 1.0,
+            at: 1_000,
+            media_key: Some("series|tmdb:1|1|2".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            party_position_of(Some(&playback), "series|tmdb:1|1|2", 6_000),
+            Some(65_000)
+        );
+        assert_eq!(
+            party_position_of(Some(&playback), "series|tmdb:1|1|3", 6_000),
+            None
+        );
+        let unnamed = PartyPlayback {
+            media_key: None,
+            ..playback
+        };
+        assert_eq!(
+            party_position_of(Some(&unnamed), "movie|tmdb:9||", 1_000),
+            Some(60_000)
+        );
+        assert_eq!(party_position_of(None, "movie|tmdb:9||", 1_000), None);
+    }
 
     /// Answers `watch_party_create` with a party and every join with `party_not_found`.
     struct OnePartyRpc;

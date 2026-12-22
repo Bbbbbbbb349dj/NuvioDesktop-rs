@@ -18,6 +18,7 @@ use nuvio_player::mpv_ffi::{self, MPV_LOG_LEVEL_WARN};
 mod chapters;
 mod episodes;
 mod hud_labels;
+mod lifecycle;
 mod native_host;
 mod next_episode;
 mod next_episode_auto_play;
@@ -25,6 +26,7 @@ mod p2p_consent;
 mod server_tracks;
 mod source_fallback;
 mod sources;
+mod start_log;
 mod stream_info;
 pub(crate) mod styling;
 mod submit_intro;
@@ -34,6 +36,10 @@ mod volume;
 use nuvio_platform::discord::PresenceSnapshot;
 use nuvio_player::{NativeHostHandle, NativePlayer, PlayerBackend, PlayerEventCallback, PlayerUiServer};
 use nuvio_trackers::WatchProgressPlaybackSession;
+use nuvio_trackers::player_scrobbles::{
+    PlayerScrobble, PlayerScrobbles, should_update_tracking_scrobble_after_seek,
+};
+use nuvio_trackers::tracking_media::{TrackingScrobbleAction, TrackingScrobbleEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
@@ -64,6 +70,11 @@ const CLOSE_REASON_REPLACED: &str = "replaced";
 /// Back, the shell's Back while the player is open, "Are you still watching?" → exit).
 fn is_back_close_reason(reason: &str) -> bool {
     matches!(reason, "back" | "closed-by-ui" | "still-watching-exit")
+}
+
+/// The user left the player: Back, its X, Escape or closing the app's window.
+fn is_user_leaving(reason: &str) -> bool {
+    matches!(reason, "back" | "closed-by-ui" | "window-close")
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -140,6 +151,9 @@ pub struct PlayerOpenRequest {
     /// `PlayerControlsState.theme*` values (`PlayerScreenRuntimeUi.kt:443-465`).
     #[serde(default)]
     pub theme: Option<HashMap<String, Value>>,
+    /// Set by the host for a reopen from inside the player.
+    #[serde(skip)]
+    pub reopen: Option<lifecycle::Reopen>,
 }
 
 /// The P2P stream of the active player session.
@@ -207,24 +221,10 @@ pub struct PlayerEventPayload {
     pub event: PlayerEvent,
 }
 
-/// `PlayerScreenRuntime` scrobble state (`PlayerScreenRuntimeState`):
-/// `hasRequestedScrobbleStartForCurrentItem`, `hasSentCompletionScrobbleForCurrentItem` and
-/// `pendingSeekScrobbleRestart`.
-///
-/// Upstream resets this on a new `videoIdentity` (which includes the source identity), and the
-/// port reopens the player session on a source or episode change, so a fresh session resets it.
-/// `pending_seek_restart` stays `false` until `scrobbleSeek` is ported (see the ledger).
-#[derive(Default)]
-struct ScrobbleState {
-    active: bool,
-    completion_sent: bool,
-    pending_seek_restart: bool,
-}
-
 pub struct PlayerHost {
     pub locator: NativeLocator,
     player: Mutex<Option<Arc<NativePlayer>>>,
-    #[cfg(target_os = "linux")]
+    /// Held while a player is being created: one at a time (`createsInFlight`).
     opening: Mutex<()>,
     pub(super) external_subtitles: Mutex<Vec<nuvio_core::streams::StreamSubtitle>>,
     session: AtomicU64,
@@ -235,7 +235,7 @@ pub struct PlayerHost {
     deduper: Mutex<ControlsDeduper>,
     /// The progress session of the active player, with its player session number.
     progress: Mutex<Option<(u64, WatchProgressPlaybackSession)>>,
-    scrobble: Mutex<ScrobbleState>,
+    scrobble: Mutex<PlayerScrobbles>,
     addon_events: Mutex<nuvio_addons::events::AddonPlayerEventState>,
     chapters: Mutex<chapters::State>,
     /// Bumped by every seek so only the last one within the debounce stores progress.
@@ -247,6 +247,9 @@ pub struct PlayerHost {
     pip_window: Mutex<Option<nuvio_platform::pip::PipWindow>>,
     /// RLX-02: whether entering PiP took the main window out of fullscreen (native Wayland only).
     pip_fullscreen: Mutex<nuvio_platform::pip::PipFullscreen>,
+    /// TST-24: whether entering PiP minimised the main window (Linux only), so leaving PiP
+    /// brings it back.
+    pip_minimized: AtomicBool,
     last_pip_toggle: Mutex<Option<Instant>>,
     /// The media ratio the PiP window was last sized for (`DesktopPlayerPictureInPicture.update`).
     pip_ratio: Mutex<f32>,
@@ -294,8 +297,10 @@ pub struct PlayerHost {
     remembered_volume: volume::RememberedVolume,
     /// `PendingSource` User-Agent state (`DesktopPlaybackUserAgent`).
     user_agent: Mutex<user_agent::State>,
-    /// A `retryWithOtherUserAgent` waiting for its reopen.
-    pending_user_agent_retry: Mutex<Option<user_agent::Retry>>,
+    /// What the log tells about the session's start.
+    start_log: Mutex<start_log::State>,
+    /// The players still closing (`disposeInFlight`).
+    teardowns: lifecycle::Teardowns,
     /// `isPartySynced`: current player media matches the active Watch Party media.
     party_synced: AtomicBool,
 }
@@ -314,7 +319,6 @@ impl PlayerHost {
         Self {
             locator,
             player: Mutex::new(None),
-            #[cfg(target_os = "linux")]
             opening: Mutex::new(()),
             external_subtitles: Mutex::new(Vec::new()),
             session: AtomicU64::new(0),
@@ -334,6 +338,7 @@ impl PlayerHost {
             consecutive_auto_play_count: AtomicI32::new(0),
             pip_window: Mutex::new(None),
             pip_fullscreen: Mutex::default(),
+            pip_minimized: AtomicBool::new(false),
             last_pip_toggle: Mutex::new(None),
             pip_ratio: Mutex::new(0.0),
             pip_title: Mutex::new(PIP_WINDOW_TITLE.to_string()),
@@ -354,7 +359,8 @@ impl PlayerHost {
             fullscreen_on_enter: Mutex::new(None),
             remembered_volume: volume::RememberedVolume::default(),
             user_agent: Mutex::default(),
-            pending_user_agent_retry: Mutex::new(None),
+            start_log: Mutex::default(),
+            teardowns: lifecycle::Teardowns::default(),
             party_synced: AtomicBool::new(false),
             initial_fraction_at_load: AtomicBool::new(false),
             server_track_switch: Mutex::new(None),
@@ -473,6 +479,11 @@ impl PlayerHost {
             .opening
             .try_lock()
             .map_err(|_| "a player is already opening")?;
+        // Elsewhere the later request waits and then replaces the first (`pendingSource`).
+        #[cfg(not(target_os = "linux"))]
+        let _opening = lock(&self.opening);
+        let reopen = request.reopen.take();
+        self.admit_open(reopen.as_ref())?;
         // `PlatformPlayerSurface` plays with `sanitizePlaybackHeaders(sourceHeaders)`.
         request.headers = nuvio_core::streams::sanitize_playback_headers(
             request.headers.iter().map(|(key, value)| (key, value)),
@@ -491,6 +502,16 @@ impl PlayerHost {
             }
             remember_binge_group(&api, &request);
         }
+        // LOG-09: libmpv, the P2P engine and error texts may name the file from here on.
+        let torrent_file = request
+            .torrent
+            .as_ref()
+            .and_then(|torrent| torrent.filename.as_deref());
+        nuvio_net::log_releases::remember_release(
+            request.stream.as_ref(),
+            request.behavior_hints.filename.as_deref().or(torrent_file),
+            Some(&request.source),
+        );
         crate::api::set_stream_badge_matching_paused(true);
         if !self.is_active() {
             // `PlayerDestination`: `initialFullscreen = remember { isFullscreenActionActive() }`.
@@ -518,6 +539,9 @@ impl PlayerHost {
         };
         // A replacement keeps the window fullscreen and the PiP window: upstream swaps the
         // source inside the same `PlayerScreen` (`DesktopPlayerPictureInPicture.onSurfaceCreated`).
+        if let Some(player) = self.current() {
+            self.forget_replaced_link(app, self.session.load(Ordering::SeqCst), &player, &request);
+        }
         self.close(app, CLOSE_REASON_REPLACED);
         if let Some(title) = request
             .pip_window_title
@@ -572,7 +596,13 @@ impl PlayerHost {
         let session = self.session.fetch_add(1, Ordering::SeqCst) + 1;
         // `attach`: `withDefaultUserAgent` + the fallback UA of a remembered host, or the retry
         // headers of `retryWithOtherUserAgent`.
-        let sent_headers = self.begin_user_agent_session(session, &source, &request.headers);
+        self.begin_start_log(session, &request, reopen.as_ref());
+        let sent_headers = self.begin_user_agent_session(
+            session,
+            &source,
+            &request.headers,
+            reopen.and_then(|reopen| reopen.user_agent),
+        );
         cfg.header_lines = PlayerInitConfig::header_lines_from_pairs(
             sent_headers
                 .iter()
@@ -798,10 +828,7 @@ impl PlayerHost {
                 pause_overlay_logo: opening_logo,
                 pause_overlay_episode_info: episode_info,
                 pause_overlay_episode_title: episode_title,
-                pause_overlay_description: progress
-                    .as_ref()
-                    .and_then(|p| p.pause_description.clone())
-                    .unwrap_or_default(),
+                pause_overlay_description: pause_overlay_description(progress.as_ref()),
                 label_fields: hud_texts.label_fields(),
                 resize_mode_labels: hud_texts.resize_mode_labels(),
                 ..HarnessControls::default()
@@ -809,7 +836,7 @@ impl PlayerHost {
         }
         lock(&self.deduper).invalidate();
         *lock(&self.progress) = progress.clone().map(|progress| (session, progress));
-        *lock(&self.scrobble) = ScrobbleState::default();
+        *lock(&self.scrobble) = PlayerScrobbles::new(nuvio_core::release_date::now_epoch_ms());
         *lock(&self.addon_events) = nuvio_addons::events::AddonPlayerEventState::default();
         self.reset_chapters(
             &source,
@@ -846,14 +873,17 @@ impl PlayerHost {
                 if let Some(pip) = pip {
                     pip.close();
                 }
-                // RLX-02: the player stays in the main window, fullscreen again as with PIP-09.
-                if self.take_pip_fullscreen_restore() {
-                    let main_thread_app = app.clone();
-                    let _ = app.run_on_main_thread(move || {
-                        let host = main_thread_app.state::<PlayerHost>();
+                // RLX-02: the player stays in the main window, fullscreen again as with PIP-09;
+                // TST-24: back from its PiP minimise first.
+                let restore_fullscreen = self.take_pip_fullscreen_restore();
+                let main_thread_app = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let host = main_thread_app.state::<PlayerHost>();
+                    host.restore_main_after_pip();
+                    if restore_fullscreen {
                         host.set_window_fullscreen(&main_thread_app, true);
-                    });
-                }
+                    }
+                });
             }
         }
         *lock(&self.last_synced_resize_mode) = Some(resize_mode);
@@ -942,15 +972,10 @@ impl PlayerHost {
                             .filter(|_| request.start_position_ms <= 0),
                     },
                 );
-                // `ProfileSettingsSync`-like gating lives on the show (`tryShowParentalGuide`):
-                // the warnings are still fetched and stored.
-                self.load_parental_guide(
-                    app,
-                    session,
-                    api.addon_client().http().clone(),
-                    &progress.parent_meta_id,
-                    player_settings.show_parental_guide,
-                );
+                // `if (!playerSettingsUiState.showParentalGuide) return@LaunchedEffect`.
+                if player_settings.show_parental_guide {
+                    self.load_parental_guide(app, session, &api, &progress);
+                }
             }
             let monitor_app = app.clone();
             std::thread::Builder::new()
@@ -981,13 +1006,35 @@ impl PlayerHost {
             .and_then(|(_, progress)| progress.last_source_url.clone())
     }
 
+    /// `currentContentEndPercent`: where the content of the item on screen ends, from its credits
+    /// marker, for the trackers and the local progress row.
+    fn content_end_percent(&self, duration_ms: i64) -> Option<f64> {
+        nuvio_player::content_end::content_end_percent(self.credits_start_seconds(), duration_ms)
+    }
+
+    /// `contentEndMarkerIntervals().creditsStartSeconds()`.
+    fn credits_start_seconds(&self) -> Option<f64> {
+        lock(&self.next_episode).credits_start_seconds()
+    }
+
+    /// Whether the main window is minimised (`Lifecycle.Event.ON_STOP` of a Compose window), except
+    /// while Linux minimises it for PiP (TST-24).
+    fn is_in_background(&self, app: &AppHandle) -> bool {
+        !self.pip_minimized.load(Ordering::SeqCst)
+            && app
+                .get_webview_window("main")
+                .is_some_and(|window| window.is_minimized().unwrap_or(false))
+    }
+
     /// Disposes the active player (blocking, bounded), leaves fullscreen and refocuses the
     /// main WebView. Returns whether a player was closed.
     pub fn close(&self, app: &AppHandle, reason: &str) -> bool {
         crate::api::set_stream_badge_matching_paused(false);
         crate::api::cancel_player_stream_badges();
-        let player = lock(&self.player).take();
-        let Some(player) = player else { return false };
+        // Until this returns, an open waits: the state below still belongs to this session.
+        let Some((player, _teardown)) = self.teardowns.begin(|| lock(&self.player).take()) else {
+            return false;
+        };
         lock(&self.session_close).cancel();
         crate::discord::clear_player(app);
         // `P2pStreamingEngine.stopStream()` once the torrent leaves the player.
@@ -996,6 +1043,14 @@ impl PlayerHost {
         }
         lock(&self.styling).take();
         let session = self.session.load(Ordering::SeqCst);
+        if !self.playback_error_shown(session)
+            && let Some(missing) = self.missing_first_frame(session, &player)
+        {
+            log::warn!("player session {session} closes without a video frame: {missing}");
+        }
+        if is_user_leaving(reason) {
+            self.forget_unstarted_link(app, session, &player);
+        }
         // `flushWatchProgress` when the player leaves (the DisposableEffect's onDispose).
         if let Some((_, progress)) = lock(&self.progress).take() {
             // `UsenetPlayback.release(effectSourceUrl)`: only the session that still plays this URL
@@ -1011,7 +1066,8 @@ impl PlayerHost {
                 snap.loading,
                 true,
             );
-            crate::watch_progress::record_playback(app, &progress, &snap, true);
+            let content_end = self.content_end_percent(snap.duration_ms);
+            crate::watch_progress::record_playback(app, &progress, &snap, true, content_end);
             emit_stop_scrobble_for_current_progress(self, app, &progress, &snap);
             emit_addon_player_event(
                 self,
@@ -1047,7 +1103,9 @@ impl PlayerHost {
         let pip_fullscreen_restore = !replaced && self.take_pip_fullscreen_restore();
         player.dispose();
         if let Some(pip) = pip_to_close {
+            let main_thread_app = app.clone();
             let _ = app.run_on_main_thread(move || {
+                main_thread_app.state::<PlayerHost>().restore_main_after_pip();
                 pip.close();
             });
         }
@@ -1058,7 +1116,7 @@ impl PlayerHost {
         *lock(&self.episodes) = episodes::State::default();
         *lock(&self.source_fallback) = source_fallback::State::default();
         *lock(&self.submit_intro) = submit_intro::State::default();
-        *lock(&self.scrobble) = ScrobbleState::default();
+        *lock(&self.scrobble) = PlayerScrobbles::default();
         *lock(&self.addon_events) = Default::default();
         self.stream_info_labels
             .lock()
@@ -1093,6 +1151,7 @@ impl PlayerHost {
             let main_thread_app = app.clone();
             let _ = app.run_on_main_thread(move || {
                 let host = main_thread_app.state::<PlayerHost>();
+                host.restore_main_after_pip();
                 if let Some(initial) = restore_fullscreen {
                     host.set_window_fullscreen(&main_thread_app, initial);
                 } else if pip_fullscreen_restore {
@@ -1121,10 +1180,11 @@ impl PlayerHost {
         nuvio_platform::set_display_sleep_inhibited(false);
         let main_thread_app = app.clone();
         let _ = app.run_on_main_thread(move || {
+            let host = main_thread_app.state::<PlayerHost>();
+            host.restore_main_after_pip();
             if let Some(pip) = pip {
                 pip.close();
             }
-            let host = main_thread_app.state::<PlayerHost>();
             if let Some(initial) = restore_fullscreen {
                 host.set_window_fullscreen(&main_thread_app, initial);
             } else if pip_fullscreen_restore {
@@ -1665,7 +1725,7 @@ impl PlayerHost {
                 return;
             }
             *lock(&host.pip_window) = Some(pip);
-            lock(&host.controls).is_in_pip = true;
+            lock(&host.controls).enter_pip();
             // RLX-02: on native Wayland nothing keeps the PiP above a fullscreen library, so the
             // library leaves fullscreen until PiP closes (PIP-09 everywhere else).
             #[cfg(target_os = "linux")]
@@ -1679,6 +1739,13 @@ impl PlayerHost {
                     && let Err(error) = nuvio_platform::set_borderless_fullscreen(main_hwnd, false)
                 {
                     log::warn!("leaving fullscreen for Wayland PiP failed: {error}");
+                }
+                // TST-24 (user request, Linux only): the main window minimises while PiP is open,
+                // so only the video stays on screen; leaving PiP brings it back
+                // (`restore_main_after_pip`). Upstream keeps it open behind an always-on-top PiP.
+                match nuvio_platform::set_minimized(main_hwnd, true) {
+                    Ok(()) => host.pip_minimized.store(true, Ordering::SeqCst),
+                    Err(error) => log::warn!("minimising the main window for PiP failed: {error}"),
                 }
             }
             // `desktopEffectiveResizeMode`: PiP fits the video.
@@ -1753,6 +1820,17 @@ impl PlayerHost {
         plan.restore_on_exit(nuvio_platform::is_borderless_fullscreen(self.main_hwnd()))
     }
 
+    /// TST-24: brings back a main window that entering PiP minimised. Call on the main thread,
+    /// before a fullscreen restore.
+    fn restore_main_after_pip(&self) {
+        if self.pip_minimized.swap(false, Ordering::SeqCst) {
+            #[cfg(target_os = "linux")]
+            if let Err(error) = nuvio_platform::set_minimized(self.main_hwnd(), false) {
+                log::warn!("restoring the main window after PiP failed: {error}");
+            }
+        }
+    }
+
     /// Leaves PiP; with `restore_fullscreen`, a main window a Wayland PiP took out of
     /// fullscreen goes back to it (RLX-02).
     fn exit_pip_with(&self, app: &AppHandle, restore_fullscreen: bool) {
@@ -1781,10 +1859,13 @@ impl PlayerHost {
                 player.layout_subviews(0, 0);
                 player.request_focus();
             }
+            // TST-24: back from the minimise while the PiP still has the focus; native Wayland
+            // grants the activation only to a focused app.
+            host.restore_main_after_pip();
             if let Some(pip) = pip {
                 pip.close();
             }
-            lock(&host.controls).is_in_pip = false;
+            lock(&host.controls).exit_pip();
             if host.take_pip_fullscreen_restore() && restore_fullscreen {
                 host.set_window_fullscreen(&main_thread_app, true);
             }
@@ -1802,21 +1883,30 @@ impl PlayerHost {
         &self,
         app: &AppHandle,
         session: u64,
-        http: nuvio_net::HttpClient,
-        content_id: &str,
-        show_parental_guide: bool,
+        api: &std::sync::Arc<crate::api::ApiState>,
+        progress: &WatchProgressPlaybackSession,
     ) {
-        let content_id = content_id.trim().to_string();
-        if content_id.is_empty() {
-            return;
-        }
+        let api = api.clone();
+        let kind = if progress.content_type.trim().is_empty() {
+            progress.parent_meta_type.clone()
+        } else {
+            progress.content_type.clone()
+        };
+        let parent_meta_id = progress.parent_meta_id.trim().to_string();
+        let video_id = progress.video_id.clone();
         let app_handle = app.clone();
         tauri::async_runtime::spawn(async move {
+            let Some(imdb_id) =
+                crate::api::parental_guide_imdb_id(&api, &kind, &parent_meta_id, &video_id).await
+            else {
+                return;
+            };
+            let http = api.addon_client().http().clone();
             let base = crate::build_env::runtime_override("PARENTAL_GUIDE_API_BASE")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| nuvio_metadata::parental_guide::PARENTAL_GUIDE_BASE_URL.to_string());
-            let warnings = nuvio_metadata::parental_guide::fetch_parental_guide(&http, &base, &content_id)
+            let warnings = nuvio_metadata::parental_guide::fetch_parental_guide(&http, &base, &imdb_id)
                 .await
                 .unwrap_or_default();
             if warnings.is_empty() {
@@ -1831,15 +1921,17 @@ impl PlayerHost {
                 .map(|w| serde_json::json!({ "label": w.label, "severity": w.severity }))
                 .collect();
             {
-                let mut controls = lock(&host.controls);
-                controls.parental_warnings = values;
-                // `tryShowParentalGuide`: the overlay only shows while the setting is on.
-                if show_parental_guide {
-                    controls.show_parental_guide = true;
-                }
+                lock(&host.controls).apply_parental_guide_loaded(values, true);
             }
             host.push_controls(false);
         });
+    }
+
+    /// `PlayerScreenRuntimeUi.kt:1370-1371`: the HUD finished the parental-guide animation.
+    fn complete_parental_guide(&self) {
+        if lock(&self.controls).complete_parental_guide() {
+            self.push_controls(false);
+        }
     }
 
     fn dismiss_opening_overlay(&self) {
@@ -2092,6 +2184,11 @@ impl PlayerHost {
             close_ms,
         };
         let _ = app.emit(EVENT_STATE, payload);
+    }
+
+    /// The window's fullscreen state as `PlayerStatePayload.fullscreen` reports it.
+    pub fn app_fullscreen(&self, app: &AppHandle) -> bool {
+        Self::current_fullscreen(app, self.main_hwnd())
     }
 
     fn current_fullscreen(app: &AppHandle, hwnd: isize) -> bool {
@@ -2494,16 +2591,12 @@ impl PlayerHost {
         let after_close = app.clone();
         let source_headers: std::collections::HashMap<String, String> =
             request.headers.iter().cloned().collect();
-        let subtitles: Vec<crate::external_player::SubtitleInput> = if api
-            .get_setting("external_player_forward_subtitles")
-            .ok()
-            .flatten()
-            .is_some_and(|value| value == "true" || value == "1")
-        {
-            self.selected_addon_subtitle_input().into_iter().collect()
-        } else {
-            Vec::new()
-        };
+        let subtitles: Vec<crate::external_player::SubtitleInput> =
+            if crate::external_player::forward_subtitles_setting(&api) {
+                self.external_subtitle_inputs()
+            } else {
+                Vec::new()
+            };
         let title = progress_session.title.clone();
         let request = crate::external_player::ExternalPlaybackRequest {
             source_url: request.source.clone(),
@@ -2519,6 +2612,7 @@ impl PlayerHost {
             episode: progress_session.episode_number,
             episode_title: progress_session.episode_title.clone(),
             skip_segments_json: None,
+            content_end_seconds: self.credits_start_seconds(),
             behavior_hints: Some(request.behavior_hints.clone()),
             duration_ms: {
                 let value = self
@@ -2551,15 +2645,16 @@ fn on_player_event(app: &AppHandle, session: u64, event: PlayerEvent) {
     }
     match &event {
         PlayerEvent::Log { prefix, level, text } => {
+            use nuvio_net::log_privacy::redact_source_line;
             host.on_mpv_log(prefix, *level, text);
             // SEC-10: a failed load quotes the stream URL (server tokens, addon configuration).
             if *level > MPV_LOG_LEVEL_WARN {
                 if log::log_enabled!(target: "mpv", log::Level::Debug) {
-                    log::debug!(target: "mpv", "[{prefix}] {}", nuvio_net::redact_log_text(text));
+                    log::debug!(target: "mpv", "[{prefix}] {}", redact_source_line(text));
                 }
                 return;
             }
-            log::warn!(target: "mpv", "[{prefix}] {}", nuvio_net::redact_log_text(text));
+            log::warn!(target: "mpv", "[{prefix}] {}", redact_source_line(text));
         }
         PlayerEvent::PlaybackState {
             paused,
@@ -2574,6 +2669,9 @@ fn on_player_event(app: &AppHandle, session: u64, event: PlayerEvent) {
                 host.reveal_controls_at_end();
             }
             if !*loading {
+                if !*ended {
+                    host.note_first_frame(session);
+                }
                 host.dismiss_opening_overlay();
                 host.mark_initial_load_completed(session);
                 // `PlayerScreenRuntimeUi.kt:695`: playing and not loading is the first frame.
@@ -2619,6 +2717,21 @@ fn progress_session(host: &PlayerHost, session: u64) -> Option<WatchProgressPlay
         .map(|(_, progress)| progress.clone())
 }
 
+/// `pauseOverlayDescription = (activePauseDescription ?: activeStreamSubtitle).orEmpty()`
+/// (`PlayerScreenRuntimeUi.kt:345`): the title's or episode's description, otherwise the stream's
+/// subtitle line (`PlayerLaunch.streamSubtitle`, the session's `lastStreamSubtitle`). Like the
+/// Kotlin elvis, only a missing description falls back, not an empty one (TST-13).
+fn pause_overlay_description(progress: Option<&WatchProgressPlaybackSession>) -> String {
+    progress
+        .and_then(|progress| {
+            progress
+                .pause_description
+                .clone()
+                .or_else(|| progress.last_stream_subtitle.clone())
+        })
+        .unwrap_or_default()
+}
+
 fn scrobble_progress_percent(snapshot: &nuvio_core::PlayerPlaybackSnapshot) -> f32 {
     if snapshot.duration_ms <= 0 {
         return 0.0;
@@ -2626,8 +2739,29 @@ fn scrobble_progress_percent(snapshot: &nuvio_core::PlayerPlaybackSnapshot) -> f
     ((snapshot.position_ms.max(0) as f64 / snapshot.duration_ms as f64) * 100.0).clamp(0.0, 100.0) as f32
 }
 
-/// `emitTrackingScrobbleStart`: one start per item; placeholder clips are skipped and a media
-/// with no resolvable identity leaves the start unrequested (as upstream does).
+/// Sends what the player reports about `progress`, in order, to the trackers that take it. A media
+/// with no resolvable identity is never sent, nor is a playback without a duration.
+fn send_scrobbles(
+    app: &AppHandle,
+    progress: &WatchProgressPlaybackSession,
+    snapshot: &nuvio_core::PlayerPlaybackSnapshot,
+    scrobbles: Vec<PlayerScrobble>,
+) {
+    if scrobbles.is_empty() || snapshot.duration_ms <= 0 {
+        return;
+    }
+    let media = crate::mdblist_tracking::playback_reference(progress);
+    if !media.has_resolvable_identity() {
+        return;
+    }
+    let events = scrobbles
+        .into_iter()
+        .map(|scrobble| (scrobble.action, scrobble.event(media.clone())))
+        .collect();
+    crate::tracking_scrobble::scrobble(app, progress.profile_id, events);
+}
+
+/// `emitTrackingScrobbleStart`: placeholder clips are skipped.
 fn emit_scrobble_start(
     host: &PlayerHost,
     app: &AppHandle,
@@ -2637,50 +2771,18 @@ fn emit_scrobble_start(
     if nuvio_trackers::progress::is_short_placeholder_duration(snapshot.duration_ms) {
         return;
     }
-    if !crate::mdblist_tracking::playback_reference(progress).has_resolvable_identity() {
-        return;
-    }
-    {
-        let mut state = lock(&host.scrobble);
-        if state.active {
-            return;
-        }
-        state.active = true;
-    }
-    scrobble_trackers(
-        app,
-        progress,
-        snapshot,
-        nuvio_trackers::trakt::TraktScrobbleAction::Start,
+    let has_identity = crate::mdblist_tracking::playback_reference(progress).has_resolvable_identity();
+    let scrobble = lock(&host.scrobble).start(
+        scrobble_progress_percent(snapshot),
+        has_identity,
+        nuvio_core::release_date::now_epoch_ms(),
     );
+    send_scrobbles(app, progress, snapshot, scrobble.into_iter().collect());
 }
 
-/// `emitTrackingScrobbleTerminal`: a pause passes `None` (so it always needs an active start);
-/// the completion stop passes its percent, which lets it through from 80% on.
-fn emit_scrobble_terminal(
-    host: &PlayerHost,
-    app: &AppHandle,
-    progress: &WatchProgressPlaybackSession,
-    snapshot: &nuvio_core::PlayerPlaybackSnapshot,
-    action: nuvio_trackers::trakt::TraktScrobbleAction,
-    provided_percent: Option<f32>,
-) {
-    if nuvio_trackers::progress::is_short_placeholder_duration(snapshot.duration_ms) {
-        return;
-    }
-    {
-        let mut state = lock(&host.scrobble);
-        if !nuvio_trackers::progress::should_send_terminal_scrobble(state.active, provided_percent) {
-            return;
-        }
-        state.active = false;
-        state.pending_seek_restart = false;
-    }
-    scrobble_trackers(app, progress, snapshot, action);
-}
-
-/// `emitStopScrobbleForCurrentProgress`: the stop when playback ended or the player closed.
-fn emit_stop_scrobble_for_current_progress(
+/// `emitTrackingScrobblePause`, and `emitBackgroundStopScrobble` right behind it when the main
+/// window is minimised (upstream's `Lifecycle.State.STARTED` check).
+fn emit_scrobble_pause(
     host: &PlayerHost,
     app: &AppHandle,
     progress: &WatchProgressPlaybackSession,
@@ -2690,26 +2792,63 @@ fn emit_stop_scrobble_for_current_progress(
         return;
     }
     let percent = scrobble_progress_percent(snapshot);
-    let should_stop =
-        nuvio_trackers::progress::should_send_stop_scrobble(lock(&host.scrobble).active, percent);
-    if !should_stop {
+    let content_end = host.content_end_percent(snapshot.duration_ms);
+    let unreported_end = lock(&host.scrobble).can_stop_in_background(percent);
+    let in_background = unreported_end && host.is_in_background(app);
+    let mut scrobbles = lock(&host.scrobble);
+    let mut sent: Vec<PlayerScrobble> = scrobbles.pause(percent, content_end).into_iter().collect();
+    if in_background {
+        sent.extend(scrobbles.stop(percent, content_end));
+    }
+    drop(scrobbles);
+    send_scrobbles(app, progress, snapshot, sent);
+}
+
+/// `emitBackgroundStopScrobble` on `Lifecycle.Event.ON_STOP`: minimising the window over a playback
+/// paused at or past the completion bar ends the viewing, which a pause alone never records.
+fn emit_background_stop_scrobble(
+    host: &PlayerHost,
+    app: &AppHandle,
+    progress: &WatchProgressPlaybackSession,
+    snapshot: &nuvio_core::PlayerPlaybackSnapshot,
+) {
+    let percent = scrobble_progress_percent(snapshot);
+    // The lock is released before the window is asked, which waits for the main thread.
+    let unreported_end = lock(&host.scrobble).can_stop_in_background(percent);
+    if unreported_end && host.is_in_background(app) {
+        emit_stop_scrobble_for_current_progress(host, app, progress, snapshot);
+    }
+}
+
+/// `emitStopScrobbleForCurrentProgress`: the stop when the player closed.
+fn emit_stop_scrobble_for_current_progress(
+    host: &PlayerHost,
+    app: &AppHandle,
+    progress: &WatchProgressPlaybackSession,
+    snapshot: &nuvio_core::PlayerPlaybackSnapshot,
+) {
+    if nuvio_trackers::progress::is_short_placeholder_duration(snapshot.duration_ms) {
         return;
     }
-    if percent >= 80.0 {
-        let mut state = lock(&host.scrobble);
-        if state.completion_sent {
-            return;
-        }
-        state.completion_sent = true;
+    let content_end = host.content_end_percent(snapshot.duration_ms);
+    let scrobble = lock(&host.scrobble).stop(scrobble_progress_percent(snapshot), content_end);
+    send_scrobbles(app, progress, snapshot, scrobble.into_iter().collect());
+}
+
+/// `emitCompletionScrobbleStop(100)`: a playback that reached its natural end completes whatever
+/// position the engine reports for it.
+fn emit_completion_scrobble_stop(
+    host: &PlayerHost,
+    app: &AppHandle,
+    progress: &WatchProgressPlaybackSession,
+    snapshot: &nuvio_core::PlayerPlaybackSnapshot,
+) {
+    if nuvio_trackers::progress::is_short_placeholder_duration(snapshot.duration_ms) {
+        return;
     }
-    emit_scrobble_terminal(
-        host,
-        app,
-        progress,
-        snapshot,
-        nuvio_trackers::trakt::TraktScrobbleAction::Stop,
-        Some(percent),
-    );
+    let content_end = host.content_end_percent(snapshot.duration_ms);
+    let scrobble = lock(&host.scrobble).completion_stop(100.0, content_end);
+    send_scrobbles(app, progress, snapshot, scrobble.into_iter().collect());
 }
 
 /// `emitAddonPlayerEvent`: gated by target and last action (`AddonPlayerEventState`);
@@ -2754,27 +2893,39 @@ fn resend_addon_player_state_after_seek(
 /// seek (Trakt and MDBList; Simkl has no seek policy). Fired without waiting, as upstream
 /// launches a coroutine.
 fn emit_seek_scrobble_start(
+    host: &PlayerHost,
     app: &AppHandle,
     progress: &WatchProgressPlaybackSession,
     snapshot: &nuvio_core::PlayerPlaybackSnapshot,
 ) {
-    if nuvio_trackers::progress::is_short_placeholder_duration(snapshot.duration_ms) {
+    let Some((profile_id, event)) = seek_scrobble_event(host, progress, snapshot) else {
         return;
-    }
-    if !crate::mdblist_tracking::playback_reference(progress).has_resolvable_identity() {
-        return;
-    }
+    };
     let app = app.clone();
-    let progress = progress.clone();
-    let snapshot = snapshot.clone();
-    std::thread::spawn(move || {
-        scrobble_seek_now(
-            &app,
-            &progress,
-            &snapshot,
-            nuvio_trackers::trakt::TraktScrobbleAction::Start,
-        );
+    tauri::async_runtime::spawn(async move {
+        crate::tracking_scrobble::scrobble_seek(&app, profile_id, TrackingScrobbleAction::Start, &event)
+            .await;
     });
+}
+
+/// The profile and event of a seek scrobble at the position of `snapshot`.
+fn seek_scrobble_event(
+    host: &PlayerHost,
+    progress: &WatchProgressPlaybackSession,
+    snapshot: &nuvio_core::PlayerPlaybackSnapshot,
+) -> Option<(i32, TrackingScrobbleEvent)> {
+    if snapshot.duration_ms <= 0
+        || nuvio_trackers::progress::is_short_placeholder_duration(snapshot.duration_ms)
+    {
+        return None;
+    }
+    let media = crate::mdblist_tracking::playback_reference(progress);
+    if !media.has_resolvable_identity() {
+        return None;
+    }
+    let scrobble = lock(&host.scrobble)
+        .session_scrobble(TrackingScrobbleAction::Start, scrobble_progress_percent(snapshot));
+    Some((progress.profile_id, scrobble.event(media)))
 }
 
 /// The chapters effect for a player opened without a progress session (the progress monitor
@@ -2849,10 +3000,20 @@ fn monitor_progress(app: AppHandle, session: u64, progress: WatchProgressPlaybac
         }
         host.update_pip_aspect(&app, &player);
         host.maybe_remember_user_agent_host(&player);
+        if !snapshot.loading && !snapshot.ended {
+            host.note_first_frame(session);
+        }
         if snapshot.ended {
             if !ended_flushed {
-                crate::watch_progress::record_playback(&app, &progress, &snapshot, true);
-                emit_stop_scrobble_for_current_progress(&host, &app, &progress, &snapshot);
+                // TST-35: a source that stops before its first frame ends like a finished one.
+                if let Some(missing) = host.missing_first_frame(session, &player) {
+                    log::warn!(
+                        "player session {session} reached the end before showing a video frame: {missing}"
+                    );
+                }
+                let content_end = host.content_end_percent(snapshot.duration_ms);
+                crate::watch_progress::record_playback(&app, &progress, &snapshot, true, content_end);
+                emit_completion_scrobble_stop(&host, &app, &progress, &snapshot);
                 emit_addon_player_event(
                     &host,
                     &app,
@@ -2870,15 +3031,9 @@ fn monitor_progress(app: AppHandle, session: u64, progress: WatchProgressPlaybac
         let playing = snapshot.is_playing();
         if previous_playing && !playing && !snapshot.loading {
             lock(&host.scrobble).pending_seek_restart = false;
-            crate::watch_progress::record_playback(&app, &progress, &snapshot, true);
-            emit_scrobble_terminal(
-                &host,
-                &app,
-                &progress,
-                &snapshot,
-                nuvio_trackers::trakt::TraktScrobbleAction::Pause,
-                None,
-            );
+            let content_end = host.content_end_percent(snapshot.duration_ms);
+            crate::watch_progress::record_playback(&app, &progress, &snapshot, true, content_end);
+            emit_scrobble_pause(&host, &app, &progress, &snapshot);
             emit_addon_player_event(
                 &host,
                 &app,
@@ -2886,6 +3041,9 @@ fn monitor_progress(app: AppHandle, session: u64, progress: WatchProgressPlaybac
                 &snapshot,
                 nuvio_addons::events::AddonPlayerAction::Pause,
             );
+        }
+        if !playing && !snapshot.loading {
+            emit_background_stop_scrobble(&host, &app, &progress, &snapshot);
         }
         if !previous_playing && playing {
             emit_addon_player_event(
@@ -2898,8 +3056,8 @@ fn monitor_progress(app: AppHandle, session: u64, progress: WatchProgressPlaybac
         }
         let pending_seek_restart = playing && std::mem::take(&mut lock(&host.scrobble).pending_seek_restart);
         if pending_seek_restart {
-            if lock(&host.scrobble).active {
-                emit_seek_scrobble_start(&app, &progress, &snapshot);
+            if lock(&host.scrobble).is_active() {
+                emit_seek_scrobble_start(&host, &app, &progress, &snapshot);
             } else {
                 emit_scrobble_start(&host, &app, &progress, &snapshot);
             }
@@ -2916,7 +3074,8 @@ fn monitor_progress(app: AppHandle, session: u64, progress: WatchProgressPlaybac
                 .unwrap_or_default();
             if now - last_persist_ms >= PROGRESS_PERSIST_INTERVAL_MS {
                 last_persist_ms = now;
-                crate::watch_progress::record_playback(&app, &progress, &snapshot, false);
+                let content_end = host.content_end_percent(snapshot.duration_ms);
+                crate::watch_progress::record_playback(&app, &progress, &snapshot, false, content_end);
             }
         }
     }
@@ -2967,52 +3126,6 @@ fn publish_discord_player(
     );
 }
 
-/// `TrackingScrobbleCoordinator.scrobble`: every connected provider (Trakt, Simkl, MDBList).
-pub(crate) fn external_scrobble(
-    app: &AppHandle,
-    progress: &WatchProgressPlaybackSession,
-    snapshot: &nuvio_core::PlayerPlaybackSnapshot,
-    action: nuvio_trackers::trakt::TraktScrobbleAction,
-) {
-    scrobble_trackers(app, progress, snapshot, action);
-}
-
-pub(crate) fn external_scrobble_seek(
-    app: &AppHandle,
-    progress: &WatchProgressPlaybackSession,
-    snapshot: &nuvio_core::PlayerPlaybackSnapshot,
-    action: nuvio_trackers::trakt::TraktScrobbleAction,
-) {
-    scrobble_seek_now(app, progress, snapshot, action);
-}
-
-fn scrobble_trackers(
-    app: &AppHandle,
-    progress: &WatchProgressPlaybackSession,
-    snapshot: &nuvio_core::PlayerPlaybackSnapshot,
-    action: nuvio_trackers::trakt::TraktScrobbleAction,
-) {
-    crate::trakt::scrobble(app, progress, snapshot, action);
-    crate::simkl::scrobble(app, progress, snapshot, action);
-    crate::mdblist::scrobble(app, progress, snapshot, action);
-}
-
-/// `TrackingScrobbleCoordinator.scrobbleSeek`: the `STOP_AND_RESTART` providers (Trakt and
-/// MDBList; Simkl has no seek policy) in parallel, waiting for both.
-fn scrobble_seek_now(
-    app: &AppHandle,
-    progress: &WatchProgressPlaybackSession,
-    snapshot: &nuvio_core::PlayerPlaybackSnapshot,
-    action: nuvio_trackers::trakt::TraktScrobbleAction,
-) {
-    tauri::async_runtime::block_on(async {
-        tokio::join!(
-            crate::trakt::scrobble_now(app, progress, snapshot, action),
-            crate::mdblist::scrobble_now(app, progress, snapshot, action),
-        );
-    });
-}
-
 /// `scheduleProgressSyncAfterSeek`: stores and pushes the position 700 ms after the last seek,
 /// resends the addon player state and runs the seek scrobble (stop awaited, then start or
 /// pending).
@@ -3046,35 +3159,21 @@ pub(crate) fn schedule_progress_sync_after_seek(app: &AppHandle, host: &PlayerHo
         if nuvio_trackers::progress::is_short_placeholder_duration(snapshot.duration_ms) {
             return;
         }
-        crate::watch_progress::record_playback(&app, &progress, &snapshot, true);
+        let content_end = host.content_end_percent(snapshot.duration_ms);
+        crate::watch_progress::record_playback(&app, &progress, &snapshot, true, content_end);
         resend_addon_player_state_after_seek(&host, &app, &progress, &snapshot);
         let percent = scrobble_progress_percent(&snapshot);
-        let active = lock(&host.scrobble).active;
-        if !nuvio_trackers::progress::should_update_tracking_scrobble_after_seek(active, percent) {
+        let active = lock(&host.scrobble).is_active();
+        if !should_update_tracking_scrobble_after_seek(active, percent) {
             return;
         }
-        if !crate::mdblist_tracking::playback_reference(&progress).has_resolvable_identity() {
+        let Some((profile_id, stop)) = seek_scrobble_event(&host, &progress, &snapshot) else {
             return;
-        }
+        };
         // `scrobbleSeek(STOP)` resolves before the restart is decided; the values are read after
         // the stop, as upstream reads its runtime state after the await.
         tauri::async_runtime::block_on(nuvio_trackers::progress::seek_scrobble(
-            async {
-                tokio::join!(
-                    crate::trakt::scrobble_now(
-                        &app,
-                        &progress,
-                        &snapshot,
-                        nuvio_trackers::trakt::TraktScrobbleAction::Stop,
-                    ),
-                    crate::mdblist::scrobble_now(
-                        &app,
-                        &progress,
-                        &snapshot,
-                        nuvio_trackers::trakt::TraktScrobbleAction::Stop,
-                    ),
-                );
-            },
+            crate::tracking_scrobble::scrobble_seek(&app, profile_id, TrackingScrobbleAction::Stop, &stop),
             || {
                 let player = host.current()?;
                 let snapshot = player.snapshot();
@@ -3089,22 +3188,19 @@ pub(crate) fn schedule_progress_sync_after_seek(app: &AppHandle, host: &PlayerHo
                 if snapshot.is_playing() {
                     lock(&host.scrobble).pending_seek_restart = false;
                     let app = app.clone();
-                    let progress = progress.clone();
+                    // `stopEvent.copy(progressPercent = …)`.
+                    let start = TrackingScrobbleEvent {
+                        progress_percent: f64::from(scrobble_progress_percent(&snapshot)),
+                        ..stop.clone()
+                    };
                     Some(async move {
-                        tokio::join!(
-                            crate::trakt::scrobble_now(
-                                &app,
-                                &progress,
-                                &snapshot,
-                                nuvio_trackers::trakt::TraktScrobbleAction::Start,
-                            ),
-                            crate::mdblist::scrobble_now(
-                                &app,
-                                &progress,
-                                &snapshot,
-                                nuvio_trackers::trakt::TraktScrobbleAction::Start,
-                            ),
-                        );
+                        crate::tracking_scrobble::scrobble_seek(
+                            &app,
+                            profile_id,
+                            TrackingScrobbleAction::Start,
+                            &start,
+                        )
+                        .await;
                     })
                 } else {
                     lock(&host.scrobble).pending_seek_restart = true;
@@ -3116,6 +3212,13 @@ pub(crate) fn schedule_progress_sync_after_seek(app: &AppHandle, host: &PlayerHo
 }
 
 fn handle_control(app: &AppHandle, host: &PlayerHost, name: &str, value: f64) {
+    // `handlePlayerControlsScrubChange` / `finishTimelineSeek`: a drag also ends when the party
+    // refuses the seek below.
+    match name {
+        "scrubChange" => host.set_timeline_scrubbing(true),
+        "scrubFinish" => host.set_timeline_scrubbing(false),
+        _ => {}
+    }
     if crate::party::handle_overlay_control(app, name, value) {
         return;
     }
@@ -3137,6 +3240,10 @@ fn handle_control(app: &AppHandle, host: &PlayerHost, name: &str, value: f64) {
     }
     let close_app = app.clone();
     match name {
+        "parentalGuideComplete" => {
+            host.complete_parental_guide();
+            return;
+        }
         "backToEpisodes" => {
             host.back_to_episodes(app);
             return;
@@ -3386,6 +3493,30 @@ mod tests {
     use super::*;
     use nuvio_core::MpvTrack;
 
+    /// TST-13: `(activePauseDescription ?: activeStreamSubtitle).orEmpty()`.
+    #[test]
+    fn pause_overlay_description_falls_back_to_the_stream_subtitle_only_when_missing() {
+        let session = |description: Option<&str>, subtitle: Option<&str>| WatchProgressPlaybackSession {
+            pause_description: description.map(str::to_owned),
+            last_stream_subtitle: subtitle.map(str::to_owned),
+            ..Default::default()
+        };
+        assert_eq!(
+            pause_overlay_description(Some(&session(Some("Plot"), Some("1080p WEB")))),
+            "Plot"
+        );
+        assert_eq!(
+            pause_overlay_description(Some(&session(None, Some("1080p WEB")))),
+            "1080p WEB"
+        );
+        assert_eq!(
+            pause_overlay_description(Some(&session(Some(""), Some("1080p WEB")))),
+            ""
+        );
+        assert_eq!(pause_overlay_description(Some(&session(None, None))), "");
+        assert_eq!(pause_overlay_description(None), "");
+    }
+
     /// Media servers audit MSP-07: the party media source carries what upstream sends, nothing more.
     #[test]
     fn party_media_source_keeps_torrent_fields_for_p2p_only_and_no_video_size() {
@@ -3592,5 +3723,52 @@ mod tests {
         assert_eq!(request_lavf_options(&from_stream), Some(expected));
         let clear: PlayerOpenRequest = serde_json::from_str(r#"{"source":"C:/a.mkv"}"#).unwrap();
         assert_eq!(request_lavf_options(&clear), None);
+    }
+
+    /// TST-21: `handle_control` clears `show_parental_guide` on `"parentalGuideComplete"`
+    /// (`PlayerScreenRuntimeUi.kt:1370-1371`), and PiP enter/exit route through the helper methods
+    /// that keep `show_parental_guide` off across the round trip.
+    #[test]
+    fn parental_guide_complete_and_pip_wiring() {
+        let source = include_str!("player_host.rs");
+        let prod = source.split("#[cfg(test)]").next().unwrap_or(source);
+        assert!(prod.contains(r#""parentalGuideComplete" => {"#));
+        assert!(prod.contains("host.complete_parental_guide();"));
+        assert!(prod.contains("lock(&host.controls).enter_pip();"));
+        assert!(prod.contains("lock(&host.controls).exit_pip();"));
+        assert!(prod.contains("lock(&host.controls).apply_parental_guide_loaded(values, true);"));
+    }
+
+    /// TST-24: entering PiP minimises the main window on Linux, and each way out brings it back
+    /// before the PiP window closes (native Wayland grants the activation only while the app
+    /// has the focus).
+    #[test]
+    fn pip_minimises_the_main_window_and_restores_it_before_closing_the_pip() {
+        let source = include_str!("player_host.rs");
+        let prod = source.split("#[cfg(test)]").next().unwrap_or(source);
+        assert!(prod.contains("match nuvio_platform::set_minimized(main_hwnd, true) {"));
+        assert!(prod.contains("nuvio_platform::set_minimized(self.main_hwnd(), false)"));
+        let mut paths = 0;
+        let mut rest = prod;
+        while let Some(at) = rest.find("restore_main_after_pip();") {
+            let after = &rest[at..];
+            if let Some(close) = after.find("pip.close();") {
+                let window = &after[..close];
+                if window.len() < 400 {
+                    paths += 1;
+                }
+            }
+            rest = &rest[at + 1..];
+        }
+        assert!(paths >= 3, "restore before close on {paths} paths");
+        let exit = &prod[prod.find("fn exit_pip_with").expect("exit_pip_with")..];
+        let restore = exit
+            .find("host.restore_main_after_pip();")
+            .expect("restore in exit_pip_with");
+        let close = exit.find("pip.close();").expect("close in exit_pip_with");
+        assert!(
+            restore < close,
+            "exit_pip_with closes the PiP before restoring the main window"
+        );
     }
 }

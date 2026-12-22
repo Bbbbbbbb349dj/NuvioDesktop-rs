@@ -57,7 +57,7 @@
     "sourceName": "Alpha Provider",
     "addonName": "Alpha Repo",
     "addonId": "plugin-repo:https://plugins.example.invalid/repo/manifest.json",
-    "addonLogo": null,
+    "addonLogo": "https://plugins.example.invalid/alpha/logo.png",
     "streamType": "hls",
     "notWebReady": true,
     "proxyRequest": { "Authorization": "Bearer synthetic" },
@@ -95,7 +95,7 @@
     "notWebReady": false,
     "proxyHeaders": null,
     "clearKeys": "aabb:ccdd",
-    "addonLogo": null
+    "addonLogo": "https://plugins.example.invalid/alpha/logo.png"
   },
   "sortInput": [
     { "url": "stream-zeta-b", "sourceName": "Zeta", "name": "B", "description": "x" },

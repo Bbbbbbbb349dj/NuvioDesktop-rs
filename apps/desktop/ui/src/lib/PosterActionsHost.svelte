@@ -15,6 +15,7 @@
   } from "./api";
   import { notifyLocalLibraryChange } from "./cloud.svelte";
   import { openListPickerForItem } from "./listPicker.svelte";
+  import { showLibraryToggleFeedback } from "./library/trackingMembership";
   import { RemovalCancelled, withRemovalConfirmation } from "./removalConfirmation.svelte";
   import { showToast } from "./toast/toast.svelte";
   import NuvioPosterZoomActionOverlay, { type PosterZoomAction } from "./NuvioPosterZoomActionOverlay.svelte";
@@ -52,7 +53,7 @@
     ]);
     const remote = sourceMode !== "LOCAL";
     const isWatched = isPosterWatched(preview);
-    const removesFromLibrary = isSaved && (target.libraryItem !== null || !remote);
+    const removesFromLibrary = isSaved;
     const animationKey =
       target.libraryItem != null && target.libraryListKey != null
         ? librarySectionItemKey(target.libraryListKey, target.libraryItem)
@@ -78,14 +79,16 @@
             } else {
               void toggleLibrary(target, true, removesFromLibrary, animationKey);
             }
-          } else if (!remote) {
-            void toggleLibrary(target, isSaved, false, null);
           } else {
-            // Remote library source from Home, catalog or search: the picker chooses the lists
-            // for both Add and Remove (`MainAppContent` poster actions).
-            void openListPickerForItem(item);
+            // `toggleLibraryWithFeedback` for every library source (upstream PR #3021).
+            void toggleLibrary(target, isSaved, false, null);
           }
         },
+      },
+      {
+        icon: "playlistAdd",
+        label: t("library_manage_lists"),
+        onSelected: () => void openListPickerForItem(target.libraryItem ?? item),
       },
       {
         icon: isWatched ? "checkCircle" : "checkCircleOutline",
@@ -136,7 +139,7 @@
     }
   }
 
-  /** A library entry is removed; any other poster toggles its local saved state. */
+  /** A library entry is removed; any other poster toggles its saved state, with a toast. */
   async function toggleLibrary(
     target: PosterActionTarget,
     isSaved: boolean,
@@ -149,12 +152,17 @@
         ? libraryDisintegrationRequests.arm(animationKey)
         : null;
     try {
+      let result = null;
       if (target.libraryItem || isSaved) await libraryRemove(preview.type, preview.id, preview.name);
-      else await libraryAdd(previewToLibrary(preview));
+      else result = await libraryAdd(previewToLibrary(preview));
       notifyLocalLibraryChange();
+      if (!target.libraryItem) showLibraryToggleFeedback(result, isSaved);
     } catch (error) {
       if (request) libraryDisintegrationRequests.cancel(request);
+      if (error instanceof RemovalCancelled) return;
       console.warn("library toggle failed", error);
+      const message = String(error).trim();
+      showToast(message !== "" ? localizeMessage(message) : t("tracking_lists_update_failed"));
     }
   }
 

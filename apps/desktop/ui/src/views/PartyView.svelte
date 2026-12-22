@@ -3,6 +3,7 @@
   import DialogButton from "../lib/dialog/DialogButton.svelte";
   import DialogButtons from "../lib/dialog/DialogButtons.svelte";
   import DialogSurface from "../lib/dialog/DialogSurface.svelte";
+  import FullscreenActionButton from "../lib/FullscreenActionButton.svelte";
   import Icon from "../lib/Icon.svelte";
   import { t } from "../lib/i18n.svelte";
   import PartyAvatar from "../lib/party/PartyAvatar.svelte";
@@ -112,11 +113,16 @@
 </script>
 
 <div class="party-page" data-compose-route>
+  <!-- `NuvioScreen` + `NuvioScreenHeader`: 16 dp sides, 10 dp top; a 48 dp back `IconButton`,
+       8 dp, the `displayLarge` title, and the 48 dp fullscreen action at the end. -->
   <header class="party-header">
-    <button type="button" class="back" aria-label={t("action_back")} onclick={onBack}>
-      <Icon name="arrowBack" size={24} />
-    </button>
-    <h1>{t("party_title")}</h1>
+    <div class="leading">
+      <button type="button" class="back" aria-label={t("action_back")} onclick={onBack}>
+        <Icon name="arrowBack" size={24} />
+      </button>
+      <h1>{t("party_title")}</h1>
+    </div>
+    <FullscreenActionButton size={48} iconSize={24} />
   </header>
 
   <div class="party-body" class:centered={linked}>
@@ -270,30 +276,40 @@
     flex-direction: column;
     min-height: 100vh;
     box-sizing: border-box;
-    padding: 28px 32px 0;
+    padding: 10px 16px 0;
     background: var(--nuvio-bg);
     color: var(--nuvio-text);
   }
 
   .party-header {
     display: flex;
-    align-items: center;
-    gap: 12px;
-    min-height: 48px;
+    align-items: flex-end;
+    justify-content: space-between;
+    padding-bottom: 4px;
   }
 
+  .leading {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  /* `displayLarge`: 38 / 42, Bold, -1.2 sp. */
   .party-header h1 {
     margin: 0;
-    font-size: calc(24px * var(--nuvio-font-scale));
-    font-weight: 600;
-    line-height: calc(30px * var(--nuvio-font-scale));
+    font-size: calc(38px * var(--nuvio-font-scale));
+    font-weight: 700;
+    line-height: calc(42px * var(--nuvio-font-scale));
+    letter-spacing: calc(-1.2px * var(--nuvio-font-scale));
   }
 
   .back {
     display: grid;
     place-items: center;
-    width: 44px;
-    height: 44px;
+    width: 48px;
+    height: 48px;
     border: 0;
     border-radius: 50%;
     background: transparent;

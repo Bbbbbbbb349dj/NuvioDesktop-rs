@@ -25,11 +25,20 @@
   import { ensureUsenetLoaded, usenetSupported } from "../lib/usenet/usenet.svelte";
   import { APP_FEATURE_POLICY } from "../lib/appFeaturePolicy";
 
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
+  import {
+    ESTIMATED_ROW_HEIGHT,
+    anchorFor,
+    anchoredScrollTop,
+    layoutRows,
+    visibleRange,
+    type ScrollAnchor,
+  } from "../lib/streams/streamListWindow";
+  import { createUiTiming } from "../lib/uiTiming";
   import { listen } from "@tauri-apps/api/event";
   import { onCloudChange } from "../lib/cloud.svelte";
   import { desktopDragScroll } from "../lib/desktopDragScroll";
-  import { desktopPlatform } from "../lib/desktopPlatform";
+  import { composeEmojiPresentation, desktopPlatform } from "../lib/desktopPlatform";
   import Icon from "../lib/Icon.svelte";
   import { dominantBackdropColor } from "../lib/dominantColor";
   import NuvioDesktopVerticalScrollbar from "../lib/NuvioDesktopVerticalScrollbar.svelte";
@@ -54,7 +63,12 @@
   } from "../lib/servers/serverUi.svelte";
   import P2pConsentDialog from "../lib/p2p/P2pConsentDialog.svelte";
   import StreamOpeningOverlay from "../lib/StreamOpeningOverlay.svelte";
-  import { mergeStreamBadgeMatches, type StreamBadgeMatchPayload } from "../lib/streamBadges";
+  import {
+    mergeStreamBadgeMatches,
+    streamBadgeEventMatches,
+    type StreamBadgeMatchPayload,
+    type StreamBadgeSearchKey,
+  } from "../lib/streamBadges";
   import {
     cancelRequest,
     debridPrepareStreams,
@@ -66,6 +80,7 @@
     debridSettingsGet,
     EVENT_WATCH_PROGRESS,
     imageUrl,
+    EVENT_EXTERNAL_PLAYER_OVERLAY,
     externalPlayerOpen,
     externalPlayersList,
     metaFetch,
@@ -122,6 +137,7 @@
     episode,
     startFromBeginning = false,
     manualSelection = false,
+    initialPositionMs = null,
     sharedStream = null,
     onClose,
   }: {
@@ -138,6 +154,8 @@
     startFromBeginning?: boolean;
     /** `launch.manualSelection`: always show the list (no reuse or auto-play). */
     manualSelection?: boolean;
+    /** `launch.resumePositionMs`: the start position when the video has no progress of its own. */
+    initialPositionMs?: number | null;
     /** Host-shared party stream, highlighted above the provider sections. */
     sharedStream?: { stream: Record<string, unknown>; label: string } | null;
     onClose: () => void;
@@ -211,6 +229,8 @@
   let logoLoadError = $state(false);
 
   let groups = $state<AddonStreamGroup[]>([]);
+  /** True from panel open (or refresh) until initial source groups settle (`StreamsRepository.load`). */
+  let preparingSources = $state(true);
   let sourcesEmptyReason = $state<EmptyStateReason | null>(null);
   let selectedFilter = $state<string | null>(null);
   let decoderPriority = $state<"hardwareOnly" | "auto" | "software">("auto");
@@ -247,6 +267,8 @@
   let generation = 0;
   let addonRequestIds: string[] = [];
   let stopBadgeEvents: (() => void) | undefined;
+  // The search the matched badges belong to: the id it was sent with (an episode's video id, STR-11).
+  let badgeSearch: StreamBadgeSearchKey | null = null;
   let stopOutcomeEvents: (() => void) | undefined;
 
   // Stream auto-play (`StreamsRepository.load` and `StreamDestination`).
@@ -308,7 +330,7 @@
   const filteredGroups = $derived(
     selectedFilter === null ? groups : groups.filter((group) => group.addonId === selectedFilter),
   );
-  const isAnyLoading = $derived(groups.some((group) => group.isLoading));
+  const isAnyLoading = $derived(preparingSources || groups.some((group) => group.isLoading));
 
   // With prefetching on, the first Usenet release opens once per search while the list is read
   // (`StreamDestination.kt:515-537`). Play claims that session; leaving the screen or the app drops
@@ -367,6 +389,138 @@
       };
     }),
   );
+
+  // TST-29: `StreamList` is a `LazyColumn`; the list draws only the rows near the viewport (and the
+  // focused one), each at its measured offset, and keeps its first visible row in place by key.
+  type ListRow =
+    | { key: string; kind: "header"; section: StreamSectionRender }
+    | { key: string; kind: "source"; name: string }
+    | { key: string; kind: "card"; stream: StreamItem };
+  /** Rows drawn above and below the viewport, enough for keyboard and controller moves. */
+  const LIST_OVERSCAN_PX = 600;
+  /** Rows kept drawn on each side of the focused row. */
+  const FOCUS_NEIGHBOURS = 3;
+  const listRows = $derived.by<ListRow[]>(() => {
+    const rows: ListRow[] = [];
+    for (const section of sections) {
+      if (section.group.streams.length === 0 && !section.group.isLoading) continue;
+      const addonId = section.group.addonId;
+      if (selectedFilter === null) rows.push({ key: `h:${addonId}`, kind: "header", section });
+      for (const source of section.sources) {
+        if (section.showSourceHeaders) rows.push({ key: `s:${addonId}:${source.name}`, kind: "source", name: source.name });
+        source.streams.forEach((stream, index) =>
+          rows.push({ key: `c:${addonId}:${source.name}:${index}`, kind: "card", stream }),
+        );
+      }
+    }
+    return rows;
+  });
+  const rowHeights = new Map<string, number>();
+  let rowHeightsVersion = $state(0);
+  const listLayout = $derived.by(() => {
+    void rowHeightsVersion;
+    let sum = 0;
+    let count = 0;
+    for (const [key, height] of rowHeights) {
+      if (key.startsWith("c:")) {
+        sum += height;
+        count += 1;
+      }
+    }
+    const card = count > 0 ? sum / count : ESTIMATED_ROW_HEIGHT.card;
+    return layoutRows(listRows, rowHeights, (row) => (row.kind === "card" ? card : ESTIMATED_ROW_HEIGHT[row.kind]));
+  });
+  let rowsElement = $state<HTMLDivElement | null>(null);
+  let listScrollTop = $state(0);
+  let listViewportHeight = $state(0);
+  let focusedRowKey = $state<string | null>(null);
+  let listAnchor: ScrollAnchor | null = null;
+  const renderedRows = $derived.by(() => {
+    const [start, end] = visibleRange(listLayout, listScrollTop, listViewportHeight, LIST_OVERSCAN_PX);
+    const indices: number[] = [];
+    // The focused row and its neighbours stay drawn after a scroll away, so an arrow key moves on
+    // from it to the next card, as with every card drawn.
+    const pinned = focusedRowKey === null ? undefined : listLayout.indexOf.get(focusedRowKey);
+    const from = pinned === undefined ? start : Math.max(0, pinned - FOCUS_NEIGHBOURS);
+    const to = pinned === undefined ? start : Math.min(listRows.length, pinned + FOCUS_NEIGHBOURS + 1);
+    for (let index = Math.min(from, start); index < Math.max(to, end); index += 1) {
+      if ((index >= start && index < end) || (index >= from && index < to)) indices.push(index);
+    }
+    // In list order, so a row that stays drawn is never moved in the DOM: WebKitGTK drops the focus
+    // of a moved element.
+    return indices.map((index) => ({ row: listRows[index], top: listLayout.tops[index] }));
+  });
+
+  /** The list's scroll offset inside the rows (the shared stream and the padding sit above them). */
+  function rowsScrollTop(): number {
+    if (!listElement) return 0;
+    return listElement.scrollTop - (rowsElement?.offsetTop ?? 0);
+  }
+
+  function onListScroll() {
+    if (!listElement) return;
+    listScrollTop = rowsScrollTop();
+    listViewportHeight = listElement.clientHeight;
+    listAnchor = anchorFor(listRows, listLayout, Math.max(0, listScrollTop));
+  }
+
+  // `LazyListState` keeps the first visible item by key: rows arriving, moving or changing height
+  // above it do not move what is on screen.
+  $effect(() => {
+    const layout = listLayout;
+    untrack(() => {
+      const list = listElement;
+      if (!list) return;
+      const target = anchoredScrollTop(listAnchor, layout);
+      const base = rowsElement?.offsetTop ?? 0;
+      if (target !== null && Math.abs(list.scrollTop - (target + base)) > 0.5) list.scrollTop = target + base;
+      listScrollTop = rowsScrollTop();
+      listViewportHeight = list.clientHeight;
+      listAnchor = anchorFor(listRows, layout, Math.max(0, listScrollTop));
+    });
+  });
+
+  let rowObserver: ResizeObserver | null = null;
+  function measureRow(node: HTMLElement, key: string) {
+    node.dataset.rowKey = key;
+    rowObserver ??= new ResizeObserver((entries) => {
+      let changed = false;
+      for (const entry of entries) {
+        const element = entry.target as HTMLElement;
+        const rowKey = element.dataset.rowKey;
+        const height = element.offsetHeight;
+        if (rowKey && height > 0 && rowHeights.get(rowKey) !== height) {
+          rowHeights.set(rowKey, height);
+          changed = true;
+        }
+      }
+      if (changed) rowHeightsVersion += 1;
+    });
+    rowObserver.observe(node);
+    return {
+      update(next: string) {
+        node.dataset.rowKey = next;
+      },
+      destroy() {
+        rowObserver?.unobserve(node);
+      },
+    };
+  }
+
+  /** A row taking the keyboard focus stays drawn and comes into view (`preventScroll` moves). */
+  function onListFocusIn(event: FocusEvent) {
+    const target = event.target as HTMLElement;
+    const row = target.closest<HTMLElement>("[data-row-key]");
+    focusedRowKey = row?.dataset.rowKey ?? null;
+    if (!row || !listElement || !target.matches(":focus-visible")) return;
+    const rowBox = row.getBoundingClientRect();
+    const listBox = listElement.getBoundingClientRect();
+    if (rowBox.top < listBox.top || rowBox.bottom > listBox.bottom) row.scrollIntoView({ block: "nearest" });
+  }
+
+  function onListFocusOut(event: FocusEvent) {
+    if (!listElement?.contains(event.relatedTarget as Node | null)) focusedRowKey = null;
+  }
 
   const emptyTitle = $derived(
     emptyStateReason === "NoAddonsInstalled" || emptyStateReason === "NoCompatibleAddons"
@@ -437,14 +591,7 @@
       else stopProgressEvents = stop;
     });
     void listen<StreamBadgeMatchPayload>("stream-badges-matched", ({ payload }) => {
-      if (
-        payload.kind !== meta.type ||
-        payload.id !== meta.id ||
-        payload.season !== (episode?.season ?? null) ||
-        payload.episode !== (episode?.episode ?? null)
-      ) {
-        return;
-      }
+      if (!streamBadgeEventMatches(payload, badgeSearch)) return;
       groups = mergeStreamBadgeMatches(groups, payload.addonId ?? null, payload.matched);
     }).then((stop) => {
       if (destroyed) stop();
@@ -479,7 +626,9 @@
     activeDebridToken = null;
     resolvingDebrid = false;
     pendingP2pToken = null;
-    void streamsBadgesCancel(meta.type, meta.id, episode?.season ?? null, episode?.episode ?? null);
+    if (badgeSearch) {
+      void streamsBadgesCancel(badgeSearch.kind, badgeSearch.id, badgeSearch.season, badgeSearch.episode);
+    }
     stopProgressEvents?.();
     stopBadgeEvents?.();
     stopOutcomeEvents?.();
@@ -546,6 +695,7 @@
         meta.id,
         episode?.season ?? null,
         episode?.episode ?? null,
+        initialPositionMs,
       );
       if (current === resumeGeneration) resume = next;
     } catch (failure) {
@@ -583,10 +733,28 @@
 
   /** `StreamsRepository.load`: loading placeholders first, then each addon as it answers. */
   async function load(forceRefresh = false) {
-    if (!targetId) return;
+    if (!targetId) {
+      preparingSources = false;
+      return;
+    }
     const current = ++generation;
+    preparingSources = true;
+    sourcesEmptyReason = null;
+    if (forceRefresh) groups = [];
     const kind = meta.type;
     const id = targetId;
+    badgeSearch = { kind, id, season: episode?.season ?? null, episode: episode?.episode ?? null };
+    // TST-18: where the time goes from opening the panel to its first streams on screen.
+    const timing = createUiTiming(`streams ${kind} ${id}`);
+    let firstStreamsShown = false;
+    const showResults = async (step: string, count: number) => {
+      await tick();
+      timing(step, count);
+      if (!firstStreamsShown && count > 0) {
+        firstStreamsShown = true;
+        requestAnimationFrame(() => requestAnimationFrame(() => timing("first streams painted", count)));
+      }
+    };
     resetAutoPlay();
     if (APP_FEATURE_POLICY.pluginsEnabled) {
       try {
@@ -596,6 +764,7 @@
       }
     }
     if (current !== generation) return;
+    timing("plugins ready");
     if (!manualSelection && APP_FEATURE_POLICY.downloadsEnabled) {
       const downloaded = await findPlayableDownload(
         meta.id,
@@ -605,17 +774,23 @@
       );
       if (current !== generation) return;
       if (downloaded) {
-        const opened = await openDownloadedItem(downloaded, { startFromBeginning });
+        const opened = await openDownloadedItem(downloaded, {
+          startFromBeginning,
+          pauseDescription: episode ? episode.overview : meta.description,
+        });
         if (current !== generation) return;
         if (opened) {
+          preparingSources = false;
           closePanel();
           return;
         }
       }
     }
+    timing("downloads checked");
     // The player preferences settle first: the decisions below read their P2P and Debrid state.
     await playerPreferenceLoad;
     if (current !== generation) return;
+    timing("player preferences");
     let context = null;
     try {
       context = await streamAutoPlayContext(meta.id);
@@ -623,6 +798,7 @@
       console.warn("stream auto-play context failed", failure);
     }
     if (current !== generation) return;
+    timing("auto-play context");
     autoPlaySettings = context?.settings ?? null;
     // Reuse Last Link, once per screen (`reuseHandled`).
     if (!reuseHandled) {
@@ -635,7 +811,10 @@
           console.warn("stream link cache failed", failure);
         }
         if (current !== generation) return;
-        if (cached && (await openCachedLink(cached))) return;
+        if (cached && (await openCachedLink(cached))) {
+          if (current === generation) preparingSources = false;
+          return;
+        }
         // A reused torrent that opened has already left the screen (`cancelLoading`).
         if (current !== generation) return;
       }
@@ -666,9 +845,11 @@
       console.warn("stream sources failed", failure);
       groups = [];
       sourcesEmptyReason = "NoAddonsInstalled";
+      preparingSources = false;
       return;
     }
     if (current !== generation) return;
+    timing("sources", sources.sources.length);
     // `StreamsRepository.kt:161-182`: the meta video's own streams are the only group, with no
     // addon search and no auto-play.
     if (sources.embedded) {
@@ -686,6 +867,7 @@
           error: null,
         },
       ];
+      preparingSources = false;
       return;
     }
     const pluginProviderGroups = buildPluginProviderGroups(
@@ -725,6 +907,7 @@
         error: null,
       })),
     ]);
+    preparingSources = false;
     if (sources.sources.length === 0 && pluginProviderGroups.length === 0) {
       isDirectAutoPlayFlow = false;
       showAutoPlayOverlay = false;
@@ -765,6 +948,7 @@
     };
     // `StreamSearchSessions.search`: the search shared with the player's panels, the next-episode
     // preload and the source fallback; results already in arrive first, then each new one.
+    timing("search started");
     void streamsSearch(
       kind,
       id,
@@ -785,6 +969,10 @@
         } else {
           publishPluginGroup(event.addonId, event.streams, event.error);
         }
+        void showResults(
+          `results shown ${event.kind}`,
+          groups.reduce((total, group) => total + group.streams.length, 0),
+        );
       },
       meta.id,
     )
@@ -793,6 +981,7 @@
       })
       .then(() => {
         if (current !== generation) return;
+        timing("search done", groups.reduce((total, group) => total + group.streams.length, 0));
         // `withoutPendingGroups`: sources a dropped search never reported stop loading.
         if (groups.some((group) => group.isLoading)) {
           groups = groups.map((group) => (group.isLoading ? { ...group, isLoading: false } : group));
@@ -1049,6 +1238,7 @@
   /** `cancelLoading`: stop the remaining addon requests. */
   function cancelLoading() {
     generation += 1;
+    preparingSources = false;
     clearAutoPlayTimers();
     for (const id of addonRequestIds) void cancelRequest(id);
     groups = groups.map((group) => (group.isLoading ? { ...group, isLoading: false } : group));
@@ -1329,7 +1519,10 @@
 
   function selectFilter(addonId: string | null) {
     // As on TV, picking another addon filter starts at the top of its results.
-    if (addonId !== selectedFilter) listElement?.scrollTo({ top: 0 });
+    if (addonId !== selectedFilter) {
+      listAnchor = null;
+      listElement?.scrollTo({ top: 0 });
+    }
     selectedFilter = addonId;
   }
 
@@ -1483,6 +1676,19 @@
         : resume?.positionMs && resume.positionMs > 0
           ? resume.positionMs
           : 0;
+    // `openExternalPlayback` (`MainAppContent.kt:859-876`): the loading overlay with the subtitle
+    // steps while forwarded subtitles are prepared, hidden again once the launch is prepared.
+    const overlayMessages: Record<string, () => string> = {
+      streams_loading_subtitles: () => t("streams_loading_subtitles"),
+      player_external_loading_subtitles: () => t("player_external_loading_subtitles"),
+      player_external_downloading_subtitles: () => t("player_external_downloading_subtitles"),
+    };
+    const stopOverlay = await listen<string | null>(EVENT_EXTERNAL_PLAYER_OVERLAY, ({ payload }) => {
+      if (destroyed) return;
+      const message = payload ? overlayMessages[payload]?.() : undefined;
+      showAutoPlayOverlay = message !== undefined;
+      overlayMessage = message ?? null;
+    }).catch(() => () => {});
     try {
       const result = await externalPlayerOpen({
         sourceUrl: source,
@@ -1507,6 +1713,13 @@
     } catch (failure) {
       if (selection.isCurrent(selectionToken)) showToast(String(failure));
       return false;
+    } finally {
+      stopOverlay();
+      // `StreamsRepository.setOverlayVisible(false)`.
+      if (!destroyed) {
+        showAutoPlayOverlay = false;
+        overlayMessage = null;
+      }
     }
   }
 
@@ -2143,7 +2356,13 @@
         </div>
       {/if}
 
-      <div class="stream-list" bind:this={listElement}>
+      <div
+        class="stream-list"
+        bind:this={listElement}
+        onscroll={onListScroll}
+        onfocusin={onListFocusIn}
+        onfocusout={onListFocusOut}
+      >
         {#if sharedStream && sharedStreamItem}
           <div class="section-header">
             <span class="section-title">{sharedStream.label}</span>
@@ -2155,9 +2374,9 @@
             onclick={() => play(sharedStreamItem, false)}
           >
             <span class="stream-main">
-              <span class="stream-name">{sharedStreamItem.name?.trim() || t("stream_default_name")}</span>
+              <span class="stream-name">{composeEmojiPresentation(sharedStreamItem.name?.trim() || t("stream_default_name"))}</span>
               {#if sharedStreamItem.description?.trim()}
-                <span class="stream-subtitle">{sharedStreamItem.description}</span>
+                <span class="stream-subtitle">{composeEmojiPresentation(sharedStreamItem.description)}</span>
               {/if}
             </span>
             <span class="stream-addon">
@@ -2166,7 +2385,7 @@
           </button>
           <div class="card-gap"></div>
         {/if}
-        {#if hasGroups && anyLoading && !hasAnyStreams}
+        {#if (preparingSources || (hasGroups && anyLoading)) && !hasAnyStreams}
           <div class="loading-block">
             <p class="finding-label shimmer-text">{t("streams_finding_streams")}</p>
             {#each Array(4) as _, index (index)}
@@ -2183,21 +2402,20 @@
             <p class="empty-message">{emptyMessage}</p>
           </div>
         {:else}
-          {#each sections as section (section.group.addonId)}
-            {#if section.group.streams.length > 0 || section.group.isLoading}
-              {#if selectedFilter === null}
-                <div class="section-header">
-                  <span class="section-title">{section.group.addonName}</span>
-                  {#if section.group.isLoading}
-                    <span class="fetching-label shimmer-text">{t("streams_fetching")}</span>
-                  {/if}
-                </div>
-              {/if}
-              {#each section.sources as source (source.name)}
-                {#if section.showSourceHeaders}
-                  <p class="source-header">{source.name}</p>
-                {/if}
-                {#each source.streams as stream, index (`${source.name}:${index}`)}
+          <div class="stream-rows" bind:this={rowsElement} style:height="{listLayout.total}px">
+            {#each renderedRows as { row, top } (row.key)}
+              <div class="stream-row" style:transform="translateY({top}px)" use:measureRow={row.key}>
+                {#if row.kind === "header"}
+                  <div class="section-header">
+                    <span class="section-title">{row.section.group.addonName}</span>
+                    {#if row.section.group.isLoading}
+                      <span class="fetching-label shimmer-text">{t("streams_fetching")}</span>
+                    {/if}
+                  </div>
+                {:else if row.kind === "source"}
+                  <p class="source-header">{row.name}</p>
+                {:else}
+                  {@const stream = row.stream}
                   {@const enabled = isSelectable(stream)}
                   <button
                     type="button"
@@ -2207,10 +2425,10 @@
                     oncontextmenu={(event) => openStreamActions(stream, event)}
                   >
                     <span class="stream-main">
-                      <span class="stream-name">{stream.name?.trim() || t("stream_default_name")}</span>
+                      <span class="stream-name">{composeEmojiPresentation(stream.name?.trim() || t("stream_default_name"))}</span>
                       {#if stream.description?.trim()}
                         <!-- Built-in Usenet results carry translated wording as `ui_text` markers. -->
-                        <span class="stream-subtitle">{shownStreamText(stream.description)}</span>
+                        <span class="stream-subtitle">{composeEmojiPresentation(shownStreamText(stream.description))}</span>
                       {/if}
                       {#if hasBadges(stream)}
                         <span class="badges" class:top={badgePlacement === "TOP"}>
@@ -2256,10 +2474,10 @@
                     {/if}
                   </button>
                   <div class="card-gap"></div>
-                {/each}
-              {/each}
-            {/if}
-          {/each}
+                {/if}
+              </div>
+            {/each}
+          </div>
           {#if anyLoading}
             <div class="footer-loading">
               <span class="shimmer-text">{t("streams_checking_more_addons")}</span>
@@ -2653,6 +2871,7 @@
   }
 
   .stream-list {
+    position: relative;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
@@ -2924,6 +3143,17 @@
 
   .card-gap {
     height: 10px;
+  }
+
+  /* TST-29: the drawn rows, each at its offset in a box as tall as every row together. */
+  .stream-rows {
+    position: relative;
+  }
+  .stream-row {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
   }
 
   /* `EmptyStateBlock`. */

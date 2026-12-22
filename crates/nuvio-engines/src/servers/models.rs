@@ -3,9 +3,12 @@
 //! Mirrors `ServerModels.kt` in `NuvioDesktop`. Legacy connection/search structs remain until
 //! `ServerRepository` replaces them with the credential-store model.
 
+use std::sync::LazyLock;
+
 use nuvio_core::meta::{MetaDetails, MetaPreview};
 use nuvio_core::streams::StreamSubtitle;
 use nuvio_trackers::tracking_media::TrackingExternalIds;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 pub const JELLYFIN_ID: &str = "jellyfin";
@@ -412,6 +415,89 @@ pub struct ServerCandidate {
     pub description: Option<String>,
     pub filename: Option<String>,
     pub size_bytes: Option<i64>,
+    #[serde(default)]
+    pub media: ServerMediaFacts,
+}
+
+/// `ServerMediaFacts`: what a server knows of a version's streams, for the stream formatter.
+/// `labels` are the server's own standard words for the video and audio ("4K DoVi/HDR10 (HEVC Main
+/// 10)", "English - Dolby TrueHD + Dolby Atmos - 7.1", "eng"), read the way a release name's tags
+/// are, so a renamed file still shows its formats; the titles a server's owner gives the tracks are
+/// left out ([`Self::without_title`]). `resolution` is in lines, 2160 for 4K.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ServerMediaFacts {
+    pub resolution: Option<i32>,
+    pub video_codec: Option<String>,
+    pub labels: Vec<String>,
+    pub bitrate_kbps: Option<i64>,
+}
+
+impl ServerMediaFacts {
+    const STANDARD_LINES: [i32; 7] = [4320, 2160, 1440, 1080, 720, 576, 480];
+
+    /// The standard height of a picture, letterboxing aside: 3840×1600 is 2160, 1920×800 is 1080.
+    pub fn lines(width: Option<i32>, height: Option<i32>) -> Option<i32> {
+        let lines = i64::from(height.unwrap_or(0)).max(i64::from(width.unwrap_or(0)) * 9 / 16);
+        if lines <= 0 {
+            return None;
+        }
+        let lines = i32::try_from(lines).unwrap_or(i32::MAX);
+        Some(
+            Self::STANDARD_LINES
+                .into_iter()
+                .find(|standard| lines >= standard * 9 / 10)
+                .unwrap_or(lines),
+        )
+    }
+
+    /// Lines from a server's resolution label: "4k", "1080", "720p", "sd".
+    pub fn lines_of(label: &str) -> Option<i32> {
+        static FOUR_K: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?i)(?:^|[^0-9a-z])(?:4k|uhd)(?:$|[^0-9a-z])").expect("4k"));
+        static LINES: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?i)(?:^|[^0-9])([0-9]{3,4})p?(?:$|[^0-9])").expect("lines"));
+        if label.trim().is_empty() {
+            None
+        } else if FOUR_K.is_match(label) {
+            Some(2160)
+        } else if label.eq_ignore_ascii_case("sd") {
+            Some(480)
+        } else {
+            LINES
+                .captures(label)
+                .and_then(|captures| captures.get(1))
+                .and_then(|lines| lines.as_str().parse().ok())
+        }
+    }
+
+    /// A server's description of a stream without the stream's own title. The title is free text
+    /// its owner sets ("Commentary with Stan Lee", "Extended commentary"), which servers put in
+    /// front of their standard words: "Commentary with Stan Lee - English - AC3", "Commentary
+    /// (English AC3 Stereo)". Read as tags, it would name a service or an edition the file does not
+    /// have. `None` when nothing else is left.
+    pub fn without_title(display: Option<&str>, title: Option<&str>) -> Option<String> {
+        let text = display.map(str::trim).filter(|text| !text.is_empty())?;
+        let Some(own) = title.map(str::trim).filter(|title| !title.is_empty()) else {
+            return Some(text.to_owned());
+        };
+        let own = Regex::new(&format!("(?i){}", regex::escape(own))).ok()?;
+        let rest = own.replace_all(text, " ");
+        let rest = rest.split_whitespace().collect::<Vec<_>>().join(" ");
+        let rest = rest.trim_matches([' ', '-', '(', ')', ',', '·', '•']);
+        (!rest.is_empty()).then(|| rest.to_owned())
+    }
+
+    /// A video codec under the labels release names give: hevc and h265 are HEVC, h264 is AVC.
+    pub fn codec_label(codec: Option<&str>) -> Option<String> {
+        let codec = codec.map(str::trim).filter(|codec| !codec.is_empty())?;
+        Some(match codec.to_lowercase().as_str() {
+            "hevc" | "h265" | "x265" => "HEVC".into(),
+            "h264" | "avc" | "x264" => "AVC".into(),
+            "av1" => "AV1".into(),
+            _ => codec.to_uppercase(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

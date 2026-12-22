@@ -98,8 +98,9 @@
 
 <script lang="ts">
   import { t } from "../lib/i18n.svelte";
+  import { catalogSupportsPagination } from "../lib/home/homeCatalogLoad";
 
-  import { desktopDragScroll } from "../lib/desktopDragScroll";
+  import { desktopDragScroll, desktopVerticalDragScroll } from "../lib/desktopDragScroll";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { session } from "../lib/session.svelte";
   import { onCloudChange } from "../lib/cloud.svelte";
@@ -311,7 +312,9 @@
 
   async function focusSearchInput() {
     await tick();
-    inputElement?.focus();
+    // The input sits inside `.sticky`; `preventScroll` keeps a tab-reselect smooth scroll-to-top
+    // from being interrupted by the browser's instant scroll-into-view.
+    inputElement?.focus({ preventScroll: true });
   }
 
   // Only the debounce stops with the screen (`ScreenActivityEffect`); running requests finish into
@@ -380,7 +383,7 @@
   }
 
   function supportsPagination(catalog: AddonCatalog): boolean {
-    return catalog.extra.some((extra) => extra.name.toLowerCase() === "skip");
+    return catalogSupportsPagination(catalog);
   }
 
   function releasedOnly(items: MetaPreview[]): MetaPreview[] {
@@ -895,6 +898,7 @@
 
 <div
   class="search"
+  use:desktopVerticalDragScroll={{ scroller: "window" }}
   bind:clientWidth={width}
   style:--page-pad="{pagePadding}px"
   style:padding-top="{topChromePadding === null ? 10 : 0}px"

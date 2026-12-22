@@ -62,12 +62,17 @@ data is unaffected. Remove the test build with `flatpak uninstall --user com.nuv
 ## Boundaries
 
 - The manifest grants network, desktop display, accelerated rendering, PulseAudio and the specific
-  D-Bus names for media controls and sleep inhibition. It deliberately avoids host/home mounts,
-  all-device access, unfiltered D-Bus and host command execution. Gamepad input, Discord IPC,
+  D-Bus names for media controls, sleep inhibition and the Secret Service (the keyring that holds
+  the session token; sign-in needs a running keyring such as gnome-keyring or KWallet). It
+  deliberately avoids host/home mounts, all-device access, unfiltered D-Bus and host command
+  execution. Gamepad input, Discord IPC,
   external players and host paths may be unavailable; use the native package when needed.
-- Neither optional native engine is redistributed. A host library path is not a sandbox path.
-  Keep P2P off unless you provision a trusted compatible engine inside the sandbox. Without
-  sherpa-onnx the optional speech recognition model is unavailable; voice detection still works.
+- The bundle includes the optional native runtimes, as the official Linux app does: the P2P
+  engine of the Compose reference (`libnuvio_engine.so`, NuvioEngine 0.1.9, API 3) in
+  `/app/lib/Nuvio-rs/binaries/` and the sherpa-onnx 1.13.8 libraries for AudioSync word
+  recognition in `/app/lib/Nuvio-rs/audiosync-runtime/`. The manifest downloads both with the
+  same SHA-256 pins as `tools/linux-deb-add-runtimes.sh`, and the Sources bundle carries them.
+  They need no extra permission. A host library path is not a sandbox path.
 - Version selection follows the [Tauri Flatpak guide](https://v2.tauri.app/distribute/flatpak/)
   and [Celluloid's GNOME 51 media stack](https://github.com/flathub/io.github.celluloid_player.Celluloid/blob/89ffc7cf3c5da6393de907edd058f95200e67603/io.github.celluloid_player.Celluloid.yaml).
   The manifest uses upstream source archives with hashes and a pinned libplacebo commit. Review

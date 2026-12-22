@@ -8,6 +8,8 @@
 </script>
 
 <script lang="ts">
+  import { composeEmojiPresentation } from "../lib/desktopPlatform";
+  import { desktopVerticalDragScroll } from "../lib/desktopDragScroll";
   import { useBackHandler } from "../lib/backHandler.svelte";
   import { t } from "../lib/i18n.svelte";
   import { APP_FEATURE_POLICY } from "../lib/appFeaturePolicy";
@@ -87,10 +89,13 @@
     type SettingsPageId,
     type SettingsSearchTarget,
   } from "../lib/settingsSearch";
+  import { desktopTray } from "../lib/desktopTray.svelte";
+  import { resolveSettingsRootAction } from "../lib/tabReselect";
 
   let {
     tokens,
     initialPage = null,
+    rootActionCount = 0,
     onTheme,
     onOpenParty,
     collectionsOpen = false,
@@ -100,6 +105,8 @@
     tokens: ThemeTokens | null;
     /** `initialPageName`: a page requested by another screen (`Connected Services` → Debrid). */
     initialPage?: string | null;
+    /** `settingsRootActionRequests` (`SettingsScreen.kt:409-417`): bumped on Settings tab reselect. */
+    rootActionCount?: number;
     onTheme: (tokens: ThemeTokens) => void;
     onOpenParty: () => void;
     /** `CollectionsRoute` / `CollectionEditorRoute` pushed over Settings. */
@@ -587,7 +594,12 @@
     if (APP_FEATURE_POLICY.usenetEnabled) void ensureUsenetLoaded();
   });
   const searchEntries = $derived(
-    settingsSearchEntries({ switchProfileAvailable: profilesAvailable, usenetSupported: usenetAvailable }),
+    settingsSearchEntries({
+      switchProfileAvailable: profilesAvailable,
+      usenetSupported: usenetAvailable,
+      closeToTraySupported: desktopTray.supported,
+      signOutAvailable: session.status?.configured !== false,
+    }),
   );
   const searchResults = $derived(
     searchQuery.trim() ? settingsSearchResults(searchQuery, searchEntries) : [],
@@ -643,6 +655,13 @@
     openPage(target.page);
   }
 
+  // Compose on Linux draws the credits' "❤️" with a monochrome text glyph; WebKitGTK picks the
+  // colour emoji font for the emoji variation selector. Ask for the text presentation there
+  // (LXV-18); other platforms keep the string as it is.
+  function footerCredits(text: string): string {
+    return composeEmojiPresentation(text);
+  }
+
   function goBack() {
     if (page === "root" && searchQuery !== "") {
       searchQuery = "";
@@ -668,6 +687,23 @@
   function closeModal() {
     modal = null;
   }
+
+  // `SettingsScreen.kt:409-417, 1109-1113`: re-selecting the Settings tab navigates back out of
+  // sub-pages / active search, or smoothly scrolls the root settings pane back to the top.
+  let handledRootActionCount = untrack(() => rootActionCount);
+  $effect(() => {
+    const count = rootActionCount;
+    if (count === handledRootActionCount) return;
+    handledRootActionCount = count;
+    untrack(() => {
+      if (collectionsOpen) return;
+      if (resolveSettingsRootAction(page, searchQuery) === "back") {
+        goBack();
+      } else {
+        paneElement?.scrollTo({ top: 0, behavior: "smooth" });
+      }
+    });
+  });
 
   // `SettingsScreen.kt:434-440` + `:344-355`: Escape / controller B clear the settings search or
   // leave the current sub-page before the app-level back runs. The modal sheets dismiss
@@ -725,8 +761,10 @@ useBackHandler(
     </nav>
   </aside>
 
+  <!-- TST-10/11: `SettingsScreen.kt:1116-1123`, the pane's `nuvioDesktopDragScroll`. -->
   <section
     class="settings-pane"
+    use:desktopVerticalDragScroll
     data-focus-entry
     aria-label={headerTitle}
     bind:this={paneElement}
@@ -840,7 +878,7 @@ useBackHandler(
             <SettingsRow
               title={t("compose_settings_page_privacy_policy")}
               description={t("compose_settings_root_privacy_policy_description")}
-              icon="lock"
+              icon="policy"
               onclick={() => void openExternalUrl("https://nuvio.tv/privacy-policy")}
             />
             <div class="divider"></div>
@@ -975,22 +1013,8 @@ useBackHandler(
       {:else if page === "hoverPreview" && tokens}
         <HoverPreviewSettingsPage {tokens} {onTheme} />
       {:else if page === "contentDiscovery"}
-        <section class="settings-section">
-          <h3 class="section-label">{t("settings_content_discovery_section_home")}</h3>
-          <div class="group">
-            <SettingsRow
-              title={t("compose_settings_page_catalogs")}
-              description={t("settings_content_discovery_catalogs_description")}
-              onclick={() => openPage("catalogs")}
-            />
-            <div class="divider"></div>
-            <SettingsRow
-              title={t("collections_header")}
-              description={t("settings_content_discovery_collections_description")}
-              onclick={onOpenCollections}
-            />
-          </div>
-        </section>
+        <!-- `ContentDiscoverySettingsPage.kt`: SEARCH, SOURCES, then HOME (LXV-16); its groups have no
+             dividers (LXV-29). -->
         <section class="settings-section">
           <h3 class="section-label">{t("settings_content_discovery_section_search")}</h3>
           <div class="group">
@@ -1014,17 +1038,30 @@ useBackHandler(
               )}
               onclick={() => openPage("addons")}
             />
-            <div class="divider"></div>
             <SettingsRow
               title={t("compose_settings_page_media_servers")}
               description={t("settings_content_discovery_media_servers_description")}
               onclick={() => openPage("mediaServers")}
             />
-            <div class="divider"></div>
             <SettingsRow
               title={t("compose_settings_page_plugins")}
               description={t("settings_content_discovery_plugins_description")}
               onclick={() => openPage("plugins")}
+            />
+          </div>
+        </section>
+        <section class="settings-section">
+          <h3 class="section-label">{t("settings_content_discovery_section_home")}</h3>
+          <div class="group">
+            <SettingsRow
+              title={t("compose_settings_page_catalogs")}
+              description={t("settings_content_discovery_catalogs_description")}
+              onclick={() => openPage("catalogs")}
+            />
+            <SettingsRow
+              title={t("collections_header")}
+              description={t("settings_content_discovery_collections_description")}
+              onclick={onOpenCollections}
             />
           </div>
         </section>
@@ -1084,7 +1121,7 @@ useBackHandler(
   <!-- `settingsFooterContent`: the brand wordmark, credits and the version. -->
   <div class="settings-footer">
     <MemberBrandWordmark src={brandingWordmarkSrc()} height={30} alt="" />
-    <p>{t("compose_about_made_with")}</p>
+    <p>{footerCredits(t("compose_about_made_with"))}</p>
     <p>Version {appVersion}</p>
   </div>
 {/snippet}
@@ -1130,7 +1167,7 @@ useBackHandler(
       </div>
     </header>
     <div class="collections-pane" bind:this={collectionsPane}>
-      <div class="collections-inner">
+      <div class="collections-inner" class:editor-open={collectionsEditorOpen}>
         <CollectionsPage onEditorOpenChange={(open) => (collectionsEditorOpen = open)} />
       </div>
     </div>
@@ -1347,6 +1384,12 @@ useBackHandler(
     padding: 8px 16px 24px;
   }
 
+  /* `CollectionManagementScreen` is a `NuvioScreen`: `listGap` 12 dp under the sticky header and
+     `screenBottom` 18 dp (LXV-33). */
+  .collections-inner:not(.editor-open) {
+    padding: 12px 16px 18px;
+  }
+
   .settings-root :global {
     /*
      * `TabletSettingsScreen`: the sidebar and the content pane fill the window from y = 0 and both
@@ -1468,7 +1511,9 @@ useBackHandler(
       padding: 0;
       border: 0;
       border-radius: 12px;
-      background: var(--nuvio-surface);
+      /* `NuvioBackButton` drops its `containerColor` on desktop unless `showContainerOnDesktop`
+         is set, which `TabletPageHeader` does not do (LXV-30). */
+      background: transparent;
       color: var(--nuvio-text);
       cursor: pointer;
     }
@@ -1534,6 +1579,15 @@ useBackHandler(
       background: var(--nuvio-border-subtle);
     }
 
+    /* WebKitGTK snaps a 0.5 px tall box to 0 or 1 device pixel depending on where it lands, so
+       some group dividers vanished. A hairline border always paints one device pixel, like
+       Compose's antialiased `borders.hairline` (LXV-25). */
+    :root[data-platform="linux"] & .divider {
+      height: 0;
+      border-top: 0.5px solid var(--nuvio-border-subtle);
+      background: none;
+    }
+
     /* `settingsFooterContent` (tablet): 20 dp padding, 30 dp wordmark, 10 dp, bodySmall lines. */
     .settings-footer {
       display: flex;
@@ -1542,10 +1596,10 @@ useBackHandler(
       padding: 20px;
     }
 
-    .footer-wordmark {
-      height: 30px;
+    /* The 10 dp `Spacer` under the wordmark; the rule had targeted a class the wordmark never had,
+       so the credits sat 14 px closer than in the official app (WIN-05). */
+    .settings-footer > .member-wordmark {
       margin-bottom: 10px;
-      object-fit: contain;
     }
 
     .settings-footer p {
@@ -1754,6 +1808,7 @@ useBackHandler(
       background-clip: content-box;
       color: var(--nuvio-text-muted);
       cursor: grab;
+      touch-action: none;
     }
 
     .drag:active {
@@ -1945,13 +2000,9 @@ useBackHandler(
     }
 
     /* `weight(1f).padding(end = 12.dp).widthIn(max = 560.dp)`: the switch and handle sit at the
-       row's end; only the text is capped at 560 dp. */
+       row's end. The cap has no effect after `weight(1f)`, which fixes the width (LXV-23). */
     .home-row-text {
       padding-right: 12px;
-    }
-
-    .home-row-text > * {
-      max-width: 560px;
     }
 
     .home-row-text h4 {
@@ -2152,16 +2203,23 @@ useBackHandler(
     }
   }
 
+  /* `SettingsSearchField`: an `OutlinedTextField` (56 dp) with `Radius.xl` (16 dp) corners,
+     `surfaceCard` container, 1 dp `borderDefault` / 2 dp `borderFocus` outline, the leading
+     icon 12 dp in and the text at 52 dp (LXV-20). */
   .settings-search-field {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 16px;
     height: 56px;
-    margin: 0 0 4px;
-    padding: 0 16px;
-    border: 1px solid var(--nuvio-border, rgb(73 69 79 / 42%));
-    border-radius: 28px;
-    background: var(--nuvio-surface);
+    /* No margin: the next list item follows after the settings list's own spacing, as in the
+       official app (a 4 px margin left the first group 4 px low, WIN-06). The outline is drawn
+       inside the field in Compose, so the padding gives way to it and the leading icon stays
+       12 dp in; the 1 dp outline paints Compose's device pixel count on Linux and Windows
+       (LXV-28, WIN-02). */
+    padding: 0 calc(12px - var(--nuvio-border-1dp, 1px));
+    border: var(--nuvio-border-1dp, 1px) solid var(--nuvio-border, rgb(73 69 79 / 42%));
+    border-radius: 16px;
+    background: var(--nuvio-surface-card);
   }
 
   .settings-search-field.revealing {
@@ -2169,8 +2227,8 @@ useBackHandler(
   }
 
   .settings-search-field:focus-within {
-    border: 2px solid color-mix(in srgb, var(--nuvio-accent) 75%, transparent);
-    padding: 0 15px;
+    border: 2px solid var(--nuvio-focus-ring);
+    padding: 0 10px;
   }
 
   .search-leading {
@@ -2187,8 +2245,8 @@ useBackHandler(
     background: transparent;
     color: var(--nuvio-text);
     font: inherit;
-    font-size: calc(16px * var(--nuvio-font-scale));
-    line-height: calc(24px * var(--nuvio-font-scale));
+    font-size: calc(15px * var(--nuvio-font-scale));
+    line-height: calc(22px * var(--nuvio-font-scale));
   }
 
   .settings-search-field input::placeholder {
@@ -2199,9 +2257,9 @@ useBackHandler(
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 40px;
-    height: 40px;
-    margin-right: -8px;
+    width: 48px;
+    height: 48px;
+    margin-right: -12px;
     border: 0;
     border-radius: 50%;
     background: transparent;

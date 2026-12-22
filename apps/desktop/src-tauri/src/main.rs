@@ -17,6 +17,8 @@ mod calendar;
 mod cloud;
 mod collection_sources;
 mod collections;
+#[cfg(test)]
+mod command_wiring_tests;
 mod commands;
 mod controller;
 mod controller_sound;
@@ -26,8 +28,11 @@ mod discord;
 mod downloads;
 mod external_player;
 mod harness_controls;
+mod home_layout;
 mod image_protocol;
 mod library_membership;
+mod library_status;
+mod logging;
 mod mdblist;
 mod mdblist_library;
 mod mdblist_ratings;
@@ -66,12 +71,14 @@ mod subtitle_style_settings;
 mod tmdb;
 mod tracking;
 mod tracking_ratings;
+mod tracking_scrobble;
 mod trailer;
 mod trakt;
 mod trakt_episode_mapping;
 mod trakt_library;
 mod trakt_progress;
 mod trakt_watched;
+mod tray;
 mod ui_scale;
 mod usenet;
 mod usenet_platform;
@@ -239,6 +246,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(cloud::CloudSync::default());
     app.manage(controller::ControllerShell::default());
     app.manage(controller_sound::ControllerSoundShell::new(data_dir.clone()));
+    app.manage(tray::DesktopTray::new(data_dir.clone()));
+    #[cfg(windows)]
+    tray::install_menu_handler(app.handle());
     app.manage(discord::DiscordShell::new(data_dir.clone()));
     app.manage(app_language::AppLanguageStore::new(data_dir.clone()));
     app.manage(watch_progress::ProgressSync::default());
@@ -271,6 +281,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(debrid::DebridShell::default());
     app.manage(servers_plex::PlexSignInSession::default());
     app.manage(servers_silo::SiloSignInSession::default());
+    library_status::start(app.handle());
 
     app.manage(window_state::WindowStateStore::open(app_data_dir(app.handle())));
     app.manage(ui_scale::UiScaleState::default());
@@ -387,6 +398,7 @@ fn start_dev_autoplay(app: &AppHandle) {
             unlock_label: None,
             pip_window_title: None,
             theme: None,
+            reopen: None,
         };
         match app.state::<PlayerHost>().open(&app, request) {
             Ok(response) => log::info!(
@@ -395,6 +407,21 @@ fn start_dev_autoplay(app: &AppHandle) {
                 response.create_ms
             ),
             Err(error) => log::error!("autoplay failed: {error}"),
+        }
+    });
+}
+
+/// `quitApplication` (`Main.kt:135-140`): the player is disposed off the main thread (bounded),
+/// then the window goes for real and `RunEvent::Exit` stops the rest.
+pub(crate) fn quit_application(app: &AppHandle) {
+    app.state::<window_state::WindowStateStore>().flush();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if app.state::<PlayerHost>().is_active() {
+            app.state::<PlayerHost>().close(&app, "window-close");
+        }
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.destroy();
         }
     });
 }
@@ -420,16 +447,16 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     }
     match event {
         WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
-            let app = window.app_handle().clone();
-            if app.state::<PlayerHost>().is_active() {
-                // Dispose off the main thread (bounded), then close for real.
+            let app = window.app_handle();
+            if tray::hides_window_on_close(app) {
+                // `window.isVisible = false`: everything keeps running, playback included.
                 api.prevent_close();
-                std::thread::spawn(move || {
-                    app.state::<PlayerHost>().close(&app, "window-close");
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.destroy();
-                    }
-                });
+                if let Err(error) = window.hide() {
+                    log::warn!("window not hidden to the tray: {error}");
+                }
+            } else if app.state::<PlayerHost>().is_active() {
+                api.prevent_close();
+                quit_application(app);
             }
         }
         // Reactivating the window (alt-tab, taskbar) gives focus back to the shell WebView, so
@@ -455,7 +482,22 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     }
 }
 
+/// WebKitGTK keeps GStreamer's HLS demuxer off unless `WEBKIT_GST_ENABLE_HLS_SUPPORT` is set, so
+/// a trailer that YouTube serves only as an HLS playlist failed with "The operation is not
+/// supported." (the `hls` mode of `nuvio_metadata::trailer`). A value the user set is kept; the
+/// web process inherits the variable from this process.
+#[cfg(target_os = "linux")]
+fn enable_webkit_hls() {
+    const KEY: &str = "WEBKIT_GST_ENABLE_HLS_SUPPORT";
+    if std::env::var_os(KEY).is_none() {
+        // SAFETY: first thing in `main`, before any other thread exists.
+        unsafe { std::env::set_var(KEY, "1") };
+    }
+}
+
 fn main() {
+    #[cfg(target_os = "linux")]
+    enable_webkit_hls();
     // GTK chooses X11 or native Wayland; the Linux host renders through the libmpv render API
     // (accepted deviation from upstream's X11 `wid` embedding), so no `GDK_BACKEND` is forced.
     #[cfg(target_os = "linux")]
@@ -465,8 +507,7 @@ fn main() {
         let dotenv = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.env.local");
         let _ = dotenvy::from_path(dotenv);
     }
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,tao=warn,wry=warn"))
-        .init();
+    logging::init();
     let app = tauri::Builder::default()
         .manage(deep_links::AppDeepLinks::default())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -478,6 +519,7 @@ fn main() {
         .on_window_event(on_window_event)
         .register_asynchronous_uri_scheme_protocol("nuvio-img", image_protocol::handle)
         .invoke_handler(tauri::generate_handler![
+            stream_search::streams_ui_timing,
             trailer::trailer_resolve,
             trailer::trailer_keep_awake,
             trailer::trailer_resolve_for_meta,
@@ -581,6 +623,7 @@ fn main() {
             commands::player_command,
             commands::player_push_controls,
             commands::player_toggle_fullscreen,
+            commands::player_fullscreen_get,
             commands::player_toggle_pip,
             commands::player_exit_pip,
             commands::player_diagnostics,
@@ -639,7 +682,9 @@ fn main() {
             api::storage_diagnostics,
             api::legacy_import,
             api::home_catalog_settings_get,
-            api::home_catalog_settings_set,
+            api::home_catalog_settings_read,
+            api::home_catalog_settings_normalize,
+            api::home_catalog_settings_update,
             api::player_settings_get,
             api::player_settings_set,
             api::stream_badge_settings_get,
@@ -816,6 +861,8 @@ fn main() {
             controller_sound::controller_sound_state,
             controller_sound::controller_sound_set_enabled,
             controller_sound::controller_sound_play,
+            tray::desktop_tray_set_close_to_tray,
+            tray::desktop_tray_set_labels,
             controller::controller_input_get,
             controller::controller_input_set,
             party::party_state,
@@ -853,6 +900,7 @@ fn main() {
             party::party_companion_start,
             party::party_companion_leave,
             party::party_invite_link,
+            party::party_expected_position,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build the Nuvio-rs application");

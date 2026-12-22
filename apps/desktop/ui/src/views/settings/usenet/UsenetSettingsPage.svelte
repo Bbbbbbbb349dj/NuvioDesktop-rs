@@ -437,6 +437,13 @@
       />
       <div class="divider"></div>
       <SettingsSwitchRow
+        title={t("usenet_stream_formatter")}
+        description={t("usenet_stream_formatter_description")}
+        checked={sources.useStreamFormatter}
+        onchange={(value) => updateSources((config) => ({ ...config, useStreamFormatter: value }))}
+      />
+      <div class="divider"></div>
+      <SettingsSwitchRow
         title={t("usenet_show_release_names")}
         description={t("usenet_show_release_names_description")}
         checked={sources.showReleaseNames}

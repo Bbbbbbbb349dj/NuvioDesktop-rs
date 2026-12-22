@@ -217,19 +217,16 @@
         checked={settings.showFileSizeBadges}
         onchange={(checked) => void update({ showFileSizeBadges: checked })}
       />
-      <div class="divider"></div>
       <SettingsRow
         title={t("settings_stream_badge_position_title")}
         description={placementLabel}
         onclick={() => (placementOpen = true)}
       />
-      <div class="divider"></div>
       <SettingsRow
         title={t("settings_stream_badge_urls_title")}
         description={badgeRulesPreview()}
         onclick={openBadgeUrls}
       />
-      <div class="divider"></div>
       <SettingsSwitchRow
         title={t("settings_stream_badges_in_player_title")}
         description={t("settings_stream_badges_in_player_description")}
@@ -238,7 +235,6 @@
         onchange={(checked) => void update({ showInPlayer: checked })}
       />
       {#if settings.showInPlayer && hasImport}
-        <div class="divider"></div>
         <SettingsRow
           title={t("settings_stream_player_badges_title")}
           description={playerBadgesLabel}

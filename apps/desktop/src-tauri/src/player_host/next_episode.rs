@@ -5,6 +5,7 @@ use super::hud_labels::{
 use super::{PlayerHost, lock};
 use nuvio_core::PlayerPlaybackSnapshot;
 use nuvio_player::PlayerBackend;
+use nuvio_player::content_end::credits_start_seconds;
 use nuvio_player::next_episode::{
     NextEpisodeInfo, STILL_WATCHING_COUNTDOWN_SECONDS, SkipInterval, UpNextSettings,
     next_consecutive_auto_play_count, resolve_next_episode, should_enter_still_watching_prompt,
@@ -30,6 +31,8 @@ pub(super) struct State {
     api_skip_intervals: Vec<SkipInterval>,
     /// `chapterSkipIntervals`.
     chapter_skip_intervals: Vec<SkipInterval>,
+    /// `contentEndIntervals`: the API intervals, known even while the skip buttons are off.
+    content_end_intervals: Vec<SkipInterval>,
     /// `isMovie` of `recomputeMergedSkipIntervals`.
     is_movie: bool,
     /// `PlayerSettingsRepository.pauseOverlayEnabled` (false while "Are you still watching?").
@@ -68,7 +71,12 @@ pub(super) struct State {
     current_binge_group: Option<String>,
     visible: bool,
     dismissed: bool,
-    auto_play_started: bool,
+    /// `isScrubbingTimeline`: the timeline is being dragged.
+    scrubbing: bool,
+    /// The last `playbackSnapshot.isEnded`: the end of playback brings a dismissed card back once.
+    ended: bool,
+    /// `nextEpisodeAutoPlayAutomatic`: the running search was started by the card, not the user.
+    auto_play_automatic: bool,
     auto_play_searching: bool,
     auto_play_source_name: Option<String>,
     auto_play_countdown: Option<i32>,
@@ -85,6 +93,7 @@ impl Default for State {
             skip_intervals: Vec::new(),
             api_skip_intervals: Vec::new(),
             chapter_skip_intervals: Vec::new(),
+            content_end_intervals: Vec::new(),
             is_movie: false,
             // `pauseOverlayEnabled` defaults to true until `init_next_episode` reads the setting.
             pause_overlay_enabled: true,
@@ -113,7 +122,9 @@ impl Default for State {
             current_binge_group: None,
             visible: false,
             dismissed: false,
-            auto_play_started: false,
+            scrubbing: false,
+            ended: false,
+            auto_play_automatic: false,
             auto_play_searching: false,
             auto_play_source_name: None,
             auto_play_countdown: None,
@@ -124,7 +135,124 @@ impl Default for State {
     }
 }
 
+/// What `isAtNextEpisodeThreshold` reads from the player besides the card's own state.
+#[derive(Debug, Clone, Copy)]
+struct CardPlayback {
+    position_ms: i64,
+    duration_ms: i64,
+    loading: bool,
+    ended: bool,
+    /// `initialSeekApplied`: until then the position is not the one the session starts at.
+    initial_seek_applied: bool,
+    /// `errorMessage != null`.
+    error_shown: bool,
+}
+
+/// What the card's effect asks the player to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CardStep {
+    None,
+    PauseForStillWatching,
+    ExitStillWatching,
+    StartAutoPlay,
+}
+
 impl State {
+    /// The guards of `isAtNextEpisodeThreshold` (`PlayerNextEpisodeAutoPlay.kt:30-33`): while one
+    /// holds, the position says nothing about the end of the episode, even if `ended` is set.
+    fn threshold_open(&self, playback: &CardPlayback) -> bool {
+        !playback.loading
+            && playback.initial_seek_applied
+            && !self.scrubbing
+            && !playback.error_shown
+            && !nuvio_trackers::progress::is_short_placeholder_duration(playback.duration_ms)
+    }
+
+    /// `isAtNextEpisodeThreshold` (`PlayerNextEpisodeAutoPlay.kt:29-66`), without the preload.
+    fn at_threshold(&self, playback: &CardPlayback) -> bool {
+        self.threshold_open(playback)
+            && (playback.ended
+                || should_show_next_episode_card(
+                    playback.position_ms,
+                    playback.duration_ms,
+                    &self.skip_intervals,
+                    self.settings.threshold_mode,
+                    self.settings.threshold_percent,
+                    self.settings.threshold_minutes_before_end,
+                ))
+    }
+
+    /// `cancelNextEpisodeAutoPlay`: the running search stops at its next generation check.
+    fn cancel_auto_play(&mut self) {
+        self.auto_play_generation += 1;
+        self.auto_play_automatic = false;
+        self.auto_play_searching = false;
+        self.auto_play_source_name = None;
+        self.auto_play_countdown = None;
+    }
+
+    /// The next-episode card effect (`PlayerScreenRuntimeEffects.kt:919-970`) and the countdown of
+    /// `enterStillWatchingPrompt`, once per poll. Also says whether the card's fields changed.
+    fn update_card(&mut self, playback: &CardPlayback, consecutive_auto_play_count: i32) -> (CardStep, bool) {
+        let just_ended = playback.ended && !self.ended;
+        self.ended = playback.ended;
+        let Some(has_aired) = self.info.as_ref().map(|info| info.has_aired) else {
+            return (CardStep::None, false);
+        };
+        if just_ended && self.settings.auto_play_next_episode_enabled && has_aired {
+            self.dismissed = false;
+        }
+        // The prompt keeps the card and counts down whatever the player does meanwhile.
+        if let Some(remaining) = self.still_watching_countdown {
+            if remaining > 1 {
+                self.still_watching_countdown = Some(remaining - 1);
+                return (CardStep::None, true);
+            }
+            self.still_watching_countdown = None;
+            self.still_watching_playback_paused = false;
+            self.visible = false;
+            return (CardStep::ExitStillWatching, true);
+        }
+        let should_show = !self.dismissed && self.at_threshold(playback);
+        let mut changed = false;
+        if self.auto_play_automatic && !should_show {
+            self.cancel_auto_play();
+            changed = true;
+        }
+        if should_show == self.visible {
+            return (CardStep::None, changed);
+        }
+        self.visible = should_show;
+        if !should_show {
+            return (CardStep::None, true);
+        }
+        if should_enter_still_watching_prompt(
+            self.settings.still_watching_enabled,
+            self.settings.auto_play_next_episode_enabled,
+            has_aired,
+            consecutive_auto_play_count,
+            self.settings.still_watching_episode_threshold,
+        ) {
+            self.still_watching_countdown = Some(STILL_WATCHING_COUNTDOWN_SECONDS);
+            self.still_watching_playback_paused = false;
+            return (CardStep::PauseForStillWatching, true);
+        }
+        // `playNextEpisode(automatic = true)` does nothing while a search or countdown runs.
+        if self.settings.auto_play_next_episode_enabled
+            && has_aired
+            && !self.auto_play_searching
+            && self.auto_play_countdown.is_none()
+        {
+            self.auto_play_automatic = true;
+            self.auto_play_searching = true;
+            self.auto_play_generation += 1;
+            // `playNextEpisode` resets `nextEpisodePreloadTriggered`.
+            self.preload_triggered = false;
+            return (CardStep::StartAutoPlay, true);
+        }
+        (CardStep::None, true)
+    }
+
     pub(super) fn skip_intro_enabled(&self) -> bool {
         self.skip_settings.skip_intro_enabled
     }
@@ -142,6 +270,16 @@ impl State {
             &self.chapter_skip_intervals,
             self.is_movie,
         );
+    }
+
+    /// `contentEndMarkerIntervals().creditsStartSeconds()`: the credits of the chapters, or of the
+    /// API where the chapters have none.
+    pub(super) fn credits_start_seconds(&self) -> Option<f64> {
+        credits_start_seconds(&merge_skip_intervals(
+            &self.content_end_intervals,
+            &self.chapter_skip_intervals,
+            self.is_movie,
+        ))
     }
 
     pub(super) fn auto_play_generation(&self) -> u64 {
@@ -203,7 +341,12 @@ impl State {
         fields.insert("skipPromptDismissed".into(), self.skip_prompt_dismissed.into());
 
         let in_still_watching = self.still_watching_countdown.is_some();
-        let show = self.info.is_some() && (self.visible || in_still_watching);
+        // `nextEpisodeForControls` (`PlayerScreenRuntimeUi.kt:263-266`).
+        let show = self.info.is_some()
+            && (self.visible
+                || self.auto_play_searching
+                || self.auto_play_countdown.is_some()
+                || in_still_watching);
         fields.insert("nextEpisodeVisible".into(), show.into());
         if let Some(info) = &self.info {
             fields.insert(
@@ -285,6 +428,11 @@ impl PlayerHost {
         lock(&self.next_episode).last_manual_skip_seek_positions = Some((from_ms, to_ms));
     }
 
+    /// `isScrubbingTimeline`: set while the timeline is dragged, cleared when the drag ends.
+    pub(super) fn set_timeline_scrubbing(&self, scrubbing: bool) {
+        lock(&self.next_episode).scrubbing = scrubbing;
+    }
+
     pub(super) fn init_next_episode(
         &self,
         app: &AppHandle,
@@ -345,16 +493,26 @@ impl PlayerHost {
         self.init_submit_intro(session, progress, &skip_settings);
 
         // The skip segments (`PlayerScreenRuntimeEffects`): IntroDB, AniSkip and Anime-Skip
-        // through `SkipIntroRepository`.
-        if skip_settings.skip_intro_enabled {
+        // through `SkipIntroRepository`. They are read with the skip buttons off too: the credits
+        // marker says where the playback ends for the trackers (`contentEndIntervals`).
+        {
             let skip_app = app.clone();
             let skip_api = api.clone();
             let parent_meta_id = progress.parent_meta_id.clone();
             let video_id = progress.video_id.clone();
             let (season, episode) = (progress.season_number, progress.episode_number);
-            let imdb_from_content = parent_meta_id.starts_with("tt").then(|| parent_meta_id.clone());
+            let parent_meta_type = progress.parent_meta_type.clone();
             let skip_settings = skip_settings.clone();
             tauri::async_runtime::spawn(async move {
+                let imdb_from_content = crate::skip_segments::imdb_from_content(
+                    &skip_api,
+                    &parent_meta_type,
+                    &parent_meta_id,
+                    &video_id,
+                    season,
+                    episode,
+                )
+                .await;
                 let intervals = skip_app
                     .state::<crate::skip_segments::SkipSegments>()
                     .intervals_for(
@@ -373,8 +531,11 @@ impl PlayerHost {
                 if host.session.load(Ordering::SeqCst) != session || !host.is_active() {
                     return;
                 }
-                state.api_skip_intervals = intervals;
-                state.recompute_merged_skip_intervals();
+                if skip_settings.skip_intro_enabled {
+                    state.api_skip_intervals = intervals.clone();
+                    state.recompute_merged_skip_intervals();
+                }
+                state.content_end_intervals = intervals;
             });
         }
 
@@ -435,17 +596,21 @@ impl PlayerHost {
                 nuvio_core::release_date::now_epoch_ms(),
             )
             .unwrap_or(true);
-            let is_watched = entries.iter().any(|entry| {
-                entry.parent_meta_id == parent_id
-                    && entry.season_number == Some(next_season)
-                    && entry.episode_number == Some(next_episode)
-                    && entry.is_effectively_completed()
-            }) || watched_state.is_watched(
-                &parent_id,
-                &parent_type,
+            // `progressForVideo(buildPlaybackVideoId(…))`, then the watched marks.
+            let is_watched = nuvio_trackers::progress::progress_for_video(
+                &entries,
+                &nuvio_trackers::progress::build_playback_video_id(
+                    &parent_id,
+                    Some(next_season),
+                    Some(next_episode),
+                    Some(&next_video.id),
+                ),
+                Some(&parent_id),
                 Some(next_season),
                 Some(next_episode),
-            );
+            )
+            .is_some_and(|entry| entry.is_effectively_completed())
+                || watched_state.is_watched(&parent_id, &parent_type, Some(next_season), Some(next_episode));
             let info = NextEpisodeInfo {
                 video_id: next_video.id.clone(),
                 season: next_season,
@@ -470,9 +635,17 @@ impl PlayerHost {
     }
 
     pub(super) fn tick_next_episode(&self, app: &AppHandle, session: u64, snapshot: &PlayerPlaybackSnapshot) {
-        if self.session.load(Ordering::SeqCst) != session || snapshot.loading {
+        if self.session.load(Ordering::SeqCst) != session {
             return;
         }
+        let playback = CardPlayback {
+            position_ms: snapshot.position_ms,
+            duration_ms: snapshot.duration_ms,
+            loading: snapshot.loading,
+            ended: snapshot.ended,
+            initial_seek_applied: self.initial_seek_applied.load(Ordering::SeqCst),
+            error_shown: self.playback_error_shown(session),
+        };
         enum Action {
             None,
             AutoSkipTo(i64),
@@ -490,7 +663,8 @@ impl PlayerHost {
             let mut action = Action::None;
 
             // Evaluate IntroDB skip segments (prompt and automatic skipping).
-            if state.skip_settings.skip_intro_enabled && !state.skip_intervals.is_empty() {
+            if !snapshot.loading && state.skip_settings.skip_intro_enabled && !state.skip_intervals.is_empty()
+            {
                 // `autoSkippedIntervalKeys += skipIntervals.autoSkipKeysCompletedBy(initialPlaybackPositionMs)`.
                 let initial_position_ms = if state.initial_position_ms > 0 {
                     state.initial_position_ms
@@ -576,11 +750,11 @@ impl PlayerHost {
 
             // The preload of `isAtNextEpisodeThreshold` (`PlayerNextEpisodeAutoPlay.kt:34-57`),
             // checked while the card is not dismissed (`PlayerScreenRuntimeEffects.kt:943`) and
-            // once the initial seek is applied; `preloadNextEpisodeSources` needs an aired
-            // episode and the content type.
+            // past the threshold's guards; `preloadNextEpisodeSources` needs an aired episode and
+            // the content type.
             let mut preload = None;
             if !state.dismissed
-                && !initial_fraction_pending
+                && state.threshold_open(&playback)
                 && state.settings.preload_next_episode_sources
                 && !state.preload_triggered
                 && !state.content_type.trim().is_empty()
@@ -599,65 +773,24 @@ impl PlayerHost {
                 preload = Some((info, state.content_type.clone()));
             }
 
-            if matches!(action, Action::None)
-                && let Some(info) = state.info.clone()
-            {
-                if let Some(remaining) = state.still_watching_countdown {
-                    if remaining <= 1 {
-                        state.still_watching_countdown = None;
-                        state.still_watching_playback_paused = false;
-                        state.visible = false;
-                        action = Action::ExitStillWatching;
-                    } else {
-                        state.still_watching_countdown = Some(remaining - 1);
+            if matches!(action, Action::None) {
+                let count = self.consecutive_auto_play_count.load(Ordering::SeqCst);
+                let (step, card_changed) = state.update_card(&playback, count);
+                changed |= card_changed;
+                action = match step {
+                    CardStep::None => Action::None,
+                    CardStep::PauseForStillWatching => {
+                        lock(&self.controls).controls_visible = false;
+                        Action::PauseForStillWatching
                     }
-                    changed = true;
-                } else if !state.dismissed {
-                    let should_show = snapshot.ended
-                        || should_show_next_episode_card(
-                            snapshot.position_ms,
-                            snapshot.duration_ms,
-                            &state.skip_intervals,
-                            state.settings.threshold_mode,
-                            state.settings.threshold_percent,
-                            state.settings.threshold_minutes_before_end,
-                        );
-                    if should_show && !state.visible {
-                        let count = self.consecutive_auto_play_count.load(Ordering::SeqCst);
-                        if should_enter_still_watching_prompt(
-                            state.settings.still_watching_enabled,
-                            state.settings.auto_play_next_episode_enabled,
-                            info.has_aired,
-                            count,
-                            state.settings.still_watching_episode_threshold,
-                        ) {
-                            state.still_watching_countdown = Some(STILL_WATCHING_COUNTDOWN_SECONDS);
-                            state.still_watching_playback_paused = false;
-                            state.visible = true;
-                            lock(&self.controls).controls_visible = false;
-                            action = Action::PauseForStillWatching;
-                        } else {
-                            state.visible = true;
-                            if state.settings.auto_play_next_episode_enabled
-                                && info.has_aired
-                                && !state.auto_play_started
-                            {
-                                state.auto_play_started = true;
-                                state.auto_play_searching = true;
-                                state.auto_play_generation += 1;
-                                // `playNextEpisode` resets `nextEpisodePreloadTriggered`.
-                                state.preload_triggered = false;
-                                action = Action::StartAutoPlay(Box::new(
-                                    state.auto_play_target(session, info, true),
-                                ));
-                            }
+                    CardStep::ExitStillWatching => Action::ExitStillWatching,
+                    CardStep::StartAutoPlay => match state.info.clone() {
+                        Some(info) => {
+                            Action::StartAutoPlay(Box::new(state.auto_play_target(session, info, true)))
                         }
-                        changed = true;
-                    } else if !should_show && state.visible {
-                        state.visible = false;
-                        changed = true;
-                    }
-                }
+                        None => Action::None,
+                    },
+                };
             }
 
             if changed {
@@ -757,7 +890,7 @@ impl PlayerHost {
             let Some(info) = state.info.clone().filter(|i| i.has_aired) else {
                 return;
             };
-            state.auto_play_started = true;
+            state.auto_play_automatic = false;
             state.auto_play_searching = true;
             state.auto_play_generation += 1;
             state.preload_triggered = false;
@@ -804,10 +937,7 @@ impl PlayerHost {
         }
         {
             let mut state = lock(&self.next_episode);
-            state.auto_play_generation += 1;
-            state.auto_play_searching = false;
-            state.auto_play_source_name = None;
-            state.auto_play_countdown = None;
+            state.cancel_auto_play();
             state.dismissed = true;
             state.visible = false;
             lock(&self.controls).next_episode_fields = state.controls_fields(&self.hud_texts());
@@ -860,4 +990,204 @@ fn preload_next_episode_sources(app: &AppHandle, info: NextEpisodeInfo, kind: St
         // Nobody listens yet: the search carries on by itself until it is joined or expires.
         drop(crate::stream_search::search(&api, apis, targets, false));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DURATION_MS: i64 = 1_885_000;
+
+    fn state(auto_play: bool) -> State {
+        State {
+            settings: UpNextSettings {
+                auto_play_next_episode_enabled: auto_play,
+                ..UpNextSettings::default()
+            },
+            info: Some(NextEpisodeInfo {
+                video_id: "tmdb:1:1:2".into(),
+                season: 1,
+                episode: 2,
+                title: "Second".into(),
+                thumbnail: None,
+                has_aired: true,
+                is_watched: false,
+            }),
+            ..State::default()
+        }
+    }
+
+    fn playing(position_ms: i64) -> CardPlayback {
+        CardPlayback {
+            position_ms,
+            duration_ms: DURATION_MS,
+            loading: false,
+            ended: false,
+            initial_seek_applied: true,
+            error_shown: false,
+        }
+    }
+
+    fn at_end() -> CardPlayback {
+        CardPlayback {
+            ended: true,
+            ..playing(DURATION_MS)
+        }
+    }
+
+    fn card_shown(state: &State) -> bool {
+        state.controls_fields(&HudTexts::default())["nextEpisodeVisible"] == Value::Bool(true)
+    }
+
+    // TST-36: a source that ends before its first frame reports the end of the episode; playing
+    // again from the start then buffers for as long as the source takes.
+    #[test]
+    fn the_card_goes_away_while_playback_loads_again_after_the_end() {
+        let mut state = state(false);
+        assert_eq!(state.update_card(&at_end(), 0), (CardStep::None, true));
+        assert!(card_shown(&state));
+
+        let loading = CardPlayback {
+            loading: true,
+            ..playing(15_000)
+        };
+        assert_eq!(state.update_card(&loading, 0), (CardStep::None, true));
+        assert!(!card_shown(&state), "0:15 of 31:25 is not near the end");
+        assert_eq!(state.update_card(&loading, 0), (CardStep::None, false));
+
+        state.update_card(&playing(15_000), 0);
+        assert!(!card_shown(&state));
+        state.update_card(&playing(DURATION_MS - 1_000), 0);
+        assert!(card_shown(&state), "the real end still shows it");
+    }
+
+    // `isAtNextEpisodeThreshold` returns before it looks at `isEnded` (`PlayerNextEpisodeAutoPlay.kt:30-33`).
+    #[test]
+    fn the_card_waits_for_the_initial_seek_a_real_duration_and_no_error() {
+        for blocked in [
+            CardPlayback {
+                initial_seek_applied: false,
+                ..at_end()
+            },
+            CardPlayback {
+                error_shown: true,
+                ..at_end()
+            },
+            CardPlayback {
+                position_ms: 60_000,
+                duration_ms: 60_000,
+                ..at_end()
+            },
+        ] {
+            let mut state = state(true);
+            assert_eq!(
+                state.update_card(&blocked, 0),
+                (CardStep::None, false),
+                "{blocked:?}"
+            );
+            assert!(!card_shown(&state), "{blocked:?}");
+        }
+        let mut state = state(false);
+        state.scrubbing = true;
+        state.update_card(&playing(DURATION_MS - 1_000), 0);
+        assert!(
+            !card_shown(&state),
+            "dragging the timeline over the end is not reaching it"
+        );
+        state.scrubbing = false;
+        state.update_card(&playing(DURATION_MS - 1_000), 0);
+        assert!(card_shown(&state));
+    }
+
+    // `nextEpisodeAutoPlayAutomatic && !shouldShow` → `cancelNextEpisodeAutoPlay` (`PlayerScreenRuntimeEffects.kt:944-948`).
+    #[test]
+    fn seeking_back_cancels_the_automatic_next_episode_and_the_end_starts_it_again() {
+        let mut state = state(true);
+        assert_eq!(state.update_card(&at_end(), 0), (CardStep::StartAutoPlay, true));
+        let generation = state.auto_play_generation;
+        assert_eq!(state.update_card(&at_end(), 0), (CardStep::None, false));
+        assert_eq!(state.auto_play_generation, generation);
+
+        assert_eq!(state.update_card(&playing(15_000), 0), (CardStep::None, true));
+        assert_ne!(
+            state.auto_play_generation, generation,
+            "the running search must stop"
+        );
+        assert!(!state.auto_play_searching);
+        assert!(!card_shown(&state));
+
+        assert_eq!(state.update_card(&at_end(), 0), (CardStep::StartAutoPlay, true));
+    }
+
+    #[test]
+    fn a_next_episode_the_user_asked_for_keeps_searching_away_from_the_end() {
+        let mut state = state(true);
+        state.auto_play_searching = true;
+        let generation = state.auto_play_generation;
+        state.update_card(&playing(15_000), 0);
+        assert_eq!(state.auto_play_generation, generation);
+        assert!(card_shown(&state), "the card shows the search it runs");
+        // Reaching the end does not start a second search over it.
+        assert_eq!(
+            state.update_card(&playing(DURATION_MS - 1_000), 0),
+            (CardStep::None, true)
+        );
+        assert_eq!(state.auto_play_generation, generation);
+    }
+
+    // `LaunchedEffect(playbackSnapshot.isEnded)` (`PlayerScreenRuntimeEffects.kt:919-926`).
+    #[test]
+    fn the_end_brings_a_dismissed_card_back_once_with_auto_play_only() {
+        let mut manual = state(false);
+        manual.dismissed = true;
+        manual.update_card(&at_end(), 0);
+        assert!(!card_shown(&manual));
+
+        let mut automatic = state(true);
+        automatic.dismissed = true;
+        automatic.update_card(&playing(DURATION_MS - 1_000), 0);
+        assert!(!card_shown(&automatic));
+        assert_eq!(
+            automatic.update_card(&at_end(), 0),
+            (CardStep::StartAutoPlay, true)
+        );
+        automatic.cancel_auto_play();
+        automatic.visible = false;
+        automatic.dismissed = true;
+        assert_eq!(automatic.update_card(&at_end(), 0), (CardStep::None, false));
+    }
+
+    #[test]
+    fn the_still_watching_prompt_counts_down_whatever_the_player_does() {
+        let mut state = state(true);
+        state.settings.still_watching_enabled = true;
+        let count = state.settings.still_watching_episode_threshold;
+        assert_eq!(
+            state.update_card(&playing(DURATION_MS - 1_000), count),
+            (CardStep::PauseForStillWatching, true)
+        );
+        let loading = CardPlayback {
+            loading: true,
+            ..playing(DURATION_MS - 1_000)
+        };
+        for remaining in (1..STILL_WATCHING_COUNTDOWN_SECONDS).rev() {
+            assert_eq!(state.update_card(&loading, count), (CardStep::None, true));
+            assert_eq!(state.still_watching_countdown, Some(remaining));
+            assert!(card_shown(&state));
+        }
+        assert_eq!(
+            state.update_card(&loading, count),
+            (CardStep::ExitStillWatching, true)
+        );
+        assert!(!card_shown(&state));
+    }
+
+    #[test]
+    fn a_timeline_drag_reaches_the_card() {
+        let host = PlayerHost::new(crate::natives::NativeLocator::discover(None));
+        host.set_timeline_scrubbing(true);
+        assert!(lock(&host.next_episode).scrubbing);
+        host.set_timeline_scrubbing(false);
+        assert!(!lock(&host.next_episode).scrubbing);
+    }
 }

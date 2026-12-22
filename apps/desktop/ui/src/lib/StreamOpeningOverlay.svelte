@@ -7,8 +7,8 @@
 
   // `OpeningOverlay` as `StreamLoadingScreen` shows it (no P2P progress): black, the artwork
   // cropped from the top under a 30/60/80/90 % black gradient, the close button top-right
-  // (44 dp, black 30 %), the logo (≤ 320 × 180 dp, fading in after 400 ms over 700 ms and
-  // pulsing to 1.04 every 2 s) or the title (ExtraBold 42/30 sp) or a 54 dp loading indicator,
+  // (44 dp; its black 30 % container is dropped on desktop), the logo (≤ 320 × 180 dp, fading
+  // in after 400 ms over 700 ms and pulsing to 1.04 every 2 s) or the title (ExtraBold 42/30 sp) or a 54 dp loading indicator,
   // centred, and the status message 16 dp below in labelMedium, white at 72 %.
   let {
     artwork,
@@ -93,7 +93,9 @@
     height: 44px;
     border: 0;
     border-radius: 50%;
-    background: rgb(0 0 0 / 30%);
+    /* `NuvioBackButton` drops the black 30 % container on desktop (no
+       `showContainerOnDesktop`) (LXV-30). */
+    background: transparent;
     color: #fff;
     cursor: pointer;
   }

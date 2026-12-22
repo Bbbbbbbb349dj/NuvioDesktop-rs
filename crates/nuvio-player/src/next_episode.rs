@@ -157,7 +157,7 @@ pub fn resolve_next_episode(
     sorted.get(current_index + 1).copied()
 }
 
-fn is_outro(kind: &str) -> bool {
+pub(crate) fn is_outro(kind: &str) -> bool {
     OUTRO_SEGMENT_TYPES.contains(&kind)
 }
 

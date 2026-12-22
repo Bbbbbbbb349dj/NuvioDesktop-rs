@@ -6,7 +6,9 @@
   import DialogButton from "../../lib/dialog/DialogButton.svelte";
   import DialogButtons from "../../lib/dialog/DialogButtons.svelte";
   import DialogSurface from "../../lib/dialog/DialogSurface.svelte";
+  import Icon from "../../lib/Icon.svelte";
   import NuvioLoadingIndicator from "../../lib/NuvioLoadingIndicator.svelte";
+  import CompletionThresholdRow from "../../lib/settings/CompletionThresholdRow.svelte";
   import SettingsSwitchRow from "../../lib/settings/SettingsSwitchRow.svelte";
   import { onCloudChange } from "../../lib/cloud.svelte";
   import {
@@ -392,6 +394,18 @@
   }
 </script>
 
+<!-- `TrackingBrandPrimaryButton(showSyncIcon = true)`: the 18 dp sync icon, or the loading indicator
+     while syncing, 8 dp before the label, which stays the sync label (WIN-03). -->
+{#snippet syncGlyph(syncing: boolean)}
+  <span class="sync-glyph" aria-hidden="true">
+    {#if syncing}
+      <NuvioLoadingIndicator size={18} colorVar="--tracking-button-ink" />
+    {:else}
+      <Icon name="sync" size={18} />
+    {/if}
+  </span>
+{/snippet}
+
 <section class="settings-section">
   <h3 class="section-label accounts-label">{t("settings_tracking_services")}</h3>
   <div class="brand-cards">
@@ -405,23 +419,11 @@
           {#if trakt.mode === "CONNECTED"}
             <div class="connected-block">
               <span class="connected-title">
-                {t(
-                  "settings_trakt_connected_as",
-                  trakt.username ? `@${trakt.username}` : t("settings_trakt_default_user"),
-                )}
+                {t("settings_trakt_connected_as", trakt.username ?? t("settings_trakt_default_user"))}
               </span>
-              <span class="brand-desc">
+              <span class="connected-desc">
                 {t("settings_trakt_save_actions_description")}
               </span>
-            </div>
-            <div class="card-actions">
-              <button
-                type="button"
-                class="pill-btn ghost"
-                onclick={() => (confirmDisconnect = "TRAKT")}
-              >
-                {t("settings_trakt_disconnect")}
-              </button>
             </div>
           {:else if trakt.mode === "AWAITING_APPROVAL"}
             <span class="connected-title">{t("settings_trakt_device_finish_sign_in")}</span>
@@ -472,6 +474,20 @@
           {#if trakt.errorMessage}
             <div class="status-strip error">{t(trakt.errorMessage)}</div>
           {/if}
+          <!-- The footer row: Trakt has no website action, so a connected card shows Disconnect alone
+               at its own width (WIN-03). -->
+          {#if trakt.mode === "CONNECTED"}
+            <div class="card-actions">
+              <button
+                type="button"
+                class="visit-link disconnect"
+                disabled={trakt.isLoading}
+                onclick={() => (confirmDisconnect = "TRAKT")}
+              >
+                {t("settings_trakt_disconnect")}
+              </button>
+            </div>
+          {/if}
         </div>
       </div>
     {/if}
@@ -486,7 +502,7 @@
           {#if simkl.mode === "CONNECTED"}
             <div class="connected-block">
               <span class="connected-title">{t("settings_simkl_connected_as", simkl.username ?? t("settings_simkl_default_user"))}</span>
-              <span class="brand-desc">
+              <span class="connected-desc">
                 {t("settings_simkl_connected_description")}
               </span>
             </div>
@@ -496,7 +512,8 @@
               disabled={simkl.isLoading || simkl.isSyncing}
               onclick={onSimklSyncNow}
             >
-              {simkl.isSyncing ? "Syncing…" : t("settings_simkl_sync_now")}
+              {@render syncGlyph(simkl.isSyncing)}
+              {t("settings_simkl_sync_now")}
             </button>
           {:else if simkl.mode === "AWAITING_APPROVAL"}
             <span class="connected-title">{t("settings_simkl_pin_finish_sign_in")}</span>
@@ -551,20 +568,20 @@
             <div class="status-strip error">{simklErrorMessage(simkl.error) ?? simkl.syncErrorMessage}</div>
           {/if}
 
-          <div class="card-actions">
-            <button type="button" class="visit-link" onclick={() => openBrowser("https://simkl.com")}>
+          <div class="card-actions" class:weighted={simkl.mode === "CONNECTED"}>
+            <button type="button" class="visit-link website" onclick={() => openBrowser("https://simkl.com")}>
               {t("settings_simkl_visit")}
             </button>
             {#if simkl.mode === "CONNECTED"}
               <button
                 type="button"
-                class="visit-link"
+                class="visit-link disconnect"
                 disabled={simkl.isLoading || simkl.isSyncing}
                 onclick={() => (confirmDisconnect = "SIMKL")}
               >
                 {t("settings_simkl_disconnect")}
               </button>
-              <button type="button" class="visit-link" onclick={() => (showSimklSyncInfo = true)}>
+              <button type="button" class="visit-link info" onclick={() => (showSimklSyncInfo = true)}>
                 {t("settings_simkl_sync_info_action")}
               </button>
             {/if}
@@ -583,7 +600,7 @@
           {#if mdblist.mode === "CONNECTED"}
             <div class="connected-block">
               <span class="connected-title">{t("settings_mdblist_connected_as", mdblist.username ?? t("settings_mdblist_account_fallback"))}</span>
-              <span class="brand-desc">{t("settings_mdblist_connected_description")}</span>
+              <span class="connected-desc">{t("settings_mdblist_connected_description")}</span>
             </div>
             <button
               type="button"
@@ -591,7 +608,8 @@
               disabled={mdblist.isLoading || mdblist.isSyncing}
               onclick={onMdbListSyncNow}
             >
-              {mdblist.isSyncing ? "Syncing…" : t("settings_mdblist_sync_now")}
+              {@render syncGlyph(mdblist.isSyncing)}
+              {t("settings_mdblist_sync_now")}
             </button>
           {:else if mdblist.mode === "AWAITING_APPROVAL"}
             <span class="connected-title">{t("settings_mdblist_finish_sign_in")}</span>
@@ -639,14 +657,14 @@
             <div class="status-strip error">{localizeMessage(mdblist.errorMessage)}</div>
           {/if}
 
-          <div class="card-actions">
-            <button type="button" class="visit-link" onclick={() => openBrowser("https://mdblist.com")}>
+          <div class="card-actions" class:weighted={mdblist.mode === "CONNECTED"}>
+            <button type="button" class="visit-link website" onclick={() => openBrowser("https://mdblist.com")}>
               {t("settings_mdblist_visit")}
             </button>
             {#if mdblist.mode === "CONNECTED"}
               <button
                 type="button"
-                class="visit-link"
+                class="visit-link disconnect"
                 disabled={mdblist.isLoading || mdblist.isSyncing}
                 onclick={() => (confirmDisconnect = "MDBLIST")}
               >
@@ -785,6 +803,13 @@
         </span>
         <span class="pref-value">{mdbListListsSummary}</span>
       </button>
+      {#if tracking}
+        <div class="divider"></div>
+        <CompletionThresholdRow
+          percent={tracking.mdbListWatchedThresholdPercent}
+          onCommit={(mdbListWatchedThresholdPercent) => void updateTracking({ mdbListWatchedThresholdPercent })}
+        />
+      {/if}
     </div>
   </section>
 {/if}
@@ -1039,9 +1064,12 @@
     gap: 16px;
   }
 
+  /* The card is a `Box` that also holds the 150 dp watermark with 12 dp padding, so it is never
+     shorter than 174 dp (LXV-34). */
   .brand-card {
     position: relative;
     overflow: hidden;
+    min-height: 174px;
     border-radius: 20px;
     border: 1px solid rgb(255 255 255 / 20%);
   }
@@ -1110,11 +1138,21 @@
     gap: 4px;
   }
 
+  /* `TrackingConnectedIdentity`: the label in bodyLarge (15 / 22) SemiBold white, the description in
+     Material's bodySmall (12 / 16, 0.4 sp, default family) white at 76 %, 4 dp apart (WIN-03). */
   .connected-title {
     color: #ffffff;
-    font-size: calc(16px * var(--nuvio-font-scale));
+    font-size: calc(15px * var(--nuvio-font-scale));
     font-weight: 600;
     line-height: calc(22px * var(--nuvio-font-scale));
+  }
+
+  .connected-desc {
+    color: rgb(255 255 255 / 76%);
+    font-family: system-ui, sans-serif;
+    font-size: calc(12px * var(--nuvio-font-scale));
+    line-height: calc(16px * var(--nuvio-font-scale));
+    letter-spacing: calc(0.4px * var(--nuvio-font-scale));
   }
 
   .brand-desc {
@@ -1123,27 +1161,44 @@
     line-height: calc(20px * var(--nuvio-font-scale));
   }
 
+  /* The footer row of `TrackingProviderCard`: M3 `TextButton`s 2 dp apart, each taking the 48 dp
+     minimum interactive height (LXV-34). */
   .card-actions {
     display: flex;
-    gap: 10px;
+    align-items: center;
+    gap: 2px;
+    min-height: 48px;
   }
 
+  /* `TrackingBrandPrimaryButton`: an M3 `Button` at least 48 dp tall, 24 dp side padding,
+     labelLarge 14 / 18 SemiBold (LXV-34). */
   .pill-btn {
     width: 100%;
-    height: 46px;
-    padding: 0 20px;
+    height: 48px;
+    padding: 0 24px;
     border: 0;
     border-radius: 999px;
     font: inherit;
-    font-size: calc(15px * var(--nuvio-font-scale));
+    font-size: calc(14px * var(--nuvio-font-scale));
+    line-height: calc(18px * var(--nuvio-font-scale));
     font-weight: 600;
     cursor: pointer;
     transition: opacity 140ms ease;
   }
 
   .pill-btn.primary {
+    --tracking-button-ink: #171717;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     background: #ffffff;
-    color: #0d0d0d;
+    color: #171717;
+  }
+
+  .sync-glyph {
+    display: inline-flex;
+    flex: none;
+    margin-right: 8px;
   }
 
   .pill-btn.ghost {
@@ -1157,18 +1212,51 @@
     cursor: default;
   }
 
+  /* `TextButton` with 2 dp side padding, labelMedium 12 / 14 SemiBold, 0.8 sp tracking. */
   .visit-link {
-    align-self: flex-start;
-    margin-top: 2px;
-    padding: 0;
+    padding: 0 2px;
     border: 0;
     background: transparent;
     color: #ffffff;
     font: inherit;
-    font-size: calc(14px * var(--nuvio-font-scale));
+    font-size: calc(12px * var(--nuvio-font-scale));
+    line-height: calc(14px * var(--nuvio-font-scale));
+    letter-spacing: calc(0.8px * var(--nuvio-font-scale));
     font-weight: 600;
     cursor: pointer;
     text-decoration: none;
+  }
+
+  /* With more than one action each `TextButton` takes a weight (website 0.95, Disconnect 1.05,
+     info 1.55) and centres its label; a single action keeps its own width (WIN-03). */
+  .card-actions.weighted .visit-link {
+    min-width: 0;
+    overflow: hidden;
+    text-align: center;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .card-actions.weighted .website {
+    flex: 0.95 1 0;
+  }
+
+  .card-actions.weighted .disconnect {
+    flex: 1.05 1 0;
+  }
+
+  .card-actions.weighted .info {
+    flex: 1.55 1 0;
+  }
+
+  /* Disconnect: white at 84 %, 38 % while disabled. */
+  .visit-link.disconnect {
+    color: rgb(255 255 255 / 84%);
+  }
+
+  .visit-link:disabled {
+    color: rgb(255 255 255 / 38%);
+    cursor: default;
   }
 
   :root:not([data-nav-active="true"]) .visit-link:hover {

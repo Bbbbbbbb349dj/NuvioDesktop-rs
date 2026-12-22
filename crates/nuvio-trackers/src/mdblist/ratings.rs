@@ -56,6 +56,8 @@ pub const USE_LETTERBOXD_KEY: &str = "mdblist_use_letterboxd";
 pub const USE_AUDIENCE_KEY: &str = "mdblist_use_audience";
 pub const USE_MAL_KEY: &str = "mdblist_use_mal";
 pub const SHOW_ON_HERO_KEY: &str = "mdblist_show_on_hero";
+/// The providers' display order, comma separated (synced, as on the other apps).
+pub const RATING_ORDER_KEY: &str = "mdblist_rating_order";
 
 /// The boolean keys of the `mdblist_settings` blob section (`syncKeys` without the API key).
 pub const SYNC_BOOLEAN_KEYS: [&str; 10] = [
@@ -91,6 +93,48 @@ pub fn provider_key(provider_id: &str) -> Option<&'static str> {
     })
 }
 
+/// `normalizeMdbListRatingOrder`: known providers once each, then the missing ones in the default
+/// order.
+pub fn normalize_rating_order<S: AsRef<str>>(order: impl IntoIterator<Item = S>) -> Vec<String> {
+    let mut normalized: Vec<String> = Vec::with_capacity(PROVIDER_PRIORITY_ORDER.len());
+    for raw in order {
+        let provider = raw.as_ref().trim().to_lowercase();
+        if PROVIDER_PRIORITY_ORDER.contains(&provider.as_str()) && !normalized.contains(&provider) {
+            normalized.push(provider);
+        }
+    }
+    for provider in PROVIDER_PRIORITY_ORDER {
+        if !normalized.iter().any(|known| known == provider) {
+            normalized.push(provider.to_string());
+        }
+    }
+    normalized
+}
+
+/// `parseMdbListRatingOrder`.
+pub fn parse_rating_order(raw: Option<&str>) -> Vec<String> {
+    normalize_rating_order(raw.unwrap_or("").split(','))
+}
+
+/// `formatMdbListRatingOrder`.
+pub fn format_rating_order(order: &[String]) -> String {
+    normalize_rating_order(order).join(",")
+}
+
+/// `moveRatingProvider`: the order with `from` moved onto the place of `to`; `None` when nothing
+/// moves.
+pub fn move_rating_provider(order: &[String], from: &str, to: &str) -> Option<Vec<String>> {
+    if from == to {
+        return None;
+    }
+    let mut order = normalize_rating_order(order);
+    let from = order.iter().position(|provider| provider == from)?;
+    let to = order.iter().position(|provider| provider == to)?;
+    let provider = order.remove(from);
+    order.insert(to, provider);
+    Some(order)
+}
+
 /// `MdbListSettings`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,6 +150,8 @@ pub struct MdbListSettings {
     pub use_audience: bool,
     pub use_mal: bool,
     pub show_on_hero: bool,
+    /// The display order of the providers, all of them.
+    pub rating_order: Vec<String>,
     pub account_scope: Option<MdbListAuthScope>,
 }
 
@@ -123,6 +169,7 @@ impl Default for MdbListSettings {
             use_audience: true,
             use_mal: true,
             show_on_hero: false,
+            rating_order: parse_rating_order(None),
             account_scope: None,
         }
     }
@@ -150,6 +197,7 @@ impl MdbListSettings {
             use_audience: boolean(USE_AUDIENCE_KEY, true),
             use_mal: boolean(USE_MAL_KEY, true),
             show_on_hero: boolean(SHOW_ON_HERO_KEY, false),
+            rating_order: parse_rating_order(get(RATING_ORDER_KEY).as_deref()),
             account_scope: None,
         }
     }
@@ -197,10 +245,9 @@ impl MdbListSettings {
     }
 
     pub fn enabled_providers_in_priority_order(&self) -> Vec<String> {
-        PROVIDER_PRIORITY_ORDER
-            .iter()
+        normalize_rating_order(&self.rating_order)
+            .into_iter()
             .filter(|provider| self.is_provider_enabled(provider))
-            .map(|provider| provider.to_string())
             .collect()
     }
 }
@@ -752,6 +799,74 @@ pub async fn external_ratings<E: MdbListHttpEngine + 'static>(
 mod tests {
     use super::super::auth::test_support::Harness;
     use super::*;
+
+    #[test]
+    fn rating_order_drops_unknown_and_repeated_providers_and_adds_the_missing() {
+        assert_eq!(
+            normalize_rating_order(["audience", "imdb", "unknown", "imdb", "metacritic"]),
+            [
+                "audience",
+                "imdb",
+                "metacritic",
+                "tmdb",
+                "tomatoes",
+                "trakt",
+                "letterboxd",
+                "mal"
+            ]
+        );
+        assert_eq!(
+            parse_rating_order(Some("audience, imdb, metacritic, tomatoes")),
+            [
+                "audience",
+                "imdb",
+                "metacritic",
+                "tomatoes",
+                "tmdb",
+                "trakt",
+                "letterboxd",
+                "mal"
+            ]
+        );
+        assert_eq!(parse_rating_order(None), PROVIDER_PRIORITY_ORDER);
+        assert_eq!(parse_rating_order(Some("  ")), PROVIDER_PRIORITY_ORDER);
+    }
+
+    #[test]
+    fn enabled_providers_follow_the_custom_order() {
+        let stored = [
+            (RATING_ORDER_KEY, "imdb,metacritic,tomatoes"),
+            (USE_TMDB_KEY, "false"),
+            (USE_TRAKT_KEY, "false"),
+            (USE_LETTERBOXD_KEY, "false"),
+            (USE_AUDIENCE_KEY, "false"),
+            (USE_MAL_KEY, "false"),
+        ];
+        let settings = MdbListSettings::load(|key| {
+            stored
+                .iter()
+                .find(|(stored, _)| *stored == key)
+                .map(|(_, value)| value.to_string())
+        });
+        assert_eq!(
+            settings.enabled_providers_in_priority_order(),
+            ["imdb", "metacritic", "tomatoes"]
+        );
+    }
+
+    #[test]
+    fn moving_a_provider_takes_the_place_of_the_other() {
+        let order = parse_rating_order(None);
+        let first = move_rating_provider(&order, PROVIDER_AUDIENCE, PROVIDER_IMDB).unwrap();
+        assert_eq!(
+            format_rating_order(&first),
+            "audience,imdb,tmdb,tomatoes,metacritic,trakt,letterboxd,mal"
+        );
+        let down = move_rating_provider(&order, PROVIDER_IMDB, PROVIDER_TOMATOES).unwrap();
+        assert_eq!(down[..3], ["tmdb", "tomatoes", "imdb"]);
+        assert!(move_rating_provider(&order, PROVIDER_IMDB, PROVIDER_IMDB).is_none());
+        assert!(move_rating_provider(&order, "unknown", PROVIDER_IMDB).is_none());
+    }
 
     fn rating(source: &str, value: f64, is_certified: bool) -> MetaExternalRating {
         MetaExternalRating {

@@ -203,28 +203,28 @@ fn anime_removal_uses_shows_array_and_contains_no_response_only_or_watch_fields(
 
 #[test]
 fn scrobble_payload_clamps_progress_and_uses_type_specific_wrappers() {
-    let movie_body = object(&build_scrobble_body(&TrackingScrobbleEvent {
-        media: movie(),
-        progress_percent: 105.129,
-    }));
+    let movie_body = object(&build_scrobble_body(&TrackingScrobbleEvent::new(
+        movie(),
+        105.129,
+    )));
     assert_eq!(movie_body["progress"].as_f64(), Some(100.0));
     assert!(movie_body.contains_key("movie"));
     assert!(!movie_body.contains_key("show"));
 
-    let tv_style = object(&build_scrobble_body(&TrackingScrobbleEvent {
-        media: anime(Some(episode(Some(2), 4))),
-        progress_percent: 42.236,
-    }));
+    let tv_style = object(&build_scrobble_body(&TrackingScrobbleEvent::new(
+        anime(Some(episode(Some(2), 4))),
+        42.236,
+    )));
     assert_eq!(tv_style["progress"].as_f64(), Some(42.24));
     assert!(tv_style.contains_key("show"));
     assert!(!tv_style.contains_key("anime"));
     assert_eq!(tv_style["episode"]["season"], 2);
     assert_eq!(tv_style["episode"]["number"], 4);
 
-    let native = object(&build_scrobble_body(&TrackingScrobbleEvent {
-        media: anime(Some(episode(None, 4))),
-        progress_percent: 42.236,
-    }));
+    let native = object(&build_scrobble_body(&TrackingScrobbleEvent::new(
+        anime(Some(episode(None, 4))),
+        42.236,
+    )));
     assert!(native.contains_key("anime"));
     assert!(!native.contains_key("show"));
     assert!(native["episode"].get("season").is_none());
@@ -271,10 +271,7 @@ async fn service_reports_partial_not_found_and_returns_duplicate_stop_as_scrobbl
     let scrobble = service
         .scrobble(
             TrackingScrobbleAction::Stop,
-            &TrackingScrobbleEvent {
-                media: movie(),
-                progress_percent: 90.0,
-            },
+            &TrackingScrobbleEvent::new(movie(), 90.0),
         )
         .await
         .unwrap();
@@ -331,10 +328,7 @@ async fn service_leaves_failed_scrobble_retry_to_the_next_player_event() {
     let result = service(&engine)
         .scrobble(
             TrackingScrobbleAction::Pause,
-            &TrackingScrobbleEvent {
-                media: movie(),
-                progress_percent: 45.0,
-            },
+            &TrackingScrobbleEvent::new(movie(), 45.0),
         )
         .await;
     assert!(result.is_err());
@@ -351,10 +345,7 @@ async fn successful_pause_returns_local_reconciliation_data() {
     let result = service(&engine)
         .scrobble(
             TrackingScrobbleAction::Pause,
-            &TrackingScrobbleEvent {
-                media: movie(),
-                progress_percent: 45.0,
-            },
+            &TrackingScrobbleEvent::new(movie(), 45.0),
         )
         .await
         .unwrap();
@@ -374,10 +365,7 @@ async fn low_progress_stop_returns_a_paused_playback() {
     let result = service(&engine)
         .scrobble(
             TrackingScrobbleAction::Stop,
-            &TrackingScrobbleEvent {
-                media: movie(),
-                progress_percent: 30.0,
-            },
+            &TrackingScrobbleEvent::new(movie(), 30.0),
         )
         .await
         .unwrap();

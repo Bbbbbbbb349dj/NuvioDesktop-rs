@@ -24,7 +24,7 @@ pub(super) struct State {
 }
 
 /// The headers of a retry, handed to the next `open` (`attachSource(source.copy(…))`).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Retry {
     requested: Headers,
     sent: Headers,
@@ -39,8 +39,9 @@ impl PlayerHost {
         session: u64,
         source_url: &str,
         headers: &[(String, String)],
+        retry: Option<Retry>,
     ) -> Headers {
-        let state = match lock(&self.pending_user_agent_retry).take() {
+        let state = match retry {
             Some(retry) => State {
                 session,
                 source_url: source_url.to_owned(),
@@ -122,14 +123,16 @@ impl PlayerHost {
             if from_cache { "browser" } else { "fallback" },
             http_status.unwrap_or_default()
         );
-        *lock(&self.pending_user_agent_retry) = Some(retry);
+        replacement.reopen = Some(super::lifecycle::Reopen {
+            session,
+            user_agent: Some(retry),
+        });
         let open_app = app.clone();
         std::thread::spawn(move || {
             use tauri::Manager;
             let host = open_app.state::<PlayerHost>();
             if let Err(error) = host.open(&open_app, replacement) {
                 log::warn!("User-Agent retry failed to open: {error}");
-                lock(&host.pending_user_agent_retry).take();
             }
         });
         true

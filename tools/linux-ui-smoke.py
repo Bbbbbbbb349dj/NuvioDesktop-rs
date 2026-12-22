@@ -48,6 +48,7 @@ FIXTURES = r"""
         case "auth_status": return { configured: true, user: null };
         case "auth_guest": return { configured: true, user: { id: "guest", is_anonymous: true } };
         case "home_catalog_settings_get": return { heroEnabled: false, items: [] };
+        case "home_catalog_settings_read": return { profile: 1, revision: "1:empty", settings: { heroEnabled: false, items: [] } };
         case "collections_list":
         case "servers_home_definitions":
         case "addon_list":

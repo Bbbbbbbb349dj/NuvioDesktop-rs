@@ -1,6 +1,8 @@
 //! Port of Trakt authentication (`TraktAuthRepository.kt`), scrobbling
 //! (`TraktScrobbleRepository.kt`) and ID/comment models (`upstream/Dev` @ `3bc13a527`).
 
+use crate::completion::TRACKING_COMPLETION_BAR_PERCENT;
+use crate::tracking_media::{TrackingScrobbleAction, TrackingScrobbleEvent};
 use nuvio_net::HttpClient;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -243,22 +245,8 @@ pub struct TraktUserProfile {
 
 pub use crate::trakt_ids::{TraktExternalIds, parse_trakt_content_ids};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TraktScrobbleAction {
-    Start,
-    Pause,
-    Stop,
-}
-
-impl TraktScrobbleAction {
-    pub fn wire_value(self) -> &'static str {
-        match self {
-            Self::Start => "start",
-            Self::Pause => "pause",
-            Self::Stop => "stop",
-        }
-    }
-}
+/// `TrackingScrobbleAction`, as the Trakt calls name it.
+pub type TraktScrobbleAction = TrackingScrobbleAction;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TraktScrobbleItem {
@@ -376,10 +364,36 @@ struct ScrobbleStamp {
 
 #[derive(Debug, Default)]
 pub struct ScrobbleDeduper {
+    /// `lastCompletedPlaybackId`.
+    last_completed_playback_id: i64,
     last: Option<ScrobbleStamp>,
 }
 
+/// A stop from the bar up of a playback the player identified.
+fn completes_playback(action: TraktScrobbleAction, event: &TrackingScrobbleEvent) -> bool {
+    action == TraktScrobbleAction::Stop
+        && event.progress_percent >= TRACKING_COMPLETION_BAR_PERCENT
+        && event.playback_id != 0
+}
+
 impl ScrobbleDeduper {
+    /// `scrobble`'s gate: a start past the completion bar is no new viewing (Trakt would record the
+    /// watch twice, through the start and through the stop that ends it), and one playback completes
+    /// once.
+    pub fn allows(&self, action: TraktScrobbleAction, event: &TrackingScrobbleEvent) -> bool {
+        if action == TraktScrobbleAction::Start && event.progress_percent >= TRACKING_COMPLETION_BAR_PERCENT {
+            return false;
+        }
+        !(completes_playback(action, event) && event.playback_id == self.last_completed_playback_id)
+    }
+
+    /// Records the completion of a stop that Trakt took.
+    pub fn record_completion(&mut self, action: TraktScrobbleAction, event: &TrackingScrobbleEvent) {
+        if completes_playback(action, event) {
+            self.last_completed_playback_id = event.playback_id;
+        }
+    }
+
     pub fn should_skip(
         &self,
         profile_id: i32,
@@ -1161,6 +1175,34 @@ mod tests {
         // A stop right after a start on the same item and profile is never skipped.
         deduper.record(1, TraktScrobbleAction::Start, "movie:tt1:0".into(), 10.0, 1_000);
         assert!(!deduper.should_skip(1, TraktScrobbleAction::Stop, "movie:tt1:0", 10.0, 2_000));
+    }
+
+    #[test]
+    fn a_start_past_the_bar_and_a_second_completion_of_one_playback_are_not_sent() {
+        let event = |progress_percent, playback_id| TrackingScrobbleEvent {
+            playback_id,
+            ..TrackingScrobbleEvent::new(
+                crate::tracking_media::build_tracking_media_reference(
+                    "movie", "tt1", None, None, None, None, None, None,
+                ),
+                progress_percent,
+            )
+        };
+        let mut deduper = ScrobbleDeduper::default();
+        assert!(deduper.allows(TraktScrobbleAction::Start, &event(79.9, 5)));
+        assert!(!deduper.allows(TraktScrobbleAction::Start, &event(80.0, 5)));
+
+        assert!(deduper.allows(TraktScrobbleAction::Stop, &event(96.0, 5)));
+        // Not sent (Trakt was unreachable): the next stop still goes out.
+        assert!(deduper.allows(TraktScrobbleAction::Stop, &event(96.0, 5)));
+        deduper.record_completion(TraktScrobbleAction::Stop, &event(96.0, 5));
+        assert!(!deduper.allows(TraktScrobbleAction::Stop, &event(100.0, 5)));
+        assert!(deduper.allows(TraktScrobbleAction::Stop, &event(100.0, 6)));
+        // A stop under the bar is only a position, and an unknown playback is never collapsed.
+        assert!(deduper.allows(TraktScrobbleAction::Stop, &event(40.0, 5)));
+        assert!(deduper.allows(TraktScrobbleAction::Stop, &event(100.0, 0)));
+        deduper.record_completion(TraktScrobbleAction::Stop, &event(40.0, 6));
+        assert!(deduper.allows(TraktScrobbleAction::Stop, &event(100.0, 6)));
     }
 
     #[tokio::test]

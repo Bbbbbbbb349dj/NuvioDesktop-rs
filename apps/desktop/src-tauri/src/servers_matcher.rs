@@ -208,6 +208,16 @@ fn title_name(meta: &MetaDetails) -> Option<TitleName> {
     })
 }
 
+/// How the log names a library: by its place in the server's list. The name is the owner's own
+/// (LOG-09).
+fn library_label(connection: &ServerConnection, library: &ServerLibrary) -> String {
+    connection
+        .libraries
+        .iter()
+        .position(|known| known.id == library.id)
+        .map_or_else(|| "library".to_owned(), |at| format!("library #{}", at + 1))
+}
+
 fn system_now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -733,9 +743,9 @@ impl ServerMatcher {
             }
             Err(_) => {
                 log::warn!(
-                    "{} library {} was not indexed within {}ms",
+                    "{} {} was not indexed within {}ms",
                     connection.provider_id,
-                    library.name,
+                    library_label(connection, library),
                     INDEX_WAIT_MS
                 );
                 Err(ServerError::Failure(ServerFailure::Incomplete))
@@ -754,7 +764,7 @@ impl ServerMatcher {
         let connection_id = connection.id.clone();
         let provider_id = connection.provider_id.clone();
         let library = library.clone();
-        let library_name = library.name.clone();
+        let label = library_label(connection, &library);
         let started_at = build.started_at_ms;
         let now_ms = self.now_ms.clone();
         let failed = build.failed.clone();
@@ -764,16 +774,13 @@ impl ServerMatcher {
             let result = fetch_entries(&api, &connection_id, &library).await;
             match &result {
                 Ok(entries) => log::info!(
-                    "Indexed {} items in {provider_id} library {library_name} in {}ms",
+                    "Indexed {} items in {provider_id} {label} in {}ms",
                     entries.len(),
                     now_ms() - started_at
                 ),
                 Err(error) => {
                     failed.store(true, Ordering::SeqCst);
-                    log::warn!(
-                        "Indexing {provider_id} library {library_name} failed: {}",
-                        error.failure()
-                    );
+                    log::warn!("Indexing {provider_id} {label} failed: {}", error.failure());
                 }
             }
             let mapped = result

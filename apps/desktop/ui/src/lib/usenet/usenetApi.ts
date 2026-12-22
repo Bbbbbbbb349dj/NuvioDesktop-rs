@@ -125,6 +125,7 @@ export interface UsenetSourceConfiguration {
   indexerFallback: boolean;
   hideDuplicates: boolean;
   showReleaseNames: boolean;
+  useStreamFormatter: boolean;
   availableFirst: boolean;
   progressiveResults: boolean;
   addonsAbove: string[] | null;

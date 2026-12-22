@@ -7,7 +7,21 @@ import {
   showLaunchScreen,
   createContentGenerationDeadline,
   INITIAL_HOME_TIMEOUT_MS,
+  shouldShowInitialHomeLoading,
 } from "../apps/desktop/ui/src/lib/home/homeInitialContent.ts";
+
+// TST-16: after the first sign-in the pulled addons wait for their manifests. Like
+// `shouldShowInitialHomeLoading` (`HomeModels.kt:61-65`), Home shows its skeleton until a manifest
+// is in, not "no sources", and the launch gate does not release on that empty state.
+test("home keeps loading while an addon manifest is still being fetched", () => {
+  assert.equal(shouldShowInitialHomeLoading(false, true, false), true);
+  assert.equal(shouldShowInitialHomeLoading(false, false, true), true);
+  assert.equal(shouldShowInitialHomeLoading(false, false, false), false);
+  assert.equal(shouldShowInitialHomeLoading(true, true, true), false);
+  const noSources = showNoSources(false, false, false);
+  assert.equal(initialContentReady(false, noSources, shouldShowInitialHomeLoading(false, true, false)), false);
+  assert.equal(initialContentReady(false, noSources, shouldShowInitialHomeLoading(false, false, false)), true);
+});
 
 test("initial content gate releases on rows or on settled no-sources", () => {
   assert.equal(showNoSources(false, false, false), true);

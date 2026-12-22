@@ -20,10 +20,10 @@ use serde_json::Value;
 use super::matcher::verified_title_matches;
 use super::models::{
     ServerCandidate, ServerCapability, ServerDownload, ServerEpisode, ServerError, ServerFailure,
-    ServerIndexEntry, ServerItemDetails, ServerLibrary, ServerMediaKind, ServerPage, ServerPlayMethod,
-    ServerPlaybackEvent, ServerPlaybackEventType, ServerPlaybackRequest, ServerPlaybackSession,
-    ServerPlaybackTarget, ServerPlayerCapabilities, ServerSession, ServerSignIn, ServerTitle,
-    ServerTitleQuery, ServerTrack, ServerUserState,
+    ServerIndexEntry, ServerItemDetails, ServerLibrary, ServerMediaFacts, ServerMediaKind, ServerPage,
+    ServerPlayMethod, ServerPlaybackEvent, ServerPlaybackEventType, ServerPlaybackRequest,
+    ServerPlaybackSession, ServerPlaybackTarget, ServerPlayerCapabilities, ServerSession, ServerSignIn,
+    ServerTitle, ServerTitleQuery, ServerTrack, ServerUserState,
 };
 use super::provider::ServerProvider;
 
@@ -220,6 +220,9 @@ pub struct MediaSource {
     pub container: Option<String>,
     #[serde(default)]
     pub size: Option<i64>,
+    /// Bits per second.
+    #[serde(default)]
+    pub bitrate: Option<i64>,
     #[serde(default)]
     pub e_tag: Option<String>,
     #[serde(default)]
@@ -255,6 +258,14 @@ pub struct MediaStream {
     pub language: Option<String>,
     #[serde(default)]
     pub display_title: Option<String>,
+    /// The track's own title, free text its owner sets; `DisplayTitle` starts with it when set.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// An audio track's format in full: "Dolby TrueHD + Dolby Atmos", "DTS-HD MA".
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub channel_layout: Option<String>,
     #[serde(default)]
     pub width: Option<i32>,
     #[serde(default)]
@@ -810,12 +821,17 @@ impl MediaBrowserMapper {
                         .as_deref()
                         .is_some_and(|kind| kind.eq_ignore_ascii_case("Video"))
                 });
-                let audio = source.media_streams.iter().find(|stream| {
-                    stream
-                        .kind
-                        .as_deref()
-                        .is_some_and(|kind| kind.eq_ignore_ascii_case("Audio"))
-                });
+                let audios: Vec<&MediaStream> = source
+                    .media_streams
+                    .iter()
+                    .filter(|stream| {
+                        stream
+                            .kind
+                            .as_deref()
+                            .is_some_and(|kind| kind.eq_ignore_ascii_case("Audio"))
+                    })
+                    .collect();
+                let audio = audios.first().copied();
                 let source_name = source.name.clone().unwrap_or_default();
                 let title = if !source_name.trim().is_empty() && sources.len() > 1 {
                     source_name.clone()
@@ -851,6 +867,7 @@ impl MediaBrowserMapper {
                         after_slash.rsplit('\\').next().unwrap_or(after_slash).to_string()
                     }),
                     size_bytes: source.size,
+                    media: media_facts(source, video, &audios),
                 }
             })
             .collect()
@@ -2292,6 +2309,42 @@ impl<const EMBY: bool> MediaBrowserProvider<EMBY> {
     }
 }
 
+/// The version's facts for the stream formatter.
+fn media_facts(
+    source: &MediaSource,
+    video: Option<&MediaStream>,
+    audios: &[&MediaStream],
+) -> ServerMediaFacts {
+    // DisplayTitle starts with the track's title, its owner's free text, when it has one; what that
+    // title already says is left out of the rest, so the format comes from the standard fields too.
+    let display = |stream: &MediaStream| {
+        ServerMediaFacts::without_title(stream.display_title.as_deref(), stream.title.as_deref())
+    };
+    let mut labels: Vec<String> = video.and_then(display).into_iter().collect();
+    for audio in audios {
+        labels.extend(
+            [
+                display(audio),
+                audio.codec.clone(),
+                audio.profile.clone(),
+                audio.channel_layout.clone(),
+                audio.language.clone(),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+    }
+    ServerMediaFacts {
+        resolution: video.and_then(|stream| ServerMediaFacts::lines(stream.width, stream.height)),
+        video_codec: ServerMediaFacts::codec_label(video.and_then(|stream| stream.codec.as_deref())),
+        labels,
+        bitrate_kbps: source
+            .bitrate
+            .filter(|bitrate| *bitrate > 0)
+            .map(|bitrate| bitrate / 1000),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2384,7 +2437,9 @@ mod tests {
           "BackdropImageTags": ["b1"],
           "MediaSources": [
             {"Id": "ms1", "Name": "4K Remux", "Path": "/media/movie.mkv", "Container": "mkv", "Size": 50000000000,
-             "MediaStreams": [{"Type": "Video", "Width": 3840, "Height": 1600, "DisplayTitle": "4K HEVC HDR"}]},
+             "Bitrate": 60000000,
+             "MediaStreams": [{"Type": "Video", "Codec": "hevc", "Width": 3840, "Height": 1600, "DisplayTitle": "4K HEVC HDR"},
+               {"Type": "Audio", "Codec": "truehd", "Language": "eng", "DisplayTitle": "English - Dolby TrueHD + Dolby Atmos - 7.1"}]},
             {"Id": "ms2", "Name": "1080p", "Path": "/media/movie-1080p.mp4", "Container": "mp4"}
           ]
         }"#;
@@ -2420,6 +2475,41 @@ mod tests {
         );
         assert_eq!(candidates[0].title, "4K Remux");
         assert_eq!(candidates[0].filename.as_deref(), Some("movie.mkv"));
+        let media = &candidates[0].media;
+        assert_eq!(media.resolution, Some(2160));
+        assert_eq!(media.video_codec.as_deref(), Some("HEVC"));
+        assert_eq!(media.bitrate_kbps, Some(60_000));
+        assert_eq!(
+            media.labels,
+            vec![
+                "4K HEVC HDR",
+                "English - Dolby TrueHD + Dolby Atmos - 7.1",
+                "truehd",
+                "eng"
+            ]
+        );
+        assert_eq!(candidates[1].media, ServerMediaFacts::default());
+        // DisplayTitle starts with the track's own title, free text its owner sets.
+        let titled: MediaSource = serde_json::from_str(
+            r#"{"Id": "ms3", "Path": "/media/movie.mkv",
+             "MediaStreams": [{"Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080,
+                 "Title": "Extended commentary cut", "DisplayTitle": "Extended commentary cut - 1080p H264 SDR"},
+               {"Type": "Audio", "Codec": "ac3", "Language": "eng", "Title": "Commentary with Stan Lee",
+                 "ChannelLayout": "stereo", "DisplayTitle": "Commentary with Stan Lee - English - Dolby Digital - Stereo"}]}"#,
+        )
+        .unwrap();
+        let mut commented = movie.clone();
+        commented.media_sources = vec![titled];
+        assert_eq!(
+            mapper.candidates(&commented)[0].media.labels,
+            vec![
+                "1080p H264 SDR",
+                "English - Dolby Digital - Stereo",
+                "ac3",
+                "stereo",
+                "eng"
+            ]
+        );
         let notice = MediaSource {
             id: "notice".into(),
             kind: Some("Placeholder".into()),

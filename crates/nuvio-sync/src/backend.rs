@@ -108,7 +108,7 @@ impl Backend {
         let client = Client::builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(60))
-            .user_agent(format!("NuvioMobile/{}", env!("CARGO_PKG_VERSION")))
+            .user_agent(nuvio_core::app_user_agent::app_user_agent())
             .build()
             .map_err(|_| AuthError::Configuration)?;
         Ok(Self {

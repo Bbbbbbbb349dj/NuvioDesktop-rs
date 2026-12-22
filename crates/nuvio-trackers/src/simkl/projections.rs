@@ -14,6 +14,7 @@ use super::models::{
     SimklPlaybackSession, SimklSyncSnapshot, hides_continue_watching,
 };
 use crate::progress::{WatchProgressEntry, build_playback_video_id};
+use crate::tracking::WatchProgressSource;
 use crate::tracking_media::{
     TrackingCatalogReference, TrackingEpisode, TrackingExternalIds, TrackingMediaKind,
     TrackingMediaReference, extract_tracking_year, parse_tracking_external_ids, tracking_media_kind,
@@ -978,6 +979,21 @@ pub fn is_watched_by_anime_video_id(snapshot: &SimklSyncSnapshot, video_id: &str
     })
 }
 
+/// `SimklAnimeWatchedFallback.isWatched`: Simkl's own history of a franchise-parent page, read
+/// only while Simkl is the watched source; an optimistic removal hides the episode until the next
+/// snapshot.
+pub fn is_watched_by_anime_fallback(
+    source: WatchProgressSource,
+    snapshot: &SimklSyncSnapshot,
+    optimistically_removed: &HashSet<String>,
+    video_id: &str,
+    episode: i32,
+) -> bool {
+    source == WatchProgressSource::Simkl
+        && !optimistically_removed.contains(video_id)
+        && is_watched_by_anime_video_id(snapshot, video_id, episode)
+}
+
 /// `TrackingMediaReference.resolveAnimeEpisodeForSimkl`: an anime episode with a per-season
 /// anime video id is sent with that id and its flat episode number.
 pub fn resolve_anime_episode_for_simkl(reference: &TrackingMediaReference) -> TrackingMediaReference {
@@ -1315,6 +1331,28 @@ mod tests {
         );
         assert!(is_watched_by_anime_video_id(&snapshot, "mal:50:2", 9));
         assert!(!is_watched_by_anime_video_id(&snapshot, "mal:50:3", 2));
+        // The fallback reads the Simkl history only while Simkl is the source.
+        let none = HashSet::new();
+        for source in [
+            WatchProgressSource::Trakt,
+            WatchProgressSource::Simkl,
+            WatchProgressSource::NuvioSync,
+            WatchProgressSource::MdbList,
+        ] {
+            assert_eq!(
+                is_watched_by_anime_fallback(source, &snapshot, &none, "mal:50:2", 2),
+                source == WatchProgressSource::Simkl,
+                "{source:?}"
+            );
+        }
+        let removed = HashSet::from(["mal:50:2".to_string()]);
+        assert!(!is_watched_by_anime_fallback(
+            WatchProgressSource::Simkl,
+            &snapshot,
+            &removed,
+            "mal:50:2",
+            2
+        ));
         let reference = snapshot.media_reference(
             IMDB,
             "mal:50",

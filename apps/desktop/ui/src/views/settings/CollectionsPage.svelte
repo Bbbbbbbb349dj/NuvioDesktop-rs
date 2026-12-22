@@ -154,9 +154,12 @@
   }
 
   async function persist(next: CollectionItem[], editedCollectionId: string | null = null) {
+    const previous = collections;
+    collections = next;
     try {
       collections = await collectionsSave(next, editedCollectionId);
     } catch (failure) {
+      collections = previous;
       console.warn("collections save failed", failure);
     }
   }
@@ -438,7 +441,7 @@
             addonId: cat.addonId,
             type: cat.type,
             catalogId: cat.catalogId,
-            genre: defaultCatalogGenre(cat.genreRequired, cat.genres),
+            genre: defaultCatalogGenre(cat.genreRequired, cat.genres, cat.defaultGenre),
           },
         ],
       };
@@ -1389,6 +1392,7 @@
                 class="icon-button muted drag-handle"
                 aria-label={t("action_reorder")}
                 title={t("action_reorder")}
+                data-drag-scroll-ignore
                 onpointerdown={(event) => startCollectionDrag(event, index)}
               >
                 <Icon name="dragHandle" size={20} />
@@ -1526,6 +1530,7 @@
                         class="icon-button muted drag-handle"
                         aria-label={t("action_reorder")}
                         title={t("action_reorder")}
+                        data-drag-scroll-ignore
                         onpointerdown={(event) => startFolderDrag(event, idx)}
                       >
                         <Icon name="dragHandle" size={20} />
@@ -2162,21 +2167,31 @@
     padding: 16px 20px;
   }
 
+  /* `CollectionManagementScreen`: the summary and each collection are a `NuvioSurfaceCard`
+     (`surface`, 24 dp corners, `cardPadding` 18 dp, no outline) (LXV-33). */
+  .management-body > .surface-card,
+  .collection-card {
+    border: 0;
+    padding: 18px;
+  }
+
   .summary-text {
     color: var(--nuvio-text-muted);
     font-size: calc(15px * var(--nuvio-font-scale));
     line-height: calc(22px * var(--nuvio-font-scale));
   }
 
+  /* `NuvioPrimaryButton`: 52 dp, `shapes.button` 16 dp, titleMedium 16 / 20 SemiBold (LXV-33). */
   .primary-button {
     width: 100%;
-    height: 48px;
+    height: 52px;
     border: 0;
     border-radius: 16px;
     background: var(--nuvio-accent);
     color: var(--nuvio-on-accent, #0d0d0d);
     font: inherit;
-    font-size: calc(15px * var(--nuvio-font-scale));
+    font-size: calc(16px * var(--nuvio-font-scale));
+    line-height: calc(20px * var(--nuvio-font-scale));
     font-weight: 600;
     cursor: pointer;
   }

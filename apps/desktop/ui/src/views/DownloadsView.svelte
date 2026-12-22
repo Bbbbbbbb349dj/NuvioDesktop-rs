@@ -299,7 +299,7 @@
         <FullscreenActionButton size={48} iconSize={24} />
         <button
           type="button"
-          class="icon-button"
+          class="icon-button folder"
           aria-label={t("downloads_open_directory")}
           title={t("downloads_open_directory")}
           onclick={() => void openDirectory()}
@@ -702,6 +702,12 @@
     background-clip: content-box;
     color: var(--nuvio-text);
     cursor: pointer;
+  }
+
+  /* The folder `Icon` sets no tint and `NuvioScreenHeader` provides no `LocalContentColor`, so it
+     draws in Compose's default black, as the official app shows it (LXV-27). */
+  .icon-button.folder {
+    color: #000;
   }
 
   :root:not([data-nav-active="true"]) .icon-button:hover {

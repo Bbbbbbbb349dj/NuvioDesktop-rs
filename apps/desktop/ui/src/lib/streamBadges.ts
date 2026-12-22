@@ -7,6 +7,32 @@ export interface StreamBadgeMatchPayload {
   matched: Record<string, { name: string; imageURL?: string }[]>;
 }
 
+/**
+ * The search a `stream-badges-matched` event belongs to: the kind and the id the search was sent
+ * with (an episode's video id since STR-11, not the series id), with its season and episode. The
+ * backend names its badge handle by the same four values (`stream_badges_key`).
+ */
+export interface StreamBadgeSearchKey {
+  kind: string;
+  id: string;
+  season: number | null;
+  episode: number | null;
+}
+
+/** Whether a badge event is for the search on screen (`null`: no search started yet). */
+export function streamBadgeEventMatches(
+  payload: Pick<StreamBadgeMatchPayload, "kind" | "id" | "season" | "episode">,
+  search: StreamBadgeSearchKey | null,
+): boolean {
+  return (
+    search !== null &&
+    payload.kind === search.kind &&
+    payload.id === search.id &&
+    payload.season === search.season &&
+    payload.episode === search.episode
+  );
+}
+
 export function streamBadgeMatchKey(stream: {
   behaviorHints?: { filename?: string | null };
   name?: string | null;

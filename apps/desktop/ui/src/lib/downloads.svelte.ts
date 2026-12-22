@@ -414,7 +414,17 @@ export async function findPlayableDownload(
 /** `MainAppContent.openDownloadedItem`: plays the local file with local subtitles + resume. */
 export async function openDownloadedItem(
   item: DownloadItem,
-  options: { startFromBeginning?: boolean; startPositionMs?: number | null; progressFraction?: number | null } = {},
+  options: {
+    startFromBeginning?: boolean;
+    startPositionMs?: number | null;
+    progressFraction?: number | null;
+    /**
+     * `launchPlaybackWithDownloadPreference(pauseDescription = …)` (`MainAppContent.kt:1052`): a
+     * download opened from Details or Continue Watching keeps the launch's description; the
+     * Downloads screen opens it without one (`openDownloadedItem`, `MainAppContent.kt:907`).
+     */
+    pauseDescription?: string | null;
+  } = {},
 ): Promise<boolean> {
   const localUri = await downloadsPlayableUri(item.id);
   if (!localUri) {
@@ -473,7 +483,7 @@ export async function openDownloadedItem(
         providerAddonId: item.providerAddonId,
         lastStreamTitle: item.streamTitle,
         lastStreamSubtitle: item.streamSubtitle,
-        pauseDescription: null,
+        pauseDescription: options.pauseDescription ?? null,
         lastSourceUrl: localUri,
       },
     });

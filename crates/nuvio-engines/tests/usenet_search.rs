@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use common::{CAPS, FakeIndexer, item, page};
 use futures::FutureExt;
 use futures::future::BoxFuture;
+use nuvio_engines::debrid::DebridSettings;
 use nuvio_engines::usenet::metadata::{
     UsenetEpisodeSummary, UsenetMetadataSource, UsenetSeriesDetails, UsenetTitleMetadata,
 };
@@ -90,6 +91,7 @@ fn service(clock: Arc<AtomicI64>, runtime: tokio::runtime::Handle) -> BuiltInUse
         stats: Arc::new(NoStats),
         catalog: None,
         size_badges: Arc::new(|| false),
+        stream_templates: Arc::new(|| None),
         clock_time: Arc::new(|at| format!("t{at}")),
         now: Arc::new(move || clock.load(Ordering::Acquire)),
         runtime,
@@ -212,4 +214,53 @@ fn nothing_is_searched_until_the_sources_are_ready() {
     });
     assert!(updates.is_empty());
     assert_eq!(server.requests.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn the_stream_formatter_names_and_describes_results_when_switched_on() {
+    let indexer = FakeIndexer::start(Arc::new(|target: &str| {
+        if target.contains("t=caps") {
+            return (200, vec![], CAPS.into());
+        }
+        (
+            200,
+            vec![],
+            page(&[item("Test.Movie.2020.2160p.WEB-DL.DDP5.1.H.265-GRP", 1)], 1),
+        )
+    }));
+    let runtime = runtime();
+    let mut service = service(
+        Arc::new(AtomicI64::new(1_700_000_000_000)),
+        runtime.handle().clone(),
+    );
+    // The default name, with a description of its own.
+    service.stream_templates = Arc::new(|| {
+        Some(DebridSettings {
+            stream_description_template: "{stream.releaseGroup}".into(),
+            ..DebridSettings::default()
+        })
+    });
+    let search = |config: &UsenetSourceConfiguration| {
+        let mut updates: Vec<UsenetSearchUpdate> = Vec::new();
+        runtime.block_on(async {
+            service
+                .search(config, &params(), &mut |update| updates.push(update))
+                .await;
+        });
+        updates
+            .into_iter()
+            .rev()
+            .find_map(|update| update.group)
+            .unwrap()
+            .streams
+            .remove(0)
+    };
+    let mut config = config(vec![indexer.indexer()]);
+    let usual = search(&config);
+    assert_eq!(usual.name.as_deref(), Some("4K WEB-DL • HEVC"));
+    config.use_stream_formatter = true;
+    let formatted = search(&config);
+    assert_eq!(formatted.name.as_deref(), Some("2160p Usenet"));
+    assert_eq!(formatted.description.as_deref(), Some("GRP"));
+    assert_eq!(formatted.title, usual.title);
 }

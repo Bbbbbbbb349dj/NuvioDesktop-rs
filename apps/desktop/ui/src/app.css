@@ -18,10 +18,48 @@ html :focus-visible * {
    candidates keep working. */
 
 /* The profile and sign-in gates precede the shell's navigation-ring manager.
-   Keep a visible tab stop in WebKitGTK until the app draws its own ring. */
-:root[data-platform="linux"]:not([data-nav-active="true"]) :focus-visible {
+   Keep a visible tab stop in WebKitGTK until the app draws its own ring. Only on the gates:
+   WebKitGTK matches :focus-visible for the focus the shell gets at start-up, which drew a ring
+   around the first sidebar item that the official app and WebView2 never show (LXV-10). */
+:root[data-platform="linux"]:not([data-nav-active="true"]):not(:has(.shell)) :focus-visible {
   outline: 2px solid var(--nuvio-focus-ring) !important;
   outline-offset: 2px;
+}
+
+/* A failed image paints nothing, as Compose's `AsyncImage` does; WebKitGTK would draw a
+   broken-image icon, the alt text and a grey frame. `main.ts` sets the mark (LXV-12). */
+:root[data-platform="linux"] img[data-load-failed] {
+  visibility: hidden;
+}
+
+/* Compose's default `LineHeightStyle` (Proportional, `Trim.Both`) drops the half-leading above
+   the first line and below the last line of every `Text`, so a text block is as tall as its
+   font's ascent + descent plus the inner line gaps. CSS keeps the full line height, which made
+   every row, header and card taller than the official app (a settings row 10 px, the
+   title-to-subtitle gap 5 px). `text-box` trims a block the same way (LXV-15). Compose trims on
+   Windows too (settings rows were 100 px against the official app's 90 px), and WebView2
+   supports `text-box` (Chromium 133+), so Windows trims as well (WIN-01). */
+:root:is([data-platform="linux"], [data-platform="windows"]) * {
+  text-box: trim-both text;
+}
+
+/* Trimming cuts a line to the font's text edges, so a block whose line holds an image, an icon or
+   another atomic inline (the wordmark) collapsed to the text height and its picture overflowed
+   (the profile picker sat 16 px high). Compose has no line box around such content, so those
+   blocks keep their full height (LXV-32). Form controls are atomic inlines too: the box around
+   the TMDB and MDBList key fields and their Save buttons collapsed, so the field covered the
+   description and the button (LXV-35). */
+:root:is([data-platform="linux"], [data-platform="windows"])
+  :has(> :is(img, svg, picture, video, canvas, input, textarea, select, button, .member-wordmark)) {
+  text-box: normal;
+}
+
+/* A text field is never on a trimmed line, at any depth: a block trims the first and last line
+   of its block descendants too, and an inline wrapper (a label around its input) puts the field
+   on the block's own line, so keeping only the direct parent whole left such fields collapsed
+   and overlapping their labels (TST-25, after LXV-35). Plain text rows still trim. */
+:root:is([data-platform="linux"], [data-platform="windows"]) :has(:is(input, textarea, select)) {
+  text-box: normal;
 }
 
 /* Don't composite large live blurs over scrolling artwork in WebKitGTK.
@@ -241,6 +279,60 @@ select {
   to {
     background-position-x: 100vw;
   }
+}
+
+/* TST-12: upstream has no `SelectionContainer` (`git grep SelectionContainer 9419c682c`: no match),
+   so no Compose text can be selected on desktop; only `BasicTextField`/`TextField` content can.
+   A press-and-drag anywhere must not select text, cards or avatars, and images or links must not
+   start a native drag ghost (Compose has no platform drag source). */
+html {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+input,
+textarea,
+[contenteditable]:not([contenteditable="false"]) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+img,
+a,
+svg,
+video {
+  -webkit-user-drag: none;
+}
+
+/* TST-11/33: lists with `desktopVerticalDragScroll` pan vertical touch/pen drags themselves and
+   horizontal rails with `desktopDragScroll` pan horizontal touch/pen drags themselves, both with
+   Compose's slop and fling (`scrollable`). A rail inside a vertical list yields neither axis to
+   native panning (`pinch-zoom`) so both actions see uninterrupted pointer moves and resolve
+   axis-lock like Compose; standalone rails keep native vertical pan (`pan-y pinch-zoom`). A banner
+   with `desktopDragSwipe` takes horizontal drags the same way (TCH-01). Text fields, dialogs,
+   menus and sliders keep native behaviour. */
+:where([data-drag-scroll-y], [data-drag-scroll-y] *) {
+  touch-action: pan-x pinch-zoom;
+}
+
+:where([data-drag-scroll-x], [data-drag-scroll-x] *, [data-drag-swipe], [data-drag-swipe] *) {
+  touch-action: pan-y pinch-zoom;
+}
+
+:where(
+    [data-drag-scroll-y] :is([data-drag-scroll-x], [data-drag-swipe]),
+    [data-drag-scroll-y] :is([data-drag-scroll-x], [data-drag-swipe]) *
+  ) {
+  touch-action: pinch-zoom;
+}
+
+:where(
+    :is([data-drag-scroll-y], [data-drag-scroll-x])
+      :is(input, textarea, select, [contenteditable], [role="dialog"], [role="menu"], [role="listbox"], [role="slider"]),
+    :is([data-drag-scroll-y], [data-drag-scroll-x])
+      :is([role="dialog"], [role="menu"], [role="listbox"]) *
+  ) {
+  touch-action: auto;
 }
 
 ::selection {

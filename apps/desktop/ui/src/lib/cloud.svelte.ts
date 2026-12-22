@@ -60,9 +60,10 @@ export function onCloudChange(kinds: (keyof typeof cloudRevision)[], reload: () 
   });
 }
 
-/** An addon installed outside the Addons page (deep link): the page reloads its list. */
+/** An addon installed outside the Addons page (deep link): screens reading addons reload. */
 export function notifyLocalAddonsChange() {
   cloudRevision.addonState += 1;
+  cloudRevision.addons += 1;
 }
 
 /** A local library change (add or remove here): the screens reading the library reload. */

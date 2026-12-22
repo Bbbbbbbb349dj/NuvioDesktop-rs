@@ -528,7 +528,8 @@ impl SkipSegments {
     }
 
     /// The player's lookup (`PlayerScreenRuntimeEffects`): a movie by its ids, an episode by its
-    /// video id; nothing while skipping is off.
+    /// video id. `requireSkipIntroEnabled = false`: the caller shows skip buttons only while they
+    /// are on.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn intervals_for(
         &self,
@@ -541,23 +542,20 @@ impl SkipSegments {
         episode: Option<i32>,
         imdb_from_content: Option<String>,
     ) -> Vec<SkipInterval> {
-        if !settings.skip_intro_enabled {
-            return Vec::new();
-        }
         let context = Context {
             api,
             settings,
             introdb_url: crate::api::introdb_base_url(),
         };
-        if is_movie {
-            return self.movie_intervals(&context, parent_meta_id, video_id).await;
-        }
-        let Some(lookup) =
-            nuvio_player::skip_sources::resolve_skip_interval_lookup(Some(video_id), season, episode)
-        else {
-            return Vec::new();
-        };
         let lookup_future = async {
+            if is_movie {
+                return self.movie_intervals(&context, parent_meta_id, video_id).await;
+            }
+            let Some(lookup) =
+                nuvio_player::skip_sources::resolve_skip_interval_lookup(Some(video_id), season, episode)
+            else {
+                return Vec::new();
+            };
             match lookup {
                 SkipIntervalLookup::Imdb {
                     imdb_id,
@@ -599,6 +597,32 @@ impl SkipSegments {
         .await
         .unwrap_or_default()
     }
+}
+
+/// `imdbFromContent` (`PlayerScreenRuntimeEffects.kt:714-719`): the title's IMDb id, else the one its
+/// meta names, which only the MAL and Kitsu lookups use (KEY-03).
+pub(crate) async fn imdb_from_content(
+    api: &ApiState,
+    parent_meta_type: &str,
+    parent_meta_id: &str,
+    video_id: &str,
+    season: Option<i32>,
+    episode: Option<i32>,
+) -> Option<String> {
+    if parent_meta_id.starts_with("tt") {
+        return Some(parent_meta_id.to_string());
+    }
+    let lookup = nuvio_player::skip_sources::resolve_skip_interval_lookup(Some(video_id), season, episode)?;
+    if matches!(lookup, SkipIntervalLookup::Imdb { .. }) {
+        return None;
+    }
+    tokio::time::timeout(
+        Duration::from_millis(nuvio_player::skip_sources::SKIP_INTERVAL_RESOLVE_TIMEOUT_MS),
+        crate::api::playing_meta_imdb_id(api, parent_meta_type, parent_meta_id),
+    )
+    .await
+    .ok()
+    .flatten()
 }
 
 /// `SkipIntroApi.submitIntro`: only with submissions on and an API key.

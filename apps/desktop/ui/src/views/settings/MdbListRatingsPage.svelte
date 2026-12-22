@@ -3,8 +3,11 @@
 
   import { onMount } from "svelte";
   import { onCloudChange } from "../../lib/cloud.svelte";
+  import Icon from "../../lib/Icon.svelte";
+  import { startPointerReorder } from "../../lib/pointerReorder";
   import SettingsOutlinedTextField from "../../lib/settings/SettingsOutlinedTextField.svelte";
   import SettingsSwitchRow from "../../lib/settings/SettingsSwitchRow.svelte";
+  import SettingsSwitchVisual from "../../lib/settings/SettingsSwitchVisual.svelte";
   import {
     mdblistSettingsGet,
     mdblistSettingsUpdate,
@@ -13,7 +16,7 @@
   } from "../../lib/api";
 
   // Settings → Integrations → MDBList Ratings (`mdbListSettingsContent`). The hero and provider
-  // switches are enabled only while ratings are on.
+  // switches and the providers' drag handles are enabled only while ratings are on.
 
   type ProviderKey =
     | "useImdb"
@@ -37,6 +40,9 @@
   ];
 
   let settings = $state<MdbListSettings | null>(null);
+  const orderedProviders = $derived(
+    (settings?.ratingOrder ?? []).flatMap((id) => PROVIDERS.find((provider) => provider.id === id) ?? []),
+  );
   // `rememberSaveable(value)`: the draft restarts from the stored value whenever it changes.
   let apiKeyDraft = $state("");
 
@@ -77,6 +83,26 @@
   function saveApiKey() {
     apiKeyDraft = apiKeyDraft.trim();
     void update({ apiKey: apiKeyDraft }, { apiKey: apiKeyDraft });
+  }
+
+  // `moveSettingsListRow`: the dragged provider takes the place of the one it is dropped on.
+  let providerListEl = $state<HTMLDivElement | null>(null);
+  function startProviderDrag(event: PointerEvent, index: number) {
+    startPointerReorder({
+      event,
+      listEl: providerListEl,
+      itemSelector: ".provider-row",
+      startIndex: index,
+      onCommit: (fromIndex, toIndex) => {
+        const from = orderedProviders[fromIndex]?.id;
+        const to = orderedProviders[toIndex]?.id;
+        if (!settings || !from || !to || from === to) return;
+        const ratingOrder = settings.ratingOrder.filter((id) => id !== from);
+        ratingOrder.splice(settings.ratingOrder.indexOf(to), 0, from);
+        void update({ moveRatingProvider: [from, to] }, { ratingOrder });
+      },
+      onEnd: () => {},
+    });
   }
 </script>
 
@@ -128,21 +154,44 @@
     </div>
   </section>
 
-  <section class="settings-section">
-    <h3 class="section-label">{t("settings_mdb_section_rating_providers")}</h3>
-    <div class="group">
-      {#each PROVIDERS as provider, index (provider.id)}
-        {#if index > 0}<div class="divider"></div>{/if}
-        <SettingsSwitchRow
-          title={t(provider.titleKey)}
-          checked={settings[provider.key]}
-          enabled={settings.enabled}
-          onchange={(checked) =>
-            void update({ provider: [provider.id, checked] }, { [provider.key]: checked } as Partial<MdbListSettings>)}
-        />
-      {/each}
-    </div>
-  </section>
+  <div class="provider-header">
+    <h3 class="section-label bare">{t("settings_mdb_section_rating_providers")}</h3>
+    <p>{t("settings_mdb_rating_order_description")}</p>
+  </div>
+  <!-- `settingsCardSegment`: the rows form one card, divided like a settings group. -->
+  <div class="group" bind:this={providerListEl}>
+    {#each orderedProviders as provider, index (provider.id)}
+      {#if index > 0}<div class="divider"></div>{/if}
+      <!-- `MdbListRatingProviderRow` (tablet): 20 × 10 dp; the row toggles, the handle drags. -->
+      <div class="provider-row" class:enabled={settings.enabled}>
+        <button
+          type="button"
+          class="provider-toggle"
+          role="switch"
+          aria-checked={settings[provider.key]}
+          aria-label={t(provider.titleKey)}
+          disabled={!settings.enabled}
+          onclick={() => {
+            const checked = !settings?.[provider.key];
+            void update({ provider: [provider.id, checked] }, { [provider.key]: checked } as Partial<MdbListSettings>);
+          }}
+        >
+          <span class="provider-title" class:dimmed={!settings.enabled}>{t(provider.titleKey)}</span>
+          <SettingsSwitchVisual checked={settings[provider.key]} disabled={!settings.enabled} />
+        </button>
+        <button
+          type="button"
+          class="drag"
+          aria-label={t("settings_mdb_rating_reorder")}
+          disabled={!settings.enabled}
+          data-drag-scroll-ignore
+          onpointerdown={(event) => startProviderDrag(event, index)}
+        >
+          <Icon name="dragHandle" size={24} />
+        </button>
+      </div>
+    {/each}
+  </div>
 {/if}
 
 <style>
@@ -189,6 +238,83 @@
     color: var(--nuvio-text-muted);
     font-size: calc(12px * var(--nuvio-font-scale));
     line-height: calc(16px * var(--nuvio-font-scale));
+  }
+
+  /* The card-radius inset, 6 dp between the label and the bodySmall (default font, 0.4 sp) text. */
+  .provider-header {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 0 24px;
+  }
+
+  .provider-header p {
+    margin: 0;
+    color: var(--nuvio-text-muted);
+    font-family: system-ui, sans-serif;
+    font-size: calc(12px * var(--nuvio-font-scale));
+    line-height: calc(16px * var(--nuvio-font-scale));
+    letter-spacing: calc(0.4px * var(--nuvio-font-scale));
+  }
+
+  .provider-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-right: 20px;
+    background: var(--nuvio-surface);
+  }
+
+  :root:not([data-nav-active="true"]) .provider-row.enabled:hover {
+    background: color-mix(in srgb, var(--nuvio-text) 8%, var(--nuvio-surface));
+  }
+
+  .provider-toggle {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    min-width: 0;
+    min-height: 68px;
+    padding: 10px 0 10px 20px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .provider-toggle:focus-visible {
+    outline: 2px solid var(--nuvio-focus-ring);
+    outline-offset: -2px;
+  }
+
+  .provider-toggle:disabled {
+    cursor: default;
+  }
+
+  /* bodyLarge Medium in textPrimary, one line. */
+  .provider-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    padding-right: 12px;
+    color: var(--nuvio-text);
+    font-size: calc(15px * var(--nuvio-font-scale));
+    line-height: calc(22px * var(--nuvio-font-scale));
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .provider-title.dimmed,
+  .provider-row .drag:disabled {
+    opacity: 0.52;
+  }
+
+  .provider-row .drag:disabled {
+    cursor: default;
+    pointer-events: none;
   }
 
   /* Material 3 `Button`: 40 dp, full radius, 24 dp padding, labelLarge (14 / 20 SemiBold);

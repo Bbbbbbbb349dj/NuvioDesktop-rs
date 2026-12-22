@@ -3517,6 +3517,7 @@ dependencies = [
  "image",
  "log",
  "nuvio-core",
+ "regex",
  "reqwest",
  "thiserror 2.0.21",
  "tokio",

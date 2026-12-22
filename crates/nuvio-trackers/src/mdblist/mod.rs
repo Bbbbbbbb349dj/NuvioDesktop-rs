@@ -18,6 +18,8 @@
 //! - [`ratings`]: the ratings settings, client, decoder, batching repository and metadata
 //!   service (`MdbListSettings`, `MdbListRatingsClient`, `MdbListRatingsDecoder`,
 //!   `MdbListRatingsRepository`, `MdbListMetadataService`, `RottenTomatoesRating`).
+//! - [`services`]: the scrobble, playback clear and watched-history writes
+//!   (`MdbListScrobbleService`, `MdbListHistoryService`).
 //! - [`writes`]: mutation targets, the scrobble receipt and the watched-history payload and
 //!   receipt (`MdbListMutationTarget`, `MdbListScrobbleReceipt`, `MdbListHistoryPayload`).
 
@@ -28,6 +30,7 @@ pub mod library;
 pub mod library_models;
 pub mod projection;
 pub mod ratings;
+pub mod services;
 pub mod sync;
 pub mod sync_repository;
 pub mod user_ratings;

@@ -591,6 +591,7 @@
 
   /* bodySmall Medium, onSurfaceVariant. */
   .wide-meta {
+    font-family: system-ui, sans-serif;
     color: var(--nuvio-text-muted);
     line-height: 1.33;
     font-weight: 500;
@@ -607,6 +608,7 @@
 
   /* labelSmall Medium, onSurfaceVariant. */
   .wide-label {
+    font-family: system-ui, sans-serif;
     color: var(--nuvio-text-muted);
     line-height: 1.45;
     font-weight: 500;
@@ -638,6 +640,7 @@
   /* `UpNextBadge`: 12 dp corners and 8 × 4 dp (4 dp and 6 × 3 dp when compact), labelSmall
      Bold in white on the alert colour or the background at 80 %. */
   .up-next {
+    font-family: system-ui, sans-serif;
     flex: none;
     padding: 4px 8px;
     border-radius: 12px;
@@ -743,6 +746,7 @@
 
   /* labelSmall SemiBold, onSurfaceVariant. */
   .poster-code {
+    font-family: system-ui, sans-serif;
     flex: none;
     padding-left: 6px;
     color: var(--nuvio-text-muted);
@@ -800,6 +804,7 @@
 
   /* `titleSmall` SemiBold. */
   .title {
+    font-family: system-ui, sans-serif;
     line-height: 1.43;
     font-weight: 600;
   }
@@ -814,6 +819,7 @@
   }
 
   .meta.muted {
+    font-family: system-ui, sans-serif;
     font-weight: 500;
     color: color-mix(in srgb, var(--nuvio-text) 72%, transparent);
   }
@@ -829,6 +835,7 @@
     background: #7c3aed;
   }
   .badge {
+    font-family: system-ui, sans-serif;
     position: absolute;
     border-radius: 4px;
     background: color-mix(in srgb, var(--nuvio-bg) 80%, transparent);

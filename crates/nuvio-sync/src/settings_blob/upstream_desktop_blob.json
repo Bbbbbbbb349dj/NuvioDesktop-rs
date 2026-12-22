@@ -14,6 +14,10 @@
     "type": "boolean",
     "value": true
    },
+   "debrid_format_server_results": {
+    "type": "boolean",
+    "value": true
+   },
    "debrid_instant_playback_preparation_limit": {
     "type": "int",
     "value": 10
@@ -63,6 +67,10 @@
    "mdblist_enabled": {
     "type": "boolean",
     "value": true
+   },
+   "mdblist_rating_order": {
+    "type": "string",
+    "value": "audience,imdb,metacritic,tomatoes,tmdb,trakt,letterboxd,mal"
    },
    "mdblist_show_on_hero": {
     "type": "boolean",
@@ -314,6 +322,10 @@
     "value": "upstream-preferred_subtitle_language"
    },
    "preload_next_episode_sources": {
+    "type": "boolean",
+    "value": true
+   },
+   "remember_brightness": {
     "type": "boolean",
     "value": true
    },

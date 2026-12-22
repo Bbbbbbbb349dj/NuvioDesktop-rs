@@ -167,7 +167,8 @@ export function pluginResultToStreamItem(
     sourceName: scraper.name,
     addonName,
     addonId,
-    addonLogo: null,
+    // Each provider keeps its manifest logo, in a repository group too (PR #3053).
+    addonLogo: scraper.logo?.trim() || null,
     streamType: normalizeStreamType(result.kind),
     badges: [],
     externalSubtitles: (result.subtitles ?? []).map((subtitle) => ({

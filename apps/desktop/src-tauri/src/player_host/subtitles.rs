@@ -1464,15 +1464,34 @@ impl PlayerHost {
     }
 
     /// Selected add-on subtitle input for forwarding to an external player.
-    pub(super) fn selected_addon_subtitle_input(&self) -> Option<crate::external_player::SubtitleInput> {
+    /// `openInExternalPlayer` (`PlayerScreenRuntimeUi.kt:1655-1671`): the selected addon
+    /// subtitle, else the loaded addon subtitles in the preferred languages
+    /// (`preferredSubtitleTargetsForSettings`).
+    pub(super) fn external_subtitle_inputs(&self) -> Vec<crate::external_player::SubtitleInput> {
         let state = lock(&self.subtitles);
-        let index = state.selected_index?;
-        let item = state.items.get(index)?;
-        Some(crate::external_player::SubtitleInput {
+        let input = |item: &AddonSubtitle| crate::external_player::SubtitleInput {
             url: item.url.clone(),
             name: item.display.clone(),
             lang: item.language.clone(),
-        })
+        };
+        if let Some(item) = state.selected_index.and_then(|index| state.items.get(index)) {
+            return vec![input(item)];
+        }
+        state
+            .items
+            .iter()
+            .filter(|item| {
+                state
+                    .list_preferences
+                    .targets
+                    .iter()
+                    .filter(|target| target.as_str() != subtitle_option::FORCED)
+                    .any(|target| {
+                        nuvio_player::subtitle_matching::matches_language_code(Some(&item.language), target)
+                    })
+            })
+            .map(input)
+            .collect()
     }
 
     /// Selected add-on subtitle metadata for the Stream info overlay.

@@ -359,7 +359,7 @@
         <SettingsRow
           title={t("settings_appearance_app_icon")}
           description={appIconLabel(selectedAppIcon)}
-          iconSrc={appIconSrc(selectedAppIcon.key)}
+          trailingSrc={appIconSrc(selectedAppIcon.key)}
           onclick={() => {
             void appIconClearFailure().then((state) => (appIcon = state)).catch(() => undefined);
             appIconSheetOpen = true;

@@ -11,7 +11,7 @@ use nuvio_trackers::simkl::models::{SimklAnimeIdPreference, SimklSyncState};
 use nuvio_trackers::simkl::mutations::{
     SimklMutationReceipt, SimklMutationService, receipt_result, simkl_history_push_items,
 };
-use nuvio_trackers::simkl::projections::{is_watched_by_anime_video_id, resolve_anime_episode_for_simkl};
+use nuvio_trackers::simkl::projections::{is_watched_by_anime_fallback, resolve_anime_episode_for_simkl};
 use nuvio_trackers::simkl::sync_repository::SimklRefreshOrigin;
 use nuvio_trackers::simkl::{SimklApiRequest, SimklHttpMethod};
 use nuvio_trackers::tracking::{TrackingProviderId, WatchProgressSource, effective_watch_progress_source};
@@ -244,8 +244,10 @@ pub(crate) fn is_hidden_from_progress(app: &AppHandle, api: &Arc<ApiState>, cont
 
 // ---- `SimklAnimeWatchedFallback` ----
 
-/// `SimklAnimeWatchedFallback`: the snapshot and the optimistic removals read once per screen.
+/// `SimklAnimeWatchedFallback`: the source, the snapshot and the optimistic removals read once per
+/// screen.
 pub(crate) struct AnimeWatchedFallback {
+    source: WatchProgressSource,
     snapshot: nuvio_trackers::simkl::models::SimklSyncSnapshot,
     removed: HashSet<String>,
 }
@@ -253,18 +255,21 @@ pub(crate) struct AnimeWatchedFallback {
 impl AnimeWatchedFallback {
     /// `isWatched`: an episode of a franchise-parent anime page, checked through its video id.
     pub(crate) fn is_watched(&self, video_id: &str, episode: i32) -> bool {
-        !self.removed.contains(video_id) && is_watched_by_anime_video_id(&self.snapshot, video_id, episode)
+        is_watched_by_anime_fallback(self.source, &self.snapshot, &self.removed, video_id, episode)
     }
 }
 
-/// The fallback while Simkl is connected (its snapshot is empty otherwise).
+/// The fallback while Simkl is the watched source (connected and selected). Another source's
+/// history must not take Simkl's anime marks: a series they complete is marked watched on every
+/// connected tracker.
 pub(crate) fn anime_watched_fallback(app: &AppHandle, api: &Arc<ApiState>) -> Option<AnimeWatchedFallback> {
-    if !crate::simkl::is_connected(api) {
+    if !is_active(api) {
         return None;
     }
     let bound = bound(app, api);
     bound.sync.ensure_loaded();
     Some(AnimeWatchedFallback {
+        source: WatchProgressSource::Simkl,
         snapshot: bound.sync.state().snapshot,
         removed: lock(&tracking(app).optimistically_removed).clone(),
     })

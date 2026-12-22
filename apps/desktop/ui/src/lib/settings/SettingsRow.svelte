@@ -8,6 +8,7 @@
     icon = null,
     iconSrc = null,
     value = null,
+    trailingSrc = null,
     enabled = true,
     onclick,
   }: {
@@ -19,6 +20,8 @@
     iconSrc?: string | null;
     /** Optional trailing value label (e.g. "Connected", "Not set", "Original order"). */
     value?: string | null;
+    /** `trailingContent = { AppIconThumbnail(...) }`: an image at 44 dp, 11 dp corners. */
+    trailingSrc?: string | null;
     /** Disabled rows are drawn at `opacity.medium` and ignore clicks. */
     enabled?: boolean;
     onclick: () => void;
@@ -39,6 +42,9 @@
   </span>
   {#if value}
     <span class="row-value">{value}</span>
+  {/if}
+  {#if trailingSrc}
+    <img class="row-trailing-thumb" src={trailingSrc} alt="" />
   {/if}
 </button>
 
@@ -91,10 +97,11 @@
     object-fit: contain;
   }
 
+  /* Upstream's `widthIn(max = 560.dp)` sits after `weight(1f)`, which fixes the width, so it
+     caps nothing (LXV-23). */
   .row-text {
     display: flex;
     flex-direction: column;
-    max-width: 560px;
   }
 
   .row-title {
@@ -110,6 +117,15 @@
     font-size: calc(14px * var(--nuvio-font-scale));
     line-height: calc(20px * var(--nuvio-font-scale));
     opacity: 0.92;
+  }
+
+  .row-trailing-thumb {
+    width: 44px;
+    height: 44px;
+    margin-left: auto;
+    flex: 0 0 auto;
+    border-radius: 11px;
+    object-fit: cover;
   }
 
   .row-value {

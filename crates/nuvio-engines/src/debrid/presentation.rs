@@ -965,23 +965,7 @@ fn format_with_facts(
             &computed
         }
     };
-    let values = build_values(stream, facts);
-    static WHITESPACE: OnceLock<Regex> = OnceLock::new();
-    let whitespace = WHITESPACE.get_or_init(|| Regex::new(r"\s+").expect("whitespace regex"));
-    let name_lines = line_sequence(&render(&settings.stream_name_template, &values))
-        .into_iter()
-        .map(|line| line.trim().to_owned())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let formatted_name = whitespace.replace_all(&name_lines, " ").trim().to_owned();
-    let formatted_description = line_sequence(&render(&settings.stream_description_template, &values))
-        .into_iter()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_owned();
+    let (formatted_name, formatted_description) = render_templates(settings, &build_values(stream, facts));
     let mut formatted = stream.clone();
     formatted.name = Some(if formatted_name.trim().is_empty() {
         stream
@@ -997,6 +981,30 @@ fn format_with_facts(
         Some(formatted_description)
     };
     formatted
+}
+
+/// `DebridStreamFormatter.render`: the name and description `settings`' templates draw from
+/// `values`, keyed like the fields of `build_values`; either is blank when its template renders
+/// nothing. Sources with their own fields, such as built-in Usenet results, show them with the same
+/// templates.
+pub fn render_templates(settings: &DebridSettings, values: &TemplateValues) -> (String, String) {
+    static WHITESPACE: OnceLock<Regex> = OnceLock::new();
+    let whitespace = WHITESPACE.get_or_init(|| Regex::new(r"\s+").expect("whitespace regex"));
+    let name_lines = line_sequence(&render(&settings.stream_name_template, values))
+        .into_iter()
+        .map(|line| line.trim().to_owned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let name = whitespace.replace_all(&name_lines, " ").trim().to_owned();
+    let description = line_sequence(&render(&settings.stream_description_template, values))
+        .into_iter()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned();
+    (name, description)
 }
 
 /// Kotlin `lineSequence`: `\r\n`, `\n` and `\r` break lines.
@@ -1062,7 +1070,7 @@ fn two_digits(value: i32) -> String {
     format!("{value:02}")
 }
 
-fn language_emoji(language: &str) -> String {
+pub(crate) fn language_emoji(language: &str) -> String {
     match language.to_lowercase().as_str() {
         "en" | "eng" | "english" => "GB",
         "hi" | "hin" | "hindi" => "IN",

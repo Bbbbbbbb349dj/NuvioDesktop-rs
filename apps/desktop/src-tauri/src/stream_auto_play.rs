@@ -239,7 +239,14 @@ pub async fn stream_link_cache_get(
         return Ok(None);
     };
     match cache::valid_entry(&raw, max_age_ms, now_ms()) {
-        Some(entry) => Ok(Some(entry)),
+        Some(entry) => {
+            // The player session that follows opens it before any source search (TST-37).
+            log::info!(
+                "reuse last link: a link kept {} min ago is used",
+                (now_ms() - entry.cached_at_ms).max(0) / 60_000
+            );
+            Ok(Some(entry))
+        }
         None => {
             let _ = state.remove_setting(&key);
             Ok(None)

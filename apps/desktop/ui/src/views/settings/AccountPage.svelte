@@ -10,6 +10,10 @@
 
   const user = $derived(session.status?.user);
   const canDeleteAccount = $derived(accountDeletionEnabled && !!user);
+  // Port-only: a build without the account service runs in local mode, with no session to end
+  // (`auth_sign_out` refuses it). Upstream always has the service and never shows Settings
+  // without an auth state, so there the button always has an account behind it.
+  const canSignOut = $derived(session.status?.configured !== false);
   let confirmSignOut = $state(false);
   let confirmDelete = $state(false);
   // Port-only: a sign-out or account deletion deletes the downloaded videos of this device, like
@@ -90,9 +94,11 @@
     </div>
   </div>
 
-  <button type="button" class="primary-button" onclick={() => void openSignOutConfirm()}>
-    {t("settings_account_sign_out")}
-  </button>
+  {#if canSignOut}
+    <button type="button" class="primary-button" onclick={() => void openSignOutConfirm()}>
+      {t("settings_account_sign_out")}
+    </button>
+  {/if}
 
   {#if canDeleteAccount}
     <div class="surface-card">
@@ -160,19 +166,21 @@
     background: var(--nuvio-surface);
   }
 
+  /* `titleLarge` SemiBold: 18 / 24 (`Tokens.Type.titleSm`, `LineHeight.materialTitleLarge`). */
   h3 {
     margin: 0 0 14px;
     color: var(--nuvio-text);
-    font-size: calc(22px * var(--nuvio-font-scale));
-    line-height: calc(28px * var(--nuvio-font-scale));
+    font-size: calc(18px * var(--nuvio-font-scale));
+    line-height: calc(24px * var(--nuvio-font-scale));
     font-weight: 600;
   }
 
+  /* `titleMedium` SemiBold: 16 / 20. */
   h4 {
     margin: 0 0 8px;
     color: var(--nuvio-text);
     font-size: calc(16px * var(--nuvio-font-scale));
-    line-height: calc(24px * var(--nuvio-font-scale));
+    line-height: calc(20px * var(--nuvio-font-scale));
     font-weight: 600;
   }
 
@@ -182,11 +190,12 @@
     gap: 8px;
   }
 
+  /* `AccountInfoRow`: `bodyLarge` 15 / 22. */
   .info-row {
     display: flex;
     align-items: center;
     gap: 16px;
-    font-size: calc(16px * var(--nuvio-font-scale));
+    font-size: calc(15px * var(--nuvio-font-scale));
     line-height: calc(22px * var(--nuvio-font-scale));
   }
 
@@ -212,7 +221,7 @@
   .signed-out {
     margin: 0;
     color: var(--nuvio-text-muted);
-    font-size: calc(16px * var(--nuvio-font-scale));
+    font-size: calc(15px * var(--nuvio-font-scale));
     line-height: calc(22px * var(--nuvio-font-scale));
   }
 

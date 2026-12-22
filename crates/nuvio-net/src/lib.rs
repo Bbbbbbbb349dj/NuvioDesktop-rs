@@ -3,8 +3,12 @@
 //! Mirrors NuvioDesktop's desktop OkHttp client (`AddonPlatform.desktop.kt`): 60 s timeouts,
 //! redirects followed, `Accept: application/json` for API calls, gzip/brotli/deflate. The
 //! opt-in "Use IPv4 only" setting binds sockets to IPv4 so dual-stack hosts never race IPv6.
+//! Names resolve IPv4 first, as `DesktopIPv4FirstDns` makes them for the upstream OkHttp client.
 
 pub mod image_cache;
+pub mod ipv4_first;
+pub mod log_privacy;
+pub mod log_releases;
 pub mod media_download;
 pub mod target_guard;
 
@@ -80,77 +84,6 @@ pub fn redact_text(text: &str) -> String {
     output
 }
 
-/// Redacts free-form log text that may quote stream URLs, such as libmpv log lines (SEC-10):
-/// every http(s) URL as [`redact_text`] does (scheme and host only), the userinfo of any other
-/// `scheme://user:pass@host`, and the value of every credential query parameter that appears
-/// outside a full URL (`api_key=…`, `X-Plex-Token=…`; see
-/// [`nuvio_core::media_source::CREDENTIAL_QUERY_PARAMS`]).
-pub fn redact_log_text(text: &str) -> String {
-    redact_credential_params(&redact_userinfo(&redact_text(text)))
-}
-
-fn redact_userinfo(text: &str) -> String {
-    let mut output = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(index) = rest.find("://") {
-        let (head, tail) = rest.split_at(index + 3);
-        output.push_str(head);
-        let end = tail
-            .find(|character: char| {
-                character.is_whitespace()
-                    || matches!(character, '/' | '\\' | '?' | '#' | '\'' | '"' | '<' | '>')
-            })
-            .unwrap_or(tail.len());
-        let authority = &tail[..end];
-        match authority.rfind('@') {
-            Some(at) => {
-                output.push_str("<redacted>");
-                output.push_str(&authority[at..]);
-            }
-            None => output.push_str(authority),
-        }
-        rest = &tail[end..];
-    }
-    output.push_str(rest);
-    output
-}
-
-fn redact_credential_params(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let is_name = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'%' | b'.');
-    let is_value_end = |byte: u8| {
-        byte.is_ascii_whitespace()
-            || matches!(
-                byte,
-                b'&' | b';' | b'#' | b'\'' | b'"' | b'<' | b'>' | b')' | b']' | b','
-            )
-    };
-    let mut output = String::with_capacity(text.len());
-    let mut copied = 0;
-    let mut index = 0;
-    while let Some(offset) = text[index..].find('=') {
-        let equals = index + offset;
-        let mut start = equals;
-        while start > copied && is_name(bytes[start - 1]) {
-            start -= 1;
-        }
-        let mut end = equals + 1;
-        while end < bytes.len() && !is_value_end(bytes[end]) {
-            end += 1;
-        }
-        if end > equals + 1 && nuvio_core::media_source::is_credential_query_param(&text[start..equals]) {
-            output.push_str(&text[copied..=equals]);
-            output.push_str("<redacted>");
-            copied = end;
-            index = end;
-        } else {
-            index = equals + 1;
-        }
-    }
-    output.push_str(&text[copied..]);
-    output
-}
-
 impl std::fmt::Display for NetError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -200,7 +133,7 @@ impl Default for NetConfig {
         Self {
             ipv4_only: false,
             timeout: DEFAULT_TIMEOUT,
-            user_agent: format!("NuvioDesktop-rs/{}", env!("CARGO_PKG_VERSION")),
+            user_agent: nuvio_core::app_user_agent::app_user_agent(),
         }
     }
 }
@@ -266,6 +199,24 @@ impl RawResponse {
     }
 }
 
+/// How long an idle connection stays in the pool, and how many per host: OkHttp's default
+/// `ConnectionPool(5, 5, MINUTES)`, which upstream's desktop clients keep. reqwest closes idle
+/// connections after 90 s, so a title opened a few minutes after the last one paid DNS, TCP and
+/// TLS again for every addon (TST-18).
+pub const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+pub const POOL_MAX_IDLE_PER_HOST: usize = 5;
+
+/// A client builder with the user agent and OkHttp's pool limits. Unlike reqwest, OkHttp adds no
+/// `Referer` to a redirect: it would name the redirecting URL, an addon's configuration or an API
+/// key included, to the host it leads to (TST-38).
+fn okhttp_pool_builder(user_agent: &str) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .referer(false)
+        .user_agent(user_agent.to_owned())
+        .pool_idle_timeout(POOL_IDLE_TIMEOUT)
+        .pool_max_idle_per_host(POOL_MAX_IDLE_PER_HOST)
+}
+
 /// Cheap to clone (the connection pool is shared).
 #[derive(Debug, Clone)]
 pub struct HttpClient {
@@ -276,8 +227,8 @@ pub struct HttpClient {
 
 impl HttpClient {
     fn build_download_client(config: &NetConfig) -> Result<reqwest::Client, NetError> {
-        let mut builder = reqwest::Client::builder()
-            .user_agent(config.user_agent.clone())
+        let mut builder = okhttp_pool_builder(&config.user_agent)
+            .dns_resolver(ipv4_first::Ipv4FirstResolver::system())
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none());
@@ -288,8 +239,16 @@ impl HttpClient {
     }
 
     pub fn new(config: NetConfig) -> Result<Self, NetError> {
-        let mut builder = reqwest::Client::builder()
-            .user_agent(config.user_agent.clone())
+        Self::with_resolver(config, ipv4_first::Ipv4FirstResolver::system())
+    }
+
+    /// [`HttpClient::new`] with the name resolver passed in (tests).
+    pub fn with_resolver(
+        config: NetConfig,
+        resolver: std::sync::Arc<ipv4_first::Ipv4FirstResolver>,
+    ) -> Result<Self, NetError> {
+        let mut builder = okhttp_pool_builder(&config.user_agent)
+            .dns_resolver(resolver)
             .connect_timeout(config.timeout)
             .timeout(config.timeout)
             .redirect(reqwest::redirect::Policy::limited(10));
@@ -308,8 +267,8 @@ impl HttpClient {
     /// A client with separate connect and read (inactivity) timeouts and no total timeout,
     /// like an OkHttp client built with `connectTimeout` / `readTimeout`.
     pub fn with_read_timeout(config: NetConfig, connect: Duration, read: Duration) -> Result<Self, NetError> {
-        let mut builder = reqwest::Client::builder()
-            .user_agent(config.user_agent.clone())
+        let mut builder = okhttp_pool_builder(&config.user_agent)
+            .dns_resolver(ipv4_first::Ipv4FirstResolver::system())
             .connect_timeout(connect)
             .read_timeout(read)
             .redirect(reqwest::redirect::Policy::limited(10));
@@ -328,8 +287,8 @@ impl HttpClient {
     /// `createApiHttpClient` (desktop): redirects are not followed, 15 s to connect, 30 s for
     /// the request.
     pub fn api(config: NetConfig) -> Result<Self, NetError> {
-        let mut builder = reqwest::Client::builder()
-            .user_agent(config.user_agent.clone())
+        let mut builder = okhttp_pool_builder(&config.user_agent)
+            .dns_resolver(ipv4_first::Ipv4FirstResolver::system())
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(30))
             .timeout(Duration::from_secs(30))
@@ -381,8 +340,7 @@ impl HttpClient {
         redirect: reqwest::redirect::Policy,
         direct: bool,
     ) -> Result<Self, NetError> {
-        let mut builder = reqwest::Client::builder()
-            .user_agent(config.user_agent.clone())
+        let mut builder = okhttp_pool_builder(&config.user_agent)
             .connect_timeout(config.timeout)
             .timeout(config.timeout)
             .redirect(redirect)
@@ -394,8 +352,7 @@ impl HttpClient {
             builder = builder.local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
         }
         let inner = builder.build().map_err(|e| NetError::Request(e.to_string()))?;
-        let mut download = reqwest::Client::builder()
-            .user_agent(config.user_agent.clone())
+        let mut download = okhttp_pool_builder(&config.user_agent)
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
@@ -740,6 +697,35 @@ impl HttpClient {
         headers: HeaderMap,
         limit: usize,
     ) -> Result<BinaryResponse, NetError> {
+        self.get_limited_timed(url, headers, limit)
+            .await
+            .map(|(response, _)| response)
+    }
+
+    /// [`HttpClient::get_text`] with how long the answer took (stream search diagnostics).
+    pub async fn get_text_timed(
+        &self,
+        url: &str,
+        extra_headers: &[(String, String)],
+        force_refresh: bool,
+    ) -> Result<(String, RequestTiming), NetError> {
+        let mut headers = HeaderMap::new();
+        headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
+        if force_refresh {
+            headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        }
+        append_headers(&mut headers, extra_headers);
+        let (response, timing) = self.get_limited_timed(url, headers, MAX_TEXT_BYTES).await?;
+        Ok((String::from_utf8_lossy(&response.bytes).into_owned(), timing))
+    }
+
+    async fn get_limited_timed(
+        &self,
+        url: &str,
+        headers: HeaderMap,
+        limit: usize,
+    ) -> Result<(BinaryResponse, RequestTiming), NetError> {
+        let started = std::time::Instant::now();
         let parsed = reqwest::Url::parse(url).map_err(|_| NetError::InvalidUrl(url.to_string()))?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(NetError::InvalidUrl(url.to_string()));
@@ -751,6 +737,9 @@ impl HttpClient {
             .send()
             .await
             .map_err(|e| NetError::from_reqwest(e, url))?;
+        let headers_after = started.elapsed();
+        let version = response.version();
+        let remote_ipv6 = response.remote_addr().map(|addr| addr.is_ipv6());
         let status = response.status();
         if !status.is_success() {
             return Err(NetError::Status {
@@ -777,7 +766,39 @@ impl HttpClient {
             }
             bytes.extend_from_slice(&chunk);
         }
-        Ok(BinaryResponse { bytes, content_type })
+        let timing = RequestTiming {
+            headers: headers_after,
+            total: started.elapsed(),
+            bytes: bytes.len(),
+            http_version: format!("{version:?}"),
+            remote_ipv6,
+        };
+        Ok((BinaryResponse { bytes, content_type }, timing))
+    }
+}
+
+/// How a request went, for diagnostics logs: no URL, no address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestTiming {
+    /// From the start of the request to the response headers (DNS, connect, TLS, server time).
+    pub headers: Duration,
+    /// Until the whole body was read.
+    pub total: Duration,
+    pub bytes: usize,
+    /// `HTTP/1.1`, `HTTP/2.0`.
+    pub http_version: String,
+    /// Whether the connection went over IPv6 (`None` behind a proxy or when unknown).
+    pub remote_ipv6: Option<bool>,
+}
+
+impl RequestTiming {
+    /// `IPv4` / `IPv6` / `?` for log lines.
+    pub fn family(&self) -> &'static str {
+        match self.remote_ipv6 {
+            Some(true) => "IPv6",
+            Some(false) => "IPv4",
+            None => "?",
+        }
     }
 }
 
@@ -823,6 +844,33 @@ mod tests {
         (base, handle)
     }
 
+    // TST-38: an addon's URL carries its configuration; the host it redirects to must not get it.
+    #[tokio::test]
+    async fn a_redirect_does_not_name_the_page_it_came_from() {
+        let (target, target_server) = serve(vec![(200, "{}")]);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addon = format!("http://{}", listener.local_addr().unwrap());
+        let redirect = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 4096];
+            let _ = stream.read(&mut buffer).unwrap();
+            let response = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {target}/streams.json\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        let client = HttpClient::new(NetConfig::default()).unwrap();
+        client
+            .get_text(&format!("{addon}/key=secret/stream/movie/1.json"), &[], false)
+            .await
+            .unwrap();
+        redirect.join().unwrap();
+        let request = target_server.join().unwrap().remove(0).to_lowercase();
+        assert!(request.starts_with("get /streams.json "), "{request}");
+        assert!(!request.contains("referer:"), "{request}");
+        assert!(!request.contains("secret"), "{request}");
+    }
+
     #[tokio::test]
     async fn get_text_sends_accept_and_extra_headers() {
         let (base, server) = serve(vec![(200, r#"{"ok":true}"#), (404, "missing")]);
@@ -842,8 +890,42 @@ mod tests {
         assert!(first.contains("accept: application/json"));
         assert!(first.contains("cache-control: no-cache"));
         assert!(first.contains("x-test: 1"));
-        assert!(first.contains("user-agent: nuviodesktop-rs/"));
+        assert!(first.contains("user-agent: nuviodesktop/"));
         assert!(!requests[1].to_ascii_lowercase().contains("cache-control"));
+    }
+
+    // `AddonUserAgentTest` (upstream PR #1517): addon requests name the desktop app and keep an
+    // explicit User-Agent.
+    #[tokio::test]
+    async fn addon_requests_name_the_app_and_keep_an_explicit_user_agent() {
+        let (base, server) = serve(vec![(200, "{}"), (200, "{}")]);
+        let client = HttpClient::new(NetConfig::default()).unwrap();
+        let url = format!("{base}/manifest.json");
+        client.get_text(&url, &[], false).await.unwrap();
+        client
+            .get_text(&url, &[("User-Agent".into(), "Custom/1.0".into())], false)
+            .await
+            .unwrap();
+        let agents: Vec<Vec<String>> = server
+            .join()
+            .unwrap()
+            .iter()
+            .map(|request| {
+                request
+                    .lines()
+                    .filter_map(|line| line.split_once(": "))
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+                    .map(|(_, value)| value.to_owned())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            agents,
+            [
+                vec![nuvio_core::app_user_agent::app_user_agent()],
+                vec!["Custom/1.0".to_owned()],
+            ]
+        );
     }
 
     #[tokio::test]
@@ -914,59 +996,6 @@ mod tests {
             redact_url("http://example.com:8080/a?b=c"),
             "http://example.com:8080/<redacted>"
         );
-    }
-
-    /// SEC-10: libmpv warning/error lines quote the stream URL when a load fails.
-    #[test]
-    fn log_text_hides_credentials_and_userinfo() {
-        let lines = [
-            (
-                "Opening 'http://192.168.1.20:8096/Videos/1/stream?static=true&api_key=secret' failed",
-                "Opening 'http://192.168.1.20:8096/<redacted>",
-            ),
-            (
-                "Failed to open https://user:secret@cdn.example.com/x.mkv.",
-                "Failed to open https://cdn.example.com/<redacted>",
-            ),
-            (
-                "rtmp://user:secret@live.example.com/app/stream: connection refused",
-                "rtmp://<redacted>@live.example.com/app/stream: connection refused",
-            ),
-            (
-                "GET /Videos/1/stream?static=true&ApiKey=secret&tag=abc HTTP/1.1",
-                "GET /Videos/1/stream?static=true&ApiKey=<redacted>&tag=abc HTTP/1.1",
-            ),
-            (
-                "hls: segment /library/parts/5/file.ts?X-Plex-Token=secret, retrying",
-                "hls: segment /library/parts/5/file.ts?X-Plex-Token=<redacted>, retrying",
-            ),
-            (
-                "x-emby-token=secret=more access_token=secret api%5Fkey=secret",
-                "x-emby-token=<redacted> access_token=<redacted> api%5Fkey=<redacted>",
-            ),
-        ];
-        for (line, expected) in lines {
-            let redacted = redact_log_text(line);
-            assert!(!redacted.contains("secret"), "{redacted}");
-            assert!(redacted.starts_with(expected), "{redacted}");
-        }
-        // Fix review RSEC-02: the player accepts the scheme in any case, so does the redaction.
-        for line in [
-            "Failed to open HTTPS://cdn.example.com/secret/config/movie.mkv.",
-            "[ffmpeg] Http://user:secret@cdn.example.com/x.mkv",
-        ] {
-            let redacted = redact_log_text(line);
-            assert!(!redacted.contains("secret"), "{redacted}");
-            assert!(redacted.contains("<redacted>"), "{redacted}");
-        }
-        for line in [
-            "Using hardware decoding (d3d11va).",
-            "file:///C:/Videos/movie.mkv: No such file or directory",
-            "cache: token=1 key=value a==b",
-            "",
-        ] {
-            assert_eq!(redact_log_text(line), line);
-        }
     }
 }
 

@@ -366,6 +366,11 @@ export function partyMediaKey(media: PartyMedia): string {
   ].join("|");
 }
 
+/** Where the party is in `media` now, by the party's clock; null before it has a position. */
+export function partyExpectedPosition(media: PartyMedia): Promise<number | null> {
+  return invoke<number | null>("party_expected_position", { mediaKey: partyMediaKey(media) });
+}
+
 export function isPartyCode(code: string): boolean {
   return /^[A-Za-z0-9]{6}$/.test(code.trim());
 }

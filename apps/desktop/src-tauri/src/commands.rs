@@ -177,6 +177,13 @@ pub fn player_toggle_fullscreen(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// `isDesktopAppFullscreen` as `FullscreenActionButton` reads it when composed: the current
+/// state, not only the changes `EVENT_STATE` reports after the button mounts.
+#[tauri::command]
+pub fn player_fullscreen_get(app: AppHandle) -> bool {
+    app.state::<PlayerHost>().app_fullscreen(&app)
+}
+
 #[tauri::command]
 pub fn player_toggle_pip(app: AppHandle) -> Result<(), String> {
     app.state::<PlayerHost>().toggle_pip(&app);

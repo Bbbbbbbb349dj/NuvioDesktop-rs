@@ -5,12 +5,91 @@ fn main() {
     // Before `tauri_build`, which refuses a bundle resource that does not exist yet: the Windows
     // release bundle and every Linux build name the downloaded engine (RUS-02).
     prepare_usenet_engine(bundle_build);
+    check_baked_service_keys();
+    record_build_commit();
     tauri_build::build();
 
     // Windows release/bundle builds must ship the pinned native runtime DLLs. Debug
     // checks/tests stay runnable while natives are still being staged.
     if target_windows && bundle_build {
         verify_windows_bundle_natives();
+    }
+}
+
+/// The commit this build was made from, for the first line of the log (`logging::init`), so a
+/// tester's log names its build: `NUVIO_BUILD_COMMIT` when the builder sets it (a source tarball
+/// has no Git data), else Git's short id of `HEAD`, else nothing. Rebuilt when `HEAD` moves.
+fn record_build_commit() {
+    println!("cargo:rerun-if-env-changed=NUVIO_BUILD_COMMIT");
+    let git = |args: &[&str]| -> Option<String> {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .filter(|text| !text.is_empty())
+    };
+    let commit = std::env::var("NUVIO_BUILD_COMMIT")
+        .ok()
+        .filter(|commit| !commit.trim().is_empty())
+        .or_else(|| git(&["rev-parse", "--short=8", "HEAD"]))
+        .unwrap_or_default();
+    // A worktree keeps `HEAD` in its own Git folder and the branch refs in the shared one. Only
+    // files that exist are watched: a missing one would rerun this script on every build.
+    let watch = |path: Option<String>| {
+        if let Some(path) = path.filter(|path| std::path::Path::new(path).is_file()) {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    };
+    let git_path = |name: &str| git(&["rev-parse", "--path-format=absolute", "--git-path", name]);
+    watch(git_path("HEAD"));
+    watch(git(&["symbolic-ref", "-q", "HEAD"]).and_then(|reference| git_path(&reference)));
+    watch(git_path("packed-refs"));
+    let commit: String = commit
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '.'))
+        .take(40)
+        .collect();
+    println!("cargo:rustc-env=NUVIO_BUILD_COMMIT={commit}");
+}
+
+/// The service endpoints and client credentials compiled in with `option_env!` (`build_env.rs`).
+const BAKED_SERVICE_KEYS: [&str; 13] = [
+    "SUPABASE_URL",
+    "SUPABASE_ANON_KEY",
+    "SUPABASE_FALLBACK_URL",
+    "TRAKT_CLIENT_ID",
+    "TRAKT_CLIENT_SECRET",
+    "TMDB_API_KEY",
+    "SIMKL_CLIENT_ID",
+    "MDBLIST_CLIENT_ID",
+    "INTRODB_API_URL",
+    "INTRODB_BASE_URL",
+    "IMDB_RATINGS_API_BASE_URL",
+    "IMDB_RATINGS_BASE_URL",
+    "PREMIUMIZE_CLIENT_ID",
+];
+
+/// Refuse to bake a value with surrounding whitespace or a control character. Sourcing a CRLF
+/// `.env.local` in a shell leaves a carriage return at the end of every value; the anon key then
+/// makes an invalid HTTP header and every account request fails with "Invalid account
+/// configuration" (LXV-13). Only the variable name is reported, never the value.
+fn check_baked_service_keys() {
+    for name in BAKED_SERVICE_KEYS {
+        println!("cargo:rerun-if-env-changed={name}");
+        let Ok(value) = std::env::var(name) else {
+            continue;
+        };
+        if value.trim() != value || value.chars().any(char::is_control) {
+            panic!(
+                "{name} has surrounding whitespace or a control character (a CRLF env file \
+                 sourced in a shell?); load it with tools/linux-build-deb.sh or strip it"
+            );
+        }
     }
 }
 

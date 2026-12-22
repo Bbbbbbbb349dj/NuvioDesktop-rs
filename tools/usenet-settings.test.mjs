@@ -245,3 +245,19 @@ test("the provider tuner names the saved provider and follows ProviderTuneDialog
     assert.equal(typeof strings[key], "string", key);
   }
 });
+
+test("the source sheets scroll like verticalScroll and keep their rows whole (TST-25)", () => {
+  for (const file of ["UsenetProviderSheet.svelte", "UsenetIndexerSheet.svelte"]) {
+    const source = read(`views/settings/usenet/${file}`);
+    const rule = source.slice(source.indexOf("  .sheet {"), source.indexOf("}", source.indexOf("  .sheet {")));
+    assert.match(rule, /overflow-y: auto;/, `${file}: the column scrolls`);
+    assert.match(rule, /min-height: 0;/, `${file}: the column may be shorter than its rows`);
+    assert.match(source, /\.sheet > \* \{\s*flex-shrink: 0;/, `${file}: rows never shrink`);
+  }
+  // A text field at any depth keeps its line whole under the Windows and Linux text trim.
+  const css = read("app.css");
+  assert.match(
+    css,
+    /:root:is\(\[data-platform="linux"\], \[data-platform="windows"\]\) :has\(:is\(input, textarea, select\)\) \{\s*text-box: normal;/,
+  );
+});

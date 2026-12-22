@@ -313,6 +313,7 @@ impl ServerProvider for FakeProvider {
                 description: None,
                 filename: Some(format!("item-{item_id}.mkv")),
                 size_bytes: None,
+                media: Default::default(),
             }])
         })
     }
@@ -1168,6 +1169,55 @@ async fn missing_or_failed_metadata_uses_the_index() {
         );
     }
     assert_eq!(provider.index_requests(), 3);
+}
+
+/// LOG-09: a library's name is its owner's; the log tells it by its place in the server's list.
+#[tokio::test]
+async fn the_log_names_a_library_by_its_number() {
+    let _guard = test_lock().lock().await;
+    reset_test_runtime();
+    let lines = crate::logging::captured_lines();
+    let dir = tempfile::tempdir().unwrap();
+    let api = api_state(dir.path());
+    let ids = ids_fixture();
+    let provider = name_provider(ids.clone());
+    let named = |library: ServerLibrary, name: &str| ServerLibrary {
+        name: name.into(),
+        ..library
+    };
+    let connection = install(
+        &api,
+        provider.clone(),
+        "cfake",
+        vec![
+            ServerLibrary {
+                selected: false,
+                ..named(shows(), "Attic Tapes One")
+            },
+            named(movies(), "Attic Tapes Two"),
+        ],
+    );
+    let matcher = matcher(
+        no_cached(),
+        no_fetch(),
+        no_original(),
+        Arc::new(AtomicI64::new(0)),
+    );
+    matcher
+        .match_title(&api, &connection, movie_request("tt0078788", ids, None), false)
+        .await
+        .unwrap();
+    let lines = lines();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("items in fake library #2 in ")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("Attic Tapes")),
+        "{lines:?}"
+    );
 }
 
 #[tokio::test]

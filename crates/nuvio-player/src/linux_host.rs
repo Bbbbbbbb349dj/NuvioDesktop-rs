@@ -308,7 +308,9 @@ struct View {
     container: gtk::Box,
     shell: Vec<(gtk::Widget, bool)>,
     overlay: gtk::Overlay,
-    hud: WebView,
+    // LXV-02: replaced when the overlay moves to another toplevel on native Wayland.
+    hud: RefCell<WebView>,
+    hud_url: String,
     viewport_pending: Cell<bool>,
     startup: RefCell<Startup>,
 }
@@ -339,6 +341,11 @@ impl Startup {
     }
 }
 
+/// `GdkWaylandDisplay`, not XWayland (which reports `GdkX11Display`).
+fn is_native_wayland(widget: &impl IsA<gtk::Widget>) -> bool {
+    widget.as_ref().display().type_().name() == "GdkWaylandDisplay"
+}
+
 fn controls_origin(url: &str) -> bool {
     url.strip_prefix("http://127.0.0.1:")
         .and_then(|tail| tail.strip_suffix("/controls.html"))
@@ -353,9 +360,10 @@ fn create_hud(id: u64, url: &str) -> Result<WebView, PlayerError> {
         return Err(PlayerError::WebView("expected loopback controls page".into()));
     }
     let manager = UserContentManager::new();
-    manager.connect_script_message_received(Some("player"), move |_, message| {
+    manager.connect_script_message_received(Some("player"), move |manager, message| {
         if let Some(view) = view(id)
             && !view.shared.shutting_down.load(Ordering::Acquire)
+            && view.hud().user_content_manager().as_ref() == Some(manager)
             && let Some(json) = message.js_value().and_then(|value| value.to_json(0))
             && let Some(message) = WebMessage::parse(&json)
         {
@@ -437,8 +445,10 @@ fn create_hud(id: u64, url: &str) -> Result<WebView, PlayerError> {
         }
         Propagation::Proceed
     });
-    hud.connect_load_failed(move |_, _, _, _| {
-        if let Some(view) = view(id) {
+    hud.connect_load_failed(move |hud, _, _, _| {
+        if let Some(view) = view(id)
+            && view.is_current_hud(hud)
+        {
             view.hud_failed("could not load the local controls page");
         }
         // Never allow WebKit's error document to replace the trusted player.
@@ -446,8 +456,10 @@ fn create_hud(id: u64, url: &str) -> Result<WebView, PlayerError> {
     });
     let retries = Cell::new(0);
     let page = url.to_owned();
-    hud.connect_web_process_terminated(move |_, reason| {
-        let Some(view) = view(id) else { return };
+    hud.connect_web_process_terminated(move |hud, reason| {
+        let Some(view) = view(id).filter(|view| view.is_current_hud(hud)) else {
+            return;
+        };
         view.shared.controls_ready.store(false, Ordering::Release);
         log::warn!("WebKit player process terminated ({reason:?})");
         if retries.get() < 2 {
@@ -514,7 +526,8 @@ impl View {
             container,
             shell,
             overlay,
-            hud,
+            hud: RefCell::new(hud),
+            hud_url: url.to_owned(),
             viewport_pending: Cell::new(false),
             startup: RefCell::new(Startup {
                 pending: Some(ready),
@@ -526,7 +539,32 @@ impl View {
         view.container.pack_start(&view.overlay, true, true, 0);
         view.overlay.show_all();
         view.load_hud(url);
-        view.hud.grab_focus();
+        view.hud().grab_focus();
+        Ok(())
+    }
+
+    /// A clone, so no `RefCell` borrow is held while GTK or WebKit run signal handlers.
+    fn hud(&self) -> WebView {
+        self.hud.borrow().clone()
+    }
+
+    fn is_current_hud(&self, hud: &WebView) -> bool {
+        *self.hud.borrow() == *hud
+    }
+
+    /// LXV-02: on GNOME 46 native Wayland (WebKitGTK 2.52, GTK 3), a WebKit view moved into
+    /// another toplevel paints only opaque black, also after an unrealize, so the transparent
+    /// HUD covered the whole PiP (video included). A view created in that toplevel paints
+    /// normally; the original also paints again once back in its own toplevel. Load a new
+    /// HUD after each move on native Wayland; the mailbox replays the controls state on ready.
+    fn replace_hud(&self) -> Result<(), PlayerError> {
+        let hud = create_hud(self.shared.id, &self.hud_url)?;
+        let old = self.hud.replace(hud.clone());
+        old.stop_loading();
+        self.overlay.remove(&old);
+        self.overlay.add_overlay(&hud);
+        hud.show();
+        self.load_hud(&self.hud_url);
         Ok(())
     }
 
@@ -535,7 +573,7 @@ impl View {
         self.shared.controls_ready.store(false, Ordering::Release);
         self.viewport_pending.set(false);
         let generation = lock(&self.shared.mailbox).reload();
-        self.hud.load_uri(url);
+        self.hud().load_uri(url);
         glib::timeout_add_local_once(HUD_TIMEOUT, move || {
             if let Some(view) = view(id)
                 && lock(&view.shared.mailbox).generation == generation
@@ -577,7 +615,7 @@ impl View {
 
     fn detach(id: u64) {
         if let Some(view) = VIEWS.with_borrow_mut(|views| views.remove(&id)) {
-            view.hud.stop_loading();
+            view.hud().stop_loading();
             view.overlay.hide();
             if let Some(parent) = view
                 .overlay
@@ -630,6 +668,11 @@ impl View {
         if token != self.root {
             self.set_shell_visible(true);
         }
+        if is_native_wayland(&self.overlay)
+            && let Err(error) = self.replace_hud()
+        {
+            log::warn!("could not recreate the player controls after the move: {error}");
+        }
         self.overlay.show_all();
         self.overlay.queue_resize();
         self.focus_controls();
@@ -638,18 +681,19 @@ impl View {
 
     fn exec(&self, script: &str) {
         if self.shared.controls_ready.load(Ordering::Acquire) {
-            self.hud
+            self.hud()
                 .evaluate_javascript(script, None, None, None::<&gtk::gio::Cancellable>, |_| {});
         }
     }
 
     fn focus_controls(&self) {
-        self.hud.grab_focus();
+        self.hud().grab_focus();
         self.exec(FOCUS_PLAYER_ROOT_SCRIPT);
     }
 
     fn viewport_size(&self) -> [i32; 2] {
-        [self.hud.allocated_width(), self.hud.allocated_height()]
+        let hud = self.hud();
+        [hud.allocated_width(), hud.allocated_height()]
     }
 
     // GTK can paint a new video allocation while WebKit is still presenting
@@ -659,7 +703,7 @@ impl View {
     fn refresh_viewport(&self, retry: bool) {
         if !self.shared.controls_ready.load(Ordering::Acquire)
             || self.shared.shutting_down.load(Ordering::Acquire)
-            || !self.hud.is_mapped()
+            || !self.hud().is_mapped()
             || self.viewport_pending.replace(true)
         {
             return;
@@ -667,9 +711,10 @@ impl View {
         let id = self.shared.id;
         let generation = lock(&self.shared.mailbox).generation;
         let requested = self.viewport_size();
-        self.hud.queue_draw();
+        let hud = self.hud();
+        hud.queue_draw();
         self.shared.request_sync();
-        self.hud.call_async_javascript_function(
+        hud.call_async_javascript_function(
             r#"return new Promise(resolve => {
                 const root = document.getElementById("playerRoot");
                 requestAnimationFrame(() => requestAnimationFrame(() =>
@@ -702,7 +747,7 @@ impl View {
                 }
                 log::debug!("WebKit player viewport: GTK {current:?}, WebKit {painted:?}");
                 view.overlay.queue_draw();
-                view.hud.queue_draw();
+                view.hud().queue_draw();
             },
         );
     }
@@ -712,7 +757,7 @@ impl View {
             return;
         };
         let id = self.shared.id;
-        self.hud.evaluate_javascript(
+        self.hud().evaluate_javascript(
             &batch.script(),
             None,
             None,

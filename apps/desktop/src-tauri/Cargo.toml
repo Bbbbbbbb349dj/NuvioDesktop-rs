@@ -53,7 +53,14 @@ tempfile = "3"
 ttf-parser = "0.25"
 rfd = "0.15"
 
+[dev-dependencies]
+# `tauri::test` (mock runtime, no extra crates): command wiring tests (TST-08).
+tauri = { version = "2", features = ["image-png", "test"] }
+
 [target.'cfg(windows)'.dependencies]
+# Close to tray (`tray.rs`) exists on Windows alone, as upstream; on Linux the feature would also
+# need libappindicator.
+tauri = { version = "2", features = ["tray-icon"] }
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

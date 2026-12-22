@@ -344,8 +344,22 @@ fn ensure_loaded(api: &ActiveApi, shell: &DownloadsShell, app: Option<&AppHandle
     view
 }
 
+/// `DownloadSubtitles` fetches with `httpGetTextWithHeaders`, which names the app when the
+/// request has no User-Agent of its own (PR #1517). The video itself keeps [`make_client`]:
+/// upstream transfers it with Java's client, which the PR does not touch.
+fn make_subtitle_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(nuvio_core::app_user_agent::app_user_agent())
+        .referer(false)
+        .connect_timeout(REQUEST_TIMEOUT)
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
 fn make_client() -> reqwest::Client {
     reqwest::Client::builder()
+        // The download's own `Referer`, not the redirecting URL (TST-38).
+        .referer(false)
         .connect_timeout(REQUEST_TIMEOUT)
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
@@ -1642,7 +1656,7 @@ pub async fn downloads_prepare_subtitles(
     .ok_or("Download not found")?;
     let uri = resolve_local_file_uri(&shell.inner.root, item.local_file_uri.as_deref(), &item.file_name)
         .ok_or("Downloaded file is missing")?;
-    let client = make_client();
+    let client = make_subtitle_client();
     prepare_download_subtitles(&client, &item, &uri).await;
     Ok(local_subtitles_for_uri(&uri))
 }
@@ -2308,7 +2322,7 @@ mod tests {
         let video_path = root.join("offline-episode.mkv");
         std::fs::write(&video_path, b"video").unwrap();
         let video_uri = path_to_file_uri(&video_path).unwrap();
-        let client = make_client();
+        let client = make_subtitle_client();
         let download = DownloadItem {
             source_subtitles: vec![
                 StreamSubtitle {

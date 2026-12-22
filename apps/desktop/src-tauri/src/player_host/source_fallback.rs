@@ -14,8 +14,8 @@ use nuvio_core::stream_auto_play::next_episode::{
 };
 use nuvio_core::streams::{StreamItem, has_likely_expiring_playback_credentials};
 use nuvio_engines::debrid::direct_resolver::{DirectDebridPlayableResult, DirectDebridPlaybackResolver};
-use nuvio_player::PlayerBackend;
 use nuvio_player::mpv_errors::{MpvErrorLog, mpv_end_file_error_message};
+use nuvio_player::{NativePlayer, PlayerBackend};
 use tauri::{AppHandle, Manager};
 
 use super::{PlayerHost, PlayerOpenRequest, lock};
@@ -104,6 +104,7 @@ impl PlayerHost {
 
     pub(super) fn on_mpv_log(&self, prefix: &str, level: i32, text: &str) {
         lock(&self.source_fallback).error_log.on_log(prefix, level, text);
+        self.note_source_log(text);
     }
 
     pub(super) fn mark_initial_load_completed(&self, session: u64) {
@@ -195,7 +196,12 @@ impl PlayerHost {
         if self.try_user_agent_retry(app, session, http_status) {
             return;
         }
-        log::warn!("mpv_error code={code} message={}", message.replace('\n', " "));
+        // The message quotes libmpv's last error, with the source as it was given.
+        log::warn!(
+            "mpv_error code={code}{} message={}",
+            self.source_trouble(session).unwrap_or_default(),
+            nuvio_net::log_privacy::redact_source_line(&message).replace('\n', " ")
+        );
         if let Some(request) = self.current_open_request(session)
             && crate::servers_playback::is_server_source(Some(&request.source))
         {
@@ -222,7 +228,53 @@ impl PlayerHost {
         if self.try_fallback_to_next_source(app, session, &message) {
             return;
         }
+        self.show_source_error(app, session, message);
+    }
+
+    /// The end of `onError` (`PlayerScreenRuntimeUi.kt:717-726`): the error is shown and the failed
+    /// link is not kept for Reuse Last Link, which would open it again the next time.
+    fn show_source_error(&self, app: &AppHandle, session: u64, message: String) {
+        if let Some(api) = app.state::<crate::auth::Shell>().active()
+            && let Some(request) = self.current_open_request(session)
+        {
+            remove_failed_link(&api, &request);
+        }
         self.show_playback_error(message);
+    }
+
+    /// TST-37, a deliberate deviation (`PARITY_LEDGER.md`): the link kept for Reuse Last Link is
+    /// forgotten when its source is left before it showed a video frame. Upstream keeps it from the
+    /// moment the source is picked and drops it on an error only, so a source that stalls without
+    /// one opens by itself again the next time.
+    pub(super) fn forget_unstarted_link(&self, app: &AppHandle, session: u64, player: &NativePlayer) {
+        if self.showed_a_frame(session, player) {
+            return;
+        }
+        if let Some(api) = app.state::<crate::auth::Shell>().active()
+            && let Some(request) = self.current_open_request(session)
+            && forget_kept_link(&api, &request)
+        {
+            log::info!(
+                "player session {session}: Reuse Last Link forgets its source, which showed no video frame"
+            );
+        }
+    }
+
+    /// [`PlayerHost::forget_unstarted_link`] for a source that gives way to `next` in the player;
+    /// one that is opened again (the other User-Agent) is still the kept one.
+    pub(super) fn forget_replaced_link(
+        &self,
+        app: &AppHandle,
+        session: u64,
+        player: &NativePlayer,
+        next: &PlayerOpenRequest,
+    ) {
+        if self
+            .current_open_request(session)
+            .is_some_and(|request| !opens_same_source(&request, next))
+        {
+            self.forget_unstarted_link(app, session, player);
+        }
     }
 
     // tryRefreshExpiredLinkAfterError (PlayerScreenRuntimeEffects.kt:1033-1119):
@@ -256,11 +308,10 @@ impl PlayerHost {
             }
             state.mark_credential_refresh_started(failed_url.clone());
         }
-        if let Some(api) = app.state::<crate::auth::Shell>().active()
-            && let Some(key) = link_cache_key(&request)
-        {
-            let _ = api.remove_setting(&key);
+        if let Some(api) = app.state::<crate::auth::Shell>().active() {
+            remove_failed_link(&api, &request);
         }
+        log::info!("player session {session}: the link failed, asking its addon for a new one");
         let app = app.clone();
         let message = message.to_owned();
         tauri::async_runtime::spawn(async move {
@@ -339,6 +390,7 @@ impl PlayerHost {
             replacement.start_position_ms = saved_position_ms;
             replacement.start_progress_fraction = None;
             replacement.is_server_restart = true;
+            replacement.reopen = Some(super::lifecycle::Reopen::replacing(session));
             if let Some(progress) = replacement.progress.as_mut() {
                 progress.last_source_url = Some(playback.url.clone());
             }
@@ -446,8 +498,8 @@ async fn usenet_after_error(app: AppHandle, session: u64, request: PlayerOpenReq
                 // The user switched source or left meanwhile; that choice wins.
                 if current() {
                     log::info!(
-                        "Usenet release failed, falling back to the next release from {}",
-                        next.addon_name
+                        "Usenet release failed, falling back to {}",
+                        nuvio_net::log_releases::release_label(&next)
                     );
                     play_usenet_replacement(&app, session, request, *next);
                 }
@@ -465,7 +517,7 @@ async fn usenet_after_error(app: AppHandle, session: u64, request: PlayerOpenReq
     if host.try_fallback_to_next_source(&app, session, &message) {
         return;
     }
-    host.show_playback_error(message);
+    host.show_source_error(&app, session, message);
 }
 
 /// `playReplacementSource` for the next Usenet release: before playback has started the pending
@@ -497,6 +549,7 @@ fn play_usenet_replacement(app: &AppHandle, session: u64, request: PlayerOpenReq
         progress.last_source_url = Some(replacement.source.clone());
     }
     replacement.stream = Some(stream);
+    replacement.reopen = Some(super::lifecycle::Reopen::replacing(session));
     let open_app = app.clone();
     std::thread::spawn(move || {
         if let Err(error) = open_app.state::<PlayerHost>().open(&open_app, replacement) {
@@ -795,8 +848,10 @@ async fn refresh_expired_link(
         progress.last_stream_subtitle = stream.description.clone();
         progress.last_source_url = Some(url.clone());
     }
+    let label = nuvio_net::log_releases::release_label(&stream);
     replacement.stream = Some(stream);
-    log::info!("expired link refreshed, reopening source at {saved_position_ms}ms");
+    replacement.reopen = Some(super::lifecycle::Reopen::replacing(session));
+    log::info!("expired link refreshed, reopening {label} at {saved_position_ms}ms");
     let open_app = app.clone();
     std::thread::spawn(move || {
         if let Err(error) = open_app.state::<PlayerHost>().open(&open_app, replacement) {
@@ -814,6 +869,65 @@ fn request_content_language(api: &crate::api::ApiState, request: &PlayerOpenRequ
         &progress.parent_meta_type,
         &progress.parent_meta_id,
     )
+}
+
+/// `removeFailedStreamFromCache`.
+fn remove_failed_link(api: &crate::api::ApiState, request: &PlayerOpenRequest) {
+    if let Some(key) = link_cache_key(request) {
+        let _ = api.remove_setting(&key);
+    }
+}
+
+fn torrent_hash(request: &PlayerOpenRequest) -> Option<String> {
+    let torrent = request.torrent.as_ref()?;
+    Some(torrent.info_hash.trim().to_ascii_lowercase())
+}
+
+fn opens_same_source(one: &PlayerOpenRequest, other: &PlayerOpenRequest) -> bool {
+    one.source.trim() == other.source.trim() && torrent_hash(one) == torrent_hash(other)
+}
+
+/// Removes the link kept for the title or episode of `request` if it is the source `request`
+/// opened. Another one stays: a source that is never kept (a media server's, a shared one) may have
+/// played over it.
+fn forget_kept_link(api: &crate::api::ApiState, request: &PlayerOpenRequest) -> bool {
+    let Some(key) = link_cache_key(request) else {
+        return false;
+    };
+    let Some(entry) = api
+        .get_setting(&key)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<cache::CachedStreamLink>(&raw).ok())
+    else {
+        return false;
+    };
+    keeps_source(&entry, request, &crate::usenet::sources(api)) && api.remove_setting(&key).is_ok()
+}
+
+/// Whether `entry` is the source `request` opened: the same link, torrent or built-in release.
+fn keeps_source(
+    entry: &cache::CachedStreamLink,
+    request: &PlayerOpenRequest,
+    usenet: &nuvio_engines::usenet::model::UsenetSourceConfiguration,
+) -> bool {
+    let filled = |text: &str| !text.trim().is_empty();
+    if let Some(kept) = entry.nzb_url.as_deref().filter(|kept| filled(kept)) {
+        return request
+            .stream
+            .as_ref()
+            .and_then(|stream| stream.nzb_url.as_deref())
+            .is_some_and(|nzb| nuvio_engines::usenet::kept_links::without_api_keys(nzb, usenet) == kept);
+    }
+    if filled(&entry.url) {
+        return request.torrent.is_none() && entry.url.trim() == request.source.trim();
+    }
+    let kept = entry
+        .info_hash
+        .as_deref()
+        .map(str::trim)
+        .filter(|kept| filled(kept));
+    kept.is_some_and(|kept| torrent_hash(request).is_some_and(|hash| hash.eq_ignore_ascii_case(kept)))
 }
 
 fn link_cache_key(request: &PlayerOpenRequest) -> Option<String> {
@@ -939,9 +1053,8 @@ async fn run(app: AppHandle, session: u64, request: PlayerOpenRequest, message: 
         }
         host.stop_sources_loading(&app, session);
         log::info!(
-            "source failed to start, falling back to {} from {}",
-            playable.label(),
-            playable.addon_name
+            "source failed to start, falling back to {}",
+            nuvio_net::log_releases::release_label(&playable)
         );
         // `playReplacementSource`, before playback started: the pending resume position is kept.
         if settings.reuse_last_link_enabled
@@ -1009,6 +1122,7 @@ async fn run(app: AppHandle, session: u64, request: PlayerOpenRequest, message: 
         replacement.stream = Some(playable);
         replacement.source_fallback_tried = tried.into_iter().collect();
         replacement.source_fallback_attempts = attempts;
+        replacement.reopen = Some(super::lifecycle::Reopen::replacing(session));
         let open_app = app.clone();
         std::thread::spawn(move || {
             if let Err(error) = open_app.state::<PlayerHost>().open(&open_app, replacement) {
@@ -1023,9 +1137,7 @@ async fn run(app: AppHandle, session: u64, request: PlayerOpenRequest, message: 
     host.stop_sources_loading(&app, session);
     lock(&host.source_fallback).running = false;
     // The last source that failed may have been saved for reuse.
-    if let Some(key) = link_cache_key(&request) {
-        let _ = api.remove_setting(&key);
-    }
+    remove_failed_link(&api, &request);
     host.show_playback_error(message);
 }
 
@@ -1143,6 +1255,139 @@ mod credential_refresh_tests {
             serde_json::from_str(r#"{"source":"http://127.0.0.1:9/next.mkv"}"#).unwrap();
         host.begin_source_fallback_session(5, &next);
         assert!(host.source_startup_timed_out(5));
+    }
+
+    fn api_state(root: &std::path::Path) -> crate::api::ApiState {
+        let database = std::sync::Arc::new(nuvio_storage::Database::open(&root.join("nuvio.db")).unwrap());
+        let http = nuvio_net::HttpClient::new(nuvio_net::NetConfig::default()).unwrap();
+        let images = nuvio_net::ImageCache::new(http.clone(), root.join("images"), 1024).unwrap();
+        crate::api::ApiState::new(database, http, images)
+    }
+
+    fn episode_request(episode: i32, source: &str) -> PlayerOpenRequest {
+        serde_json::from_value(serde_json::json!({
+            "source": source,
+            "progress": {
+                "contentType": "series",
+                "parentMetaId": "tmdb:1",
+                "parentMetaType": "series",
+                "videoId": format!("tmdb:1:1:{episode}"),
+                "title": "Series",
+                "seasonNumber": 1,
+                "episodeNumber": episode,
+            },
+        }))
+        .unwrap()
+    }
+
+    // TST-37 (deviation): a source left before its first frame opened by itself the next time.
+    #[test]
+    fn the_kept_link_is_forgotten_only_for_the_source_that_was_left() {
+        const LINK: &str = "https://files.example/stalled.mkv?token=1";
+        let dir = tempfile::tempdir().unwrap();
+        let api = api_state(dir.path());
+        let keep = |request: &PlayerOpenRequest, url: &str| {
+            let entry = cache::CachedStreamLink {
+                url: url.into(),
+                ..Default::default()
+            };
+            api.set_setting(
+                &link_cache_key(request).unwrap(),
+                &entry.to_storage_json().unwrap(),
+            )
+            .unwrap();
+        };
+        let kept = |request: &PlayerOpenRequest| {
+            api.get_setting(&link_cache_key(request).unwrap())
+                .unwrap()
+                .is_some()
+        };
+        let (left, next) = (episode_request(1, LINK), episode_request(2, LINK));
+        keep(&left, LINK);
+        keep(&next, LINK);
+        assert!(forget_kept_link(&api, &left));
+        assert!(!kept(&left));
+        assert!(kept(&next), "another episode's link stays");
+        assert!(!forget_kept_link(&api, &left), "nothing is kept any more");
+
+        // The source picked in its place is already kept when the old one goes.
+        keep(&left, "https://files.example/picked-instead.mkv");
+        assert!(!forget_kept_link(&api, &left));
+        assert!(kept(&left));
+    }
+
+    #[test]
+    fn torrents_and_built_in_releases_are_recognised_too() {
+        let usenet = nuvio_engines::usenet::model::UsenetSourceConfiguration::default();
+        let torrent = |hash: &str| -> PlayerOpenRequest {
+            serde_json::from_value(serde_json::json!({
+                "source": format!("torrent://{hash}"),
+                "torrent": { "infoHash": hash, "fileIdx": 1, "filename": null },
+            }))
+            .unwrap()
+        };
+        let kept_torrent = cache::CachedStreamLink {
+            info_hash: Some("ABCDEF".into()),
+            ..Default::default()
+        };
+        assert!(keeps_source(&kept_torrent, &torrent("abcdef"), &usenet));
+        assert!(!keeps_source(&kept_torrent, &torrent("123456"), &usenet));
+        assert!(!keeps_source(
+            &kept_torrent,
+            &episode_request(1, "torrent://abcdef"),
+            &usenet
+        ));
+
+        // The engine's link ends with its session: the kept release is known by its NZB.
+        let mut release = episode_request(1, "http://127.0.0.1:40123/stream/1/episode.mkv");
+        release.stream = Some(StreamItem {
+            nzb_url: Some("https://indexer.example/1.nzb".into()),
+            ..Default::default()
+        });
+        let kept_release = |nzb: &str| cache::CachedStreamLink {
+            nzb_url: Some(nzb.into()),
+            ..Default::default()
+        };
+        assert!(keeps_source(
+            &kept_release("https://indexer.example/1.nzb"),
+            &release,
+            &usenet
+        ));
+        assert!(!keeps_source(
+            &kept_release("https://indexer.example/2.nzb"),
+            &release,
+            &usenet
+        ));
+        assert!(!keeps_source(
+            &cache::CachedStreamLink::default(),
+            &release,
+            &usenet
+        ));
+
+        // The other User-Agent opens the same source again.
+        assert!(opens_same_source(&torrent("abcdef"), &torrent("abcdef")));
+        assert!(opens_same_source(&release, &release.clone()));
+        assert!(!opens_same_source(&torrent("abcdef"), &torrent("123456")));
+    }
+
+    // TST-37: the link kept when the source was picked stayed after its error, so the title's next
+    // launch opened the failed link again (`removeFailedStreamFromCache`, `PlayerScreenRuntimeUi.kt:721`).
+    #[test]
+    fn a_failed_link_is_no_longer_kept_for_reuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = api_state(dir.path());
+        let request = |episode| episode_request(episode, "https://files.example/video.mkv");
+        for episode in [1, 2] {
+            let key = link_cache_key(&request(episode)).unwrap();
+            api.set_setting(&key, "kept").unwrap();
+        }
+        remove_failed_link(&api, &request(1));
+        let kept = |episode| {
+            api.get_setting(&link_cache_key(&request(episode)).unwrap())
+                .unwrap()
+        };
+        assert_eq!(kept(1), None);
+        assert_eq!(kept(2).as_deref(), Some("kept"), "another episode's link stays");
     }
 
     #[test]

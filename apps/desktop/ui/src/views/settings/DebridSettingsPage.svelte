@@ -36,7 +36,7 @@
   const PREPARE_DEFAULT_LIMIT = 2;
   /** `DebridStreamFormatterDefaults`. */
   const NAME_TEMPLATE =
-    '{stream.resolution::exists["{stream.resolution} "||""]}{service.shortName::exists["{service.shortName}"||"Cloud"]} Instant';
+    '{stream.resolution::exists["{stream.resolution} "||""]}{service.shortName::exists["{service.shortName}"||"Cloud"]}{stream.type::=usenet::or::stream.type::=server[""||" Instant"]}';
   const DESCRIPTION_TEMPLATE = "";
 
   type Choice = { value: string; label: string; labelKey?: string };
@@ -595,33 +595,49 @@
         {/each}
       </div>
     </section>
-
-    <section class="settings-section">
-      <h3 class="section-label">{t("settings_debrid_section_formatting")}</h3>
-      <div class="group">
-        <SettingsRow
-          title={t("settings_debrid_name_template")}
-          description={t("settings_debrid_name_template_description")}
-          value={templatePreview(settings.streamNameTemplate, NAME_TEMPLATE)}
-          onclick={() => openTemplateDialog("name")}
-        />
-        <div class="divider"></div>
-        <SettingsRow
-          title={t("settings_debrid_description_template")}
-          description={t("settings_debrid_description_template_description")}
-          value={templatePreview(settings.streamDescriptionTemplate, DESCRIPTION_TEMPLATE)}
-          onclick={() => openTemplateDialog("description")}
-        />
-        <div class="divider"></div>
-        <SettingsRow
-          title={t("settings_debrid_formatter_reset_title")}
-          description={t("settings_debrid_formatter_reset_subtitle")}
-          value={t("action_reset")}
-          onclick={() => void change({ kind: "resetStreamTemplates" })}
-        />
-      </div>
-    </section>
   {/if}
+
+  <!-- `debridFormattingItem`: built-in Usenet and media server results can use the templates too,
+       so they show without a debrid service. -->
+  <section class="settings-section">
+    <h3 class="section-label">{t("settings_debrid_section_formatting")}</h3>
+    <div class="group">
+      <SettingsRow
+        title={t("settings_debrid_name_template")}
+        description={t("settings_debrid_name_template_description")}
+        value={templatePreview(settings.streamNameTemplate, NAME_TEMPLATE)}
+        onclick={() => openTemplateDialog("name")}
+      />
+      <div class="divider"></div>
+      <SettingsRow
+        title={t("settings_debrid_description_template")}
+        description={t("settings_debrid_description_template_description")}
+        value={templatePreview(settings.streamDescriptionTemplate, DESCRIPTION_TEMPLATE)}
+        onclick={() => openTemplateDialog("description")}
+      />
+      <div class="divider"></div>
+      <SettingsRow
+        title={t("settings_debrid_formatter_detailed_title")}
+        description={t("settings_debrid_formatter_detailed_subtitle")}
+        value={t("settings_debrid_formatter_detailed_action")}
+        onclick={() => void change({ kind: "detailedStreamTemplates" })}
+      />
+      <div class="divider"></div>
+      <SettingsSwitchRow
+        title={t("settings_debrid_format_server_results")}
+        description={t("settings_debrid_format_server_results_description")}
+        checked={settings.formatServerResults}
+        onchange={(checked) => void change({ kind: "formatServerResults", value: checked })}
+      />
+      <div class="divider"></div>
+      <SettingsRow
+        title={t("settings_debrid_formatter_reset_title")}
+        description={t("settings_debrid_formatter_reset_subtitle")}
+        value={t("action_reset")}
+        onclick={() => void change({ kind: "resetStreamTemplates" })}
+      />
+    </div>
+  </section>
 
   <!-- `DebridLearnMoreFooter`. -->
   <div class="learn-more">

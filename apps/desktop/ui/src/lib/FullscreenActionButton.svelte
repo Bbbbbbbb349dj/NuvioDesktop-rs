@@ -2,7 +2,7 @@
   import { t } from "./i18n.svelte";
 
   import { onMount } from "svelte";
-  import { onPlayerState, playerToggleFullscreen } from "./bridge";
+  import { onPlayerState, playerFullscreenGet, playerToggleFullscreen } from "./bridge";
 
   // `FullscreenActionButton` + `PlayerFullscreenIcon` (`FullscreenAction.kt`): a circular button
   // that toggles the window's borderless fullscreen (`toggleDesktopAppFullscreen`).
@@ -22,9 +22,20 @@
 
   onMount(() => {
     let unlisten: (() => void) | undefined;
+    let heard = false;
     onPlayerState((payload) => {
+      heard = true;
       active = payload.fullscreen;
-    }).then((stop) => (unlisten = stop));
+    }).then((stop) => {
+      unlisten = stop;
+      // `isDesktopAppFullscreen` is read when the button is composed (a window restored to
+      // fullscreen at start, or a remount while fullscreen); an event that arrives first wins.
+      void playerFullscreenGet()
+        .then((fullscreen) => {
+          if (!heard) active = fullscreen;
+        })
+        .catch(() => undefined);
+    });
     return () => unlisten?.();
   });
 

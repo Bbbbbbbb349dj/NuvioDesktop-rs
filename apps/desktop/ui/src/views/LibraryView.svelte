@@ -32,7 +32,7 @@
   import { APP_FEATURE_POLICY } from "../lib/appFeaturePolicy";
 
   import { onCloudChange } from "../lib/cloud.svelte";
-  import { desktopDragScroll } from "../lib/desktopDragScroll";
+  import { desktopDragScroll, desktopVerticalDragScroll } from "../lib/desktopDragScroll";
   import { isPosterWatched } from "../lib/watched.svelte";
   import { openPosterActions, type PosterLongPressHandler } from "../lib/posterActions.svelte";
   import {
@@ -99,6 +99,8 @@
     libraryItemCategory,
     libraryProviderOrderListKeys,
     libraryNetworkTransition,
+    localLibraryStatusSections,
+    LOCAL_LIBRARY_ALL_KEY,
     homeSectionHorizontalPadding,
     showLibrarySkeleton,
     type LibrarySortOption,
@@ -296,19 +298,22 @@
   // offer falls back to the provider order (remote) or Recently Added (local).
   const SORT_OPTIONS = $derived(availableLibrarySortOptions(librarySource));
   const effectiveSort = $derived(effectiveLibrarySortOption(sortOption, librarySource));
-  // `LibraryRepository`: one section per type, newest first, ordered by title.
+  // `localLibraryStatusSections` (upstream PR #3021): one section per status, newest first.
   const sections = $derived.by<LibrarySection[]>(() => {
     if (isRemoteSource) return providerSections;
-    const byType = new Map<string, LibraryItem[]>();
-    for (const item of [...items].sort((left, right) => right.savedAtEpochMs - left.savedAtEpochMs)) {
-      const list = byType.get(item.type);
-      if (list) list.push(item);
-      else byType.set(item.type, [item]);
-    }
-    return [...byType.entries()]
-      .map(([type, typeItems]) => ({ type, displayTitle: displayTitle(type), items: typeItems }))
-      .sort((left, right) => (left.displayTitle < right.displayTitle ? -1 : left.displayTitle > right.displayTitle ? 1 : 0));
+    const newest = [...items].sort((left, right) => right.savedAtEpochMs - left.savedAtEpochMs);
+    return localLibraryStatusSections(newest).map((section) => ({
+      type: section.type,
+      displayTitle: t(section.titleKey),
+      items: section.items,
+    }));
   });
+  /** The status section each local title is listed in, for its card's list key. */
+  const localSectionOf = $derived(
+    new Map(
+      sections.flatMap((section) => section.items.map((item) => [`${item.type}:${item.id}`, section.type] as const)),
+    ),
+  );
   const sortedSections = $derived(
     sections.map((section) => ({
       ...section,
@@ -423,7 +428,9 @@
   const verticalDisplayEntries = $derived.by(() => {
     void libraryTrackerVersion;
     const sectionTypeFor = (item: LibraryItem) =>
-      isRemoteSource ? (projection.selectedSectionKey ?? item.type) : item.type;
+      isRemoteSource
+        ? (projection.selectedSectionKey ?? item.type)
+        : (localSectionOf.get(`${item.type}:${item.id}`) ?? item.type);
     const flat: TrackedLibraryEntry[] = projection.entries.map((item, index) => {
       const sectionType = sectionTypeFor(item);
       return {
@@ -659,17 +666,6 @@
     );
   }
 
-  /** `String.toLibraryDisplayTitle`. */
-  function displayTitle(type: string): string {
-    const normalized = type.trim();
-    const title = normalized
-      .split(/[-_ ]/)
-      .filter((token) => token.trim() !== "")
-      .map((token) => token.toLowerCase().replace(/^./, (char) => char.toUpperCase()))
-      .join(" ");
-    return title || t("library_other");
-  }
-
   /** `localizedLibrarySectionTitle` (Simkl status lists included). */
   function sectionTitle(section: LibrarySection): string {
     const key = librarySectionTitleKey(section.type);
@@ -773,13 +769,22 @@
     return counts;
   }
 
-  /** `buildLibraryVerticalProjection`: remote sources pick one list section in vertical layout. */
+  /** `buildLibraryVerticalProjection`: one list in vertical layout; the Nuvio library also "All". */
   function buildVerticalProjection() {
     const remote = isRemoteSource;
-    const availableSections = remote ? sections : [];
+    const availableSections: LibrarySection[] = remote
+      ? sections
+      : [
+          {
+            type: LOCAL_LIBRARY_ALL_KEY,
+            displayTitle: t("library_type_all"),
+            items: sections.flatMap((section) => section.items),
+          },
+          ...sections,
+        ];
     const selectedSection = remote
       ? (sections.find((section) => section.type === selectedSectionKey) ?? sections[0] ?? null)
-      : null;
+      : (sections.find((section) => section.type === selectedSectionKey) ?? null);
     const baseItems = selectedSection
       ? selectedSection.items
       : sections.flatMap((section) => section.items);
@@ -835,7 +840,7 @@
     const selectedListKey = selectedSection?.type ?? null;
     return {
       availableSections,
-      selectedSectionKey: selectedListKey,
+      selectedSectionKey: selectedListKey ?? (remote ? null : LOCAL_LIBRARY_ALL_KEY),
       availableTypes,
       selectedType: effectiveType,
       entries: sortItems(
@@ -920,7 +925,9 @@
       openPosterActions({
         preview,
         libraryItem,
-        libraryListKey: listKey ?? libraryItem?.type ?? null,
+        // `section.type`: the list the card sits in.
+        libraryListKey:
+          listKey ?? (libraryItem ? (localSectionOf.get(`${libraryItem.type}:${libraryItem.id}`) ?? libraryItem.type) : null),
         anchor,
       });
     };
@@ -946,6 +953,7 @@
 
 <div
   class="library"
+  use:desktopVerticalDragScroll={{ scroller: "window" }}
   bind:clientWidth={width}
   style:padding-top="{topChromePadding === null ? 10 : 0}px"
 >
@@ -1309,21 +1317,19 @@
       <div class="controls">
         <div class="chip-row" use:desktopDragScroll>
           {#if layoutMode === "VERTICAL"}
-            {#if isRemoteSource}
-              {@const selectedSection =
-                projection.availableSections.find((section) => section.type === projection.selectedSectionKey) ?? null}
-              <NuvioDropdownChip
-                title={t("library_filter_list")}
-                label={selectedSection ? sectionTitle(selectedSection) : ""}
-                selectedKey={projection.selectedSectionKey ?? ""}
-                options={projection.availableSections.map((section) => ({
-                  key: section.type,
-                  label: sectionTitle(section),
-                }))}
-                enabled={projection.availableSections.length > 1}
-                onSelected={selectSection}
-              />
-            {/if}
+            {@const selectedSection =
+              projection.availableSections.find((section) => section.type === projection.selectedSectionKey) ?? null}
+            <NuvioDropdownChip
+              title={t("library_filter_list")}
+              label={selectedSection ? sectionTitle(selectedSection) : ""}
+              selectedKey={projection.selectedSectionKey ?? ""}
+              options={projection.availableSections.map((section) => ({
+                key: section.type,
+                label: sectionTitle(section),
+              }))}
+              enabled={projection.availableSections.length > 1}
+              onSelected={selectSection}
+            />
             <NuvioDropdownChip
               title={t("library_filter_type")}
               label={projection.selectedType ? mediaTypeLabel(projection.selectedType) : t("library_filter_all_types")}
@@ -1425,7 +1431,7 @@
             inLibraryView
             {posterStyle}
             {onOpen}
-            onLongPress={openLibraryActionsForItem(projection.selectedSectionKey ?? null)}
+            onLongPress={openLibraryActionsForItem(isRemoteSource ? (projection.selectedSectionKey ?? null) : null)}
           />
         </div>
       {/if}

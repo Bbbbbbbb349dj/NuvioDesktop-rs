@@ -2,14 +2,17 @@
 //! (`SubtitleCandidatePool.kt`).
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::aligner::{Estimate, SubtitleAudioAligner};
+use super::aligner::{Estimate, JointMatch, JointStarts, PreparedSpeech, SubtitleAudioAligner};
 use super::asr::{AnchorFit, HeardWord, WordAnchorMatcher};
 use super::timeline::{DEFAULT_JOIN_GAP_FRAMES, FRAME_DURATION_MS, SpeechSegment, SpeechTimeline};
 use super::track::SubtitleSpeechTrack;
-use super::tracker::{AudioSyncTracker, MAX_SHIFT_MS, SubtitleSyncModel, SubtitleSyncSegment};
+use super::tracker::{
+    AudioSyncTracker, HALF_AGREEMENT_MS, MAX_SHIFT_MS, NEAR_SHIFT_MS, START_MIN_KNOWN_FRAMES,
+    SubtitleSyncModel, SubtitleSyncSegment, is_standard_rate,
+};
 
 const MIN_CUES: usize = 20;
 const UPDATE_INTERVAL_MS: i64 = 8_000;
@@ -17,6 +20,7 @@ const FRAMES_PER_SECOND: f64 = 1_000.0 / FRAME_DURATION_MS;
 const MIN_SCORING_FRAMES: usize = (60.0 * FRAMES_PER_SECOND) as usize;
 const WINDOW_FRAMES: usize = (10.0 * 60.0 * FRAMES_PER_SECOND) as usize;
 const BATCH_SIZE: usize = 4;
+const MAX_INTERIOR_SHIFT_MS: f64 = MAX_SHIFT_MS - SubtitleAudioAligner::EDGE_MARGIN_MS;
 const MIN_LENGTH_COVERAGE: f64 = 0.5;
 const PINNED_WINDOW_MS: f64 = 20.0 * 60_000.0;
 const RATE_SPAN_SEC: f64 = 180.0;
@@ -37,6 +41,8 @@ struct Candidate {
     key: String,
     track: Arc<SubtitleSpeechTrack>,
     scales: Option<Vec<f64>>,
+    /// Known frames at the last joint search, shared with the copies scored outside the lock.
+    last_joint_frames: Arc<AtomicUsize>,
 }
 
 #[derive(Clone)]
@@ -146,6 +152,7 @@ impl SubtitleCandidatePool {
             key: key.to_string(),
             track: Arc::new(track),
             scales: None,
+            last_joint_frames: Arc::new(AtomicUsize::new(0)),
         });
         inner.dirty = true;
         true
@@ -270,7 +277,7 @@ impl SubtitleCandidatePool {
         };
         let mut best: Option<(Candidate, Estimate)> = None;
         let batch_size = BATCH_SIZE.min(candidates.len());
-        let (batch, cursor) = {
+        let batch = {
             let mut inner = lock_inner(&self.inner);
             let cursor = inner.cursor;
             let batch: Vec<Candidate> = (0..batch_size)
@@ -278,35 +285,283 @@ impl SubtitleCandidatePool {
                 .collect();
             inner.cursor = (cursor + batch_size) % candidates.len();
             inner.scored_in_pass += batch_size;
-            (batch, inner.cursor)
+            batch
         };
-        let _ = cursor;
+        let mut inconclusive: Vec<Candidate> = Vec::new();
         for candidate in batch {
             let scales: &[f64] = candidate
                 .scales
                 .as_deref()
                 .unwrap_or(&SubtitleAudioAligner::CANDIDATE_SCALES);
-            let estimate = speech.estimate(&candidate.track, scales, None, None);
-            if let Some(estimate) = estimate {
-                let rival = AudioSyncTracker::rival_rate(&speech, &candidate.track, &estimate, scales);
-                if AudioSyncTracker::is_lockable(
-                    &estimate,
-                    &segments,
-                    known_frames,
-                    &candidate.track,
-                    rival.as_ref(),
-                ) && (best.is_none() || estimate.prominence > best.as_ref().expect("best").1.prominence)
+            let Some(estimate) = speech.estimate(&candidate.track, scales, None, None) else {
+                continue;
+            };
+            let rival = AudioSyncTracker::rival_rate(&speech, &candidate.track, &estimate, scales);
+            if AudioSyncTracker::is_lockable(
+                &estimate,
+                &segments,
+                known_frames,
+                &candidate.track,
+                rival.as_ref(),
+            ) {
+                // A switch is final. Ask for support from line starts before acting on weak
+                // coverage or a small rate change early in the search.
+                let small_drift = estimate.scale != 1.0 && is_standard_rate(estimate.scale);
+                let weak_shift = estimate.scale == 1.0
+                    && estimate.shift_ms.abs() > HALF_AGREEMENT_MS
+                    && estimate.peak < 0.65;
+                if known_frames < START_MIN_KNOWN_FRAMES && (small_drift || weak_shift) {
+                    let support = AudioSyncTracker::start_support(
+                        &SubtitleAudioAligner::smooth_starts(&segments),
+                        &candidate.track,
+                        estimate.scale,
+                        estimate.shift_ms,
+                    );
+                    // A tiny drift can imitate a constant offset in one scene.
+                    if small_drift && support.strong_scenes < 3 {
+                        continue;
+                    }
+                    if weak_shift && support.scenes < 2 && support.score < 2.5 {
+                        continue;
+                    }
+                }
+                if best
+                    .as_ref()
+                    .is_none_or(|(_, other)| estimate.prominence > other.prominence)
                 {
                     best = Some((candidate, estimate));
                 }
+            } else if segments.len() >= 2
+                && AudioSyncTracker::joint_search_due(
+                    &estimate,
+                    known_frames,
+                    candidate.last_joint_frames.load(Ordering::Relaxed),
+                )
+            {
+                inconclusive.push(candidate);
+            }
+            // VAD is probabilistic. Music, sparse dialogue, or a different opening can make a
+            // correct file look weak now; a later sampled scene may confirm it. Keep every
+            // inconclusive candidate and rotate through the bounded batch on future updates.
+        }
+        if let Some((candidate, estimate)) = best {
+            logs.push(format!(
+                "candidate {} locked by speech detection: {:?}",
+                candidate.key, estimate
+            ));
+            return Some(self.win(&candidate, estimate.scale, estimate.shift_ms, "speech detection"));
+        }
+        // A switch needs a wider lead than keeping the viewer's selected file.
+        if inconclusive.is_empty() {
+            return None;
+        }
+        let starts = AudioSyncTracker::prepare_joint_starts(&segments)?;
+        let mut alternatives: Vec<(Candidate, JointMatch)> = Vec::new();
+        let mut rescue: Option<(Candidate, JointMatch)> = None;
+        for candidate in inconclusive {
+            candidate.last_joint_frames.store(known_frames, Ordering::Relaxed);
+            let fit = AudioSyncTracker::joint_lock_prepared(&speech, &starts, &candidate.track);
+            // Score both rankings while this file's onset correlations are still cached.
+            if rescue.is_none()
+                && let Some(alternative) = speech.joint_match(&candidate.track, &starts, true)
+                && candidate
+                    .scales
+                    .as_ref()
+                    .is_none_or(|scales| scales.contains(&alternative.scale))
+            {
+                alternatives.push((candidate.clone(), alternative));
+            }
+            let Some(fit) = fit else { continue };
+            if fit.margin < 0.07
+                || candidate
+                    .scales
+                    .as_ref()
+                    .is_some_and(|scales| !scales.contains(&fit.scale))
+            {
+                continue;
+            }
+            if rescue.as_ref().is_none_or(|(_, other)| fit.margin > other.margin) {
+                rescue = Some((candidate, fit));
             }
         }
-        let (candidate, estimate) = best?;
-        logs.push(format!(
-            "candidate {} locked by speech detection: {:?}",
-            candidate.key, estimate
-        ));
-        Some(self.win(&candidate, estimate.scale, estimate.shift_ms, "speech detection"))
+        if let Some((candidate, fit)) = rescue {
+            let timing = speech.joint_estimate(&candidate.track, &fit, false)?;
+            return Some(self.win(
+                &candidate,
+                timing.scale,
+                timing.shift_ms,
+                "speech and line starts",
+            ));
+        }
+        if alternatives.is_empty() {
+            return None;
+        }
+        self.corroborated_timing(&speech, &starts, &alternatives, logs)
+    }
+    fn corroborated_timing(
+        &self,
+        speech: &PreparedSpeech,
+        starts: &JointStarts,
+        alternatives: &[(Candidate, JointMatch)],
+        logs: &mut Vec<String>,
+    ) -> Option<Winner> {
+        let preferred = speech.joint_match(&self.target, starts, true)?;
+        let selected = speech.joint_match(&self.target, starts, false)?;
+        let primary = speech.estimate(&self.target, &SubtitleAudioAligner::CANDIDATE_SCALES, None, None)?;
+        // Keep the selected file when overlap and line starts place it together and a second file
+        // independently maps to the same dialogue pattern.
+        let coherent = (NEAR_SHIFT_MS..=MAX_INTERIOR_SHIFT_MS).contains(&selected.shift_ms.abs())
+            && primary.scale == selected.scale
+            && (primary.shift_ms - selected.shift_ms).abs() < HALF_AGREEMENT_MS
+            && selected.overlap >= 0.5
+            && selected.onset >= 0.14
+            && primary.cue_count >= 12;
+        let mut paired: Option<(&Candidate, JointMatch)> = None;
+        for (candidate, fit) in alternatives {
+            let fit = *fit;
+            if fit.shift_ms.abs() > MAX_INTERIOR_SHIFT_MS {
+                continue;
+            }
+            // Different frame rates provide a cross-check on ambiguous nearby offsets. Require
+            // agreement over the film as well as starts in separate scenes.
+            if preferred.scale != fit.scale
+                && preferred.shift_ms.abs() <= NEAR_SHIFT_MS
+                && fit.shift_ms.abs() <= NEAR_SHIFT_MS
+                && preferred.overlap.min(fit.overlap) >= 0.7
+                && preferred.onset.min(fit.onset) >= 0.15
+                && Self::agreement(&self.target, &preferred, &candidate.track, &fit) >= 0.7
+            {
+                let support = AudioSyncTracker::start_support(
+                    &starts.rises,
+                    &self.target,
+                    preferred.scale,
+                    preferred.shift_ms,
+                );
+                if support.scenes >= 3 && support.hits >= 8 && support.score >= 3.0 {
+                    let Some(timing) = speech.joint_estimate(&self.target, &preferred, true) else {
+                        continue;
+                    };
+                    return Some(self.confirm_chosen(&timing, logs));
+                }
+            }
+            // Two copies with the same timing can both match the same unrelated scene.
+            let same_timing =
+                selected.scale == fit.scale && (selected.shift_ms - fit.shift_ms).abs() <= HALF_AGREEMENT_MS;
+            if coherent
+                && !same_timing
+                && fit.onset >= 0.15
+                && fit.overlap > 0.4
+                && fit.shift_ms.abs() > NEAR_SHIFT_MS
+                && (fit.shift_ms - selected.shift_ms).abs() < 10_000.0
+                && Self::agreement(&self.target, &selected, &candidate.track, &fit) > 0.40
+            {
+                return Some(self.confirm_chosen(&primary, logs));
+            }
+            if fit.overlap < 0.4 || fit.family_margin < 0.04 || fit.margin < 0.01 || fit.overlap_loss > 0.04 {
+                continue;
+            }
+            let support =
+                AudioSyncTracker::start_support(&starts.rises, &candidate.track, fit.scale, fit.shift_ms);
+            if support.scenes < 2 || support.hits < 6 || support.cues < 12 {
+                continue;
+            }
+            let clear = fit.overlap >= 0.6
+                && fit.family_margin >= 0.08
+                && fit.margin >= 0.05
+                && fit.onset >= 0.18
+                && support.score >= 3.5
+                && support.hits >= 8;
+            let correlation = Self::agreement(&self.target, &preferred, &candidate.track, &fit);
+            // Two versions with essentially the same timing add little evidence. Leave the
+            // selected file to its tracker instead of switching on a tie.
+            if preferred.scale == fit.scale
+                && correlation >= 0.85
+                && (preferred.shift_ms - fit.shift_ms).abs() <= HALF_AGREEMENT_MS
+            {
+                continue;
+            }
+            let corroborated = preferred.overlap >= 0.4
+                && correlation >= 0.5
+                && fit.shift_ms.abs() <= NEAR_SHIFT_MS
+                && fit.family_margin >= 0.06;
+            if !clear && !corroborated {
+                continue;
+            }
+            if paired.as_ref().is_none_or(|(_, other)| fit.margin > other.margin) {
+                paired = Some((candidate, fit));
+            }
+        }
+        let (candidate, fit) = paired?;
+        let timing = speech.joint_estimate(&candidate.track, &fit, true)?;
+        Some(self.win(candidate, timing.scale, timing.shift_ms, "corroborated speech"))
+    }
+    fn confirm_chosen(&self, timing: &Estimate, logs: &mut Vec<String>) -> Winner {
+        let model = SubtitleSyncModel::new(vec![SubtitleSyncSegment::new(0, timing.scale, timing.shift_ms)]);
+        self.finish("the chosen subtitle agrees with independent speech timing", logs);
+        Winner {
+            key: String::new(),
+            model,
+            method: "speech agreement".to_string(),
+            chosen: true,
+        }
+    }
+    /// Pearson correlation of projected dialogue coverage over the common duration. Sweeps the
+    /// sorted starts, merging overlapping cues without rendering either film.
+    pub(crate) fn agreement(
+        a: &SubtitleSpeechTrack,
+        first: &JointMatch,
+        b: &SubtitleSpeechTrack,
+        second: &JointMatch,
+    ) -> f64 {
+        let (Some(&end_a), Some(&end_b)) = (a.ends_ms.iter().max(), b.ends_ms.iter().max()) else {
+            return 0.0;
+        };
+        let map = |value: i64, fit: &JointMatch| value as f64 * fit.scale + fit.shift_ms;
+        let end = map(end_a, first).min(map(end_b, second));
+        if end < 60_000.0 {
+            return 0.0;
+        }
+        let mut x = 0.0;
+        let mut y = 0.0;
+        let mut xy = 0.0;
+        let mut i = 0;
+        let mut j = 0;
+        let mut t = 0.0;
+        let mut until_a = 0.0f64;
+        let mut until_b = 0.0f64;
+        while t < end {
+            while i < a.size() && map(a.starts_ms[i], first) <= t {
+                until_a = until_a.max(map(a.ends_ms[i], first));
+                i += 1;
+            }
+            while j < b.size() && map(b.starts_ms[j], second) <= t {
+                until_b = until_b.max(map(b.ends_ms[j], second));
+                j += 1;
+            }
+            let next_a = if i < a.size() {
+                map(a.starts_ms[i], first)
+            } else {
+                end
+            };
+            let next_b = if j < b.size() {
+                map(b.starts_ms[j], second)
+            } else {
+                end
+            };
+            let next = end.min(next_a).min(next_b);
+            let u = (until_a.min(next) - t).max(0.0);
+            let v = (until_b.min(next) - t).max(0.0);
+            x += u;
+            y += v;
+            xy += u.min(v);
+            t = next;
+        }
+        let norm = (x * (end - x) * y * (end - y)).sqrt();
+        if norm > 0.0 {
+            (end * xy - x * y) / norm
+        } else {
+            0.0
+        }
     }
     #[allow(clippy::wrong_self_convention)]
     fn from_recognition(

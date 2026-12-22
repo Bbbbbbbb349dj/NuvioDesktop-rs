@@ -3,13 +3,17 @@ import { showToast } from "../toast/toast.svelte";
 
 /**
  * The i18n keys of the library list titles that upstream builds from string resources:
- * the local tab (`localLibraryListTab`, `library_local_tab_title`, `LibraryRepository.kt:777-785`),
- * the Trakt watchlist (`TraktLibraryRepository.kt:447-450`, `trakt_watchlist`) and the Simkl
- * statuses (`SimklLibraryStatusDefinition.localizedTitle`, `SimklLibraryProjection.kt:41-83`).
- * Other lists carry their own names.
+ * the Nuvio library statuses (`localLibraryStatusTabs`, upstream PR #3021), the Trakt watchlist
+ * (`TraktLibraryRepository.kt:447-450`, `trakt_watchlist`) and the Simkl statuses
+ * (`SimklLibraryStatusDefinition.localizedTitle`, `SimklLibraryProjection.kt:41-83`). Other
+ * lists carry their own names.
  */
 const TRACKING_TAB_TITLE_KEYS: Readonly<Record<string, string>> = {
-  local: "library_local_tab_title",
+  "local:status:watching": "library_status_watching",
+  "local:status:plantowatch": "library_status_plan_to_watch",
+  "local:status:hold": "library_status_on_hold",
+  "local:status:completed": "library_status_completed",
+  "local:status:dropped": "library_status_dropped",
   "trakt:watchlist": "trakt_watchlist",
   "simkl:status:watching": "library_status_watching",
   "simkl:status:plantowatch": "library_status_plan_to_watch",
@@ -66,4 +70,21 @@ export function showTrackingMembershipRewriteFeedback(rewrites: readonly Members
       statusTitle(rewrite.requestedListKey),
     ),
   );
+}
+
+/** `TrackingMembershipApplyResult` of a save (`library_add`). */
+export type LibraryAddResult = { rewrites: MembershipResolution[]; addedStatus: string | null };
+
+/**
+ * `showLibraryToggleFeedback` (`TrackingMembershipFeedback.kt`, upstream PR #3021): after the
+ * save or removal of a title, the status it was added with, else added or removed. A rewrite
+ * toast, shown by the save itself, replaces it.
+ */
+export function showLibraryToggleFeedback(result: LibraryAddResult | null, wasSaved: boolean) {
+  if (result?.rewrites.length) return;
+  if (result?.addedStatus) {
+    showToast(t("library_added_to_status", statusTitle(`local:status:${result.addedStatus}`)));
+    return;
+  }
+  showToast(t(wasSaved ? "library_removed_toast" : "library_added_toast"));
 }

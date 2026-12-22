@@ -95,21 +95,47 @@ impl AddonClient {
         parse_meta(&payload)
     }
 
+    /// `fetchAddonResponseText(url, forceRefresh)`: a reload asks with `Cache-Control: no-cache`,
+    /// so a cache in front of the addon answers afresh.
     pub async fn fetch_streams(
         &self,
         manifest: &AddonManifest,
         kind: &str,
         id: &str,
+        force_refresh: bool,
         cancel: Option<&CancellationToken>,
     ) -> Result<Vec<StreamItem>, AddonError> {
         let url = resource_url(&manifest.transport_url, "stream", kind, id, None);
-        let payload = self.get_text(&url, false, cancel).await?;
-        parse_streams(
+        let request = self.http.get_text_timed(&url, &[], force_refresh);
+        let (payload, timing) = match cancel {
+            Some(token) => tokio::select! {
+                biased;
+                () = token.cancelled() => return Err(AddonError::Cancelled),
+                result = request => result?,
+            },
+            None => request.await?,
+        };
+        let parse_started = std::time::Instant::now();
+        let streams = parse_streams(
             &payload,
             &manifest.name,
             &manifest.id,
             manifest.logo_url.as_deref(),
-        )
+        );
+        // One line per addon and search (TST-18): where an addon's time goes, without its URL.
+        log::info!(
+            target: "nuvio::streams",
+            "addon \"{}\" {kind} {id}: headers after {} ms, {} bytes after {} ms ({}, {}), {} streams parsed in {} ms",
+            manifest.name,
+            timing.headers.as_millis(),
+            timing.bytes,
+            timing.total.as_millis(),
+            timing.http_version,
+            timing.family(),
+            streams.as_ref().map_or(0, Vec::len),
+            parse_started.elapsed().as_millis(),
+        );
+        streams
     }
 
     async fn get_text(
@@ -233,13 +259,18 @@ mod tests {
         let meta = client.fetch_meta(&manifest, "movie", "tt1", None).await.unwrap();
         assert_eq!(meta.name, "One");
         let streams = client
-            .fetch_streams(&manifest, "movie", "tt1", None)
+            .fetch_streams(&manifest, "movie", "tt1", false, None)
             .await
             .unwrap();
         assert_eq!(streams.len(), 1);
         assert_eq!(streams[0].addon_name, "Example");
         assert_eq!(streams[0].addon_id, "org.example.addon");
         let requests = server.join().unwrap();
+        assert!(
+            !requests[1].to_ascii_lowercase().contains("cache-control"),
+            "{}",
+            requests[1]
+        );
         assert!(
             requests[0].starts_with("GET /conf/meta/movie/tt1.json?x=1 "),
             "{}",
@@ -249,6 +280,28 @@ mod tests {
             requests[1].starts_with("GET /conf/stream/movie/tt1.json?x=1 "),
             "{}",
             requests[1]
+        );
+    }
+
+    /// TST-27: the Streams screen's Refresh (`StreamsRepository.reload`) asks each addon with
+    /// `Cache-Control: no-cache`, as `fetchAddonResponseText(url, forceRefresh = true)` does.
+    #[tokio::test]
+    async fn a_stream_reload_asks_without_cached_copies() {
+        let (base, server) = serve(vec![(200, r#"{"streams":[]}"#)]);
+        let client = client();
+        let mut manifest = parse_manifest(&format!("{base}/manifest.json"), MANIFEST).unwrap();
+        manifest.transport_url = format!("{base}/manifest.json");
+        client
+            .fetch_streams(&manifest, "movie", "tt1", true, None)
+            .await
+            .unwrap();
+        let requests = server.join().unwrap();
+        assert!(
+            requests[0]
+                .to_ascii_lowercase()
+                .contains("cache-control: no-cache"),
+            "{}",
+            requests[0]
         );
     }
 

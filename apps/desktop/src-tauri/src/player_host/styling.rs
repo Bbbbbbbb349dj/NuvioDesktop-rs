@@ -137,7 +137,8 @@ impl PlayerHost {
                             crate::subtitle_style_settings::migrate_legacy_when_safe(&app, &api),
                         )
                     });
-                    if migrated {
+                    let mapped = crate::subtitle_style_settings::map_legacy_font(&app, store);
+                    if migrated || mapped {
                         notify_style_saved(&app);
                     }
                     [store.load_plain(), store.load_ass()]

@@ -14,6 +14,7 @@ use nuvio_engines::debrid::direct_resolver::{DirectDebridPlayableResult, DirectD
 use nuvio_engines::debrid::provider_apis::{
     DebridDeviceAuthorization, DebridDeviceAuthorizationTokenResult, DebridProviderApis,
 };
+use nuvio_engines::debrid::settings::formatter_defaults;
 use nuvio_engines::debrid::{
     DebridAuthMethod, DebridSettings, DebridSettingsRepository, DebridSettingsStore, DebridStreamPreferences,
     provider_by_id, visible_providers,
@@ -249,6 +250,7 @@ pub struct DebridSettingsView {
     pub stream_preferences: serde_json::Value,
     pub stream_name_template: String,
     pub stream_description_template: String,
+    pub format_server_results: bool,
     pub providers: Vec<DebridProviderStatus>,
 }
 
@@ -287,6 +289,7 @@ impl From<&DebridSettings> for DebridSettingsView {
             stream_preferences: settings.stream_preferences.to_full_json(),
             stream_name_template: settings.stream_name_template.clone(),
             stream_description_template: settings.stream_description_template.clone(),
+            format_server_results: settings.format_server_results,
             providers: visible_providers()
                 .into_iter()
                 .map(|provider| {
@@ -347,6 +350,12 @@ pub enum DebridSettingsChange {
         value: String,
     },
     ResetStreamTemplates,
+    /// The detailed preset for both templates.
+    DetailedStreamTemplates,
+    #[serde(rename_all = "camelCase")]
+    FormatServerResults {
+        value: bool,
+    },
 }
 
 /// Runs a repository change for the active profile; when it changed anything the profile
@@ -413,6 +422,16 @@ pub async fn debrid_settings_update(
             DebridSettingsChange::ResetStreamTemplates => {
                 repository.reset_stream_templates();
                 true
+            }
+            DebridSettingsChange::DetailedStreamTemplates => {
+                repository.set_stream_templates(
+                    formatter_defaults::DETAILED_NAME_TEMPLATE,
+                    formatter_defaults::DETAILED_DESCRIPTION_TEMPLATE,
+                );
+                true
+            }
+            DebridSettingsChange::FormatServerResults { value } => {
+                repository.set_format_server_results(value)
             }
         },
     ))

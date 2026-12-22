@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use nuvio_core::streams::{StreamItem, StreamSubtitle};
+use nuvio_net::log_releases::{release_label, remember_release};
 use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
@@ -425,6 +426,13 @@ impl UsenetSidecar {
         episode: Option<i32>,
         profile_id: Option<i32>,
     ) -> Result<StreamItem, UsenetPreparationError> {
+        // A release may bring its addon's servers: the engine's errors name them (LOG-07).
+        stream
+            .nzb_servers
+            .iter()
+            .for_each(|server| nuvio_net::log_privacy::protect_server_url(server));
+        // Before anything names one of its files (LOG-09).
+        remember_release(Some(stream), None, None);
         let configuration = (self.settings)();
         let trace = Arc::new(Trace::new(
             configuration.fast_mkv_startup,
@@ -473,9 +481,8 @@ impl UsenetSidecar {
                 }
                 log::info!(
                     target: "UsenetPrepare",
-                    "open failed source=\"{}\" release=\"{}\" kind={} error={}",
-                    stream.name.as_deref().unwrap_or_default(),
-                    stream.title.as_deref().and_then(|title| title.lines().next()).unwrap_or_default(),
+                    "open failed {} kind={} error={}",
+                    release_label(stream),
                     error.failure.as_deref().unwrap_or("-"),
                     redact_urls(&error.message)
                 );
@@ -1220,6 +1227,105 @@ mod tests {
         // The exit path, outside any runtime too.
         off_runtime(move || futures::executor::block_on(sidecar.shutdown()));
         assert!(!host.is_running());
+    }
+
+    /// LOG-07: a release's own servers, which the engine's errors name, never reach the log.
+    #[test]
+    fn the_servers_of_a_release_are_hidden_from_the_log() {
+        let runtime = runtime();
+        let sidecar = sidecar(
+            &runtime,
+            Arc::new(QuietHost::default()),
+            UsenetConfiguration::default(),
+        );
+        let stream = StreamItem {
+            nzb_servers: vec!["nntps://jane-addon:p4ss-addon@news-addon.example:563/20?priority=1".into()],
+            ..release("https://indexer.invalid/get?id=1")
+        };
+        runtime.block_on(async {
+            assert!(sidecar.resolve(&stream, None, None, Some(1)).await.is_err());
+            sidecar.shutdown().await;
+        });
+        assert_eq!(
+            nuvio_net::log_privacy::redact_line(
+                "server-1: dial tcp: lookup news-addon.example: no such host (jane-addon, p4ss-addon)"
+            ),
+            "server-1: dial tcp: lookup <server>: no such host (<user>, <secret>)"
+        );
+    }
+
+    /// LOG-09: every line about a release shows its code and what is known of it, not its name.
+    #[test]
+    fn the_log_names_a_release_by_its_code() {
+        use crate::usenet::fallback::UsenetFallbackSession;
+
+        static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        struct Capture;
+        impl log::Log for Capture {
+            fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+                metadata.level() <= log::Level::Info
+            }
+            fn log(&self, record: &log::Record<'_>) {
+                if self.enabled(record.metadata()) {
+                    lock(&LINES).push(record.args().to_string());
+                }
+            }
+            fn flush(&self) {}
+        }
+        log::set_logger(&Capture).expect("no other test sets a logger");
+        log::set_max_level(log::LevelFilter::Info);
+
+        let runtime = runtime();
+        let sidecar = sidecar(
+            &runtime,
+            Arc::new(QuietHost::default()),
+            UsenetConfiguration::default(),
+        );
+        let stream = StreamItem {
+            name: Some("Glass Meadow 1080p".into()),
+            title: Some("Glass.Meadow.2022.1080p.WEB-DL.x264-GRP".into()),
+            behavior_hints: nuvio_core::streams::StreamBehaviorHints {
+                video_size: Some(5_000_000_000),
+                ..Default::default()
+            },
+            ..release("https://indexer.invalid/get?id=2")
+        };
+        let mut fallback = UsenetFallbackSession::new(
+            stream.clone(),
+            std::slice::from_ref(&stream),
+            5,
+            Arc::new(|| 0),
+            Arc::new(|| true),
+            Arc::new(|_| false),
+        );
+        runtime.block_on(async {
+            let resolve = async { sidecar.resolve(&stream, None, None, Some(1)).await };
+            let _ = fallback
+                .prepare_candidate(&stream, async { resolve.await.map_err(Into::into) })
+                .await;
+            sidecar.shutdown().await;
+        });
+        sidecar.unplayable.record_stream(&stream, Some("missing-article"));
+
+        let label = release_label(&stream);
+        assert!(
+            label.ends_with(" resolution=1080p size=5000000000 from=\"Built-in Usenet\""),
+            "{label}"
+        );
+        let lines = lock(&LINES).clone();
+        for (start, end) in [
+            ("start attempt=0 ", " allowanceMs="),
+            ("open failed ", " kind="),
+            ("failed attempt=0 ", " ms="),
+            ("remembered kind=missing-article ", ""),
+        ] {
+            let expected = format!("{start}{label}{end}");
+            assert!(
+                lines.iter().any(|line| line.starts_with(&expected)),
+                "{expected:?} in {lines:#?}"
+            );
+        }
+        assert!(!lines.iter().any(|line| line.contains("Meadow")), "{lines:#?}");
     }
 
     /// The idle stop and the retirement of an old session are scheduled from a sync method and

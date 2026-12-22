@@ -1,3 +1,5 @@
+import type { DragNestedScrollConnection } from "../desktopDragScroll";
+
 const NORMAL_MS = 220;
 
 function cubicBezierEasing(t: number): number {
@@ -28,6 +30,16 @@ export class CalendarMonthCollapse {
   get isCollapsed(): boolean {
     return this.fraction > 0.5;
   }
+
+  /**
+   * `connection`: a drag up collapses the month before the list moves, a drag down opens it with
+   * what the list leaves, and a release halfway does not fling.
+   */
+  readonly connection: DragNestedScrollConnection = {
+    onPreScroll: (available) => (available < 0 ? this.move(available) : 0),
+    onPostScroll: (available) => (available > 0 ? this.move(available) : 0),
+    onPreFling: (velocity) => (this.fraction > 0 && this.fraction < 1 ? velocity : 0),
+  };
 
   /** `move(delta)` in px: returns the consumed amount. */
   move(delta: number): number {

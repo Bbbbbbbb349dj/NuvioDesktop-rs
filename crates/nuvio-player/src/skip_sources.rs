@@ -564,11 +564,18 @@ pub use crate::chapters::PlayerChapter;
 
 const CHAPTER_MIN_DURATION_SEC: f64 = 5.0;
 const CHAPTER_MAX_DURATION_SEC: f64 = 240.0;
+/// `MAX_CREDITS_DURATION_SEC`: end credits of a movie run longer than an ending theme (PR #3104).
+const CHAPTER_MAX_CREDITS_DURATION_SEC: f64 = 900.0;
 
-static OPENING_PATTERN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^\s*(op(ening)?)(\s*(credits|theme))?\s*\d*\s*$").expect("opening"));
-static ENDING_PATTERN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^\s*(ed|ending)(\s*(credits|theme))?\s*\d*\s*$").expect("ending"));
+// `SONG_SUFFIX` (PR #3104): a separator and the song title may follow, "Ending 13 - ...".
+static OPENING_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)^\s*(op(ening)?)(\s*(credits|theme))?\s*\d*(\s*[-:|("\x{2013}\x{2014}]\s*.*)?\s*$"#)
+        .expect("opening")
+});
+static ENDING_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)^\s*(ed|ending)(\s*(credits|theme))?\s*\d*(\s*[-:|("\x{2013}\x{2014}]\s*.*)?\s*$"#)
+        .expect("ending")
+});
 static CREDITS_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\s*(end|closing)?\s*credits\s*$").expect("credits"));
 static RECAP_PATTERN: LazyLock<Regex> =
@@ -581,6 +588,7 @@ static POST_CREDITS_PATTERN: LazyLock<Regex> =
 enum ChapterType {
     Opening,
     Ending,
+    Credits,
     Recap,
     Intro,
     PostCredits,
@@ -590,7 +598,7 @@ impl ChapterType {
     fn skip_interval_type(self) -> &'static str {
         match self {
             Self::Opening | Self::Intro => "intro",
-            Self::Ending => "outro",
+            Self::Ending | Self::Credits => "outro",
             Self::Recap => "recap",
             Self::PostCredits => "post-credits",
         }
@@ -603,8 +611,10 @@ fn classify_chapter_title(title: Option<&str>) -> Option<ChapterType> {
         Some(ChapterType::PostCredits)
     } else if OPENING_PATTERN.is_match(title) {
         Some(ChapterType::Opening)
-    } else if ENDING_PATTERN.is_match(title) || CREDITS_PATTERN.is_match(title) {
+    } else if ENDING_PATTERN.is_match(title) {
         Some(ChapterType::Ending)
+    } else if CREDITS_PATTERN.is_match(title) {
+        Some(ChapterType::Credits)
     } else if RECAP_PATTERN.is_match(title) {
         Some(ChapterType::Recap)
     } else if INTRO_PATTERN.is_match(title) {
@@ -642,8 +652,13 @@ pub fn chapter_skip_intervals(chapters: &[PlayerChapter], duration_ms: i64) -> V
             let start = chapter.start_ms as f64 / 1000.0;
             let end = end_ms as f64 / 1000.0;
             let duration = end - start;
+            let max_duration = if kind == ChapterType::Credits {
+                CHAPTER_MAX_CREDITS_DURATION_SEC
+            } else {
+                CHAPTER_MAX_DURATION_SEC
+            };
             if duration < CHAPTER_MIN_DURATION_SEC
-                || (kind != ChapterType::PostCredits && duration > CHAPTER_MAX_DURATION_SEC)
+                || (kind != ChapterType::PostCredits && duration > max_duration)
             {
                 return None;
             }

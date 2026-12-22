@@ -518,7 +518,7 @@ fn load_home(data: &Data) -> Result<HomeSettingsView> {
     let mut catalogs: Vec<_> = data
         .catalogs()?
         .into_iter()
-        .filter(|c| !c.entry.has_required_extra())
+        .filter(|c| c.entry.shows_on_home())
         .collect();
     let hero = data.native_home_hero_sources(&catalogs)?;
     service::order_catalogs(&settings, &mut catalogs);

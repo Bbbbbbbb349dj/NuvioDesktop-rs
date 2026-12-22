@@ -1,6 +1,7 @@
 //! `StreamSearchSessions` (`StreamSearchSessionsTest.kt` and the STR-09 / STR-18 rules of
 //! `docs/audits/2026-12-18-stream-start.md`). Mock searches only: no network, no app data.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use super::*;
@@ -727,4 +728,359 @@ async fn a_reload_while_the_targets_are_built_keeps_the_new_search_cancellable()
         token.is_cancelled(),
         "closing the panel reaches the reloaded search"
     );
+}
+
+/// TST-28: the log says why a held search was not reused, naming only the kinds of source that
+/// changed: the setup holds the addons' manifest URLs, which never reach the log.
+#[test]
+fn a_miss_names_its_reason_without_the_addon_urls() {
+    let before = "addon:addon:a:https://one.invalid/secret/manifest.json|plugin:repo:x,y|debrid:none";
+    let after = "addon:addon:a:https://one.invalid/secret/manifest.json|addon:addon:b:https://two.invalid/k/manifest.json|plugin:repo:x,y|debrid:tb:42";
+    let requested = key(PROFILE, 1, after);
+    assert_eq!(miss_reason(&requested, &[], &[]), "no search held for it");
+    assert_eq!(
+        miss_reason(&requested, std::slice::from_ref(&requested), &[]),
+        "the held search expired (15 min)"
+    );
+    let reason = miss_reason(&requested, &[], &[key(PROFILE, 1, before)]);
+    assert_eq!(
+        reason,
+        "the held search used another source setup (addon, debrid changed)"
+    );
+    assert!(!reason.contains("://"));
+    // Another episode's or another profile's search says nothing about this one.
+    assert_eq!(
+        miss_reason(&requested, &[key(PROFILE, 2, after)], &[key(2, 1, before)]),
+        "no search held for it"
+    );
+    assert_eq!(
+        changed_source_kinds("server:s1|debrid:none", "server:s2|debrid:none"),
+        vec!["server"]
+    );
+    assert!(changed_source_kinds(after, after).is_empty());
+}
+
+// ---- TST-30: a large badge pack held every addon group back --------------------------------------
+
+/// A badge pack like a large imported one: `count` different filters over resolution, HDR,
+/// codec, audio, source and language tags, every fourth one a list of release-group style
+/// tokens. Compiling it takes this regex engine about 1.4 ms a filter in a release build.
+fn large_badge_pack(source: &str, count: usize) -> nuvio_core::badges::StreamBadgeRules {
+    use nuvio_core::badges::{StreamBadgeFilter, StreamBadgeImport, StreamBadgeRules};
+    const TAGS: [&str; 8] = [
+        r"(?i)(?<![a-z0-9])(?:2160p|4k|uhd)(?![a-z0-9])",
+        r"(?i)\b(?:dv|dovi|dolby[ ._-]?vision)\b",
+        r"(?i)\b(?:x265|h[ ._]?265|hevc)\b",
+        r"(?i)\batmos\b",
+        r"(?i)\bremux\b",
+        r"(?i)\bweb[ ._-]?(?:dl|rip)\b",
+        r"(?i)\b(?:español|français|deutsch|italiano)\b",
+        r"(?i)\b(?:multi|dual[ ._-]?audio)\b",
+    ];
+    let filters = (0..count)
+        .map(|index| StreamBadgeFilter {
+            id: format!("f{index}"),
+            name: format!("TAG{index}"),
+            pattern: if index % 4 == 3 {
+                let tokens: Vec<String> = (0..24).map(|token| format!("GRP{index}X{token}")).collect();
+                format!(r"(?i)(?<=[-.\[ ])(?:{})(?=[\].\s]|$)", tokens.join("|"))
+            } else {
+                format!("{}(?:{index})?", TAGS[index % TAGS.len()])
+            },
+            ..StreamBadgeFilter::default()
+        })
+        .collect();
+    StreamBadgeRules {
+        imports: vec![StreamBadgeImport {
+            source_url: format!("https://badges.invalid/{source}.json"),
+            filters,
+            groups: Vec::new(),
+            is_active: true,
+        }],
+    }
+}
+
+/// A test API whose profile has imported `rules`.
+fn api_with_badges(
+    root: &std::path::Path,
+    rules: &nuvio_core::badges::StreamBadgeRules,
+) -> crate::api::ApiState {
+    let api = cancel_test_api(root);
+    crate::api::save_stream_badge_rules(&api, rules).unwrap();
+    assert_eq!(
+        crate::api::load_stream_badge_settings(&api).rules,
+        rules.normalized()
+    );
+    api
+}
+
+/// The Streams screen's presentation, its badge handle made as `deferred_badges_handle` makes it.
+fn presentation(api: &crate::api::ApiState) -> crate::api::StreamPresentation {
+    crate::api::StreamPresentation::start(api, |rules| {
+        Arc::new(nuvio_core::badges::DeferredStreamBadges::new(
+            rules.clone(),
+            None,
+            Arc::new(|_| {}),
+        ))
+    })
+}
+
+/// When the fake sources answered, by group id; plugins under `plugins`.
+#[derive(Default)]
+struct Answers {
+    addons: Vec<(String, Instant)>,
+    last_plugin: Option<Instant>,
+}
+
+/// The tester's setup (TST-30), shorter: four addons answering after 1.0, 1.1, 1.6 and 1.9 s
+/// with 18, 56, 15 and 65 streams, and 100 plugin scrapers in four repositories answering
+/// from 0.2 s to `plugins_until`, most with nothing and some with a few streams.
+fn tester_like_search(
+    plugins_until: Duration,
+    answers: Arc<Mutex<Answers>>,
+) -> impl FnOnce(Reporter) -> BoxFuture<'static, ()> {
+    move |reporter| {
+        let mut tasks: Vec<BoxFuture<'static, ()>> = Vec::new();
+        for (index, (after_ms, count)) in [(1000u64, 18usize), (1100, 56), (1600, 15), (1900, 65)]
+            .into_iter()
+            .enumerate()
+        {
+            let (reporter, answers) = (reporter.clone(), Arc::clone(&answers));
+            tasks.push(
+                async move {
+                    tokio::time::sleep(Duration::from_millis(after_ms)).await;
+                    let addon_id = format!("addon:fixture.{index}:http://127.0.0.1:9/{index}/manifest.json");
+                    let streams = (0..count)
+                        .map(|n| {
+                            stream(
+                                &addon_id,
+                                &format!("Fixture.Movie.2026.2160p.WEB-DL.REMUX.Atmos-GRP{n}"),
+                            )
+                        })
+                        .collect();
+                    answers
+                        .lock()
+                        .unwrap()
+                        .addons
+                        .push((addon_id.clone(), Instant::now()));
+                    reporter.report(StreamLoadCompletion::Addon {
+                        addon_id,
+                        streams,
+                        error: None,
+                        loading: false,
+                    });
+                }
+                .boxed(),
+            );
+        }
+        let span = u64::try_from(plugins_until.as_millis()).unwrap() - 200;
+        for index in 0..100u64 {
+            let (reporter, answers) = (reporter.clone(), Arc::clone(&answers));
+            tasks.push(
+                async move {
+                    tokio::time::sleep(Duration::from_millis(200 + span * index / 99)).await;
+                    let addon_id = format!("plugin:http://127.0.0.1:9/repo{}/manifest.json", index % 4);
+                    let count = if index % 7 == 3 { 1 + index % 5 } else { 0 };
+                    let streams = (0..count)
+                        .map(|n| {
+                            stream(
+                                &addon_id,
+                                &format!("Fixture.Movie.2026.1080p.WEB-DL-P{index}S{n}"),
+                            )
+                        })
+                        .collect();
+                    answers.lock().unwrap().last_plugin = Some(Instant::now());
+                    reporter.report(StreamLoadCompletion::PluginScraper {
+                        addon_id,
+                        streams,
+                        error: None,
+                    });
+                }
+                .boxed(),
+            );
+        }
+        async move {
+            futures::future::join_all(tasks).await;
+        }
+        .boxed()
+    }
+}
+
+/// One addon group on its way to the screen.
+#[derive(Debug, Clone)]
+struct Sent {
+    addon_id: String,
+    streams: usize,
+    at: Instant,
+}
+
+/// Runs the tester-like search through the Streams screen's `forward_stream_search` with a large
+/// badge pack, and returns the search start, the addon groups as the screen got them, and when
+/// the fake sources answered. Stops listening after 12 s, so the code before TST-30 (which took
+/// about a minute here) fails quickly instead of hanging.
+async fn run_tester_like_search(source: &str) -> (Instant, Vec<Sent>, Arc<Mutex<Answers>>) {
+    let dir = tempfile::tempdir().unwrap();
+    let api = api_with_badges(dir.path(), &large_badge_pack(source, 150));
+    let presentation = presentation(&api);
+    let answers = Arc::new(Mutex::new(Answers::default()));
+    let started = Instant::now();
+    let subscription = StreamSearchSessions::new().search(
+        key(PROFILE, 30, source),
+        false,
+        tester_like_search(Duration::from_secs(4), Arc::clone(&answers)),
+    );
+    let mut sent = Vec::new();
+    let token = tokio_util::sync::CancellationToken::new();
+    crate::api::forward_stream_search(
+        &api,
+        subscription,
+        &token,
+        &presentation,
+        "movie",
+        "tmdb:30",
+        started,
+        |event| {
+            if let crate::api::StreamSearchEvent::Addon {
+                addon_id, streams, ..
+            } = &event
+            {
+                sent.push(Sent {
+                    addon_id: addon_id.clone(),
+                    streams: streams.len(),
+                    at: Instant::now(),
+                });
+            }
+            started.elapsed() < Duration::from_secs(12)
+        },
+    )
+    .await;
+    (started, sent, answers)
+}
+
+/// TST-30: with about 100 plugin scrapers still running, an addon that answers after 1 s is on
+/// the screen within about 1.2 s. Before the fix its 18 streams waited for 18 compilations of
+/// the badge pack (17 s on the tester's PC).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fast_addon_reaches_the_screen_while_slow_plugins_run() {
+    let (started, sent, answers) = run_tester_like_search("tst30-first").await;
+    let first = sent.first().expect("an addon group reached the screen");
+    let answered = answers
+        .lock()
+        .unwrap()
+        .addons
+        .iter()
+        .find(|(addon_id, _)| *addon_id == first.addon_id)
+        .map(|(_, at)| *at)
+        .unwrap();
+    assert_eq!(first.streams, 18);
+    assert!(
+        first.at.duration_since(started) <= Duration::from_millis(1200),
+        "the 1 s addon reached the screen after {:?}",
+        first.at.duration_since(started)
+    );
+    assert!(
+        first.at.duration_since(answered) <= Duration::from_millis(200),
+        "it waited {:?} after it answered",
+        first.at.duration_since(answered)
+    );
+}
+
+/// TST-30: every addon group reaches the screen before the plugin scrapers finish. Before the
+/// fix the tester's other three groups (56, 15 and 65 streams) never did in the 42 s logged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_addon_group_reaches_the_screen_before_the_plugins_finish() {
+    let (_, sent, answers) = run_tester_like_search("tst30-all").await;
+    let answers = answers.lock().unwrap();
+    let plugins_done = answers.last_plugin.expect("the plugins answered");
+    let mut counts: Vec<usize> = sent.iter().map(|group| group.streams).collect();
+    counts.sort_unstable();
+    assert_eq!(counts, vec![15, 18, 56, 65], "addon groups on screen: {sent:?}");
+    for group in &sent {
+        assert!(
+            group.at < plugins_done,
+            "{} reached the screen {:?} after the last plugin answered",
+            group.addon_id,
+            group.at.duration_since(plugins_done)
+        );
+    }
+}
+
+/// TST-30: the search starts at once when the panel asks, whatever the badge pack. Before the fix
+/// the badge handle compiled the pack twice first (1.6-1.9 s on the tester's PC).
+#[tokio::test]
+async fn the_search_starts_without_waiting_for_the_badge_rules() {
+    const ID: &str = "streams:movie:tmdb:30:search";
+    let dir = tempfile::tempdir().unwrap();
+    let api = api_with_badges(dir.path(), &large_badge_pack("tst30-start", 150));
+    let launched = Arc::new(Mutex::new(None::<Instant>));
+    let opened = Instant::now();
+    let (_token, targets) = crate::api::begin_stream_search(&api, Some(ID), async { targets(Vec::new()) })
+        .await
+        .expect("the search goes ahead");
+    let presentation = presentation(&api);
+    let launch = Arc::clone(&launched);
+    let _subscription = StreamSearchSessions::new().search(targets.key(PROFILE), false, move |_| {
+        *launch.lock().unwrap() = Some(Instant::now());
+        async {}.boxed()
+    });
+    let gap = launched
+        .lock()
+        .unwrap()
+        .expect("the search started")
+        .duration_since(opened);
+    assert!(
+        gap < Duration::from_millis(150),
+        "the search started {gap:?} after the panel asked"
+    );
+    // The pack is still compiled for the badges, on its own thread.
+    let compiled = nuvio_core::badges::compiled_rules(&large_badge_pack("tst30-start", 150).normalized());
+    drop(presentation);
+    assert_eq!(compiled.filters().len(), 150);
+}
+
+/// The timing log names how long a live result waited before the screen took it; results held
+/// from before the listener joined have no wait.
+#[tokio::test]
+async fn a_listener_hears_how_long_each_live_result_waited() {
+    let store = StreamSearchSessions::new();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let mut first = store.search(key(PROFILE, 31, "wait"), false, move |reporter| {
+        async move {
+            reporter.report(addon("addon:held", &["1080p"]));
+            let _ = released.await;
+            reporter.report(addon("addon:live", &["2160p"]));
+        }
+        .boxed()
+    });
+    let (held, waited) = first.next_with_wait().await.unwrap();
+    assert!(matches!(&*held, StreamLoadCompletion::Addon { addon_id, .. } if addon_id == "addon:held"));
+    assert!(
+        waited.is_some(),
+        "the first listener was there when it was reported"
+    );
+    let mut joined = store.search(key(PROFILE, 31, "wait"), false, |_| async {}.boxed());
+    release.send(()).unwrap();
+    let (_, held_wait) = joined.next_with_wait().await.unwrap();
+    assert_eq!(held_wait, None, "held from before this listener joined");
+    let (live, live_wait) = joined.next_with_wait().await.unwrap();
+    assert!(matches!(&*live, StreamLoadCompletion::Addon { addon_id, .. } if addon_id == "addon:live"));
+    assert!(live_wait.is_some());
+}
+
+/// LOG-08: the webview's label is cut to a few characters, which would hide a URL's shape from the
+/// log's own redaction, so it is redacted first.
+#[test]
+fn a_webview_label_holds_no_address_or_configuration() {
+    assert_eq!(
+        super::clean_label("streams series tt0903747:1:2"),
+        "streams series tt0903747:1:2"
+    );
+    for label in [
+        "streams movie https://addon.example/k3yLabelAAA/stream",
+        "streams movie https%3A%2F%2Faddon.example%2Fk3yLabelAAA",
+        "streams movie {\"apikey\":\"k3yLabelAAA\"}",
+    ] {
+        let cleaned = super::clean_label(label);
+        assert!(!cleaned.contains("k3yLabelAAA"), "{cleaned}");
+    }
 }

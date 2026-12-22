@@ -121,8 +121,20 @@
         aboveChanged = true;
       }
     }
+    const previousAddons = addons;
+    if (urlsChanged) {
+      const byUrl = new Map(addons.map((addon) => [addon.manifestUrl, addon]));
+      addons = urls.map((manifestUrl) => byUrl.get(manifestUrl)).filter((a): a is ManagedAddon => a !== undefined);
+    }
     if (aboveChanged) await updateUsenetSources((config) => ({ ...config, addonsAbove: above }));
-    if (urlsChanged) await runAddonAction(() => addonReorder(urls));
+    if (urlsChanged) {
+      try {
+        addons = await addonReorder(urls);
+      } catch (failure) {
+        addons = previousAddons;
+        if (String(failure) !== "profile_primary_addons_required") addonsError = String(failure);
+      }
+    }
   }
 
   // `rememberSaveable(manifest.transportUrl)`: each consent request starts unchecked.
@@ -215,10 +227,17 @@
 
   async function reorderAddon(from: number, to: number) {
     if (from === to || from < 0 || to < 0 || from >= addons.length || to >= addons.length) return;
-    const urls = addons.map((addon) => addon.manifestUrl);
-    const [moved] = urls.splice(from, 1);
-    urls.splice(to, 0, moved);
-    await runAddonAction(() => addonReorder(urls));
+    const previous = addons;
+    const next = [...addons];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    addons = next;
+    try {
+      addons = await addonReorder(next.map((addon) => addon.manifestUrl));
+    } catch (failure) {
+      addons = previous;
+      if (String(failure) !== "profile_primary_addons_required") addonsError = String(failure);
+    }
   }
 
   /** `ManagedAddon.displayTitle`. */
@@ -370,6 +389,7 @@
             type="button"
             class="icon-button muted drag-handle"
             aria-label={t("action_reorder")}
+            data-drag-scroll-ignore
             onpointerdown={(event) => startAddonDrag(event, index)}
           >
             <Icon name="dragHandle" size={24} />
@@ -419,6 +439,7 @@
           type="button"
           class="icon-button muted drag-handle"
           aria-label={t("action_reorder")}
+          data-drag-scroll-ignore
           onpointerdown={(event) => startAddonDrag(event, index)}
         >
           <Icon name="dragHandle" size={24} />
@@ -563,6 +584,12 @@
     gap: 12px;
   }
 
+  /* `addonsPageContent`: the header column spaces its parts 12 dp apart, but each addon is its own
+     item of the settings list, whose `itemSpacing` is 18 dp (LXV-31). */
+  .addons-page > .addon-card {
+    margin-top: 6px;
+  }
+
   /* `NuvioSurfaceCard`: `colors.surface`, `shapes.card` 24 dp, `cardPadding` 18 dp, flat. */
   .surface-card {
     display: flex;
@@ -618,7 +645,8 @@
     border: 0;
     border-radius: 12px;
     background: var(--nuvio-surface-card);
-    box-shadow: inset 0 0 0 1px var(--nuvio-border);
+    /* The 1 dp outline paints Compose's device pixel count on Linux (LXV-28). */
+    box-shadow: inset 0 0 0 var(--nuvio-border-1dp, 1px) var(--nuvio-border);
     color: var(--nuvio-text);
     caret-color: var(--nuvio-accent);
     font: inherit;
@@ -754,12 +782,15 @@
 
   /* Material 3 `Switch` with `checkedThumbColor` onPrimary, `checkedTrackColor` primary,
      `uncheckedThumbColor` onSurfaceVariant and `uncheckedTrackColor` outlineVariant; the
-     unchecked 2 dp border keeps its default, `outline`. */
+     unchecked 2 dp border keeps its default, `outline`. With an `onCheckedChange` it reserves the
+     48 dp minimum interactive height, so the track sits 8 dp below the top of the header row
+     (it sat 10 px high, WIN-07). */
   .addon-switch {
     position: relative;
     flex: 0 0 auto;
     width: 52px;
     height: 32px;
+    margin-block: 8px;
     padding: 0;
     border: 0;
     border-radius: 16px;
@@ -854,6 +885,7 @@
 
   .drag-handle {
     cursor: grab;
+    touch-action: none;
   }
 
   .drag-handle:active {

@@ -10,11 +10,7 @@ use super::ranking::profile::StreamRankingSettings;
 /// `NUVIO_USER_AGENT`: how Nuvio names itself to indexers and NZB servers. Built from the
 /// installed version, so it follows every update.
 pub fn nuvio_user_agent() -> String {
-    let version = env!("CARGO_PKG_VERSION");
-    format!(
-        "Nuvio/{}",
-        if version.trim().is_empty() { "dev" } else { version }
-    )
+    nuvio_core::app_user_agent::app_user_agent()
 }
 
 pub const USER_AGENT: &str = "User-Agent";
@@ -185,6 +181,9 @@ pub struct UsenetSourceConfiguration {
     pub hide_duplicates: bool,
     /// On: each result shows its release name above its size, age and indexer.
     pub show_release_names: bool,
+    /// On: the stream formatter's templates, which debrid results use, name and describe each
+    /// result instead.
+    pub use_stream_formatter: bool,
     /// On: releases that played recently are listed first, whatever the sort; fallback reaches
     /// them first too.
     pub available_first: bool,
@@ -215,6 +214,7 @@ impl Default for UsenetSourceConfiguration {
             indexer_fallback: false,
             hide_duplicates: false,
             show_release_names: true,
+            use_stream_formatter: false,
             available_first: false,
             progressive_results: false,
             addons_above: None,

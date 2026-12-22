@@ -295,6 +295,59 @@ fn apply_window_icon(app: &AppHandle, icon: &AppIconDef) {
     }
 }
 
+/// `loadDesktopTrayImage` (`Main.kt:327-347`): `icons/app-icon-{key}-transparent.png` at the
+/// notification area's size (`TrayIcon.isImageAutoSize`). Gold has no such file upstream, so it
+/// has no tray icon.
+#[cfg(target_os = "windows")]
+pub(crate) fn tray_image(app: &AppHandle) -> Option<tauri::image::Image<'static>> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
+    tray_image_for(selected_def(&load_stored(app)), size)
+}
+
+#[cfg(target_os = "windows")]
+fn tray_image_for(icon: &AppIconDef, size: u32) -> Option<tauri::image::Image<'static>> {
+    if icon.key == "gold" {
+        return None;
+    }
+    let source = tauri::image::Image::from_bytes(icon.png).ok()?;
+    let rgba = shrink_rgba(source.rgba(), source.width(), source.height(), size)?;
+    Some(tauri::image::Image::new_owned(rgba, size, size))
+}
+
+/// Averages the source pixels under each target pixel, weighted by alpha so the colour of
+/// transparent pixels does not bleed into the edges.
+#[cfg(target_os = "windows")]
+fn shrink_rgba(source: &[u8], width: u32, height: u32, size: u32) -> Option<Vec<u8>> {
+    if width < size || height < size || source.len() != (width * height * 4) as usize {
+        return None;
+    }
+    let mut target = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        let rows = (y * height / size)..((y + 1) * height / size);
+        for x in 0..size {
+            let columns = (x * width / size)..((x + 1) * width / size);
+            let (mut color, mut alpha, mut count) = ([0u64; 3], 0u64, 0u64);
+            for row in rows.clone() {
+                for column in columns.clone() {
+                    let at = ((row * width + column) * 4) as usize;
+                    let a = u64::from(source[at + 3]);
+                    for (sum, value) in color.iter_mut().zip(&source[at..at + 3]) {
+                        *sum += u64::from(*value) * a;
+                    }
+                    alpha += a;
+                    count += 1;
+                }
+            }
+            for sum in color {
+                target.push(sum.checked_div(alpha).unwrap_or(0) as u8);
+            }
+            target.push((alpha / count.max(1)) as u8);
+        }
+    }
+    Some(target)
+}
+
 #[cfg(target_os = "windows")]
 fn windows_icon_for_metric(
     icon: &AppIconDef,
@@ -417,6 +470,7 @@ pub fn app_icon_select(app: AppHandle, key: String) -> Result<AppIconState, Stri
     stored.selected_icon = icon.platform_name.map(str::to_string);
     save_stored(&app, &stored);
     apply_window_icon(&app, icon);
+    crate::tray::refresh(&app);
     #[cfg(target_os = "windows")]
     if let Some(host) = app.try_state::<crate::player_host::PlayerHost>()
         && let Some(hwnd) = host.pip_hwnd()
@@ -429,7 +483,7 @@ pub fn app_icon_select(app: AppHandle, key: String) -> Result<AppIconState, Stri
         if let Some(ico) = icon.ico {
             let _ = update_windows_shortcuts(icon.key, ico);
         }
-        schedule_windows_restart();
+        schedule_windows_restart(&app);
     } else if cfg!(target_os = "macos") {
         if let Some(icns) = icon.icns {
             let _ = update_macos_bundle_icon(icns);
@@ -663,13 +717,15 @@ fn set_shortcut_icons_elevated(shortcuts: &[PathBuf], icon_file: &Path) {
     }
 }
 
-fn schedule_windows_restart() {
+fn schedule_windows_restart(app: &AppHandle) {
     let current = std::env::current_exe().ok();
+    let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(900));
         if let Some(executable) = current {
             let _ = std::process::Command::new(executable).spawn();
         }
+        crate::tray::remove_before_process_exit(&app);
         std::process::exit(0);
     });
 }
@@ -770,6 +826,34 @@ mod windows_icon_tests {
         let (data, frame) = largest_ico_frame(icon).unwrap();
         assert_eq!(frame.width, 256);
         assert!(!data.is_empty());
+    }
+
+    /// `loadDesktopTrayImage`: the transparent PNG of the chosen icon; Gold has none upstream.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn every_icon_but_gold_has_a_tray_image_at_the_notification_area_size() {
+        for icon in ICONS {
+            for size in [16, 20, 24, 32, 48] {
+                let image = tray_image_for(icon, size);
+                if icon.key == "gold" {
+                    assert!(image.is_none());
+                    continue;
+                }
+                let image = image.unwrap_or_else(|| panic!("{} at {size}", icon.key));
+                assert_eq!((image.width(), image.height()), (size, size));
+                let alpha = image.rgba().iter().skip(3).step_by(4).copied();
+                assert!(alpha.clone().any(|value| value > 200), "{}", icon.key);
+                assert!(alpha.clone().any(|value| value < 50), "{}", icon.key);
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn transparent_pixels_do_not_tint_the_tray_image() {
+        // One opaque red pixel among three transparent green ones.
+        let source = [255, 0, 0, 255, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0];
+        assert_eq!(shrink_rgba(&source, 2, 2, 1), Some(vec![255, 0, 0, 63]));
     }
     #[test]
     fn elevated_icon_update_runs_inline_without_a_script_file() {

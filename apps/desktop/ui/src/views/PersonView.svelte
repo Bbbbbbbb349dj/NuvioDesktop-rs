@@ -593,6 +593,7 @@
 
   /* `headlineMedium` ExtraBold, -0.5 sp, 34 sp lines, three lines. */
   .wide-name {
+    font-family: system-ui, sans-serif;
     color: var(--nuvio-text);
     font-size: calc(28px * var(--nuvio-font-scale));
     line-height: calc(34px * var(--nuvio-font-scale));
@@ -619,6 +620,7 @@
 
   /* `SidebarLabel`: uppercase `labelSmall` Bold, 1 sp tracking, onSurfaceVariant at 70 %. */
   .sidebar-label {
+    font-family: system-ui, sans-serif;
     color: color-mix(in srgb, var(--nuvio-text-muted) 70%, transparent);
     font-size: calc(11px * var(--nuvio-font-scale));
     line-height: calc(16px * var(--nuvio-font-scale));
@@ -730,6 +732,7 @@
 
   /* `headlineSmall` Bold, -0.5 sp, two lines (one in the skeleton). */
   .narrow-name {
+    font-family: system-ui, sans-serif;
     margin-top: 16px;
     margin-bottom: 8px;
     color: var(--nuvio-text);

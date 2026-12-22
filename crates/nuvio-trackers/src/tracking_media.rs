@@ -54,45 +54,35 @@ pub struct TrackingHistoryItem {
 pub struct TrackingScrobbleEvent {
     pub media: TrackingMediaReference,
     pub progress_percent: f64,
+    /// Where the content really ends, in percent, when its credits marker is known.
+    pub content_end_percent: Option<f64>,
+    /// A playback no session owns (it began past the completion bar): only for the trackers that
+    /// keep a "watching now" state of their own (`acceptsSessionlessScrobbles`).
+    pub sessionless: bool,
+    /// Whether the playback opened a session.
+    pub has_playback_session: bool,
+    pub start_progress_percent: Option<f64>,
+    /// One run of the player for the item; 0 means unknown, and nothing is collapsed.
+    pub playback_id: i64,
 }
 
-/// `TrackingListStatus`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TrackingListStatus {
-    Watching,
-    PlanToWatch,
-    OnHold,
-    Completed,
-    Dropped,
-}
-
-impl TrackingListStatus {
-    pub const ALL: [TrackingListStatus; 5] = [
-        Self::Watching,
-        Self::PlanToWatch,
-        Self::OnHold,
-        Self::Completed,
-        Self::Dropped,
-    ];
-
-    pub fn wire_value(self) -> &'static str {
-        match self {
-            Self::Watching => "watching",
-            Self::PlanToWatch => "plantowatch",
-            Self::OnHold => "hold",
-            Self::Completed => "completed",
-            Self::Dropped => "dropped",
+impl TrackingScrobbleEvent {
+    /// The defaults of the upstream data class.
+    pub fn new(media: TrackingMediaReference, progress_percent: f64) -> Self {
+        Self {
+            media,
+            progress_percent,
+            content_end_percent: None,
+            sessionless: false,
+            has_playback_session: false,
+            start_progress_percent: None,
+            playback_id: 0,
         }
     }
-
-    /// `fromWireValue`: case-insensitive.
-    pub fn from_wire_value(value: Option<&str>) -> Option<TrackingListStatus> {
-        let value = value?;
-        Self::ALL
-            .into_iter()
-            .find(|status| status.wire_value().eq_ignore_ascii_case(value))
-    }
 }
+
+/// `TrackingListStatus`, kept on Nuvio library items too.
+pub use nuvio_core::library::TrackingListStatus;
 
 /// `TrackingMutationResolution`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

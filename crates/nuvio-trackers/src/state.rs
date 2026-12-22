@@ -109,7 +109,7 @@ pub fn record_to_entry(
         last_stream_subtitle: keep(|entry| &entry.last_stream_subtitle),
         pause_description: keep(|entry| &entry.pause_description),
         last_source_url: keep(|entry| &entry.last_source_url),
-        is_completed: is_progress_complete(record.position, record.duration, false),
+        is_completed: is_progress_complete(record.position, record.duration, false, None),
         progress_key: Some(record.resolved_progress_key()),
         ..WatchProgressEntry::new(
             &record.content_type,

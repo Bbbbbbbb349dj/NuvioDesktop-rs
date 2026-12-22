@@ -1,10 +1,12 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import type { PlayerPlaybackSnapshot, TrailerController, TrailerPlaybackSource } from "./trailerPlayback.svelte";
+  import { createAudioFollower } from "./audioFollower";
 
   // The trailer's `PlatformPlayerSurface` (`useNativeController = false`, `PlayerResizeMode.Fit`).
   // Upstream plays it in libmpv; the port plays it in the WebView: a `<video>` for the video URL
-  // and, for separate adaptive streams, an `<audio>` kept in step with it.
+  // and, for separate adaptive streams, an `<audio>` that plays only while the video does
+  // (`audioFollower`, TST-15).
   let {
     source,
     playWhenReady,
@@ -19,11 +21,12 @@
     onError: (message: string) => void;
   } = $props();
 
-  /** Audio drifting further than this from the video is moved back in step. */
-  const MAX_AUDIO_DRIFT_SECONDS = 0.3;
-
   let video = $state<HTMLVideoElement | null>(null);
   let audio = $state<HTMLAudioElement | null>(null);
+  const audioFollower = createAudioFollower(
+    () => video,
+    () => audio,
+  );
   let waiting = $state(true);
   let frame = 0;
   let last: PlayerPlaybackSnapshot | null = null;
@@ -45,7 +48,7 @@
     if (!video) return;
     try {
       if (audio) audio.currentTime = video.currentTime;
-      await Promise.all([video.play(), audio?.play()]);
+      await video.play();
     } catch (error) {
       if (!(error instanceof DOMException && error.name === "AbortError")) {
         onError(error instanceof Error ? error.message : String(error));
@@ -75,12 +78,7 @@
       last = next;
       onSnapshot(next);
     }
-    if (audio && !video.paused) {
-      if (Math.abs(audio.currentTime - video.currentTime) > MAX_AUDIO_DRIFT_SECONDS) {
-        audio.currentTime = video.currentTime;
-      }
-      if (audio.paused && !loading) void audio.play().catch(() => {});
-    }
+    audioFollower.tick();
   }
 
   function tick() {
@@ -121,13 +119,18 @@
   preload="auto"
   playsinline
   disablepictureinpicture
-  onwaiting={() => (waiting = true)}
-  onplaying={() => (waiting = false)}
-  oncanplay={() => (waiting = false)}
-  onseeked={() => {
-    if (audio && video) audio.currentTime = video.currentTime;
+  onwaiting={() => {
+    waiting = true;
+    audioFollower.videoWaiting();
   }}
-  onpause={() => audio?.pause()}
+  onplaying={() => {
+    waiting = false;
+    audioFollower.videoPlaying();
+  }}
+  oncanplay={() => (waiting = false)}
+  onseeking={() => audioFollower.videoSeeking()}
+  onseeked={() => audioFollower.videoSeeked()}
+  onpause={() => audioFollower.videoStopped()}
   onerror={() => mediaError(video)}
 ></video>
 {#if source.audioUrl}

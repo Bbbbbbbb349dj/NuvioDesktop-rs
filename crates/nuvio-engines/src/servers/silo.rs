@@ -18,10 +18,10 @@ use serde_json::{Map, Value, json};
 use super::mediabrowser::{build_url, path_segment};
 use super::models::{
     ServerCandidate, ServerCapability, ServerDownload, ServerEpisode, ServerError, ServerFailure,
-    ServerIndexEntry, ServerItemDetails, ServerLibrary, ServerMediaKind, ServerPage, ServerPlayMethod,
-    ServerPlaybackEvent, ServerPlaybackEventType, ServerPlaybackRequest, ServerPlaybackSession,
-    ServerPlaybackTarget, ServerSession, ServerSignIn, ServerTitle, ServerTitleQuery, ServerTrack,
-    ServerUserState,
+    ServerIndexEntry, ServerItemDetails, ServerLibrary, ServerMediaFacts, ServerMediaKind, ServerPage,
+    ServerPlayMethod, ServerPlaybackEvent, ServerPlaybackEventType, ServerPlaybackRequest,
+    ServerPlaybackSession, ServerPlaybackTarget, ServerSession, ServerSignIn, ServerTitle, ServerTitleQuery,
+    ServerTrack, ServerUserState,
 };
 use super::provider::ServerProvider;
 use super::silo_account::{
@@ -1326,6 +1326,7 @@ impl SiloMapper {
                     description: (!description.trim().is_empty()).then_some(description),
                     filename: version.file_name.clone(),
                     size_bytes: version.file_size.filter(|size| *size > 0),
+                    media: version.media_facts(),
                 }
             })
             .collect()
@@ -1341,6 +1342,27 @@ impl SiloMapper {
 }
 
 impl WatchVersionWire {
+    /// The version's facts for the stream formatter.
+    fn media_facts(&self) -> ServerMediaFacts {
+        let mut labels: Vec<String> = self.video_label().into_iter().collect();
+        for track in &self.audio_tracks {
+            // A track's title is its owner's free text: `label` falls back to it when nothing else
+            // is known.
+            let label = Some(track.label()).filter(|label| track.title.as_ref() != Some(label));
+            labels.extend(
+                [label, track.profile.clone(), track.language.clone()]
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+        ServerMediaFacts {
+            resolution: ServerMediaFacts::lines_of(&self.resolution),
+            video_codec: ServerMediaFacts::codec_label(Some(&self.codec_video)),
+            labels,
+            bitrate_kbps: self.bitrate.filter(|bitrate| *bitrate > 0),
+        }
+    }
+
     fn video_label(&self) -> Option<String> {
         let track = self.video_tracks.first();
         let codec = match self.codec_video.to_ascii_lowercase().as_str() {

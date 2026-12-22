@@ -211,7 +211,16 @@ fn realize(area: &gtk::GLArea, session: &MpvSession, slot: &Slot, ready: &Ready)
     let handle = session.render_handle()?;
     let (wake, mut updates) = mpsc::channel(1);
     let display = context.display().unwrap_or_else(|| area.display());
-    let render = Context::opengl(handle.clone(), wake, resolve_gl, native_display(&display))?;
+    // LXV-01: on a software GL context (llvmpipe, no GPU) VA-API interop cannot work, and
+    // libva-wayland 2.20 crashes in `vaInitialize` on such a compositor's `wl_display` (seen
+    // under nested Weston on Ubuntu 24.04). Pass the native display only with a GPU.
+    let native = if gl.software {
+        log::info!("software OpenGL: libmpv hardware decoding interop is off");
+        None
+    } else {
+        native_display(&display)
+    };
+    let render = Context::opengl(handle.clone(), wake, resolve_gl, native)?;
     session.set_software_gl(gl.software);
     *slot.borrow_mut() = Some(Renderer {
         render,

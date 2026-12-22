@@ -5,7 +5,7 @@
   import { resetPosterStyle, setPosterStyle, type PosterCardStyle, type ThemeTokens } from "../../lib/theme";
   import { CUSTOM_POSTER_SCREENS, type CustomPosterScreen } from "../../lib/customPoster";
   import Icon from "../../lib/Icon.svelte";
-  import MaterialSlider from "../../lib/settings/MaterialSlider.svelte";
+  import NuvioSlider from "../../lib/settings/NuvioSlider.svelte";
   import NuvioModalBottomSheet from "../../lib/NuvioModalBottomSheet.svelte";
   import {
     DEFAULT_CARD_DEPTH_EDGE_COVERAGE,
@@ -532,6 +532,7 @@
       </div>
       <div
         class="depth-pad"
+        data-drag-scroll-ignore
         role="application"
         aria-label="Edge glow and sheen pad"
         bind:this={padElement}
@@ -549,7 +550,7 @@
         ></span>
       </div>
       <div class="depth-coverage-label">{t("settings_card_depth_coverage_value")}: {percentLabel(draftCoverage)}</div>
-      <MaterialSlider
+      <NuvioSlider
         value={draftCoverage}
         min={0}
         max={100}

@@ -20,7 +20,7 @@ use nuvio_trackers::next_up::{
     retry_delay_ms, seeds,
 };
 use nuvio_trackers::preferences::{self, ContinueWatchingPreferences};
-use nuvio_trackers::progress::resolve_stream_resume_state;
+use nuvio_trackers::progress::{PlaybackCompletion, resolve_stream_resume_state};
 use nuvio_trackers::state::{DELTA_PAGE_SIZE, entry_to_record};
 use nuvio_trackers::tracking::WatchProgressSource;
 use nuvio_trackers::{
@@ -245,14 +245,24 @@ pub fn record_playback(
     session: &WatchProgressPlaybackSession,
     snapshot: &PlayerPlaybackSnapshot,
     sync_remote: bool,
+    content_end_percent: Option<f64>,
 ) {
     let Some(api) = app.state::<Shell>().active() else {
         return;
     };
     let now = now_ms();
-    let Some(mut candidate) =
-        session.entry_at(snapshot.position_ms, snapshot.duration_ms, snapshot.ended, now)
-    else {
+    let source = crate::tracking::progress_source(&api);
+    let completion = PlaybackCompletion {
+        content_end_percent,
+        source_threshold_percent: source_completion_threshold(&api, source, content_end_percent),
+    };
+    let Some(mut candidate) = session.entry_with(
+        snapshot.position_ms,
+        snapshot.duration_ms,
+        snapshot.ended,
+        now,
+        completion,
+    ) else {
         return;
     };
     // `progressProvider?.normalizeParentContentId`.
@@ -270,7 +280,6 @@ pub fn record_playback(
             crate::simkl_tracking::normalize_parent_content_id(app, &api, &session.parent_meta_id);
     }
     let profile = session.profile_id;
-    let source = crate::tracking::progress_source(&api);
     let provider_source = source != WatchProgressSource::NuvioSync;
     // `shouldCascadeCompletedProgressToWatchedHistory` (`WatchProgressRules.kt:172-175`): a provider
     // that owns completed history (Trakt, MDBList) records the watched mark itself.
@@ -341,6 +350,22 @@ pub fn record_playback(
     }
     if cascade_to_watched {
         crate::watched::on_progress_entry_updated(app, &api, profile, &entry, true);
+    }
+}
+
+/// `completionThresholdPercent` of the active progress source: what it counts as watched is what the
+/// app shows, so the local completion follows it. `None` for a source without a bar of its own.
+fn source_completion_threshold(
+    api: &ApiState,
+    source: WatchProgressSource,
+    content_end_percent: Option<f64>,
+) -> Option<f64> {
+    match source {
+        WatchProgressSource::MdbList => Some(crate::mdblist_tracking::completion_threshold(
+            api,
+            content_end_percent,
+        )),
+        WatchProgressSource::Trakt | WatchProgressSource::Simkl | WatchProgressSource::NuvioSync => None,
     }
 }
 
@@ -609,7 +634,7 @@ pub async fn continue_watching_item(
     video_id: &str,
 ) -> Option<ContinueWatchingItem> {
     let prefs = load_preferences(api, profile);
-    let seeds_loaded = next_up_seed_source_loaded(app, api, profile).await;
+    let seeds_loaded = next_up_seed_source_loaded(app, api, profile);
     let data = home_items(app, api, profile, &prefs, false, None, seeds_loaded);
     let visit = crate::shuffle::home_visit(profile, None);
     let entries = current_entries(app, api);
@@ -723,6 +748,10 @@ async fn refresh_provider_locked(app: &AppHandle, api: &ApiState, profile: i32, 
             .expect("remote progress")
             .insert(profile);
     }
+    log::info!(
+        "progress provider refreshed: loaded {loaded} [{} ms since start]",
+        crate::logging::uptime_ms()
+    );
     notify(app, profile);
     true
 }
@@ -783,6 +812,10 @@ pub async fn pull(
         .lock()
         .expect("remote progress")
         .insert(profile);
+    log::info!(
+        "watch progress pulled: changed {changed}, first {newly_loaded} [{} ms since start]",
+        crate::logging::uptime_ms()
+    );
     if changed {
         notify(app, profile);
         spawn_metadata_resolution(app, profile);
@@ -867,6 +900,7 @@ pub async fn watch_progress_resume(
     parent_meta_id: Option<String>,
     season: Option<i32>,
     episode: Option<i32>,
+    initial_position_ms: Option<i64>,
 ) -> StreamResume {
     let progress = nuvio_trackers::progress::progress_for_video(
         &current_entries(&app, &api.shared()),
@@ -876,7 +910,7 @@ pub async fn watch_progress_resume(
         episode,
     );
     StreamResume {
-        state: resolve_stream_resume_state(progress.as_ref(), None, None, false),
+        state: resolve_stream_resume_state(progress.as_ref(), initial_position_ms, None, false),
         last_updated_epoch_ms: progress.as_ref().map(|entry| entry.last_updated_epoch_ms),
         provider_addon_id: progress.and_then(|entry| entry.provider_addon_id),
     }
@@ -1138,13 +1172,18 @@ async fn fetch_metadata(api: &ApiState, kind: &str, id: &str) -> Option<Metadata
 /// (`HomeScreen.kt:410-422`): its remote progress (without a registered account the local Nuvio
 /// state is authoritative, `refreshNuvioSource`) and the watched history (the stored payload is
 /// always read, so `isLoaded` holds; `hasLoadedRemoteItems` per source).
-async fn next_up_seed_source_loaded(app: &AppHandle, api: &Arc<ApiState>, profile: i32) -> bool {
+fn next_up_seed_source_loaded(app: &AppHandle, api: &Arc<ApiState>, profile: i32) -> bool {
     let source = crate::tracking::progress_source(api);
     // `activateSource` runs `onActivated()` before Home reads `hasLoadedRemoteProgress`
     // (`WatchProgressRepository.kt:466-476`): a source that becomes active again is cleared before
     // its loaded state is read, so the gate never sees the earlier session's state (review RTRR-01).
     activate_source(app, profile, source);
-    let registered = registered(app).await.is_some();
+    // TST-31: whether a registered account owns the progress, without the account's session lock
+    // (a token refresh holds it across the network); `HomeScreen` reads the auth state flow.
+    let registered = app
+        .state::<Shell>()
+        .accounts()
+        .is_ok_and(|accounts| accounts.has_registered_session());
     let remote_progress = match source {
         WatchProgressSource::Trakt => {
             app.state::<crate::trakt_progress::TraktProgress>()
@@ -1188,6 +1227,7 @@ pub async fn continue_watching_items(
     online: bool,
     visit: Option<i64>,
 ) -> ContinueWatchingRows {
+    let started = std::time::Instant::now();
     let profile = api.profile();
     let first = app
         .state::<ProgressSync>()
@@ -1200,7 +1240,8 @@ pub async fn continue_watching_items(
     }
     let prefs = load_preferences(&api, profile);
     let shared = api.shared();
-    let seeds_loaded = next_up_seed_source_loaded(&app, &shared, profile).await;
+    let seeds_loaded = next_up_seed_source_loaded(&app, &shared, profile);
+    let gate_ms = started.elapsed().as_millis();
     let data = home_items(
         &app,
         &shared,
@@ -1269,6 +1310,23 @@ pub async fn continue_watching_items(
         })
         .filter(|at| *at > now)
         .min();
+    // TST-31: when the Continue Watching rows were ready and what they waited on.
+    let level = if first || gate_ms >= 250 {
+        log::Level::Info
+    } else {
+        log::Level::Debug
+    };
+    log::log!(
+        level,
+        "continue watching rows: {} + {} upcoming in {} ms (seed gate {} ms, seeds loaded {}){} [{} ms since start]",
+        items.len(),
+        upcoming.len(),
+        started.elapsed().as_millis(),
+        gate_ms,
+        seeds_loaded,
+        if first { ", first for this profile" } else { "" },
+        crate::logging::uptime_ms()
+    );
     ContinueWatchingRows {
         items,
         upcoming,
@@ -2370,7 +2428,7 @@ mod review_trakt_cw_tests {
         let api = api(dir.path());
         let scope = trakt_scope();
         let seed = cached_trakt_row(&api, scope);
-        let gate_activates_first = section(production(), "async fn next_up_seed_source_loaded", "\n}\n")
+        let gate_activates_first = section(production(), "fn next_up_seed_source_loaded(", "\n}\n")
             .contains("activate_source(app, profile, source)");
         let gate = nuvio_trackers::next_up::is_seed_source_loaded(
             WatchProgressSource::Trakt.owns_completed_history_projection(),
@@ -2400,9 +2458,31 @@ mod review_trakt_cw_tests {
     }
 
     /// RTRR-01: the seed gate activates the source it reads, before it reads the provider.
+    /// TST-31: the Home rows come from what this device stores without waiting on the account,
+    /// the cloud database or the network (upstream's first Home composition reads the warmed
+    /// cache, `AppGate.kt:82-101`, `HomeScreen.kt:374-510`). The seed gate reads the registered
+    /// session without the account's session lock (`Accounts::has_registered_session`, tested
+    /// with the lock held in `nuvio-sync`); it used to await `registered()` →
+    /// `cloud_database()`, which waits for a token refresh. Nothing in the command awaits before
+    /// it answers; only the shuffle prefetch it spawns does.
+    #[test]
+    fn home_rows_do_not_wait_on_the_account() {
+        let gate = section(production(), "fn next_up_seed_source_loaded(", "\n}\n");
+        assert!(!gate.contains(".await"), "{gate}");
+        assert!(!gate.contains("registered(app)"));
+        assert!(gate.contains("accounts.has_registered_session()"));
+        let command = section(production(), "pub async fn continue_watching_items(", "\n}\n");
+        let spawn = command
+            .find("tauri::async_runtime::spawn(async move {")
+            .expect("shuffle prefetch");
+        let spawned_end = spawn + command[spawn..].find("\n    });\n").expect("end of the spawn");
+        assert!(!command[..spawn].contains(".await"));
+        assert!(!command[spawned_end..].contains(".await"));
+    }
+
     #[test]
     fn seed_gate_reads_the_activated_source() {
-        let gate = section(production(), "async fn next_up_seed_source_loaded", "\n}\n");
+        let gate = section(production(), "fn next_up_seed_source_loaded(", "\n}\n");
         let activation = gate
             .find("activate_source(app, profile, source)")
             .expect("next_up_seed_source_loaded reads the provider before activating the source");

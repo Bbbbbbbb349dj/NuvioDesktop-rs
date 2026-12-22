@@ -75,7 +75,6 @@ export async function invoke(command: string, args?: any): Promise<any> {
 }
 export function convertFileSrc(path: string) { return path; }
 export function transformCallback() { return 0; }
-export class Channel { onmessage = () => {}; }
 `,
   );
   writeFileSync(join(work, "mock-event.ts"), `export async function listen() { return () => {}; }\nexport async function once() { return () => {}; }\nexport async function emit() {}\n`);

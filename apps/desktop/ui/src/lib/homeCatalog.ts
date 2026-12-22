@@ -5,6 +5,7 @@ import type {
   ManagedAddon,
 } from "./api";
 import { addonDisplayTitle } from "./addonDisplayTitle";
+import { shouldShowOnHome } from "./addonCatalogRequirements";
 import { localizedMediaTypeLabel as i18nLocalizedMediaTypeLabel, t } from "./i18n.svelte";
 
 // Port of `HomeCatalogSettingsRepository.kt` + `HomeCatalogAddonsOrder.kt` + the collection
@@ -44,12 +45,6 @@ export interface HomeCatalogItem {
   displayTitle: string;
 }
 
-export function usableCatalog(catalog: {
-  extra: { isRequired: boolean; name: string }[];
-}): boolean {
-  return !catalog.extra.some((extra) => extra.isRequired);
-}
-
 export function localizedMediaTypeLabel(type: string): string {
   return i18nLocalizedMediaTypeLabel(type);
 }
@@ -64,7 +59,7 @@ export function buildHomeCatalogDefinitions(addons: ManagedAddon[]): HomeCatalog
   for (const addon of addons) {
     if (!addon.enabled || !addon.manifest) continue;
     const manifest = addon.manifest;
-    for (const catalog of manifest.catalogs.filter(usableCatalog)) {
+    for (const catalog of manifest.catalogs.filter(shouldShowOnHome)) {
       const key = `${manifest.id}:${catalog.type}:${catalog.id}`;
       if (seen.has(key)) continue;
       seen.add(key);

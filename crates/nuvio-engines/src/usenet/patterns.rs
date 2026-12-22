@@ -29,6 +29,17 @@ impl Fancy {
         self.0.captures_iter(text).filter_map(Result::ok).collect()
     }
 
+    /// `find(text, startIndex)`: the first match from `start`, with what precedes it still seen by
+    /// the lookbehinds.
+    pub(crate) fn find_from<'t>(&self, text: &'t str, start: usize) -> Option<fancy_regex::Match<'t>> {
+        self.0.find_from_pos(text, start).ok().flatten()
+    }
+
+    /// [`Self::find_from`] with the match's groups.
+    pub(crate) fn captures_from<'t>(&self, text: &'t str, start: usize) -> Option<fancy_regex::Captures<'t>> {
+        self.0.captures_from_pos(text, start).ok().flatten()
+    }
+
     /// `Regex.replace(text, replacement)` with a literal replacement.
     pub(crate) fn replace_all(&self, text: &str, replacement: &str) -> String {
         self.0

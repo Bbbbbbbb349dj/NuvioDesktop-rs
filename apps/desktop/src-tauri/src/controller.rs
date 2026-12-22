@@ -237,7 +237,7 @@ mod tests {
 }
 
 #[tauri::command]
-pub fn controller_input_get(api: tauri::State<'_, crate::auth::ActiveApi>) -> Result<bool, String> {
+pub fn controller_input_get(api: crate::auth::ActiveApi) -> Result<bool, String> {
     Ok(api
         .get_setting("controller_input_enabled")
         .ok()
@@ -247,10 +247,7 @@ pub fn controller_input_get(api: tauri::State<'_, crate::auth::ActiveApi>) -> Re
 }
 
 #[tauri::command]
-pub fn controller_input_set(
-    api: tauri::State<'_, crate::auth::ActiveApi>,
-    enabled: bool,
-) -> Result<bool, String> {
+pub fn controller_input_set(api: crate::auth::ActiveApi, enabled: bool) -> Result<bool, String> {
     api.set_setting("controller_input_enabled", &enabled.to_string())
         .map_err(|error| error.to_string())?;
     nuvio_platform::set_controller_input_enabled(enabled);

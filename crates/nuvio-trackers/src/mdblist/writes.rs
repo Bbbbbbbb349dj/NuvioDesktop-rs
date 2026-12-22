@@ -3,7 +3,7 @@
 //! receipt, and the watched-history payload and receipt.
 
 use super::http::{MdbListError, MdbListHttpResponse, http_date_epoch_ms};
-use super::projection::{COMPLETION_PERCENT, to_mdblist_ids};
+use super::projection::to_mdblist_ids;
 use super::sync::{
     MdbListItemType, MdbListMedia, MdbListMediaIndex, MdbListPlayback, MdbListSyncSnapshot,
     MdbListWatchedRecord, array_value, child_object, decode_ids, decode_media, instant_string, integer,
@@ -71,6 +71,27 @@ impl MdbListMutationTarget {
             && self.media.ids.matches(&record.media.ids)
             && self.season == record.season
             && self.episode == record.episode
+    }
+
+    /// `covers(MdbListPlayback)`: marking this target watched also ends `session`.
+    pub fn covers(&self, session: &MdbListPlayback) -> bool {
+        let same_media = || self.media.ids.matches(&session.media.ids);
+        match self.kind {
+            MdbListItemType::Show => {
+                session.kind == MdbListItemType::Episode
+                    && same_media()
+                    && (self.season.is_none() || self.season == session.season)
+            }
+            MdbListItemType::Episode => {
+                session.kind == MdbListItemType::Episode
+                    && same_media()
+                    && ((self.episode_tmdb_id.is_some() && self.episode_tmdb_id == session.episode_tmdb_id)
+                        || (self.episode_tvdb_id.is_some()
+                            && self.episode_tvdb_id == session.episode_tvdb_id)
+                        || (self.season == session.season && self.episode == session.episode))
+            }
+            MdbListItemType::Movie | MdbListItemType::Season => self.matches_playback(session),
+        }
     }
 
     /// `watched(at)`.
@@ -193,11 +214,20 @@ pub struct MdbListScrobbleReceipt {
     pub progress: f32,
     pub timestamp: String,
     pub playback_id: Option<i64>,
+    /// `completionPercent`: the threshold the call carried.
+    pub completion_percent: f32,
+    /// `serverAction`: the action MDBList recorded.
+    pub server_action: Option<String>,
 }
 
 impl MdbListScrobbleReceipt {
+    /// The answer of MDBList decides; the percentage only when the answer does not say.
     pub fn is_watched(&self) -> bool {
-        self.action != TrackingScrobbleAction::Start && self.progress >= COMPLETION_PERCENT
+        match self.server_action.as_deref() {
+            Some("scrobble") => true,
+            Some("pause" | "start" | "skip") => false,
+            _ => self.action != TrackingScrobbleAction::Start && self.progress >= self.completion_percent,
+        }
     }
 }
 
@@ -207,17 +237,18 @@ pub fn decode_scrobble_receipt(
     target: &MdbListMutationTarget,
     action: TrackingScrobbleAction,
     now_epoch_ms: i64,
+    completion_percent: f32,
 ) -> Result<MdbListScrobbleReceipt, MdbListError> {
     let element = response_element(&response.body)?;
     let body = object_value(&element)?;
     let accepted: &[&str] = if action == TrackingScrobbleAction::Start {
         &["start"]
     } else {
-        &["pause", "stop", "scrobble"]
+        &["pause", "stop", "scrobble", "skip"]
     };
-    if !text(body, &["action"]).is_some_and(|value| accepted.contains(&value.as_str())) {
-        return Err(MdbListError::Decoding);
-    }
+    let server_action = text(body, &["action"])
+        .filter(|value| accepted.contains(&value.as_str()))
+        .ok_or(MdbListError::Decoding)?;
     let progress = text(body, &["progress"])
         .and_then(|value| value.parse::<f32>().ok())
         .filter(|value| value.is_finite() && (0.0..=100.0).contains(value))
@@ -300,6 +331,8 @@ pub fn decode_scrobble_receipt(
         progress,
         timestamp,
         playback_id: number(body, &["id"]).filter(|id| *id > 0),
+        completion_percent,
+        server_action: Some(server_action),
     })
 }
 
@@ -308,6 +341,10 @@ pub fn apply_scrobble(
     snapshot: &MdbListSyncSnapshot,
     receipt: &MdbListScrobbleReceipt,
 ) -> Result<MdbListSyncSnapshot, MdbListError> {
+    // MDBList ignored the call (the title was just marked watched).
+    if receipt.server_action.as_deref() == Some("skip") {
+        return Ok(snapshot.clone());
+    }
     let target = &receipt.target;
     let remaining: Vec<MdbListPlayback> = snapshot
         .playback
@@ -662,7 +699,8 @@ mod tests {
             200,
             r#"{"action":"scrobble","progress":95,"watched_at":"2026-09-07T00:00:00Z","id":9}"#,
         );
-        let receipt = decode_scrobble_receipt(&response, &target, TrackingScrobbleAction::Stop, 0).unwrap();
+        let receipt =
+            decode_scrobble_receipt(&response, &target, TrackingScrobbleAction::Stop, 0, 80.0).unwrap();
         assert!(receipt.is_watched());
 
         let mut snapshot = MdbListSyncSnapshot::new(42);
@@ -685,7 +723,8 @@ mod tests {
             200,
             r#"{"action":"pause","progress":40,"paused_at":"2026-09-07T00:00:00Z"}"#,
         );
-        let receipt = decode_scrobble_receipt(&response, &target, TrackingScrobbleAction::Pause, 0).unwrap();
+        let receipt =
+            decode_scrobble_receipt(&response, &target, TrackingScrobbleAction::Pause, 0, 80.0).unwrap();
         let next = apply_scrobble(&MdbListSyncSnapshot::new(42), &receipt).unwrap();
         assert_eq!(next.playback.len(), 1);
         assert_eq!(next.playback[0].progress, 40.0);
@@ -695,11 +734,48 @@ mod tests {
             r#"{"action":"pause","progress":40,"show":{"ids":{"imdb":"tt99"}}}"#,
         );
         assert_eq!(
-            decode_scrobble_receipt(&other, &target, TrackingScrobbleAction::Pause, 0).unwrap_err(),
+            decode_scrobble_receipt(&other, &target, TrackingScrobbleAction::Pause, 0, 80.0).unwrap_err(),
             MdbListError::Decoding
         );
         let start = MdbListHttpResponse::new(200, r#"{"action":"pause","progress":40}"#);
-        assert!(decode_scrobble_receipt(&start, &target, TrackingScrobbleAction::Start, 0).is_err());
+        assert!(decode_scrobble_receipt(&start, &target, TrackingScrobbleAction::Start, 0, 80.0).is_err());
+    }
+
+    #[test]
+    fn the_answer_of_mdblist_decides_whether_the_playback_was_watched() {
+        let target = episode_target();
+        let receipt = |action: &str, progress: i32, requested| {
+            let response = MdbListHttpResponse::new(
+                200,
+                format!(r#"{{"action":"{action}","progress":{progress},"paused_at":"{TEST_TIME}"}}"#),
+            );
+            decode_scrobble_receipt(&response, &target, requested, 0, 90.0).unwrap()
+        };
+        assert!(!receipt("pause", 92, TrackingScrobbleAction::Stop).is_watched());
+        assert!(!receipt("pause", 92, TrackingScrobbleAction::Pause).is_watched());
+        assert!(receipt("scrobble", 85, TrackingScrobbleAction::Stop).is_watched());
+        assert!(receipt("stop", 92, TrackingScrobbleAction::Stop).is_watched());
+        assert!(!receipt("stop", 85, TrackingScrobbleAction::Stop).is_watched());
+    }
+
+    #[test]
+    fn a_stop_mdblist_skips_leaves_the_snapshot_as_it_was() {
+        let response = MdbListHttpResponse::new(
+            200,
+            r#"{"action":"skip","progress":40.0,"message":"ignored","watched_at":"2026-09-06T01:00:00Z"}"#,
+        );
+        let receipt = decode_scrobble_receipt(
+            &response,
+            &episode_target(),
+            TrackingScrobbleAction::Stop,
+            0,
+            80.0,
+        )
+        .unwrap();
+        assert!(!receipt.is_watched());
+        let mut snapshot = MdbListSyncSnapshot::new(42);
+        snapshot.playback = vec![playback(40.0, TEST_TIME)];
+        assert_eq!(apply_scrobble(&snapshot, &receipt).unwrap(), snapshot);
     }
 
     #[test]

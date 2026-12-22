@@ -22,6 +22,7 @@ export type IconName =
   | "explore"
   | "smartDisplay"
   | "playlistPlay"
+  | "playlistAdd"
   | "queuePlayNext"
   | "fastForward"
   | "layers"
@@ -65,6 +66,7 @@ export type IconName =
   | "dragHandle"
   | "email"
   | "lock"
+  | "policy"
   | "moreVert"
   | "visibility"
   | "visibilityOff"
@@ -151,6 +153,9 @@ export const ICON_PATHS: Record<IconName, string> = {
     "M20 4H4C2.9 4 2 4.9 2 6v12c0 1.1 .9 2 2 2h16c1.1 0 2 -.9 2 -2V6C22 4.9 21.1 4 20 4zM9.5 16.5v-9l7 4.5L9.5 16.5z",
   // Icons.AutoMirrored.Filled.PlaylistPlay
   playlistPlay: "M3 10h11v2h-11zM3 6h11v2h-11zM3 14h7v2h-7zM16 13l0 8l6 -4z",
+  // Icons.AutoMirrored.Filled.PlaylistAdd
+  playlistAdd:
+    "M14 10H3v2h11V10zM14 6H3v2h11V6zM18 14v-4h-2v4h-4v2h4v4h2v-4h4v-2H18zM3 16h7v-2H3V16z",
   // Icons.Default.QueuePlayNext
   queuePlayNext:
     "M21 3H3C1.89 3 1 3.89 1 5v12c0 1.1 .89 2 2 2h5v2h8v-2h2v-2H3V5h18v8h2V5C23 3.89 22.1 3 21 3zM13 10V7h-2v3H8v2h3v3h2v-3h3v-2H13zM24 18l-4.5 4.5L18 21l3 -3l-3 -3l1.5 -1.5L24 18z",
@@ -276,6 +281,9 @@ export const ICON_PATHS: Record<IconName, string> = {
   // Icons.Rounded.Lock
   lock:
     "M18 8h-1L17 6c0 -2.76 -2.24 -5 -5 -5S7 3.24 7 6v2L6 8c-1.1 0 -2 .9 -2 2v10c0 1.1 .9 2 2 2h12c1.1 0 2 -.9 2 -2L20 10c0 -1.1 -.9 -2 -2 -2zM12 17c-1.1 0 -2 -.9 -2 -2s.9 -2 2 -2s2 .9 2 2s-.9 2 -2 2zM9 8L9 6c0 -1.66 1.34 -3 3 -3s3 1.34 3 3v2L9 8z",
+  // Icons.Rounded.Policy
+  policy:
+    "M21 6.3c0 -.79 -.47 -1.51 -1.19 -1.83l-7 -3.11c-.52 -.23 -1.11 -.23 -1.62 0l-7 3.11C3.47 4.79 3 5.51 3 6.3V11c0 5.55 3.84 10.74 9 12c2.3 -.56 4.33 -1.9 5.88 -3.71l-3.12 -3.12c-1.94 1.29 -4.58 1.07 -6.29 -.64c-1.95 -1.95 -1.95 -5.12 0 -7.07c1.95 -1.95 5.12 -1.95 7.07 0c1.71 1.71 1.92 4.35 .64 6.29l2.9 2.9C20.29 15.69 21 13.38 21 11V6.3zM12 12m-3 0a3 3 0 1 1 6 0a3 3 0 1 1 -6 0",
   // Icons.Rounded.MoreVert
   moreVert:
     "M12 8c1.1 0 2 -.9 2 -2s-.9 -2 -2 -2s-2 .9 -2 2s.9 2 2 2zM12 10c-1.1 0 -2 .9 -2 2s.9 2 2 2s2 -.9 2 -2s-.9 -2 -2 -2zM12 16c-1.1 0 -2 .9 -2 2s.9 2 2 2s2 -.9 2 -2s-.9 -2 -2 -2z",

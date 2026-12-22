@@ -123,6 +123,8 @@ pub struct AvailableCollectionCatalog {
     pub catalog_name: String,
     pub genres: Vec<String>,
     pub genre_required: bool,
+    /// The manifest `default` of a required `genre`, the folder source's first genre.
+    pub default_genre: Option<String>,
 }
 
 #[tauri::command]
@@ -139,9 +141,10 @@ pub async fn collections_available_catalogs(
     Ok(available_catalogs_for_addons(&addons))
 }
 
-/// `CollectionRepository.getAvailableCatalogs` (`CollectionRepository.kt:182-203`): enabled
-/// addons, catalogs without any required extra other than `genre`, exact `genre` extra lookup,
-/// and `ManagedAddon::display_title` for renamed addons.
+/// `CollectionRepository.getAvailableCatalogs` (`CollectionRepository.kt:182-213`): enabled
+/// addons, catalogs without any required extra other than `genre`, the `genre` extra with
+/// options first, the required-genre default, and `ManagedAddon::display_title` for renamed
+/// addons.
 pub fn available_catalogs_for_addons(addons: &[ManagedAddon]) -> Vec<AvailableCollectionCatalog> {
     let mut out = Vec::new();
     for addon in addons {
@@ -153,12 +156,23 @@ pub fn available_catalogs_for_addons(addons: &[ManagedAddon]) -> Vec<AvailableCo
         };
         let addon_name = addon.display_title();
         for cat in &m.catalogs {
-            if cat.extra.iter().any(|e| e.is_required && e.name != "genre") {
+            if !cat
+                .required_extra_names()
+                .iter()
+                .all(|name| name.eq_ignore_ascii_case("genre"))
+            {
                 continue;
             }
-            let genre_extra = cat.extra.iter().find(|e| e.name == "genre");
+            let genre_extras: Vec<_> = cat
+                .extra
+                .iter()
+                .filter(|extra| extra.name.trim().eq_ignore_ascii_case("genre"))
+                .collect();
+            let genre_extra = genre_extras
+                .iter()
+                .find(|extra| !extra.options.is_empty())
+                .or_else(|| genre_extras.first());
             let genres = genre_extra.map(|e| e.options.clone()).unwrap_or_default();
-            let genre_required = genre_extra.map(|e| e.is_required).unwrap_or(false);
             out.push(AvailableCollectionCatalog {
                 addon_id: m.id.clone(),
                 addon_name: addon_name.clone(),
@@ -170,7 +184,8 @@ pub fn available_catalogs_for_addons(addons: &[ManagedAddon]) -> Vec<AvailableCo
                     cat.name.clone()
                 },
                 genres,
-                genre_required,
+                genre_required: cat.requires_extra("genre"),
+                default_genre: cat.required_genre_default(),
             });
         }
     }
@@ -306,7 +321,10 @@ mod tests {
                         is_required: true,
                         options: Vec::new(),
                         options_limit: None,
+                        default_value: None,
                     }],
+                    extra_required: Vec::new(),
+                    show_in_home: None,
                 },
                 AddonCatalog {
                     kind: "movie".into(),
@@ -317,7 +335,10 @@ mod tests {
                         is_required: true,
                         options: vec!["Action".into(), "Drama".into()],
                         options_limit: None,
+                        default_value: None,
                     }],
+                    extra_required: Vec::new(),
+                    show_in_home: None,
                 },
                 AddonCatalog {
                     kind: "series".into(),
@@ -328,13 +349,18 @@ mod tests {
                         is_required: false,
                         options: vec!["Comedy".into()],
                         options_limit: None,
+                        default_value: None,
                     }],
+                    extra_required: Vec::new(),
+                    show_in_home: None,
                 },
                 AddonCatalog {
                     kind: "series".into(),
                     id: "plain".into(),
                     name: "Plain".into(),
                     extra: Vec::new(),
+                    extra_required: Vec::new(),
+                    show_in_home: None,
                 },
             ],
             behavior_hints: AddonBehaviorHints::default(),
@@ -363,7 +389,8 @@ mod tests {
             .find(|catalog| catalog.catalog_id == "genre-case")
             .unwrap();
         assert!(!genre_case.genre_required);
-        assert!(genre_case.genres.is_empty());
+        // The `genre` extra matches in any case (`CollectionRepository.kt:196-198`, PR #3069).
+        assert_eq!(genre_case.genres, vec!["Comedy".to_string()]);
     }
 
     /// Cloud sync audit CS-03: a pulled array becomes the raw JSON, so the next local save (and

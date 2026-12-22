@@ -21,6 +21,17 @@ export async function initDesktopPlatform(
   return desktopPlatform;
 }
 
+/**
+ * Compose on Linux ignores the emoji variation selector (U+FE0F) after a character whose default
+ * presentation is text, so it draws ❤️ or ⚙️ as a monochrome glyph. WebKitGTK draws the colour
+ * emoji. On Linux this swaps the selector for the text one (U+FE0E) so the port matches; other
+ * platforms keep the text as is (LXV-18).
+ */
+export function composeEmojiPresentation(text: string): string {
+  if (desktopPlatform !== "linux") return text;
+  return text.replace(/(?![\u0000-\u007f])(?!\p{Emoji_Presentation})(\p{Emoji})\uFE0F/gu, "$1\uFE0E");
+}
+
 /** WebKit uses the registered scheme directly; WebView2 uses its HTTP alias. */
 export function imageProtocolUrl(url: string | null | undefined, targetEdge: number | null): string {
   if (!url) return "";

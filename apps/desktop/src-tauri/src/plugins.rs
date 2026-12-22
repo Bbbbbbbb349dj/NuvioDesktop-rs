@@ -150,6 +150,9 @@ fn now_ms() -> i64 {
 
 fn make_client() -> reqwest::Client {
     reqwest::Client::builder()
+        // `httpGetText` runs on the desktop OkHttp client, which names the app (PR #1517).
+        .user_agent(nuvio_core::app_user_agent::app_user_agent())
+        .referer(false)
         .connect_timeout(std::time::Duration::from_secs(60))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
@@ -461,8 +464,19 @@ pub(crate) async fn runtime_plugin_groups(
 ) -> Vec<PluginRuntimeGroup> {
     let auth = app.state::<AuthShell>();
     let active = ActiveApi::from_shared(Arc::clone(api));
+    let started = std::time::Instant::now();
     let profile_id = resolve_profile(&auth, &active).await;
+    let resolved = started.elapsed();
     let state = ensure_loaded(&active, profile_id, &app.state::<PluginsShell>()).await;
+    let loaded = started.elapsed();
+    if loaded >= std::time::Duration::from_millis(50) {
+        log::info!(
+            target: crate::stream_search::LOG,
+            "plugin targets waited {} ms for the profile and {} ms for the plugin state",
+            resolved.as_millis(),
+            (loaded - resolved).as_millis()
+        );
+    }
     plugin_provider_groups(&state, kind)
 }
 
@@ -522,7 +536,7 @@ fn plugin_result_to_stream_item(
     };
     StreamItem {
         name: Some(result.name.unwrap_or_else(|| result.title.clone())),
-        // Upstream does not pass `title` or `addonLogo` for plugin results.
+        // Upstream does not pass `title` for plugin results.
         title: None,
         description,
         url: Some(result.url),
@@ -530,7 +544,14 @@ fn plugin_result_to_stream_item(
         source_name: Some(source_name),
         addon_name: addon_name.to_owned(),
         addon_id: addon_id.to_owned(),
-        addon_logo: None,
+        // `scraper.logo?.trim()?.takeIf { isNotEmpty() }`: each provider keeps its manifest logo,
+        // in a repository group too (PR #3053).
+        addon_logo: scraper
+            .logo
+            .as_deref()
+            .map(str::trim)
+            .filter(|logo| !logo.is_empty())
+            .map(str::to_owned),
         stream_type: nuvio_core::streams::normalize_stream_type(result.kind.as_deref()),
         behavior_hints: StreamBehaviorHints {
             not_web_ready: has_headers,
@@ -1650,7 +1671,16 @@ mod tests {
         assert_eq!(stream.source_name.as_deref(), expected["sourceName"].as_str());
         assert_eq!(stream.addon_name, expected["addonName"].as_str().unwrap());
         assert_eq!(stream.addon_id, expected["addonId"].as_str().unwrap());
-        assert!(stream.addon_logo.is_none());
+        assert_eq!(stream.addon_logo.as_deref(), expected["addonLogo"].as_str());
+        let blank_logo = PluginScraper {
+            logo: Some(" ".into()),
+            ..scraper.clone()
+        };
+        assert!(
+            plugin_result_to_stream_item(result.clone(), &blank_logo, addon_name, addon_id, false)
+                .addon_logo
+                .is_none()
+        );
         assert_eq!(stream.stream_type.as_deref(), expected["streamType"].as_str());
         assert_eq!(
             stream.behavior_hints.not_web_ready,
@@ -1692,7 +1722,10 @@ mod tests {
         );
         assert!(no_headers_stream.title.is_none());
         assert!(no_headers_stream.description.is_none());
-        assert!(no_headers_stream.addon_logo.is_none());
+        assert_eq!(
+            no_headers_stream.addon_logo.as_deref(),
+            expected_no_headers["addonLogo"].as_str()
+        );
         assert_eq!(
             no_headers_stream.stream_type.as_deref(),
             expected_no_headers["streamType"].as_str()

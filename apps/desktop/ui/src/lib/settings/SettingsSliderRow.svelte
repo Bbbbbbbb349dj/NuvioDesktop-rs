@@ -1,5 +1,5 @@
 <script lang="ts">
-  import MaterialSlider from "./MaterialSlider.svelte";
+  import NuvioSlider from "./NuvioSlider.svelte";
 
   // `SettingsSliderRow` (`PlaybackSettingsComponents.kt:64-125`, isTablet): 20 × 10 dp padding,
   // 8 dp between the title row and the slider, bodyLarge Medium title in onSurface and the
@@ -40,7 +40,7 @@
     <span class="slider-title">{title}</span>
     <span class="value-box">{valueText(shownValue)}</span>
   </div>
-  <MaterialSlider
+  <NuvioSlider
     value={sliderValue}
     {min}
     {max}

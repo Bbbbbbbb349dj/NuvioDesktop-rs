@@ -11,11 +11,9 @@ use nuvio_trackers::WatchProgressEntry;
 use nuvio_trackers::mdblist::projection::{
     MdbListEpisodeMapping, MdbListProgressProjection, TRACKING_PROVIDER_ID,
 };
-use nuvio_trackers::mdblist::sync::{MdbListItemType, MdbListSyncBucket, response_element};
-use nuvio_trackers::mdblist::writes::{
-    MdbListHistoryChange, MdbListMutationTarget, apply_scrobble, decode_history_receipt,
-    decode_scrobble_receipt, history_payload, mutation_target,
-};
+use nuvio_trackers::mdblist::services::{self, MdbListWriteError};
+use nuvio_trackers::mdblist::sync::MdbListSyncBucket;
+use nuvio_trackers::mdblist::writes::mutation_target;
 use nuvio_trackers::mdblist::{MdbListAuthScope, MdbListError, sync::instant_string};
 use nuvio_trackers::progress::build_playback_video_id;
 use nuvio_trackers::tracking::{TrackingProviderId, WatchProgressSource, effective_watch_progress_source};
@@ -79,6 +77,7 @@ pub struct MdbListTracking {
     in_flight: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     snapshot_entries: RemapCache<Vec<WatchProgressEntry>>,
     watched_items: RemapCache<Vec<WatchedItem>>,
+    scrobbles: services::MdbListScrobbleGate,
 }
 
 impl MdbListTracking {
@@ -636,7 +635,9 @@ pub(crate) async fn remove_progress(app: &AppHandle, api: &Arc<ApiState>, entrie
         };
         let season = tmdb.as_ref().map(|tmdb| tmdb.season).or(entry.season_number);
         let episode = tmdb.as_ref().map(|tmdb| tmdb.episode).or(entry.episode_number);
-        if let Err(error) = clear_playback(app, &bound, scope, &entry.parent_meta_id, season, episode).await
+        let cleared =
+            services::clear_playback(&bound.sync, scope, &entry.parent_meta_id, season, episode).await;
+        if let Err(error) = refresh_failed_write(app, &bound, cleared)
             && !error.is_cancelled()
         {
             log::warn!("MDBList progress not removed: {error}");
@@ -686,7 +687,7 @@ pub(crate) fn spawn_episode_progress_refresh(app: &AppHandle, content_id: String
     });
 }
 
-// ---- `MdbListScrobbleService` ----
+// ---- `MdbListScrobbleService` and `MdbListHistoryService` ----
 
 /// `MdbListSyncRepository.write` with the `refreshAsync(INVALIDATED)` of a failed write.
 async fn write<T, F, Fut>(
@@ -703,15 +704,21 @@ where
         >,
 {
     let buckets: BTreeSet<MdbListSyncBucket> = buckets.iter().copied().collect();
-    match bound.sync.write(scope, &buckets, block).await {
-        Ok(result) => Ok(result),
-        Err((error, refresh)) => {
-            if refresh {
-                spawn_sync_refresh(app, bound, TrackingRefreshIntent::Invalidated);
-            }
-            Err(error)
+    refresh_failed_write(app, bound, bound.sync.write(scope, &buckets, block).await)
+}
+
+/// The `refreshAsync(INVALIDATED)` of a failed write.
+fn refresh_failed_write<T>(
+    app: &AppHandle,
+    bound: &Bound,
+    result: Result<T, MdbListWriteError>,
+) -> Result<T, MdbListError> {
+    result.map_err(|(error, refresh)| {
+        if refresh {
+            spawn_sync_refresh(app, bound, TrackingRefreshIntent::Invalidated);
         }
-    }
+        error
+    })
 }
 
 fn spawn_sync_refresh(app: &AppHandle, bound: &Bound, intent: TrackingRefreshIntent) {
@@ -722,125 +729,7 @@ fn spawn_sync_refresh(app: &AppHandle, bound: &Bound, intent: TrackingRefreshInt
     });
 }
 
-/// `MdbListScrobbleService.scrobble`.
-async fn scrobble_event(
-    app: &AppHandle,
-    bound: &Bound,
-    scope: MdbListAuthScope,
-    action: TrackingScrobbleAction,
-    event: TrackingScrobbleEvent,
-) -> Result<(), MdbListError> {
-    if !event.progress_percent.is_finite()
-        || nuvio_trackers::mdblist::projection::to_mdblist_ids(&event.media.ids).is_none()
-    {
-        return Ok(());
-    }
-    let api = Arc::clone(&bound.api);
-    write(
-        app,
-        bound,
-        scope,
-        &[MdbListSyncBucket::Watched, MdbListSyncBucket::Playback],
-        |snapshot| async move {
-            let Some(target) = mutation_target(&snapshot, &event.media) else {
-                return Ok(((*snapshot).clone(), ()));
-            };
-            if target.kind == MdbListItemType::Show || !target.scrobble_coordinates_resolved {
-                return Ok(((*snapshot).clone(), ()));
-            }
-            let body = target.scrobble_body(Some(event.progress_percent.clamp(0.0, 100.0)));
-            let response = api
-                .post(
-                    &format!("/scrobble/{}", action.wire_value()),
-                    body.to_string(),
-                    scope,
-                    Default::default(),
-                )
-                .await?;
-            let receipt = decode_scrobble_receipt(
-                &response,
-                &target,
-                action,
-                nuvio_core::release_date::now_epoch_ms(),
-            )?;
-            Ok((apply_scrobble(&snapshot, &receipt)?, ()))
-        },
-    )
-    .await
-}
-
-/// `MdbListScrobbleService.clear`: removes the matching playback sessions (404 counts as removed).
-async fn clear_playback(
-    app: &AppHandle,
-    bound: &Bound,
-    scope: MdbListAuthScope,
-    content_id: &str,
-    season: Option<i32>,
-    episode: Option<i32>,
-) -> Result<(), MdbListError> {
-    let _ = bound.sync.ensure_loaded().await;
-    let sessions: Vec<_> = bound
-        .sync
-        .current_snapshot()
-        .map(|snapshot| snapshot.playback.clone())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|session| {
-            session.media.ids.aliases().contains(content_id)
-                && (season.is_none()
-                    || episode.is_none()
-                    || (session.season == season && session.episode == episode))
-        })
-        .collect();
-    for session in sessions {
-        let api = Arc::clone(&bound.api);
-        write(
-            app,
-            bound,
-            scope,
-            &[MdbListSyncBucket::Playback],
-            |snapshot| async move {
-                let target = MdbListMutationTarget::new(
-                    session.kind,
-                    session.media.clone(),
-                    session.season,
-                    session.episode,
-                );
-                match api
-                    .post(
-                        "/scrobble/clear",
-                        target.scrobble_body(None).to_string(),
-                        scope,
-                        Default::default(),
-                    )
-                    .await
-                {
-                    Ok(response) => {
-                        let element = response_element(&response.body)?;
-                        let body = element.as_object().ok_or(MdbListError::Decoding)?;
-                        let cleared = nuvio_trackers::mdblist::sync::text(body, &["action"]).as_deref()
-                            == Some("clear")
-                            && nuvio_trackers::mdblist::sync::flag(body, "deleted").is_some();
-                        if !cleared {
-                            return Err(MdbListError::Decoding);
-                        }
-                    }
-                    Err(error) if error.status() == Some(404) => {}
-                    Err(error) => return Err(error),
-                }
-                let mut next = (*snapshot).clone();
-                next.playback.retain(|record| !target.matches_playback(record));
-                Ok((next, ()))
-            },
-        )
-        .await?;
-    }
-    Ok(())
-}
-
-// ---- `MdbListHistoryService` ----
-
-/// `MdbListHistoryService.add` / `remove`: batches of 100 on the known coordinates.
+/// `MdbListHistoryService.add` / `remove`, with the refresh of the buckets it left stale.
 async fn change_history(
     app: &AppHandle,
     bound: &Bound,
@@ -848,129 +737,18 @@ async fn change_history(
     items: Vec<TrackingHistoryItem>,
     remove: bool,
 ) -> Result<TrackingMutationResult, MdbListError> {
-    let total = items.len();
-    let resolvable: Vec<TrackingHistoryItem> = items
-        .into_iter()
-        .filter(|item| nuvio_trackers::mdblist::projection::to_mdblist_ids(&item.media.ids).is_some())
-        .collect();
-    let mut failed = total - resolvable.len();
-    for batch in resolvable.chunks(100) {
-        let api = Arc::clone(&bound.api);
-        let batch = batch.to_vec();
-        let result = write(
-            app,
-            bound,
+    let result = refresh_failed_write(
+        app,
+        bound,
+        services::change_history(
+            &bound.sync,
             scope,
-            &[MdbListSyncBucket::Watched],
-            |snapshot| async move {
-                let now = nuvio_core::release_date::now_epoch_ms();
-                let mapped: Vec<MdbListHistoryChange> = batch
-                    .iter()
-                    .filter_map(|item| {
-                        mutation_target(&snapshot, &item.media).map(|target| MdbListHistoryChange {
-                            target,
-                            watched_at: (!remove)
-                                .then(|| instant_string(item.watched_at_epoch_ms.unwrap_or(now))),
-                        })
-                    })
-                    .collect();
-                let mut seen = HashSet::new();
-                let changes: Vec<MdbListHistoryChange> = mapped
-                    .iter()
-                    .filter(|change| seen.insert(change.target.key()))
-                    .cloned()
-                    .collect();
-                if changes.is_empty() {
-                    return Ok((
-                        (*snapshot).clone(),
-                        TrackingMutationResult {
-                            attempted_count: batch.len(),
-                            not_found_count: batch.len(),
-                            ..TrackingMutationResult::default()
-                        },
-                    ));
-                }
-                let query = if remove {
-                    Default::default()
-                } else {
-                    indexmap::IndexMap::from([("report_added".to_string(), "true".to_string())])
-                };
-                let response = api
-                    .post(
-                        if remove {
-                            "/sync/watched/remove"
-                        } else {
-                            "/sync/watched"
-                        },
-                        history_payload(&changes),
-                        scope,
-                        query,
-                    )
-                    .await?;
-                let receipt = decode_history_receipt(&response.body, &changes, remove)?;
-                let watched = if remove && receipt.complete {
-                    snapshot
-                        .watched
-                        .iter()
-                        .filter(|record| {
-                            !changes.iter().any(|change| {
-                                change.target.matches_watched(record)
-                                    || (change.target.kind == MdbListItemType::Show
-                                        && record.kind != MdbListItemType::Movie
-                                        && change.target.media.ids.matches(&record.media.ids))
-                            })
-                        })
-                        .cloned()
-                        .collect()
-                } else {
-                    let confirmed_targets: Vec<MdbListMutationTarget> = receipt
-                        .confirmed
-                        .iter()
-                        .map(|record| MdbListMutationTarget {
-                            episode_title: record.episode_title.clone(),
-                            episode_tmdb_id: record.episode_tmdb_id,
-                            episode_tvdb_id: record.episode_tvdb_id,
-                            ..MdbListMutationTarget::new(
-                                record.kind,
-                                record.media.clone(),
-                                record.season,
-                                record.episode,
-                            )
-                        })
-                        .collect();
-                    let mut kept: Vec<_> = snapshot
-                        .watched
-                        .iter()
-                        .filter(|record| {
-                            !confirmed_targets
-                                .iter()
-                                .any(|target| target.matches_watched(record))
-                        })
-                        .cloned()
-                        .collect();
-                    kept.extend(receipt.confirmed.iter().cloned());
-                    kept
-                };
-                let mut next = (*snapshot).clone();
-                next.watched = watched;
-                if receipt.needs_snapshot {
-                    next.invalidated_buckets.insert(MdbListSyncBucket::Watched);
-                }
-                let next = nuvio_trackers::mdblist::sync::normalize_media(next)?;
-                Ok((
-                    next,
-                    TrackingMutationResult {
-                        attempted_count: batch.len(),
-                        not_found_count: (batch.len() - mapped.len() + receipt.not_found_count)
-                            .min(batch.len()),
-                        ..TrackingMutationResult::default()
-                    },
-                ))
-            },
+            items,
+            remove,
+            &nuvio_core::release_date::now_epoch_ms,
         )
-        .await?;
-        failed += result.not_found_count;
-    }
+        .await,
+    )?;
     if bound
         .sync
         .current_snapshot()
@@ -978,11 +756,7 @@ async fn change_history(
     {
         spawn_sync_refresh(app, bound, TrackingRefreshIntent::Invalidated);
     }
-    Ok(TrackingMutationResult {
-        attempted_count: total,
-        not_found_count: failed,
-        ..TrackingMutationResult::default()
-    })
+    Ok(result)
 }
 
 // ---- `MdbListTrackingWrites` ----
@@ -995,25 +769,50 @@ fn writes_scope(bound: &Bound, profile: i32) -> Result<MdbListAuthScope, MdbList
     Ok(scope)
 }
 
-/// `MdbListTrackingWrites.scrobble`: the episode in MDBList's (TMDB) numbering.
+/// `MdbListTrackingWrites.scrobble`: the profile's watched threshold (or the credits marker) decides
+/// what a stop is, and the episode goes in MDBList's (TMDB) numbering.
 pub(crate) async fn scrobble(
     app: &AppHandle,
     api: &Arc<ApiState>,
     action: TrackingScrobbleAction,
-    event: TrackingScrobbleEvent,
+    event: &TrackingScrobbleEvent,
 ) -> Result<(), MdbListError> {
+    let user_threshold = crate::tracking::load_settings(api).mdblist_watched_threshold_percent;
+    let Some(threshold) = tracking(app).scrobbles.threshold(action, event, user_threshold) else {
+        return Ok(());
+    };
     let bound = bound(app, api);
     let scope = writes_scope(&bound, api.profile())?;
     let projection = bound.sync.current_projection();
     let media = to_mdblist_numbering(app, api, event.media.clone(), &projection).await;
-    scrobble_event(
+    let sent = TrackingScrobbleEvent {
+        media,
+        ..event.clone()
+    };
+    refresh_failed_write(
         app,
         &bound,
-        scope,
-        action,
-        TrackingScrobbleEvent { media, ..event },
-    )
-    .await
+        services::scrobble(
+            &bound.sync,
+            scope,
+            action,
+            &sent,
+            threshold,
+            env!("CARGO_PKG_VERSION"),
+            nuvio_core::release_date::now_epoch_ms(),
+        )
+        .await,
+    )?;
+    tracking(app).scrobbles.sent(action, event, threshold);
+    Ok(())
+}
+
+/// `MdbListTrackingProgressProvider.completionThresholdPercent`.
+pub(crate) fn completion_threshold(api: &ApiState, content_end_percent: Option<f64>) -> f64 {
+    f64::from(nuvio_trackers::completion::completion_threshold_percent(
+        crate::tracking::load_settings(api).mdblist_watched_threshold_percent,
+        content_end_percent,
+    ))
 }
 
 fn watched_reference(item: &WatchedItem) -> TrackingMediaReference {

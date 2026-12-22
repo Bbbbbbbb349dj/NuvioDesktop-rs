@@ -82,3 +82,21 @@ test("APU-09: member background picker follows ProfileBackgroundPicker", () => {
   assert.match(item, /color: var\(--nuvio-text-muted\);/);
   assert.match(item, /font-size: calc\(15px \* var\(--nuvio-font-scale\)\);\s+line-height: calc\(22px \* var\(--nuvio-font-scale\)\);/);
 });
+
+test("Local addon mutations emit addons-state with manifests=true so Home and Search refresh live", () => {
+  for (const fnName of [
+    "pub async fn addon_install(",
+    "pub fn addon_set_enabled(",
+    "pub fn addon_rename(",
+    "pub fn addon_remove(",
+    "pub fn addon_reorder(",
+  ]) {
+    const start = api.indexOf(fnName);
+    assert.ok(start >= 0, `${fnName} not found`);
+    const end = api.indexOf("\n}\n", start);
+    const body = api.slice(start, end);
+    assert.match(body, /emit_addons_state\(&app, true\);/, `${fnName} must emit addons-state(manifests=true)`);
+  }
+  const notifyBlock = cloud.slice(cloud.indexOf("export function notifyLocalAddonsChange()"));
+  assert.match(notifyBlock, /cloudRevision\.addons \+= 1;/);
+});

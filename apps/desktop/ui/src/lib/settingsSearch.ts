@@ -252,6 +252,10 @@ export function settingsSearchEntries(options: {
   switchProfileAvailable: boolean;
   /** `UsenetRepository.isSupported` (`usenetSupported()`). */
   usenetSupported: boolean;
+  /** `DesktopTraySettings.isSupported`. */
+  closeToTraySupported: boolean;
+  /** Port-only: false in local mode (no account service), where the page has no Sign Out. */
+  signOutAvailable: boolean;
 }): SettingsSearchEntry[] {
   const entries: SettingsSearchEntry[] = [];
 
@@ -429,7 +433,9 @@ export function settingsSearchEntries(options: {
   }
 
   addRow("account", "account-status", t("settings_account_status"), "", pageTitle("account"), pageTitle("account"));
-  addRow("account", "account-sign-out", t("settings_account_sign_out"), "", pageTitle("account"), pageTitle("account"));
+  if (options.signOutAvailable) {
+    addRow("account", "account-sign-out", t("settings_account_sign_out"), "", pageTitle("account"), pageTitle("account"));
+  }
   if (APP_FEATURE_POLICY.accountDeletionEnabled) {
     addRow(
       "account",
@@ -481,6 +487,16 @@ export function settingsSearchEntries(options: {
     pageTitle("advanced"),
     t("settings_advanced_section_startup"),
   );
+  if (options.closeToTraySupported) {
+    addRow(
+      "advanced",
+      "desktop-close-to-tray",
+      t("settings_advanced_close_to_tray"),
+      t("settings_advanced_close_to_tray_description"),
+      pageTitle("advanced"),
+      t("settings_advanced_section_window_behavior"),
+    );
+  }
   addRow(
     "advanced",
     "controller-input",

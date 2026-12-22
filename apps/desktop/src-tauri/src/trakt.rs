@@ -3,9 +3,7 @@
 
 use crate::api::ApiState;
 use crate::auth::{ActiveApi, Shell};
-use nuvio_core::PlayerPlaybackSnapshot;
-use nuvio_trackers::WatchProgressPlaybackSession;
-use nuvio_trackers::tracking_media::{TrackingMediaKind, TrackingMediaReference};
+use nuvio_trackers::tracking_media::{TrackingMediaKind, TrackingMediaReference, TrackingScrobbleEvent};
 use nuvio_trackers::trakt::{
     DeviceTokenPoll, ScrobbleDeduper, TRAKT_BASE_URL, TokenResponse, TraktAuthState, TraktAuthUiState,
     TraktClient, TraktCommentsPage, TraktCredentials, TraktExternalIds, TraktScrobbleAction,
@@ -725,11 +723,6 @@ fn trakt_int_or_none(value: i64) -> Option<i64> {
 /// `TraktScrobbleRepository.buildItem(media)` (`TraktScrobbleRepository.kt:188-220`): a movie
 /// only when the media kind is `MOVIE`; every other kind needs an episode with a season, or
 /// nothing is sent. The ids come from the merged tracking reference (`parent + video`).
-fn build_scrobble_item(progress: &WatchProgressPlaybackSession) -> Option<TraktScrobbleItem> {
-    let media = crate::mdblist_tracking::playback_reference(progress);
-    build_scrobble_item_from_media(&media)
-}
-
 fn build_scrobble_item_from_media(media: &TrackingMediaReference) -> Option<TraktScrobbleItem> {
     let ids = TraktExternalIds {
         trakt: media.ids.trakt.and_then(trakt_int_or_none),
@@ -799,29 +792,27 @@ fn episode_mapping_input(media: &TrackingMediaReference) -> Option<EpisodeMappin
     })
 }
 
-/// Runs one Trakt scrobble to completion (`sendScrobble`): auth refresh, episode mapping, dedupe
-/// window, the stop retries and the progress refresh after a stop. Fired without waiting by the
-/// player events and awaited by the seek path, which has to finish the stop before the start.
+/// Runs one Trakt scrobble to completion (`scrobble`, `sendScrobble`): the completion gate, auth
+/// refresh, episode mapping, dedupe window, the stop retries and the progress refresh after a stop.
 pub async fn scrobble_now(
     app: &AppHandle,
-    progress: &WatchProgressPlaybackSession,
-    snapshot: &PlayerPlaybackSnapshot,
+    profile_id: i32,
     action: TraktScrobbleAction,
+    event: &TrackingScrobbleEvent,
 ) {
-    if !credentials().is_configured() || snapshot.duration_ms <= 0 {
+    if !credentials().is_configured() || !lock(&app.state::<TraktShell>().deduper).allows(action, event) {
         return;
     }
-    let media = crate::mdblist_tracking::playback_reference(progress);
-    let Some(item) = build_scrobble_item_from_media(&media) else {
+    let media = &event.media;
+    let Some(item) = build_scrobble_item_from_media(media) else {
         return;
     };
-    let progress_pct =
-        ((snapshot.position_ms.max(0) as f64 / snapshot.duration_ms as f64) * 100.0).clamp(0.0, 100.0) as f32;
+    let progress_pct = event.progress_percent.clamp(0.0, 100.0) as f32;
     let Some(api) = app.state::<Shell>().active() else {
         return;
     };
     // `TraktScrobbleRepository.sendScrobble`: only the active profile scrobbles.
-    if api.profile() != progress.profile_id {
+    if api.profile() != profile_id {
         return;
     }
     let Some((trakt, access_token)) = authorized_client_with_app(app, &api).await else {
@@ -831,7 +822,7 @@ pub async fn scrobble_now(
     // addon episode numbered differently from Trakt is sent with Trakt's numbers.
     let mut item = item;
     if let TraktScrobbleItem::Episode { season, number, .. } = &mut item
-        && let Some(input) = episode_mapping_input(&media)
+        && let Some(input) = episode_mapping_input(media)
         && let Some(mapped) = app
             .state::<crate::trakt_episode_mapping::TraktEpisodeMapping>()
             .resolve_episode_mapping(
@@ -855,7 +846,7 @@ pub async fn scrobble_now(
     {
         let shell = app.state::<TraktShell>();
         let deduper = lock(&shell.deduper);
-        if deduper.should_skip(progress.profile_id, action, &item_key, progress_pct, now_ms) {
+        if deduper.should_skip(profile_id, action, &item_key, progress_pct, now_ms) {
             return;
         }
     }
@@ -872,43 +863,31 @@ pub async fn scrobble_now(
         log::warn!("{error}");
         return;
     }
-    let shell = app.state::<TraktShell>();
-    lock(&shell.deduper).record(
-        progress.profile_id,
-        action,
-        item_key,
-        progress_pct,
-        nuvio_core::release_date::now_epoch_ms(),
-    );
+    {
+        let shell = app.state::<TraktShell>();
+        let mut deduper = lock(&shell.deduper);
+        deduper.record(
+            profile_id,
+            action,
+            item_key,
+            progress_pct,
+            nuvio_core::release_date::now_epoch_ms(),
+        );
+        deduper.record_completion(action, event);
+    }
     if action == TraktScrobbleAction::Stop {
         crate::trakt_progress::invalidate_and_refresh(app, &api).await;
     }
 }
 
-/// Fires a non-blocking Trakt scrobble (`start`, `pause` or `stop`) when Trakt is connected.
-pub fn scrobble(
-    app: &AppHandle,
-    progress: &WatchProgressPlaybackSession,
-    snapshot: &PlayerPlaybackSnapshot,
-    action: TraktScrobbleAction,
-) {
-    if !credentials().is_configured() || snapshot.duration_ms <= 0 {
-        return;
-    }
-    if build_scrobble_item(progress).is_none() {
-        return;
-    }
-    let app = app.clone();
-    let progress = progress.clone();
-    let snapshot = snapshot.clone();
-    tauri::async_runtime::spawn(async move {
-        scrobble_now(&app, &progress, &snapshot, action).await;
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nuvio_trackers::WatchProgressPlaybackSession;
+
+    pub(super) fn build_scrobble_item(progress: &WatchProgressPlaybackSession) -> Option<TraktScrobbleItem> {
+        build_scrobble_item_from_media(&crate::mdblist_tracking::playback_reference(progress))
+    }
 
     fn session(
         content_type: &str,

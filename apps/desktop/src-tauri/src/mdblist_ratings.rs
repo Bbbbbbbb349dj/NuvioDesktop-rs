@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use nuvio_core::meta::{MetaDetails, MetaExternalRating};
 use nuvio_trackers::mdblist::ratings::{
-    API_KEY_KEY, ENABLED_KEY, ENRICH_TIMEOUT, MdbListSettings, SHOW_ON_HERO_KEY, external_ratings,
-    provider_key, should_fetch_for_meta,
+    API_KEY_KEY, ENABLED_KEY, ENRICH_TIMEOUT, MdbListSettings, RATING_ORDER_KEY, SHOW_ON_HERO_KEY,
+    external_ratings, format_rating_order, move_rating_provider, provider_key, should_fetch_for_meta,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
@@ -39,6 +39,8 @@ pub struct MdbListSettingsPatch {
     show_on_hero: Option<bool>,
     /// `setProviderEnabled(providerId, value)`.
     provider: Option<(String, bool)>,
+    /// `moveRatingProvider(fromProviderId, toProviderId)`.
+    move_rating_provider: Option<(String, String)>,
 }
 
 #[tauri::command]
@@ -61,6 +63,11 @@ pub async fn mdblist_settings_update(
         && current.is_provider_enabled(&provider) != value
     {
         writes.push((key, value.to_string()));
+    }
+    if let Some((from, to)) = patch.move_rating_provider
+        && let Some(order) = move_rating_provider(&current.rating_order, &from, &to)
+    {
+        writes.push((RATING_ORDER_KEY, format_rating_order(&order)));
     }
     let api_key = patch
         .api_key

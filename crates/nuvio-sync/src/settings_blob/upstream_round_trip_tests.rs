@@ -6,7 +6,9 @@
 //! `StreamBadgeSettingsStorage`, `DebridSettingsStorage`, `TmdbSettingsStorage`,
 //! `MdbListSettingsStorage`, `TraktCommentsStorage` `.desktop.kt`) writes, with its
 //! `encodeSync*` type, minus `profileCredentialKeys`, plus the `*_payload` strings, the
-//! `trakt_settings_payload` of `TraktSettingsRepository.persist` and `notifications_settings`:
+//! `trakt_settings_payload` of `TraktSettingsRepository.persist` and `notifications_settings`, and
+//! `mdblist_rating_order` (UPS-19), `debrid_format_server_results` (UPS-23) and
+//! `remember_brightness` (UPS-27) as `7ecfd69ec` writes them:
 //! the blob an upstream desktop client pushes when every setting is stored.
 
 use super::*;

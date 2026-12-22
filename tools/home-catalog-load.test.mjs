@@ -159,3 +159,23 @@ test("RHOME-02: a newer Home load stops the running one, its pages included", ()
   const pages = view.match(/activeLoad !== loadToken \|\| currentRequestKey !== requestKey \|\| destroyed/g) ?? [];
   assert.equal(pages.length, 2);
 });
+
+test("Home logs whether it kept its rows or fetched its catalogs, and why (TST-28)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const view = readFileSync(new URL("../apps/desktop/ui/src/views/HomeView.svelte", import.meta.url), "utf8");
+  const load = view.slice(view.indexOf("  async function load(force = false) {"));
+  assert.match(load, /createUiTiming\("home catalogs"\)/);
+  for (const step of [
+    "same catalogs already loading",
+    "rows reused for the same catalogs",
+    "fetching on refresh",
+    "fetching on first load",
+    "fetching for changed catalogs",
+    "first rows shown",
+    "catalogs done",
+  ]) {
+    assert.ok(load.includes(`"${step}"`), step);
+    // `streams_ui_timing` keeps letters, digits, spaces and `_ - : .` only.
+    assert.match(step, /^[A-Za-z0-9 _:.-]+$/);
+  }
+});

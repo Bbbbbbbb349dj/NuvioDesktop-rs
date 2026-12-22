@@ -11,6 +11,7 @@
     heroStretchZoom,
   } from "../lib/heroStretch.svelte";
   import ShelfRow from "../lib/ShelfRow.svelte";
+  import { desktopVerticalDragScroll } from "../lib/desktopDragScroll";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { networkStatus, requestNetworkRefresh } from "../lib/networkStatus.svelte";
   import { serverFailureText } from "../lib/servers/serverUi.svelte";
@@ -70,6 +71,7 @@
   } from "../lib/api";
   import DetailActions from "../lib/details/DetailActions.svelte";
   import DetailRatingsRow from "../lib/details/DetailRatingsRow.svelte";
+  import { ratingLogo } from "../lib/details/ratingDisplay";
   import DetailCommentsSection from "../lib/details/DetailCommentsSection.svelte";
   import { appendCommentsPage, canLoadMoreComments, firstCommentsPage } from "../lib/details/commentsPaging";
   import { isEpisodicType } from "../lib/details/episodicType";
@@ -104,6 +106,7 @@
   import NuvioDesktopVerticalScrollbar from "../lib/NuvioDesktopVerticalScrollbar.svelte";
   import DetailRating from "../lib/details/DetailRating.svelte";
   import { openListPicker } from "../lib/listPicker.svelte";
+  import { showLibraryToggleFeedback } from "../lib/library/trackingMembership";
   import { RemovalCancelled } from "../lib/removalConfirmation.svelte";
   import StreamsPanel from "./StreamsPanel.svelte";
   import type { PersonRoute } from "./PersonView.svelte";
@@ -220,6 +223,9 @@
   let heroStretchPx = $state(0);
   let detailsRoot = $state<HTMLElement | null>(null);
   let lastDetailsScrollAt = 0;
+  // TST-10/11: the Details list's drag (`MetaDetailsScreen.kt:1381`) reaches the hero stretch.
+  let heroStretchState: HeroStretchState | null = null;
+  let dragScrolling = false;
   let scrollY = $state(0);
   let viewportWidth = $state(window.innerWidth);
   let viewportHeight = $state(window.innerHeight);
@@ -241,9 +247,10 @@
     const stretch = new HeroStretchState({
       isEnabled: () => Boolean(meta) && !loading && !error,
       isAtTop: () => window.scrollY <= 0,
-      isScrollInProgress: () => performance.now() - lastDetailsScrollAt < 150,
+      isScrollInProgress: () => dragScrolling || performance.now() - lastDetailsScrollAt < 150,
       onChange: (value) => (heroStretchPx = value),
     });
+    heroStretchState = stretch;
     // RHS-01: only wheel events of the Details page itself, not of a dialog or sheet above it.
     const unbindStretch = bindHeroStretchWheel(stretch, window, { root: () => detailsRoot });
     return () => {
@@ -430,6 +437,7 @@
   // `MdbListSettings.isActive` and `MetaDetails.externalRatings`.
   let mdbListActive = $state(false);
   let externalRatings = $state<MetaExternalRating[]>([]);
+  let ratingOrder = $state<string[]>([]);
   const validImdb = $derived.by(() => {
     const raw = meta?.imdbRating?.trim();
     const value = raw ? Number.parseFloat(raw) : Number.NaN;
@@ -670,10 +678,10 @@
       .then((settings) => (tmdbSettings = settings))
       .catch((failure) => console.warn("tmdb settings failed", failure));
     void mdblistSettingsGet()
-      .then(
-        (settings) =>
-          (mdbListActive = settings.enabled && (settings.apiKey.trim() !== "" || settings.accountScope !== null)),
-      )
+      .then((settings) => {
+        mdbListActive = settings.enabled && (settings.apiKey.trim() !== "" || settings.accountScope !== null);
+        ratingOrder = settings.ratingOrder;
+      })
       .catch((failure) => console.warn("mdblist settings failed", failure));
     await loadMeta();
   });
@@ -1105,13 +1113,19 @@
 
   async function toggleSaved() {
     const preview = libraryPreview();
+    const wasSaved = saved;
     try {
-      if (saved) {
+      if (wasSaved) {
         await libraryRemove(preview.type, preview.id, preview.name);
         saved = false;
+        showLibraryToggleFeedback(null, wasSaved);
       } else {
-        await libraryAdd({ ...previewToLibrary(preview), imdbId: preview.id.startsWith("tt") ? preview.id : undefined });
+        const result = await libraryAdd({
+          ...previewToLibrary(preview),
+          imdbId: preview.id.startsWith("tt") ? preview.id : undefined,
+        });
         saved = true;
+        showLibraryToggleFeedback(result, wasSaved);
       }
     } catch (failure) {
       if (failure instanceof RemovalCancelled) return;
@@ -1448,6 +1462,11 @@
 <article
   class="details"
   bind:this={detailsRoot}
+  use:desktopVerticalDragScroll={{
+    scroller: "window",
+    connection: () => (meta && !loading && !error ? heroStretchState : null),
+    onScrollInProgress: (active) => (dragScrolling = active),
+  }}
   data-compose-route
   bind:clientWidth={articleWidth}
   data-cinematic={backgroundMode === "Cinematic"}
@@ -1590,7 +1609,7 @@
           {/if}
           {#if validImdb && (metaScreen?.showOverallRatings ?? true) && !mdbListActive}
             <span class="imdb">
-              {#if APP_FEATURE_POLICY.imdbRatingLogoEnabled}<img class="imdb-logo" src="/images/rating_imdb.png" alt={t("source_imdb")} />{/if}{validImdb}
+              {#if APP_FEATURE_POLICY.imdbRatingLogoEnabled}<img class="imdb-logo" {...ratingLogo("rating_imdb")} alt={t("source_imdb")} />{/if}{validImdb}
             </span>
           {/if}
           <!-- `DetailRating` (`meta.ratingReference()`), while a rating source applies. -->
@@ -1601,7 +1620,7 @@
         </div>
         {#if mdbListActive && externalRatings.length > 0}
           <div class="hero-ratings">
-            <DetailRatingsRow ratings={externalRatings} />
+            <DetailRatingsRow ratings={externalRatings} order={ratingOrder} />
           </div>
         {/if}
         {#if meta.genres.length > 0}
@@ -2233,9 +2252,13 @@
     line-height: calc(20px * var(--nuvio-font-scale));
   }
 
+  /* `bodySmall` (Material default family, 0.4 sp tracking; the official app on Windows draws the
+     role that much wider, WIN-04). */
   .cast-role {
     color: var(--nuvio-text-muted);
+    font-family: system-ui, sans-serif;
     line-height: calc(16px * var(--nuvio-font-scale));
+    letter-spacing: calc(0.4px * var(--nuvio-font-scale));
   }
 
   /* `DetailInfoRow` (desktop): 10 dp vertical padding, 176 dp label in SemiBold onSurface 0.8,

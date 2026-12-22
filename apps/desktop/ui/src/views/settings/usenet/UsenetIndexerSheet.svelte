@@ -163,7 +163,16 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
+    /* `verticalScroll(scroll)` (`UsenetSourceSheets.kt:188, 377`): in a window too short for
+       the form the column scrolls inside the sheet instead of cutting off Save (TST-25). */
+    min-height: 0;
     padding: 0 20px 20px;
+    overflow-y: auto;
+  }
+
+  /* A Compose `Column` never squeezes its children: a scrolling column keeps each row whole. */
+  .sheet > * {
+    flex-shrink: 0;
   }
 
   .title {

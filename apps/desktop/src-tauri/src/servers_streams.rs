@@ -4,10 +4,15 @@ use std::sync::Arc;
 
 use crate::api::ApiState;
 use crate::auth::ActiveApi;
-use crate::servers::{call, connection, load_connections, source_label};
+use crate::servers::{call, connection, load_connections, provider_display_name, source_label};
 use crate::servers_matcher::ServerMatcher;
 use nuvio_core::streams::{StreamBehaviorHints, StreamItem, StreamServerItemRef, StreamServerTarget};
-use nuvio_engines::servers::models::{ServerError, ServerFailure, ServerItemRef, ServerMediaKind};
+use nuvio_engines::debrid::DebridSettings;
+use nuvio_engines::debrid::presentation::render_templates;
+use nuvio_engines::servers::models::{
+    ServerCandidate, ServerConnection, ServerError, ServerFailure, ServerItemRef, ServerMediaKind,
+};
+use nuvio_engines::servers::result_values::server_result_values;
 
 pub(crate) struct ServerSource {
     pub addon_id: String,
@@ -52,15 +57,32 @@ pub(crate) fn server_sources(
         .collect()
 }
 
+/// With `templates`, the stream formatter's, they name and describe the result; either keeps the
+/// usual text when its template renders nothing.
 fn candidate_stream(
+    service: &str,
     reference: &ServerItemRef,
+    connection: &ServerConnection,
     label: &str,
-    candidate: nuvio_engines::servers::models::ServerCandidate,
+    templates: Option<&DebridSettings>,
+    candidate: ServerCandidate,
 ) -> StreamItem {
+    let (name, description) = templates.map_or_else(Default::default, |settings| {
+        render_templates(
+            settings,
+            &server_result_values(&candidate, service, &connection.name, label),
+        )
+    });
     StreamItem {
-        name: Some(candidate.title.clone()),
+        name: Some(
+            Some(name)
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| candidate.title.clone()),
+        ),
         title: Some(candidate.title),
-        description: candidate.description,
+        description: Some(description)
+            .filter(|description| !description.trim().is_empty())
+            .or(candidate.description),
         source_name: Some(label.to_string()),
         addon_name: label.to_string(),
         addon_id: format!("server:{}", reference.connection_id),
@@ -90,6 +112,8 @@ pub(crate) async fn candidates(
         return Err(ServerError::Failure(ServerFailure::Unreachable));
     }
     let label = source_label(api, &connection);
+    let templates = Some(crate::debrid::load_settings(api)).filter(|settings| settings.format_server_results);
+    let service = provider_display_name(api, &connection);
     let item_id = reference.item_id.clone();
     let candidates = call(api, &reference.connection_id, |provider, session| {
         let item_id = item_id.clone();
@@ -98,7 +122,16 @@ pub(crate) async fn candidates(
     .await?;
     Ok(candidates
         .into_iter()
-        .map(|candidate| candidate_stream(reference, &label, candidate))
+        .map(|candidate| {
+            candidate_stream(
+                &service,
+                reference,
+                &connection,
+                &label,
+                templates.as_ref(),
+                candidate,
+            )
+        })
         .collect())
 }
 

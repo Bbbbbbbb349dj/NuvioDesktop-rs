@@ -80,6 +80,9 @@ pub struct ApiState {
     /// `AddonRepository` runtime state (`isRefreshing`, `errorMessage`, `initialized`) for the
     /// addon profile. Never persisted, as upstream keeps it in `_uiState` only.
     addon_runtime: Mutex<AddonRuntime>,
+    /// Serializes every read-compare-write of the stored Home layout (`crate::home_layout`), the
+    /// cloud pull's included, as upstream changes one live repository copy.
+    home_layout: Mutex<()>,
 }
 
 /// `ManagedAddon.isRefreshing`/`errorMessage`, `AddonRefreshJobs` and `initialized` of
@@ -140,8 +143,16 @@ impl ApiState {
                 profile: 1,
                 ..AddonRuntime::default()
             }),
+            home_layout: Mutex::new(()),
             http,
         }
+    }
+
+    /// The Home layout lock (`crate::home_layout`). Never held across an `.await`.
+    pub(crate) fn home_layout_lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.home_layout
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The runtime state of `profile`; another profile's state is dropped first
@@ -303,10 +314,9 @@ impl ApiState {
         self.addon_profile_id.load(Ordering::Acquire)
     }
 
-    /// Points every data command at another profile and drops the previous profile's requests
-    /// and per-screen state (`ProfileRepository.selectProfile` -> `onProfileChanged`).
-    /// Raw cached meta without the withUnreleasedFilter projection (shuffle picker reads the
-    /// full catalogue and applies its own release rules).
+    /// Raw cached meta without the withUnreleasedFilter projection (`CachedMetaEntry.baseMeta`):
+    /// what `MetaDetailsRepository.fetch` returns, and what the shuffle picker reads before it
+    /// applies its own release rules.
     pub(crate) fn shuffle_cached_meta(&self, kind: &str, id: &str) -> Option<MetaDetails> {
         self.meta_cache
             .lock()
@@ -394,6 +404,8 @@ impl ApiState {
         }
     }
 
+    /// Points every data command at another profile and drops the previous profile's requests
+    /// and per-screen state (`ProfileRepository.selectProfile` -> `onProfileChanged`).
     pub fn set_profile(&self, profile: i32, addon_profile: i32) {
         self.cancel_requests();
         // `StreamSearchSessions` keys searches by profile and drops other profiles' searches on
@@ -403,6 +415,11 @@ impl ApiState {
         drop(self.addon_runtime(addon_profile));
         self.addon_profile_id.store(addon_profile, Ordering::Release);
         self.profile_id.store(profile, Ordering::Release);
+        self.clear_meta_caches();
+    }
+
+    /// `MetaDetailsRepository.clear()`: every meta this session holds, base and enriched page.
+    pub(crate) fn clear_meta_caches(&self) {
         if let Ok(mut cache) = self.meta_cache.lock() {
             cache.clear();
         }
@@ -542,22 +559,39 @@ pub(crate) async fn refresh_addon_tracked(
     }
 }
 
-/// Refreshes the given addons together (one `refreshAddon` each) and announces once whether a
-/// stored manifest changed, so Home and Search reload once.
+/// Refreshes the given addons together (one `refreshAddon` each) and announces each stored
+/// manifest that changed as soon as it is in. `AddonRepository.refreshAddon` updates `uiState`
+/// per addon, so Home and Search show an addon's catalogs when its manifest arrives; announcing
+/// once after the slowest one left the first launch's Home empty until every manifest of the
+/// pulled list had answered or timed out (TST-16).
 pub(crate) async fn refresh_addons_tracked(
     app: &tauri::AppHandle,
     api: &ApiState,
     manifest_urls: Vec<String>,
     force_refresh: bool,
 ) {
-    let results = futures::future::join_all(
+    announce_each_changed(
         manifest_urls
             .iter()
             .map(|url| refresh_addon_tracked(app, api, url, force_refresh)),
+        || emit_addons_state(app, true),
     )
     .await;
-    if results.iter().any(|result| matches!(result, Ok(Some(true)))) {
-        emit_addons_state(app, true);
+}
+
+/// Runs `refreshes` together and calls `announce` once per changed manifest, as it lands.
+pub(crate) async fn announce_each_changed<F>(
+    refreshes: impl IntoIterator<Item = F>,
+    mut announce: impl FnMut(),
+) where
+    F: std::future::Future<Output = Result<Option<bool>, String>>,
+{
+    use futures::StreamExt;
+    let mut refreshes: futures::stream::FuturesUnordered<F> = refreshes.into_iter().collect();
+    while let Some(result) = refreshes.next().await {
+        if matches!(result, Ok(Some(true))) {
+            announce();
+        }
     }
 }
 
@@ -589,6 +623,7 @@ pub fn addon_initialize(app: tauri::AppHandle, state: ActiveApi) -> Result<(), S
 
 #[tauri::command]
 pub async fn addon_install(
+    app: tauri::AppHandle,
     state: ActiveApi,
     url: String,
     enabled: Option<bool>,
@@ -601,6 +636,7 @@ pub async fn addon_install(
         .map_err(error)?;
     state.forget_addon_runtime(&installed.manifest_url);
     state.notify(Change::Addons);
+    emit_addons_state(&app, true);
     Ok(installed)
 }
 
@@ -633,6 +669,7 @@ pub fn addon_set_enabled(
         .set_enabled(&manifest_url, enabled)
         .map_err(error)?;
     state.notify(Change::Addons);
+    emit_addons_state(&app, true);
     let needs_manifest = enabled
         && addons
             .iter()
@@ -648,6 +685,7 @@ pub fn addon_set_enabled(
 
 #[tauri::command]
 pub fn addon_rename(
+    app: tauri::AppHandle,
     state: ActiveApi,
     manifest_url: String,
     name: Option<String>,
@@ -658,23 +696,34 @@ pub fn addon_rename(
         .rename(&manifest_url, name.as_deref())
         .map_err(error)?;
     state.notify(Change::Addons);
+    emit_addons_state(&app, true);
     state.addon_list().map_err(error)
 }
 
 #[tauri::command]
-pub fn addon_remove(state: ActiveApi, manifest_url: String) -> Result<Vec<ManagedAddon>, String> {
+pub fn addon_remove(
+    app: tauri::AppHandle,
+    state: ActiveApi,
+    manifest_url: String,
+) -> Result<Vec<ManagedAddon>, String> {
     state.ensure_own_addons()?;
     state.repository().remove(&manifest_url).map_err(error)?;
     state.forget_addon_runtime(&manifest_url);
     state.notify(Change::Addons);
+    emit_addons_state(&app, true);
     state.addon_list().map_err(error)
 }
 
 #[tauri::command]
-pub fn addon_reorder(state: ActiveApi, manifest_urls: Vec<String>) -> Result<Vec<ManagedAddon>, String> {
+pub fn addon_reorder(
+    app: tauri::AppHandle,
+    state: ActiveApi,
+    manifest_urls: Vec<String>,
+) -> Result<Vec<ManagedAddon>, String> {
     state.ensure_own_addons()?;
     state.repository().reorder(&manifest_urls).map_err(error)?;
     state.notify(Change::Addons);
+    emit_addons_state(&app, true);
     state.addon_list().map_err(error)
 }
 
@@ -887,10 +936,47 @@ async fn tmdb_fallback_meta(state: &ApiState, kind: &str, id: &str) -> Option<Me
     .flatten()
 }
 
-/// `MetaDetailsRepository.fetch` without a request id: the first enabled addon that answers
-/// within 5 s (TMDB enrichment included), else the TMDB-only meta of a `tmdb:` id.
+/// `MetaDetailsRepository.fetch` without a request id: the meta this session already holds, else
+/// the first enabled addon that answers within 5 s (TMDB enrichment included), else the TMDB-only
+/// meta of a `tmdb:` id.
 pub async fn fetch_meta(state: &ApiState, kind: &str, id: &str) -> Result<MetaDetails, String> {
     fetch_meta_inner(state, kind, id, true).await
+}
+
+/// `(metaUiState.meta ?: playerMeta)?.takeIf { it.id == parentMetaId }?.imdbId`: the IMDb id the
+/// playing title's own meta names, for a title whose id is not one (`kitsu:`, `mal:`, `tmdb:`).
+pub(crate) async fn playing_meta_imdb_id(
+    state: &ApiState,
+    kind: &str,
+    parent_meta_id: &str,
+) -> Option<String> {
+    fetch_meta(state, kind, parent_meta_id)
+        .await
+        .ok()
+        .filter(|meta| meta.id == parent_meta_id)
+        .and_then(|meta| meta.imdb_id)
+        .filter(|imdb_id| imdb_id.starts_with("tt"))
+}
+
+/// `resolveParentalGuideImdbId`: the title's or the video's IMDb id, else the meta's, else the one
+/// TMDB knows for a `tmdb:` title (KEY-04).
+pub(crate) async fn parental_guide_imdb_id(
+    state: &ApiState,
+    kind: &str,
+    parent_meta_id: &str,
+    video_id: &str,
+) -> Option<String> {
+    use nuvio_metadata::parental_guide::{extract_imdb_id, extract_tmdb_id};
+    if let Some(imdb_id) = extract_imdb_id(parent_meta_id).or_else(|| extract_imdb_id(video_id)) {
+        return Some(imdb_id);
+    }
+    if let Some(imdb_id) = playing_meta_imdb_id(state, kind, parent_meta_id).await {
+        return Some(imdb_id);
+    }
+    let tmdb_id = extract_tmdb_id(parent_meta_id).or_else(|| extract_tmdb_id(video_id))?;
+    let settings = crate::tmdb::load(state);
+    let api_key = settings.effective_api_key(crate::tmdb::bundled_api_key());
+    state.tmdb.ids().tmdb_to_imdb(api_key, tmdb_id, kind).await
 }
 
 /// `MetaDetailsRepository.fetch(..., cacheResult = false)`: the calendar's schedule fetch.
@@ -904,9 +990,22 @@ async fn fetch_meta_inner(
     id: &str,
     cache: bool,
 ) -> Result<MetaDetails, String> {
+    // `cachedMetaByRequestKey[requestKey]?.let { return it.baseMeta }` (TST-26): a held meta is
+    // returned as it is, whether or not this caller caches what it fetches. Home's hero, hover
+    // trailers, Continue Watching, the player and the resume prompt fetched every title again.
+    if let Some(meta) = state.shuffle_cached_meta(kind, id) {
+        log::debug!(target: "nuvio::meta", "meta cache hit for {kind} {id}");
+        return Ok(meta);
+    }
+    log::debug!(target: "nuvio::meta", "meta cache miss for {kind} {id}");
     if nuvio_engines::servers::models::ServerItemRef::is_server_id(Some(id)) {
         return match crate::servers_catalog::meta_details(state, id).await {
-            Ok(meta) => Ok(meta),
+            Ok(meta) => {
+                if cache {
+                    state.cache_meta(kind, id, &meta);
+                }
+                Ok(meta)
+            }
             Err(nuvio_engines::servers::ServerError::Cancelled) => Err(crate::servers::CANCELLED_CODE.into()),
             Err(error) => Err(crate::servers::failure_code(error.failure()).to_string()),
         };
@@ -1186,7 +1285,7 @@ pub(crate) fn load_stream_badge_settings(state: &ApiState) -> nuvio_core::badges
     }
 }
 
-fn save_stream_badge_rules(
+pub(crate) fn save_stream_badge_rules(
     state: &ApiState,
     rules: &nuvio_core::badges::StreamBadgeRules,
 ) -> Result<(), String> {
@@ -1764,7 +1863,9 @@ pub async fn streams_search(
     parent_meta_id: Option<String>,
     on_event: tauri::ipc::Channel<StreamSearchEvent>,
 ) -> Result<(), String> {
-    use crate::stream_search::{SourceFailure, StreamLoadCompletion};
+    use crate::stream_search::LOG;
+    let started = std::time::Instant::now();
+    log::info!(target: LOG, "streams screen asks for {kind} {id} (season {season:?}, episode {episode:?})");
     let api = state.shared();
     let targets = crate::stream_search::build_targets(
         &app,
@@ -1776,23 +1877,74 @@ pub async fn streams_search(
         parent_meta_id.as_deref(),
     );
     let Some((token, targets)) = begin_stream_search(&api, request_id.as_deref(), targets).await else {
+        log::info!(
+            target: LOG,
+            "streams screen for {kind} {id}: nothing to search, done after {} ms",
+            started.elapsed().as_millis()
+        );
         let _ = on_event.send(StreamSearchEvent::Done);
         return Ok(());
     };
     // Only for a search that goes ahead: `streams_badges_cancel` may already have dropped the
     // handle of a panel that closed while the targets were built.
-    let rules = load_stream_badge_settings(&state).rules;
-    let debrid_settings = crate::debrid::load_settings(&state);
-    let badges = deferred_badges_handle(&app, &kind, &id, season, episode, &rules);
-    let mut subscription =
+    let presentation = StreamPresentation::start(&api, |rules| {
+        deferred_badges_handle(&app, &kind, &id, season, episode, rules)
+    });
+    let subscription =
         crate::stream_search::search(&api, debrid.apis(), targets, force_refresh.unwrap_or(false));
-    loop {
-        let next = tokio::select! {
-            _ = token.cancelled() => None,
-            next = subscription.next() => next,
-        };
-        let Some(completion) = next else { break };
-        let event = match &*completion {
+    forward_stream_search(
+        &api,
+        subscription,
+        &token,
+        &presentation,
+        &kind,
+        &id,
+        started,
+        |event| on_event.send(event).is_ok(),
+    )
+    .await;
+    end_stream_search(&api, request_id.as_deref(), &token);
+    log::info!(
+        target: LOG,
+        "streams screen for {kind} {id}: {} after {} ms",
+        if token.is_cancelled() { "stopped listening" } else { "done" },
+        started.elapsed().as_millis()
+    );
+    let _ = on_event.send(StreamSearchEvent::Done);
+    Ok(())
+}
+
+/// What the Streams screen presents each result with (`presentStreamGroup`): the badge rules of
+/// this title and the debrid settings, read once when the search starts.
+pub(crate) struct StreamPresentation {
+    pub badges: std::sync::Arc<nuvio_core::badges::DeferredStreamBadges>,
+    pub debrid_settings: nuvio_engines::debrid::settings::DebridSettings,
+}
+
+impl StreamPresentation {
+    /// Reads the settings and makes the badge handle with `badges`. Nothing here waits for the
+    /// badge rules to compile (TST-30): they compile on a thread of their own.
+    pub(crate) fn start(
+        state: &ApiState,
+        badges: impl FnOnce(
+            &nuvio_core::badges::StreamBadgeRules,
+        ) -> std::sync::Arc<nuvio_core::badges::DeferredStreamBadges>,
+    ) -> Self {
+        let rules = load_stream_badge_settings(state).rules;
+        Self {
+            badges: badges(&rules),
+            debrid_settings: crate::debrid::load_settings(state),
+        }
+    }
+
+    /// `presentStreamGroup` for one result.
+    fn present(
+        &self,
+        api: &ApiState,
+        completion: &crate::stream_search::StreamLoadCompletion,
+    ) -> StreamSearchEvent {
+        use crate::stream_search::{SourceFailure, StreamLoadCompletion};
+        match completion {
             StreamLoadCompletion::Addon {
                 addon_id,
                 streams,
@@ -1803,11 +1955,11 @@ pub async fn streams_search(
                 // Results held from earlier predate releases tried since: label and arrange them again.
                 // Built-in releases reach the webview without credentials (RUS-04).
                 streams: crate::usenet::releases_for_webview(
-                    &api,
+                    api,
                     crate::stream_search::present_streams(
                         crate::usenet::arrange_outcomes(addon_id, streams.clone()),
-                        &badges,
-                        &debrid_settings,
+                        &self.badges,
+                        &self.debrid_settings,
                     ),
                 ),
                 loading: *loading,
@@ -1822,17 +1974,93 @@ pub async fn streams_search(
                 error,
             } => StreamSearchEvent::Plugin {
                 addon_id: addon_id.clone(),
-                streams: crate::stream_search::present_streams(streams.clone(), &badges, &debrid_settings),
+                streams: crate::stream_search::present_streams(
+                    streams.clone(),
+                    &self.badges,
+                    &self.debrid_settings,
+                ),
                 error: error.clone(),
             },
+        }
+    }
+}
+
+/// A wait at least this long is named in the timing log.
+const LOGGED_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The listening half of `StreamsRepository.load`: each result of the search, as it arrives,
+/// through `presentStreamGroup` and then to `send`. Returns when the search ends, `token` is
+/// cancelled or `send` refuses. A result that did not go out at once says in the log what held
+/// it: earlier results still being presented, or the badge rules still compiling (TST-30).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn forward_stream_search(
+    api: &ApiState,
+    mut subscription: crate::stream_search::StreamSearchSubscription,
+    token: &CancellationToken,
+    presentation: &StreamPresentation,
+    kind: &str,
+    id: &str,
+    started: std::time::Instant,
+    mut send: impl FnMut(StreamSearchEvent) -> bool,
+) {
+    use crate::stream_search::LOG;
+    loop {
+        let next = tokio::select! {
+            _ = token.cancelled() => None,
+            next = subscription.next_with_wait() => next,
         };
-        if on_event.send(event).is_err() {
+        let Some((completion, queued)) = next else { break };
+        let presenting = std::time::Instant::now();
+        let event = presentation.present(api, &completion);
+        let presented = presenting.elapsed();
+        let (group, count, loading) = match &event {
+            StreamSearchEvent::Addon {
+                addon_id,
+                streams,
+                loading,
+                ..
+            } => (addon_id.as_str(), streams.len(), *loading),
+            StreamSearchEvent::Plugin {
+                addon_id, streams, ..
+            } => (addon_id.as_str(), streams.len(), false),
+            StreamSearchEvent::Done => ("", 0, false),
+        };
+        let mut waits = Vec::new();
+        if let Some(queued) = queued.filter(|queued| *queued >= LOGGED_WAIT) {
+            waits.push(format!("waited {} ms behind earlier results", queued.as_millis()));
+        }
+        let compiling = presentation.badges.take_compile_wait();
+        if compiling >= LOGGED_WAIT {
+            waits.push(format!(
+                "waited {} ms for the badge rules to compile",
+                compiling.as_millis()
+            ));
+        }
+        let group = log_group_label(group);
+        log::info!(
+            target: LOG,
+            "streams screen for {kind} {id}: {group} sent with {count} streams{} at {} ms (presented in {} ms){}",
+            if loading { ", still loading" } else { "" },
+            started.elapsed().as_millis(),
+            presented.as_millis(),
+            if waits.is_empty() { String::new() } else { format!("; {}", waits.join(", ")) }
+        );
+        if !send(event) {
             break;
         }
     }
-    end_stream_search(&api, request_id.as_deref(), &token);
-    let _ = on_event.send(StreamSearchEvent::Done);
-    Ok(())
+}
+
+/// A group id for the timing log without the URL it may carry: installed addons are
+/// `addon:<manifest id>:<manifest URL>` and plugin groups name their repository URL.
+fn log_group_label(group_id: &str) -> String {
+    if let Some(rest) = group_id.strip_prefix("addon:") {
+        return format!("addon {}", rest.split(':').next().unwrap_or_default());
+    }
+    match group_id.split_once(':') {
+        Some((kind, rest)) if rest.contains("://") => format!("{kind} group"),
+        _ => group_id.to_owned(),
+    }
 }
 
 /// Start of `streams_search` (R11-01): the cancel token is registered before the targets are
@@ -2445,15 +2673,23 @@ async fn toggle_simkl_saved(
     Ok(rewrite.into_iter().collect())
 }
 
-/// `toggleSaved` → add. Returns the provider status rewrites (`TrackingMembershipApplyResult.rewrites`)
-/// for `showTrackingMembershipRewriteFeedback`.
+/// `TrackingMembershipApplyResult` of a save: the provider rewrites, and the status a title new
+/// to the Nuvio library started with.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryAddResult {
+    pub rewrites: Vec<crate::library_membership::MembershipResolution>,
+    pub added_status: Option<&'static str>,
+}
+
+/// `toggleSaved` → add, for `showLibraryToggleFeedback`.
 #[tauri::command]
 pub async fn library_add(
     app: tauri::AppHandle,
     state: ActiveApi,
-    item: LibraryItem,
+    mut item: LibraryItem,
     confirmed_removal_providers: Option<Vec<String>>,
-) -> Result<Vec<crate::library_membership::MembershipResolution>, String> {
+) -> Result<LibraryAddResult, String> {
     let confirmed_removal_providers = confirmed_removal_providers.unwrap_or_default();
     if nuvio_core::library::is_server_item_id(Some(&item.id))
         && (crate::trakt_library::is_active(&state)
@@ -2465,20 +2701,32 @@ pub async fn library_add(
     if crate::trakt_library::is_active(&state) {
         toggle_trakt_saved(&app, &state, &item).await?;
         emit_library_changed(&app);
-        return Ok(Vec::new());
+        return Ok(LibraryAddResult::default());
     }
     if crate::mdblist_library::is_active(&state) {
         toggle_mdblist_saved(&app, &state, &item).await?;
         emit_library_changed(&app);
-        return Ok(Vec::new());
+        return Ok(LibraryAddResult::default());
     }
     if crate::simkl_library::is_active(&state) {
         let rewrites = toggle_simkl_saved(&app, &state, &item, &confirmed_removal_providers).await?;
         emit_library_changed(&app);
-        return Ok(rewrites);
+        return Ok(LibraryAddResult {
+            rewrites,
+            added_status: None,
+        });
     }
     let kind = item.kind.clone();
     let id = item.id.clone();
+    // `toggleLocalSavedInternal`: saved now, with the status its watch history gives.
+    let mut added_status = None;
+    if crate::library_membership::local_item(&state.shared(), &kind, &id)?.is_none() {
+        item.saved_at_epoch_ms = nuvio_core::release_date::now_epoch_ms();
+        item.status_updated_at = 0;
+        let status = crate::library_status::initial_status(&app, &state.shared(), &item);
+        item.status = Some(status);
+        added_status = Some(status.wire_value());
+    }
     state
         .database
         .upsert_library_item(state.profile(), &item)
@@ -2491,7 +2739,10 @@ pub async fn library_add(
         nuvio_addons::events::AddonLibraryAction::LibraryAdd,
     );
     emit_library_changed(&app);
-    Ok(Vec::new())
+    Ok(LibraryAddResult {
+        rewrites: Vec::new(),
+        added_status,
+    })
 }
 
 #[tauri::command]
@@ -2730,6 +2981,14 @@ fn reserved(state: &ApiState, key: &str) -> Result<(), String> {
 #[tauri::command]
 pub async fn settings_set(state: ActiveApi, key: String, value: String) -> Result<(), String> {
     reserved(&state, &key)?;
+    // Only `crate::home_layout` writes the Home layout, under its lock (LAY-04).
+    let scoped = nuvio_storage::profile_setting_key(&key, state.profile());
+    if [key.as_str(), scoped.as_str()]
+        .iter()
+        .any(|key| crate::home_layout::is_layout_key(key))
+    {
+        return Err("Reserved setting".into());
+    }
     state.set_setting(&key, &value).map_err(error)?;
     if nuvio_sync::settings_blob::OWNED
         .iter()
@@ -2926,10 +3185,8 @@ pub async fn legacy_import(
         state.set_setting(NAV_BAR_STYLE_KEY, style).map_err(error)?;
     }
     if let Some(payload) = &snapshot.home_catalog_settings {
-        let settings = HomeCatalogSettings::decode(Some(payload));
-        state
-            .set_setting("home_catalog_settings", &settings.encode())
-            .map_err(error)?;
+        // Guests only (`legacy_import_refusal`): a guest never pushes.
+        crate::home_layout::replace(&state, HomeCatalogSettings::decode(Some(payload)))?;
     }
     if let Some(player) = &snapshot.player_settings {
         write_player_settings(&state, player)?;
@@ -2954,26 +3211,45 @@ pub async fn legacy_import(
 
 #[tauri::command]
 pub async fn home_catalog_settings_get(state: ActiveApi) -> Result<HomeCatalogSettings, String> {
-    Ok(HomeCatalogSettings::decode(
-        state
-            .get_setting("home_catalog_settings")
-            .map_err(error)?
-            .as_deref(),
-    ))
+    crate::home_layout::read(&state).map(|snapshot| snapshot.settings)
 }
 
-/// `HomeCatalogSettingsRepository` writes the whole normalized payload after each change.
+/// The stored Home layout with the revision its writers name (`crate::home_layout`).
 #[tauri::command]
-pub async fn home_catalog_settings_set(
+pub async fn home_catalog_settings_read(
     state: ActiveApi,
+) -> Result<crate::home_layout::HomeLayoutSnapshot, String> {
+    crate::home_layout::read(&state)
+}
+
+/// `syncCatalogs` / `syncCollections` → `persist()`: the screens' normalization of the stored
+/// copy `revision`. Stays on this device: upstream never pushes a normalization.
+#[tauri::command]
+pub async fn home_catalog_settings_normalize(
+    state: ActiveApi,
+    revision: String,
     settings: HomeCatalogSettings,
-) -> Result<HomeCatalogSettings, String> {
-    let normalized = settings.normalized();
-    state
-        .set_setting("home_catalog_settings", &normalized.encode())
-        .map_err(error)?;
-    state.notify(Change::HomeCatalog);
-    Ok(normalized)
+) -> Result<crate::home_layout::HomeLayoutWrite, String> {
+    crate::home_layout::write(&state, &revision, settings, crate::home_layout::Writer::Normalize)
+}
+
+/// A user change to the stored copy `revision` (`HomeCatalogSettingsRepository`'s setters).
+/// `push` follows the setter: `triggerPush()` for the catalog list, titles, order, the catalog
+/// type and unreleased switches and Reset; none for the hero switch, the hero sources and
+/// "Follow addons order".
+#[tauri::command]
+pub async fn home_catalog_settings_update(
+    state: ActiveApi,
+    revision: String,
+    settings: HomeCatalogSettings,
+    push: bool,
+) -> Result<crate::home_layout::HomeLayoutWrite, String> {
+    crate::home_layout::write(
+        &state,
+        &revision,
+        settings,
+        crate::home_layout::Writer::User { push },
+    )
 }
 
 // ---------------------------------------------------------------- player settings
@@ -4306,8 +4582,25 @@ mod stream_start_tests;
 /// APU-01 / APU-02 / APU-05: `AddonRepository` runtime state (`isRefreshing`, `errorMessage`,
 /// `initialized`) kept by the shell and laid over `addon_list`.
 #[cfg(test)]
+mod stream_log_tests {
+    /// The timing log names a group without the manifest or repository URL it carries.
+    #[test]
+    fn group_labels_drop_urls() {
+        assert_eq!(
+            super::log_group_label("addon:fixture.big:https://addon.example/cfg-SECRET/manifest.json"),
+            "addon fixture.big"
+        );
+        assert_eq!(
+            super::log_group_label("plugin:https://repo.example/key/manifest.json"),
+            "plugin group"
+        );
+        assert_eq!(super::log_group_label("server:box"), "server:box");
+    }
+}
+
+#[cfg(test)]
 mod addon_runtime_tests {
-    use super::{ApiState, PRIMARY_ADDONS_REQUIRED};
+    use super::{ApiState, PRIMARY_ADDONS_REQUIRED, announce_each_changed};
     use nuvio_core::addons::ManagedAddon;
     use nuvio_net::{HttpClient, ImageCache, NetConfig};
     use nuvio_storage::Database;
@@ -4324,6 +4617,77 @@ mod addon_runtime_tests {
             .replace_all(&[ManagedAddon::pending(URL, true)])
             .unwrap();
         api
+    }
+
+    /// TST-16: after the first sign-in every pulled addon is pending. Each manifest is announced
+    /// as soon as it is stored, so Home shows the fast addon's catalogs while a slow (or dead)
+    /// addon still answers; announcing once after all left Home empty until the slowest one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn each_pulled_manifest_is_announced_as_it_arrives() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buffer = [0u8; 2048];
+                    let read = stream.read(&mut buffer).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                    let slow = request.contains("/slow/");
+                    if slow {
+                        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+                    }
+                    let id = if slow { "fixture.slow" } else { "fixture.fast" };
+                    let body = format!(
+                        r#"{{"id":"{id}","version":"1.0.0","name":"{id}","resources":["stream"],"types":["movie"],"catalogs":[]}}"#
+                    );
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let api = state(dir.path());
+        let urls = [
+            format!("{base}/slow/manifest.json"),
+            format!("{base}/fast/manifest.json"),
+        ];
+        api.repository()
+            .replace_all(
+                &urls
+                    .iter()
+                    .map(|url| ManagedAddon::pending(url.clone(), true))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+        let started = std::time::Instant::now();
+        let mut announced = Vec::new();
+        announce_each_changed(
+            urls.iter().map(|url| {
+                let api = &api;
+                async move {
+                    api.repository()
+                        .reload(&api.client, url, false)
+                        .await
+                        .map(|_| Some(true))
+                        .map_err(|error| error.to_string())
+                }
+            }),
+            || announced.push(started.elapsed()),
+        )
+        .await;
+        assert_eq!(announced.len(), 2, "{announced:?}");
+        assert!(
+            announced[0] < std::time::Duration::from_millis(700),
+            "{announced:?}"
+        );
+        assert!(
+            announced[1] >= std::time::Duration::from_millis(1_400),
+            "{announced:?}"
+        );
     }
 
     #[test]
@@ -4429,6 +4793,50 @@ mod meta_screen_cache_tests {
         assert!(api.cached_meta_screen("series", "tt1", 7).is_none());
     }
 
+    /// KEY-03 / KEY-04: a title whose own id is not an IMDb id uses the one its meta names for the
+    /// skip segments and the parental guide.
+    #[tokio::test]
+    async fn the_playing_meta_gives_an_anime_title_its_imdb_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = state(dir.path());
+        let meta = |id: &str, imdb_id: &str| MetaDetails {
+            id: id.into(),
+            kind: "series".into(),
+            imdb_id: Some(imdb_id.into()),
+            ..MetaDetails::default()
+        };
+        api.cache_meta("series", "kitsu:7", &meta("kitsu:7", "tt0112159"));
+        // A meta answered under another id is not this title's (`takeIf { it.id == parentMetaId }`).
+        api.cache_meta("series", "mal:9", &meta("tt5", "tt5"));
+
+        let from_content = |parent: &'static str, video: &'static str| {
+            crate::skip_segments::imdb_from_content(&api, "series", parent, video, Some(1), Some(3))
+        };
+        assert_eq!(
+            from_content("kitsu:7", "kitsu:7:3").await.as_deref(),
+            Some("tt0112159")
+        );
+        assert_eq!(from_content("mal:9", "mal:9:3").await, None);
+        assert_eq!(
+            from_content("tt0112159", "kitsu:7:3").await.as_deref(),
+            Some("tt0112159")
+        );
+
+        let guide = |parent: &'static str, video: &'static str| {
+            super::parental_guide_imdb_id(&api, "series", parent, video)
+        };
+        assert_eq!(
+            guide("tt0112159", "tt0112159:1:3").await.as_deref(),
+            Some("tt0112159")
+        );
+        assert_eq!(
+            guide("tmdb:4", "tt0112159:1:3").await.as_deref(),
+            Some("tt0112159")
+        );
+        assert_eq!(guide("kitsu:7", "kitsu:7:3").await.as_deref(), Some("tt0112159"));
+        assert_eq!(guide("mal:9", "mal:9:3").await, None);
+    }
+
     #[test]
     fn hide_unreleased_applies_when_read_and_a_profile_change_drops_the_pages() {
         let dir = tempfile::tempdir().unwrap();
@@ -4495,5 +4903,118 @@ mod community_endpoint_tests {
         ] {
             assert!(page.contains(&format!("const {name} = \"{value}\";")), "{name}");
         }
+    }
+}
+
+/// TST-26: `MetaDetailsRepository.fetch` returns the meta this session holds before it asks an
+/// addon (`cachedMetaByRequestKey[requestKey]?.let { return it.baseMeta }`).
+#[cfg(test)]
+mod fetch_meta_cache_tests {
+    use super::{ApiState, fetch_meta, fetch_meta_uncached};
+    use nuvio_core::home_catalog::HomeCatalogSettings;
+    use nuvio_net::{HttpClient, ImageCache, NetConfig};
+    use nuvio_storage::Database;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A loopback meta addon; returns its manifest URL and the count of meta requests.
+    async fn meta_addon() -> (String, Arc<AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let metas = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&metas);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let counted = Arc::clone(&counted);
+                tokio::spawn(async move {
+                    let mut buffer = [0u8; 2048];
+                    let read = stream.read(&mut buffer).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                    let body = if request.contains("/meta/") {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        r#"{"meta":{"id":"tt1","type":"movie","name":"Invented","moreLikeThis":[]}}"#
+                            .to_owned()
+                    } else {
+                        r#"{"id":"fixture.meta","version":"1.0.0","name":"Fixture","resources":["meta"],"types":["movie"],"idPrefixes":["tt"],"catalogs":[]}"#.to_owned()
+                    };
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        (format!("{base}/manifest.json"), metas)
+    }
+
+    async fn state(root: &std::path::Path, manifest_url: &str) -> ApiState {
+        let database = Arc::new(Database::open(&root.join("nuvio.db")).unwrap());
+        let http = HttpClient::new(NetConfig::default()).unwrap();
+        let images = ImageCache::new(http.clone(), root.join("images"), 1024).unwrap();
+        let api = ApiState::new(database, http, images);
+        api.repository()
+            .install(&api.client, manifest_url, true)
+            .await
+            .unwrap();
+        api
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_held_meta_is_returned_without_asking_the_addon_again() {
+        let (url, metas) = meta_addon().await;
+        let dir = tempfile::tempdir().unwrap();
+        let api = state(dir.path(), &url).await;
+        assert_eq!(fetch_meta(&api, "movie", "tt1").await.unwrap().name, "Invented");
+        assert_eq!(metas.load(Ordering::SeqCst), 1);
+        // Home's hero, hover trailers, Continue Watching and the player asked again each time.
+        for _ in 0..3 {
+            assert_eq!(fetch_meta(&api, "movie", "tt1").await.unwrap().name, "Invented");
+        }
+        // `fetch(cacheResult = false)` reads the held meta too.
+        fetch_meta_uncached(&api, "movie", "tt1").await.unwrap();
+        assert_eq!(metas.load(Ordering::SeqCst), 1);
+        // `MetaDetailsRepository.clear()` (a profile change, a new TMDB key): asked again.
+        api.clear_meta_caches();
+        fetch_meta(&api, "movie", "tt1").await.unwrap();
+        assert_eq!(metas.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_uncached_fetch_keeps_nothing_and_the_held_meta_is_the_base_one() {
+        let (url, metas) = meta_addon().await;
+        let dir = tempfile::tempdir().unwrap();
+        let api = state(dir.path(), &url).await;
+        fetch_meta_uncached(&api, "movie", "tt1").await.unwrap();
+        fetch_meta_uncached(&api, "movie", "tt1").await.unwrap();
+        assert_eq!(metas.load(Ordering::SeqCst), 2);
+        assert!(api.shuffle_cached_meta("movie", "tt1").is_none());
+        // `it.baseMeta`: what is returned is the stored meta, not the unreleased-filtered copy.
+        let mut held = fetch_meta(&api, "movie", "tt1").await.unwrap();
+        held.more_like_this.push(nuvio_core::meta::MetaPreview {
+            id: "tt2".into(),
+            kind: "movie".into(),
+            name: "Upcoming".into(),
+            raw_release_date: Some("2999-01-01".into()),
+            ..nuvio_core::meta::MetaPreview::default()
+        });
+        api.cache_meta("movie", "tt1", &held);
+        let settings = HomeCatalogSettings {
+            hide_unreleased_content: true,
+            ..HomeCatalogSettings::default()
+        };
+        api.set_setting("home_catalog_settings", &settings.encode())
+            .unwrap();
+        assert_eq!(
+            fetch_meta(&api, "movie", "tt1")
+                .await
+                .unwrap()
+                .more_like_this
+                .len(),
+            1
+        );
+        assert_eq!(api.cached_meta("movie", "tt1").unwrap().more_like_this.len(), 0);
+        assert_eq!(metas.load(Ordering::SeqCst), 3);
     }
 }

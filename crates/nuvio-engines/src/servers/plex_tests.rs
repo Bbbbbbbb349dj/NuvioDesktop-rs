@@ -207,7 +207,7 @@ fn http_client() -> HttpClient {
 
 fn movie_item() -> &'static str {
     r#"{"MediaContainer":{"Metadata":[{"ratingKey":"10","key":"/library/metadata/10","type":"movie","title":"Heat","duration":600000,
-        "Media":[{"id":1,"videoResolution":"4k","videoCodec":"hevc","audioCodec":"truehd","audioChannels":8,"container":"mkv",
+        "Media":[{"id":1,"videoResolution":"4k","videoCodec":"hevc","audioCodec":"truehd","audioChannels":8,"bitrate":24000,"container":"mkv",
           "Part":[{"id":5,"key":"/library/parts/5/123/file.mkv","file":"/media/Heat.mkv","size":1000,
             "Stream":[
               {"id":100,"streamType":2,"codec":"truehd","languageCode":"eng","displayTitle":"English (TRUEHD 7.1)","selected":true},
@@ -494,6 +494,39 @@ async fn describes_each_version() {
     assert_eq!(candidate.title, "4K");
     assert_eq!(candidate.description.as_deref(), Some("HEVC • TrueHD 7.1 • MKV"));
     assert_eq!(candidate.filename.as_deref(), Some("Heat.mkv"));
+    assert_eq!(candidate.media.resolution, Some(2160));
+    assert_eq!(candidate.media.video_codec.as_deref(), Some("HEVC"));
+    assert_eq!(candidate.media.bitrate_kbps, Some(24_000));
+    assert_eq!(
+        candidate.media.labels,
+        vec!["English (TRUEHD 7.1)", "eng", "TrueHD", "TrueHD", "7.1"]
+    );
+}
+
+#[tokio::test]
+async fn leaves_track_titles_out_of_the_formatter_labels() {
+    // A track's title is its owner's free text, which Plex also puts in front of extendedDisplayTitle.
+    let commentary = r#"{"id":103,"streamType":2,"codec":"ac3","languageCode":"eng","title":"Commentary with Stan Lee","displayTitle":"English (AC3 Stereo)","extendedDisplayTitle":"Commentary with Stan Lee (English AC3 Stereo)"},"#;
+    let body = movie_item().replace("\"Stream\":[", &format!("\"Stream\":[{commentary}"));
+    let server = TestHttp::start(move |_| (200, body.clone()));
+    let plex = provider(&http_client());
+    let session = session(&server.base);
+    let labels = ServerProvider::candidates(&plex, &session, "10")
+        .await
+        .unwrap()
+        .remove(0)
+        .media
+        .labels;
+    assert!(
+        labels
+            .iter()
+            .all(|label| !label.contains("Stan") && !label.contains("Commentary")),
+        "{labels:?}"
+    );
+    assert!(
+        labels.iter().any(|label| label == "English AC3 Stereo"),
+        "{labels:?}"
+    );
 }
 
 #[tokio::test]

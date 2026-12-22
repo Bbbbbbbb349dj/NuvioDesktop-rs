@@ -96,6 +96,9 @@ pub struct Accounts {
     /// Set when an active session ends (sign-out, account deletion, lost session), until the app
     /// runs its part of `LocalAccountDataCleaner.wipe` (`take_ended_session`).
     session_ended: std::sync::atomic::AtomicBool,
+    /// Whether `State::saved` is a registered (remote) session, readable without the session lock
+    /// that a token refresh holds across the network (`has_registered_session`).
+    registered_session: std::sync::atomic::AtomicBool,
     /// The refresh token of a stored session that was ended at startup because this server
     /// cannot restore it (`lifecycle::Loaded::Stale`), dropped by the first `refresh_if_due`.
     stale_credential: std::sync::Mutex<Option<Arc<dyn Vault>>>,
@@ -191,6 +194,7 @@ impl Accounts {
             lifecycle::Loaded::Usable(saved) => (saved, None),
             lifecycle::Loaded::Stale { endpoint } => (SavedSession::Lost, Some(endpoint)),
         };
+        let registered = saved.remote();
         let accounts = Self {
             client: Backend::new()?,
             vault: Arc::new(Keyring(base.clone())),
@@ -205,6 +209,7 @@ impl Accounts {
             database,
             profiles: Mutex::default(),
             session_ended: std::sync::atomic::AtomicBool::new(false),
+            registered_session: std::sync::atomic::AtomicBool::new(registered),
             stale_credential: std::sync::Mutex::new(
                 stale
                     .as_ref()

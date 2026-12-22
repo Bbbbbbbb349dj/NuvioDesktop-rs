@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use nuvio_core::streams::StreamItem;
 use nuvio_core::ui_text::marker;
+use nuvio_net::log_releases::release_label;
 use serde::Serialize;
 
 use super::error::{UsenetFailureScope, UsenetPlaybackError};
@@ -310,16 +311,7 @@ impl UsenetFallbackSession {
             return Err(source_error(marker(BUDGET_EXHAUSTED_KEY)));
         }
         let start = (self.now_ms)();
-        let label = format!(
-            "attempt={} source=\"{}\" release=\"{}\"",
-            self.attempts,
-            stream.name.as_deref().unwrap_or_default(),
-            stream
-                .title
-                .as_deref()
-                .and_then(|title| title.lines().next())
-                .unwrap_or_default()
-        );
+        let label = format!("attempt={} {}", self.attempts, release_label(stream));
         log::info!(
             "start {label} allowanceMs={allowance} spentMs={}",
             self.preparation_spent_ms

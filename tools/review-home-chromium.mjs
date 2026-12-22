@@ -7,6 +7,7 @@
 //   node tools/review-home-chromium.mjs [path-to-msedge] [screenshot-dir]
 // Each scenario's `expect` lists the regression checks of the HOME-xx fixes; a failed check is
 // printed and the script exits with code 1.
+import { dragScrollChecks, heroSwipeChecks, measureDragScroll, measureHeroSwipe } from "./review-drag-scroll.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -74,6 +75,11 @@ const scenarios = {
   "hero-flicker": { ...base, width: 1600, height: 900, flicker: true, swatchDelayMs: 150 },
   // TST-03: a mouse drag over the hero text and over a row's text selects nothing.
   "drag-select": { ...base, width: 1600, height: 900, dragSelect: true },
+  // TST-10/11: mouse and touch drags scroll the Home list with a decaying fling; rows, clicks
+  // and the wheel keep working.
+  "drag-scroll": { ...base, width: 1600, height: 900, dragScroll: true },
+  // TCH-01: the hero turns with the mouse, a finger and a pen.
+  "hero-swipe": { ...base, width: 1600, height: 900, heroSwipe: true },
   "no-addons": { ...base, width: 1600, height: 900, addons: [] },
   "all-fail": { ...base, width: 1600, height: 900, catalogFail: Array.from({ length: 14 }, (_, i) => `c${i}`) },
   "short-catalogs": { ...base, width: 1600, height: 900, pageSize: 6 },
@@ -342,6 +348,8 @@ const EXPECT = {
     ["HOME-04 reserved hero space", r.heroReserved?.h === 640],
     ["HOME-14 no top padding above the hero slot", r.heroReserved?.y === 0],
   ],
+  "drag-scroll": (r) => dragScrollChecks("Home", r.dragScroll),
+  "hero-swipe": (r) => heroSwipeChecks(r.heroSwipe),
   "drag-select": (r) => [
     ["TST-03 dragging the hero up across its text then sideways selects nothing", r.dragSelect?.hero === 0],
     ["TST-03 dragging a row up then sideways selects nothing", r.dragSelect?.row === 0],
@@ -457,7 +465,10 @@ export async function invoke(command: string, args?: any): Promise<any> {
     ${mockSwatch}
     case "addon_list": return s.addons;
     case "home_catalog_settings_get": return s.settings;
-    case "home_catalog_settings_set": return args.settings;
+    case "home_catalog_settings_read": return { profile: 1, revision: "1:" + JSON.stringify(s.settings), settings: s.settings };
+    case "home_catalog_settings_normalize":
+    case "home_catalog_settings_update":
+      return { status: "written", snapshot: { profile: 1, revision: "1:" + JSON.stringify(args.settings), settings: args.settings } };
     case "collections_list": return s.collections;
     case "servers_home_definitions": return s.servers;
     case "catalog_fetch": {
@@ -506,7 +517,7 @@ export async function invoke(command: string, args?: any): Promise<any> {
     }
     case "trailer_resolve_for_meta": return s.trailer ? { videoUrl: "http://127.0.0.1:9/never.mp4", audioUrl: null } : null;
     case "home_hero_meta": return { details: null, ratings: [] };
-    case "mdblist_settings_get": return { enabled: false, showOnHero: false, apiKey: "", accountScope: null };
+    case "mdblist_settings_get": return { enabled: false, showOnHero: false, apiKey: "", ratingOrder: [], accountScope: null };
     case "meta_screen_settings_get": return { showOverallRatings: true };
     case "network_probe": return w.__net ?? "Online";
     case "continue_watching_items": {
@@ -581,7 +592,7 @@ if (w.__scenario.folderView) mount(FolderDetailView, { target: document.getEleme
     if (r.collectionSource) w.__seeAllSources = (w.__seeAllSources ?? []).concat([r.collectionSource.provider + ":" + r.title]); },
 } as any });
 else mount(HomeView, { target: document.getElementById("app")!, props: {
-  posterStyle, topChromePadding: null, screenActive: w.__scenario.screenActive ?? true, onOpen: () => {}, onSeeAll: (r: any) => { w.__seeAll = r.title; }, onPlayContinueWatching: () => {},
+  posterStyle, topChromePadding: null, screenActive: w.__scenario.screenActive ?? true, onOpen: () => { w.__opened = (w.__opened ?? 0) + 1; }, onSeeAll: (r: any) => { w.__seeAll = r.title; }, onPlayContinueWatching: () => {},
   onOpenFolder: (f: any) => { w.__folders = (w.__folders ?? []).concat([f]); },
 } as any });
 `);
@@ -673,7 +684,7 @@ window.__scenarioData=${JSON.stringify(scenario)};
 window.__fakeItems=${fakeItems.toString().replace(/POSTER|BANNER|LOGO/g, (m) => JSON.stringify({ POSTER, BANNER, LOGO }[m]))};</script>
 <script src="dist/h.js"></script></body></html>`);
     const port = 9300 + Math.floor(Math.random() * 500);
-    child = spawn(browser, ["--headless=new", "--disable-gpu", "--no-first-run", `--user-data-dir=${join(work, "profile-" + name)}`,
+    child = spawn(browser, ["--headless=new", "--disable-gpu", "--no-first-run", "--disable-extensions", "--disable-sync", "--no-default-browser-check", `--user-data-dir=${join(work, "profile-" + name)}`,
       "--allow-file-access-from-files", `--window-size=${scenario.width},${scenario.height}`, `--remote-debugging-port=${port}`,
       "--force-device-scale-factor=1", scenario.zoom ? "about:blank" : pathToFileURL(page).href], { stdio: "ignore" });
     let target;
@@ -734,11 +745,17 @@ window.__fakeItems=${fakeItems.toString().replace(/POSTER|BANNER|LOGO/g, (m) => 
     if (scenario.reload) { await send("Runtime.evaluate", { expression: "window.scrollTo(0, 700); window.__bump()" }); await sleep(30); }
     const flicker = scenario.flicker ? await sampleHeroFlicker(send) : null;
     const dragSelect = scenario.dragSelect ? await dragOverText(send) : null;
+    const dragScroll = scenario.dragScroll
+      ? await measureDragScroll(send, sleep, { pointSelector: ".shelf", rowSelector: ".shelf-scroll", clickSelector: ".shelf-scroll button.card", stretchSelector: ".hero" })
+      : null;
+    const heroSwipe = scenario.heroSwipe ? await measureHeroSwipe(send, sleep) : null;
     if (scenario.click) { await send("Runtime.evaluate", { expression: `document.querySelectorAll(${JSON.stringify(scenario.click)}).forEach((el) => el.click())` }); await sleep(300); }
 const reply = await send("Runtime.evaluate", { expression: measure, returnByValue: true, awaitPromise: true });
 results[name] = reply.result.exceptionDetails ? { error: reply.result.exceptionDetails } : reply.result.result.value;
 results[name].exceptions = logs;
 if (dragSelect) results[name].dragSelect = dragSelect;
+if (dragScroll) results[name].dragScroll = dragScroll;
+if (heroSwipe) results[name].heroSwipe = heroSwipe;
 if (flicker) results[name].flicker = { ...flicker, imageRequests: [...fetchCounts.values()].reduce((a, b) => a + b, 0),
   distinctImages: fetchCounts.size, maxRequestsPerImage: Math.max(0, ...fetchCounts.values()) };
 if (scenario.zoom) {

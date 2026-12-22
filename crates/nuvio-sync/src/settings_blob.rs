@@ -533,6 +533,12 @@ pub const OWNED: &[OwnedKey] = &[
         kind: SyncType::Boolean,
     },
     OwnedKey {
+        section: "mdblist_settings",
+        key: "mdblist_rating_order",
+        local: "mdblist_rating_order",
+        kind: SyncType::String,
+    },
+    OwnedKey {
         section: "tmdb_settings",
         key: "tmdb_enabled",
         local: "tmdb_enabled",
@@ -695,12 +701,19 @@ pub const OWNED: &[OwnedKey] = &[
         local: "debrid_stream_description_template",
         kind: SyncType::String,
     },
+    OwnedKey {
+        section: "debrid_settings",
+        key: "debrid_format_server_results",
+        local: "debrid_format_server_results",
+        kind: SyncType::Boolean,
+    },
 ];
 
 /// Upstream `syncKeys` this client does not store or edit yet (`touch_gestures_enabled`,
-/// `auto_skip_movie_credits`, `android_playback_engine`): a pulled value is stored locally, and on
-/// push the last pulled blob's value is kept when the local profile has no value (so a push never
-/// clears it). `android_playback_engine` is read only to show the libass switch of "Subtitle
+/// `remember_brightness`, `auto_skip_movie_credits`, `android_playback_engine`): a pulled value is
+/// stored locally, and on push the last pulled blob's value is kept when the local profile has no
+/// value (so a push never clears it). `remember_brightness` has no desktop control: upstream shows
+/// it on touch platforms only. `android_playback_engine` is read only to show the libass switch of "Subtitle
 /// rendering" (`PlaybackSubtitleSettings.kt:140`).
 /// `auto_skip_movie_credits` is read only as the legacy fallback of an absent
 /// `auto_skip_segment_types` (`PlayerSettingsRepository.kt:525-528`).
@@ -709,6 +722,12 @@ pub const PRESERVED: &[OwnedKey] = &[
         section: "player_settings",
         key: "touch_gestures_enabled",
         local: "touch_gestures_enabled",
+        kind: SyncType::Boolean,
+    },
+    OwnedKey {
+        section: "player_settings",
+        key: "remember_brightness",
+        local: "remember_brightness",
         kind: SyncType::Boolean,
     },
     OwnedKey {

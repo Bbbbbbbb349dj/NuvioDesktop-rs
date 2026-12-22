@@ -10,7 +10,7 @@
   import { showsTabNavigation } from "./lib/appChrome";
   import { APP_FEATURE_POLICY } from "./lib/appFeaturePolicy";
   import { playerExitPip } from "./lib/bridge";
-  import { pipPlaceholderVisible } from "./lib/pipOverlay";
+  import { nativePlayerState, pipPlaceholderVisible, playerBackdropVisible } from "./lib/pipOverlay";
   import PipPlaceholder from "./lib/PipPlaceholder.svelte";
   import NuvioFloatingPrompt from "./lib/NuvioFloatingPrompt.svelte";
   import NavBar from "./lib/NavBar.svelte";
@@ -18,6 +18,7 @@
   import NuvioDesktopVerticalScrollbar from "./lib/NuvioDesktopVerticalScrollbar.svelte";
   import Sidebar, { SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_EXPANDED_WIDTH } from "./lib/Sidebar.svelte";
   import type { Route } from "./lib/routes";
+  import { resolveRootTabClick } from "./lib/tabReselect";
   import { loadTheme, type ThemeTokens } from "./lib/theme";
   import { onCloudChange } from "./lib/cloud.svelte";
   import { reloadCustomPosterSettings } from "./lib/customPosterSettings.svelte";
@@ -77,6 +78,7 @@ import { appIconSelect, appIconState, playerClose } from "./lib/api";
   import SearchView, { requestSearchFocus } from "./views/SearchView.svelte";
   import SettingsView from "./views/SettingsView.svelte";
   import StreamsPanel from "./views/StreamsPanel.svelte";
+  import { continueWatchingStreamLaunch, partyStreamLaunch } from "./lib/streams/streamLaunch";
   import PartyView from "./views/PartyView.svelte";
   import DownloadsView from "./views/DownloadsView.svelte";
   import {
@@ -85,7 +87,7 @@ import { appIconSelect, appIconState, playerClose } from "./lib/api";
     type DownloadItem,
   } from "./lib/downloads.svelte";
   import {
-    partyMediaDisplayTitle,
+    partyExpectedPosition,
     partySharedStream,
     partyStore,
     partyWatchRequest,
@@ -115,6 +117,7 @@ import { appIconSelect, appIconState, playerClose } from "./lib/api";
 
   let route = $state<Route>("home");
   let settingsInitialPage = $state<string | null>(null);
+  let settingsRootActionCount = $state(0);
   let tokens = $state<ThemeTokens | null>(null);
   let themeError = $state("");
   let selected = $state<MetaPreview | null>(null);
@@ -249,7 +252,8 @@ import { appIconSelect, appIconState, playerClose } from "./lib/api";
   let nativePlayerOpen = $state(false);
   let nativePlayerInPip = $state(false);
   let partyOpen = $state<{ initialCode: string } | null>(null);
-  let partyWatch = $state<PartyMedia | null>(null);
+  /** The party title being opened, with the party's position in it. */
+  let partyWatch = $state.raw<{ media: PartyMedia; positionMs: number | null } | null>(null);
   let downloadsOpen = $state<{ showId: string | null } | null>(null);
   /** `CollectionsRoute` / `CollectionEditorRoute`: full-screen pushed routes over Settings. */
   let collectionsOpen = $state(false);
@@ -260,11 +264,18 @@ import { appIconSelect, appIconState, playerClose } from "./lib/api";
     if (token === 0 || token === handledPartyWatchRequest) return;
     handledPartyWatchRequest = token;
     const media = partyStore.state?.party?.media ?? null;
-    if (media) {
-      partyOpen = null;
-      partyWatch = media;
-    }
+    if (media) void openPartyMedia(media);
   });
+
+  /** `openPartyMedia` (`MainAppContent.kt:1104`). */
+  async function openPartyMedia(media: PartyMedia) {
+    const positionMs = await partyExpectedPosition(media).catch((failure) => {
+      console.warn("party position failed", failure);
+      return null;
+    });
+    partyOpen = null;
+    partyWatch = { media, positionMs };
+  }
 
   // `AppPresenceState.publish` (`MainAppContent.kt`): Details when a detail screen is on top,
   // otherwise the selected tab. The player presence is published from the Rust player host.
@@ -548,9 +559,10 @@ import { appIconSelect, appIconState, playerClose } from "./lib/api";
     registerEscapeBase(escapeBase);
     let disposed = false;
     let stopPlayerState: (() => void) | null = null;
-    void listen<{ open: boolean; inPip?: boolean }>("player://state", (event) => {
-      nativePlayerOpen = event.payload.open;
-      nativePlayerInPip = event.payload.open && Boolean(event.payload.inPip);
+    void listen<{ open: boolean; inPip?: boolean; reason?: string }>("player://state", (event) => {
+      const player = nativePlayerState(event.payload);
+      nativePlayerOpen = player.open;
+      nativePlayerInPip = player.inPip;
     })
       .then((unlisten) => {
         if (disposed) unlisten();
@@ -617,13 +629,27 @@ import { appIconSelect, appIconState, playerClose } from "./lib/api";
   }
 
   /**
-   * `handleRootTabClick` (`MainAppContent.kt:448-466`): re-selecting Search requests its focus;
-   * re-selecting Library scrolls its list back to the top (`libraryScrollToTopRequests` →
-   * `listState.animateScrollToItem(0)`, `LibraryScreen.kt:286-291`).
+   * `handleRootTabClick` (`MainAppContent.kt:450-465`): re-selecting Home, Search or Library
+   * smoothly scrolls its list back to the top (`animateScrollToItem(0)` in `HomeScreen.kt:202-208`,
+   * `SearchScreen.kt:147-152`, `LibraryScreen.kt:286-291`), Search also focuses its field, and
+   * Settings triggers `settingsRootActionRequests` (`SettingsScreen.kt:409-417`).
    */
   function navigateTab(next: Route) {
-    if (next === "search" && route === "search" && onTabsRoute) requestSearchFocus();
-    if (next === "library" && route === "library" && onTabsRoute) window.scrollTo({ top: 0, behavior: "smooth" });
+    const tabsActive = onTabsRoute && !continueWatching && !partyWatch;
+    const action = resolveRootTabClick(route, next, tabsActive);
+    if (action === "homeScrollToTop" || action === "libraryScrollToTop") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    if (action === "searchReselect") {
+      requestSearchFocus();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    if (action === "settingsRootAction") {
+      settingsRootActionCount += 1;
+      return;
+    }
     navigate(next);
   }
 
@@ -927,6 +953,8 @@ import { appIconSelect, appIconState, playerClose } from "./lib/api";
     restoreLabel={t("compose_player_pip_restore")}
     onRestore={() => void restoreFromPip()}
   />
+{:else if playerBackdropVisible(nativePlayerOpen, nativePlayerInPip)}
+  <div class="player-backdrop" aria-hidden="true"></div>
 {/if}
 {#if playerOpen}
   <div class="player-route">
@@ -939,10 +967,7 @@ import { appIconSelect, appIconState, playerClose } from "./lib/api";
   <PartyView
     initialCode={partyOpen.initialCode}
     onBack={() => (partyOpen = null)}
-    onWatch={(media) => {
-      partyOpen = null;
-      partyWatch = media;
-    }}
+    onWatch={(media) => void openPartyMedia(media)}
   />
 {:else if downloadsOpen}
   <DownloadsView
@@ -1153,6 +1178,7 @@ import { appIconSelect, appIconState, playerClose } from "./lib/api";
         <SettingsView
           {tokens}
           initialPage={settingsInitialPage}
+          rootActionCount={settingsRootActionCount}
           onTheme={(next) => (tokens = next)}
           onOpenParty={() => (partyOpen = { initialCode: "" })}
           {collectionsOpen}
@@ -1171,78 +1197,20 @@ import { appIconSelect, appIconState, playerClose } from "./lib/api";
       <!-- `StreamRoute` from a Continue Watching item: its title, artwork and episode. -->
       {#key `${item.videoId}:${startFromBeginning}:${manualSelection ?? false}`}
         <StreamsPanel
-          meta={{
-            id: item.parentMetaId,
-            type: item.parentMetaType,
-            name: item.title,
-            imdbId: null,
-            description: item.pauseDescription,
-            logo: item.logo,
-            poster: item.poster,
-            background: item.background,
-          }}
-          title={item.title}
-          logo={item.logo}
-          poster={item.poster}
-          background={item.background}
-          episode={item.seasonNumber !== null && item.episodeNumber !== null
-            ? {
-                id: item.videoId,
-                title: item.episodeTitle ?? "",
-                released: item.released,
-                available: true,
-                thumbnail: item.episodeThumbnail,
-                seasonPoster: null,
-                season: item.seasonNumber,
-                episode: item.episodeNumber,
-                overview: item.pauseDescription,
-                runtime: null,
-                rating: null,
-              }
-            : null}
-          {startFromBeginning}
-          manualSelection={manualSelection ?? false}
+          {...continueWatchingStreamLaunch(item, startFromBeginning, manualSelection ?? false)}
           onClose={() => (continueWatching = null)}
         />
       {/key}
     {/if}
     {#if partyWatch}
-      {@const media = partyWatch}
-      <StreamsPanel
-        meta={{
-          id: media.meta_id,
-          type: media.meta_type,
-          name: media.title,
-          imdbId: null,
-          description: media.description ?? null,
-          logo: media.logo ?? null,
-          poster: media.poster ?? null,
-          background: media.background ?? null,
-        }}
-        title={partyMediaDisplayTitle(media)}
-        logo={media.logo ?? null}
-        poster={media.poster ?? null}
-        background={media.background ?? null}
-        episode={media.season != null && media.episode != null
-          ? {
-              id: media.video_id ?? media.meta_id,
-              title: media.episode_title ?? "",
-              released: null,
-              available: true,
-              thumbnail: null,
-              seasonPoster: null,
-              season: media.season,
-              episode: media.episode,
-              overview: media.description ?? "",
-              runtime: null,
-              rating: null,
-            }
-          : null}
-        startFromBeginning={false}
-        manualSelection={false}
-        sharedStream={partyShared}
-        onClose={() => (partyWatch = null)}
-      />
+      <!-- Each launch is a new `StreamRoute`: the panel of the party's previous title goes away. -->
+      {#key partyWatch}
+        <StreamsPanel
+          {...partyStreamLaunch(partyWatch.media, partyWatch.positionMs)}
+          sharedStream={partyShared}
+          onClose={() => (partyWatch = null)}
+        />
+      {/key}
     {/if}
     <NuvioFloatingPrompt
       visible={resumePromptItem !== null}
@@ -1317,6 +1285,18 @@ import { appIconSelect, appIconState, playerClose } from "./lib/api";
   .player-route {
     position: relative;
     min-height: 100vh;
+  }
+
+  /* Over every app layer, the navigation focus ring (`app.css`) included. */
+  .player-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 2147483647;
+    background: #000;
+  }
+
+  :global(body:has(.player-backdrop) > .nuvio-navigation-focus-ring) {
+    visibility: hidden;
   }
 
   .back-to-app {

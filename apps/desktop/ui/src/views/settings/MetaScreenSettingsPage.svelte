@@ -109,7 +109,23 @@
         const fromKey = sectionItems[fromIdx]?.key;
         const toKey = sectionItems[toIdx]?.key;
         if (fromKey && toKey && fromKey !== toKey) {
-          void update({ op: "move", from: fromKey, to: toKey });
+          const previous = settings;
+          if (previous) {
+            const items = [...previous.items];
+            const fullFrom = items.findIndex((item) => item.key === fromKey);
+            const fullTo = items.findIndex((item) => item.key === toKey);
+            if (fullFrom !== -1 && fullTo !== -1) {
+              const [moved] = items.splice(fullFrom, 1);
+              items.splice(fullTo, 0, moved);
+              settings = { ...previous, items };
+            }
+          }
+          void metaScreenSettingsUpdate({ op: "move", from: fromKey, to: toKey })
+            .then((loaded) => (settings = loaded))
+            .catch((failure) => {
+              if (previous) settings = previous;
+              console.warn("meta screen settings update failed", failure);
+            });
         }
       },
       onEnd: () => {
@@ -320,6 +336,7 @@
               type="button"
               class="drag"
               aria-label={t("action_reorder")}
+              data-drag-scroll-ignore
               onpointerdown={(event) => startSectionDrag(event, index)}
             >
               <Icon name="dragHandle" size={24} />

@@ -25,7 +25,7 @@ pub use index_cache::prefetch as prefetch_embedded_index;
 pub use pipeline::{
     AnalysisOutcome, CandidateProvider, ResolvedTimeline, TimelineRequest, find_timeline_retime,
 };
-pub use target::{SubtitleSyncCue, parse_cues as parse_subtitle_cues};
+pub use target::{SubtitleSyncCue, parse_cues as parse_subtitle_cues, subtitle_file_extension};
 
 /// `AutomaticSubtitleSync.MAX_SUBTITLE_RESPONSE_BYTES`.
 const MAX_SUBTITLE_RESPONSE_BYTES: usize = 4 * 1024 * 1024;

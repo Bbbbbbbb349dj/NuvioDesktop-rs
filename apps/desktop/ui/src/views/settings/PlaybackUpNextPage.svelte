@@ -3,7 +3,7 @@
 
   import { onMount } from "svelte";
   import LanguageSelectionDialog from "../../lib/settings/LanguageSelectionDialog.svelte";
-  import MaterialSlider from "../../lib/settings/MaterialSlider.svelte";
+  import NuvioSlider from "../../lib/settings/NuvioSlider.svelte";
   import SettingsRow from "../../lib/settings/SettingsRow.svelte";
   import SettingsSwitchRow from "../../lib/settings/SettingsSwitchRow.svelte";
   import {
@@ -113,7 +113,7 @@
               <span class="slider-title">{t("settings_playback_still_watching_threshold")}</span>
               <span class="value-box">{Math.round(stillWatchingSlider)}</span>
             </div>
-            <MaterialSlider
+            <NuvioSlider
               value={stillWatchingSlider}
               min={2}
               max={6}
@@ -165,7 +165,7 @@
             <span class="value-box">{t("settings_playback_threshold_percentage_value", formatStep(percentSlider))}</span>
           </div>
           <span class="slider-desc">{t("settings_playback_threshold_percentage_description")}</span>
-          <MaterialSlider
+          <NuvioSlider
             value={percentSlider}
             min={97}
             max={100}
@@ -182,7 +182,7 @@
             <span class="value-box">{t("settings_playback_minutes_value", formatStep(minutesSlider))}</span>
           </div>
           <span class="slider-desc">{t("settings_playback_minutes_before_end_description")}</span>
-          <MaterialSlider
+          <NuvioSlider
             value={minutesSlider}
             min={0}
             max={3.5}
@@ -216,11 +216,12 @@
 {/if}
 
 <style>
+  /* The slider rows (`PlaybackStreamSettings.kt`, `PlaybackUpNextSettings.kt`, tablet): a column
+     with 18 × 10 dp padding, the title row, then the Nuvio `Slider` (LXV-22). */
   .slider-row {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 12px 18px 10px;
+    padding: 10px 18px;
   }
 
   .slider-head {
@@ -232,22 +233,21 @@
 
   .slider-title {
     color: var(--nuvio-text);
-    font-size: calc(16px * var(--nuvio-font-scale));
-    line-height: calc(24px * var(--nuvio-font-scale));
+    font-size: calc(15px * var(--nuvio-font-scale));
+    line-height: calc(22px * var(--nuvio-font-scale));
   }
 
   .slider-desc {
-    color: var(--nuvio-text-secondary);
+    color: var(--nuvio-text-muted);
     font-size: calc(14px * var(--nuvio-font-scale));
     line-height: calc(20px * var(--nuvio-font-scale));
   }
 
+  /* `ValueBox`: bodyMedium SemiBold in primary, no box. */
   .value-box {
-    padding: 4px 10px;
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--nuvio-text) 8%, transparent);
-    color: var(--nuvio-text);
-    font-size: calc(13px * var(--nuvio-font-scale));
+    color: var(--nuvio-accent);
+    font-size: calc(14px * var(--nuvio-font-scale));
+    line-height: calc(20px * var(--nuvio-font-scale));
     font-weight: 600;
     white-space: nowrap;
   }

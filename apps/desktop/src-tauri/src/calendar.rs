@@ -292,6 +292,7 @@ fn calendar_ui_state(app: &AppHandle, api: &Arc<ApiState>, profile: i32) -> (Cal
         watched_keys: watched_state.watched_keys().into_iter().collect(),
         completed_episodes: completed_calendar_episodes(&crate::watch_progress::current_entries(app, api)),
     };
+    let anime_fallback = crate::simkl_tracking::anime_watched_fallback(app, api);
     let (is_refreshing, completed) = {
         let guard = runtime().lock().unwrap_or_else(|e| e.into_inner());
         (guard.is_refreshing, guard.completed_refreshes)
@@ -302,7 +303,13 @@ fn calendar_ui_state(app: &AppHandle, api: &Arc<ApiState>, profile: i32) -> (Cal
         is_refreshing,
         completed > 0,
         &artwork,
-        |entry| watched.contains(entry),
+        |entry| {
+            watched.contains_with_anime(entry, |video_id, episode| {
+                anime_fallback
+                    .as_ref()
+                    .is_some_and(|fallback| fallback.is_watched(video_id, episode))
+            })
+        },
     );
     (state, signature)
 }

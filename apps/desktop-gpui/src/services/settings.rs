@@ -1256,7 +1256,7 @@ fn home_hero_preferences(raw: serde_json::Value) -> Result<HomeCatalogSettings> 
 fn eligible_hero_catalogs(catalogs: &[Catalog]) -> Vec<String> {
     let mut counts = std::collections::BTreeMap::new();
     let mut keys = Vec::new();
-    for catalog in catalogs.iter().filter(|cat| !cat.entry.has_required_extra()) {
+    for catalog in catalogs.iter().filter(|cat| cat.entry.shows_on_home()) {
         let key = catalog_key(catalog);
         *counts.entry(key.clone()).or_insert(0_u32) += 1;
         keys.push(key);

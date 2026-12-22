@@ -6,7 +6,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use nuvio_core::library::{LibraryItem, is_server_item_id};
+use nuvio_core::library::{LibraryItem, LibraryStatusChange, TrackingListStatus, is_server_item_id};
+use nuvio_trackers::library_status::LIBRARY_SERIES_TYPES;
 use nuvio_trackers::simkl::library::{SIMKL_LIBRARY_STATUS_DEFINITIONS, SIMKL_STATUS_SELECTION_GROUP};
 use nuvio_trackers::simkl::models::SimklListStatus;
 use nuvio_trackers::tracking::TrackingProviderId;
@@ -17,9 +18,8 @@ use tauri::{AppHandle, Manager};
 use crate::api::ApiState;
 use crate::auth::ActiveApi;
 
-/// `LibraryRepository.listManagementContext` local tab (`LOCAL_LIBRARY_LIST_KEY`).
-pub const LOCAL_LIBRARY_LIST_KEY: &str = "local";
-const LOCAL_LIBRARY_TAB_TITLE: &str = "Nuvio Library";
+/// `LOCAL_LIBRARY_STATUS_GROUP`: the Nuvio library is one list per status (upstream PR #3021).
+const LOCAL_STATUS_GROUP: &str = "local:status";
 /// `library_server_title_unsupported`: media-server titles can only live in the local library.
 pub(crate) const LIBRARY_SERVER_TITLE_UNSUPPORTED: &str = "library_server_title_unsupported";
 
@@ -70,19 +70,85 @@ fn from_tab(
     }
 }
 
-fn local_tab() -> LibraryListTab {
-    LibraryListTab {
-        key: LOCAL_LIBRARY_LIST_KEY.into(),
-        title: LOCAL_LIBRARY_TAB_TITLE.into(),
-        provider_id: None,
-        provider_name: None,
-        kind: TrackingLibraryTabKind::Watchlist,
-        selection_group: None,
-        supported_content_types: None,
-        is_membership_destination: true,
-        description: None,
-        privacy: None,
+/// `localLibraryStatusKey`.
+pub(crate) fn local_status_key(status: TrackingListStatus) -> String {
+    format!("{LOCAL_STATUS_GROUP}:{}", status.wire_value())
+}
+
+/// `isLocalLibraryStatusKey`.
+fn is_local_status_key(key: &str) -> bool {
+    TrackingListStatus::ALL
+        .into_iter()
+        .any(|status| local_status_key(status) == key)
+}
+
+/// `selectedLocalLibraryStatus`.
+fn selected_local_status(desired: &IndexMap<String, bool>) -> Option<TrackingListStatus> {
+    TrackingListStatus::ALL
+        .into_iter()
+        .find(|status| desired.get(&local_status_key(*status)) == Some(&true))
+}
+
+/// `localLibraryMembership`.
+fn local_membership(current: Option<TrackingListStatus>) -> IndexMap<String, bool> {
+    TrackingListStatus::ALL
+        .into_iter()
+        .map(|status| (local_status_key(status), current == Some(status)))
+        .collect()
+}
+
+/// `TrackingListStatus.localizedTitle`'s English fallback; the UI translates the key.
+fn local_status_title(status: TrackingListStatus) -> &'static str {
+    match status {
+        TrackingListStatus::Watching => "Watching",
+        TrackingListStatus::PlanToWatch => "Plan to Watch",
+        TrackingListStatus::OnHold => "On Hold",
+        TrackingListStatus::Completed => "Completed",
+        TrackingListStatus::Dropped => "Dropped",
     }
+}
+
+/// `localLibraryStatusTabs`: Watching and On Hold are for series only.
+fn local_tabs() -> Vec<LibraryListTab> {
+    TrackingListStatus::ALL
+        .into_iter()
+        .map(|status| LibraryListTab {
+            key: local_status_key(status),
+            title: local_status_title(status).into(),
+            provider_id: None,
+            provider_name: None,
+            kind: if status == TrackingListStatus::PlanToWatch {
+                TrackingLibraryTabKind::Watchlist
+            } else {
+                TrackingLibraryTabKind::Status
+            },
+            selection_group: Some(LOCAL_STATUS_GROUP),
+            supported_content_types: matches!(
+                status,
+                TrackingListStatus::Watching | TrackingListStatus::OnHold
+            )
+            .then(|| {
+                LIBRARY_SERIES_TYPES
+                    .iter()
+                    .map(|kind| (*kind).to_string())
+                    .collect()
+            }),
+            is_membership_destination: true,
+            description: None,
+            privacy: None,
+        })
+        .collect()
+}
+
+/// The saved item of this title in the active profile's Nuvio library.
+pub(crate) fn local_item(api: &ApiState, kind: &str, id: &str) -> Result<Option<LibraryItem>, String> {
+    let key = format!("{kind}:{id}");
+    Ok(api
+        .database()
+        .load_library(api.profile())
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|item| item.key() == key))
 }
 
 async fn trakt_tabs(app: &AppHandle, api: &Arc<ApiState>) -> Vec<LibraryListTab> {
@@ -160,15 +226,15 @@ fn mdblist_tabs(app: &AppHandle, api: &Arc<ApiState>) -> Vec<LibraryListTab> {
         .collect()
 }
 
-/// `LibraryRepository.libraryListTabs(item)`: the local tab plus the connected providers' tabs
-/// that support the item's type.
+/// `LibraryRepository.libraryListTabs(item)`: the local status lists plus the connected
+/// providers' tabs that support the item's type.
 pub(crate) async fn list_tabs(
     app: &AppHandle,
     api: &Arc<ApiState>,
     item: Option<&LibraryItem>,
     kind: Option<&str>,
 ) -> Vec<LibraryListTab> {
-    let mut tabs = vec![local_tab()];
+    let mut tabs = local_tabs();
     if is_server_item(item) {
         return filter_tabs_for_item(tabs, item, kind);
     }
@@ -208,12 +274,8 @@ pub(crate) async fn membership_snapshot(
     api: &Arc<ApiState>,
     item: &LibraryItem,
 ) -> Result<IndexMap<String, bool>, String> {
-    let in_local = api
-        .database()
-        .is_in_library(api.profile(), &item.kind, &item.id)
-        .map_err(|error| error.to_string())?;
-    let mut memberships: IndexMap<String, bool> = IndexMap::new();
-    memberships.insert(LOCAL_LIBRARY_LIST_KEY.into(), in_local);
+    let local = local_item(api, &item.kind, &item.id)?.map(|item| item.effective_status());
+    let mut memberships = local_membership(local);
     if is_server_item_id(Some(&item.id)) {
         return Ok(memberships);
     }
@@ -278,8 +340,8 @@ pub(crate) async fn apply_membership(
     apply_membership_inner(app, api, item, desired, confirmed_removal_providers, true, true).await
 }
 
-/// `LibraryRepository.removeFromList`: clears only `list_key` (the local library when it is
-/// `local`, otherwise the provider owning the list), without touching the other providers.
+/// `LibraryRepository.removeFromList`: clears only `list_key` (the Nuvio library for a status
+/// key, otherwise the provider owning the list), without touching the other providers.
 pub(crate) async fn remove_from_list(
     app: &AppHandle,
     api: &Arc<ApiState>,
@@ -287,8 +349,10 @@ pub(crate) async fn remove_from_list(
     list_key: &str,
     confirmed_removal_providers: &[String],
 ) -> Result<(), String> {
-    if list_key == LOCAL_LIBRARY_LIST_KEY {
-        let desired = IndexMap::from([(LOCAL_LIBRARY_LIST_KEY.to_string(), false)]);
+    if is_local_status_key(list_key) {
+        let current = local_item(api, &item.kind, &item.id)?.map(|item| item.effective_status());
+        let mut desired = local_membership(current);
+        desired.insert(list_key.to_string(), false);
         return apply_membership_inner(app, api, item, &desired, confirmed_removal_providers, true, true)
             .await
             .map(drop);
@@ -383,24 +447,8 @@ async fn apply_membership_inner(
     }
 
     let saved_before = saved_state(app, api, item)?;
-    if update_local {
-        let local_desired = desired.get(LOCAL_LIBRARY_LIST_KEY).copied() == Some(true);
-        let currently_local = api
-            .database()
-            .is_in_library(api.profile(), &item.kind, &item.id)
-            .map_err(|error| error.to_string())?;
-        if local_desired != currently_local {
-            if local_desired {
-                api.database()
-                    .upsert_library_item(api.profile(), item)
-                    .map_err(|error| error.to_string())?;
-            } else {
-                api.database()
-                    .remove_library_item(api.profile(), &item.kind, &item.id)
-                    .map_err(|error| error.to_string())?;
-            }
-            api.notify(crate::api::Change::Library);
-        }
+    if update_local && desired.keys().any(|key| is_local_status_key(key)) {
+        apply_local_status(api, item, selected_local_status(desired))?;
     }
 
     let mut first_failure: Option<String> = None;
@@ -450,6 +498,49 @@ async fn apply_membership_inner(
         Some(error) => Err(error),
         None => Ok(rewrites),
     }
+}
+
+/// `applyLocalStatus`: no status removes the title, a new one is saved with it, a saved one
+/// moves to it.
+fn apply_local_status(
+    api: &Arc<ApiState>,
+    item: &LibraryItem,
+    status: Option<TrackingListStatus>,
+) -> Result<(), String> {
+    let existing = local_item(api, &item.kind, &item.id)?;
+    if existing.as_ref().map(LibraryItem::effective_status) == status {
+        return Ok(());
+    }
+    match (status, existing) {
+        (None, _) => {
+            api.database()
+                .remove_library_item(api.profile(), &item.kind, &item.id)
+                .map_err(|error| error.to_string())?;
+        }
+        (Some(status), None) => {
+            let mut item = item.clone();
+            item.saved_at_epoch_ms = nuvio_core::release_date::now_epoch_ms();
+            item.status = Some(status);
+            item.status_updated_at = 0;
+            api.database()
+                .upsert_library_item(api.profile(), &item)
+                .map_err(|error| error.to_string())?;
+        }
+        (Some(status), Some(existing)) => {
+            let change = LibraryStatusChange {
+                content_id: existing.id,
+                content_type: existing.kind,
+                status,
+                status_updated_at: nuvio_core::release_date::now_epoch_ms()
+                    .max(existing.status_updated_at + 1),
+            };
+            api.database()
+                .set_library_statuses(api.profile(), &[change])
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    api.notify(crate::api::Change::Library);
+    Ok(())
 }
 
 /// Upstream refuses any provider membership change for a media-server title
@@ -642,10 +733,19 @@ mod tests {
             name: "Example Movie".into(),
             ..LibraryItem::default()
         };
-        let tabs = filter_tabs_for_item(vec![local_tab(), provider_tab()], Some(&item), None);
-        assert_eq!(tabs.len(), 1);
-        assert_eq!(tabs[0].key, LOCAL_LIBRARY_LIST_KEY);
-        assert!(tabs[0].provider_id.is_none());
+        let mut all = local_tabs();
+        all.push(provider_tab());
+        let tabs = filter_tabs_for_item(all, Some(&item), None);
+        // A movie: the three status lists that are not for series only, all local.
+        assert_eq!(
+            tabs.iter().map(|tab| tab.key.as_str()).collect::<Vec<_>>(),
+            [
+                "local:status:plantowatch",
+                "local:status:completed",
+                "local:status:dropped"
+            ]
+        );
+        assert!(tabs.iter().all(|tab| tab.provider_id.is_none()));
 
         let mut provider_desired = IndexMap::new();
         provider_desired.insert("simkl:status:plantowatch".to_string(), true);

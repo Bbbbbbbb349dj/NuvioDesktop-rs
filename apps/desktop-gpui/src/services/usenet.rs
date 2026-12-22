@@ -367,6 +367,7 @@ impl Data {
             stats,
             catalog: None,
             size_badges: Arc::new(|| true),
+            stream_templates: Arc::new(|| None),
             clock_time: Arc::new(|_| String::new()),
             now: Arc::new(now),
             runtime,

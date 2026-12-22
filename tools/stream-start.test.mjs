@@ -75,6 +75,20 @@ function harness({ functions, prelude, scope, exports }) {
     const t = (key, ...args) => (args.length ? key + "(" + args.join(",") + ")" : key);
     let pendingForcedPlayer = null;
     const forcedPlayerByToken = new Map();
+    // TST-09: the external launch listens for the subtitle overlay steps while it runs.
+    const EVENT_EXTERNAL_PLAYER_OVERLAY = "external-player-overlay";
+    const listen = async () => () => {};
+    // TST-18 diagnostics timings: silent here.
+    const createUiTiming = () => () => {};
+    const tick = async () => {};
+    const requestAnimationFrame = () => 0;
+    ${["destroyed = false", "preparingSources = true", "showAutoPlayOverlay = false", "overlayMessage = null"]
+      .filter((declaration) => {
+        const name = declaration.split(" ")[0];
+        return !(name in scope) && !new RegExp(`\\b${name}\\s*=`).test(prelude);
+      })
+      .map((declaration) => `let ${declaration};`)
+      .join("\n")}
     ${prelude}
     ${stripTypeScriptTypes(apiFunctions.map((name) => cut(apiSource, name)).join("\n"))}
     ${stripTypeScriptTypes(functions.map((name) => cut(script, name)).join("\n"))}
@@ -856,4 +870,116 @@ test("isSelectable: a Usenet release is selectable only when Usenet is supported
   assert.equal(selectable(true)(release), true, "a Usenet release opens in the engine");
   assert.equal(selectable(false)(release), false, "no engine, no Usenet playback");
   assert.equal(selectable(false)({ name: "Direct", url: "https://cdn.example/video.mkv" }), true);
+});
+
+// ---- Initial loading state before async source discovery settles (`StreamsRepository.kt:270-275`, `StreamsScreen.kt:845-865`) ----
+
+test("streams panel stays in loading state while sources prepare so No streams found never flashes", async () => {
+  // Template guards: loading block covers `preparingSources`, and `isAnyLoading` includes `preparingSources`.
+  assert.match(panelSource, /let preparingSources = \$state\(true\);/);
+  assert.match(panelSource, /const isAnyLoading = \$derived\(preparingSources \|\| groups\.some\(\(group\) => group\.isLoading\)\);/);
+  assert.match(panelSource, /\{#if \(preparingSources \|\| \(hasGroups && anyLoading\)\) && !hasAnyStreams\}/);
+
+  let releaseSources;
+  const sourcesGate = new Promise((resolve) => (releaseSources = resolve));
+  let nextSourcesResponse = {
+    sources: [{ addonId: "addon:fixture:http://127.0.0.1:9/manifest.json", addonName: "Fixture", addonLogo: null, preferred: false }],
+    emptyReason: null,
+    embedded: null,
+  };
+  let gateActive = true;
+  const view = harness({
+    functions: ["load", "resetAutoPlay", "clearAutoPlayTimers", "orderAddonStreams"],
+    prelude: `
+      let generation = 0;
+      let autoPlaySettings = null;
+      let reuseHandled = false;
+      let reuseNavigated = false;
+      let autoPlayHandled = false;
+      let persistedBingeGroup = null;
+      let isDirectAutoPlayFlow = false;
+      let showAutoPlayOverlay = false;
+      let overlayMessage = null;
+      let autoPlayStream = null;
+      let autoPlayCandidates = [];
+      let autoPlayTimers = [];
+      let autoSelectTriggered = false;
+      let timeoutElapsed = false;
+      let autoPlayQueue = Promise.resolve();
+      let groups = [];
+      let preparingSources = true;
+      let sourcesEmptyReason = null;
+      let installedAddonNames = [];
+      let installedAddonIds = new Set();
+      const BUILT_IN_USENET_GROUP_ID = "builtin:usenet";
+      const shownStreamText = (text) => text;
+      let addonRequestIds = [];
+      const ensurePluginsStarted = async () => {};
+      const findPlayableDownload = async () => null;
+      const streamAutoPlayContext = async () => ({
+        settings: { reuseLastLinkEnabled: false, mode: "MANUAL", timeoutSeconds: 3, source: "ALL_SOURCES" },
+        autoPlayEnabled: false,
+        persistedBingeGroup: null,
+      });
+      const streamsSources = async () => {
+        if (getGateActive()) await sourcesGate;
+        return getNextSourcesResponse();
+      };
+      const enabledPluginScrapers = async () => [];
+      const buildPluginProviderGroups = () => [];
+      const pluginsStore = { state: { repositories: [], groupStreamsByRepository: false } };
+      const queueAutoPlayUpdate = () => {};
+      const startAutoPlayTimeout = () => {};
+      const streamsSearch = async () => {};
+      const sortStreamsForGroupedDisplay = (streams) => streams;
+      const serverFailureText = () => null;
+      const publishAddonGroup = () => {};
+      const prepareDebridStreams = async () => {};
+      const settleAutoPlay = () => {};
+      const evaluateAutoPlay = async () => ({ stream: null, readyStreams: [], hasPendingDebridCandidate: false });
+    `,
+    scope: {
+      APP_FEATURE_POLICY: { externalPlayerSupported: true, p2pEnabled: false, usenetEnabled: false, downloadsEnabled: false, pluginsEnabled: false },
+      usenetSupported: () => false,
+      manualSelection: true,
+      p2pAvailable: false,
+      p2pEnabled: false,
+      meta: { id: "tt0000001", type: "movie" },
+      episode: null,
+      targetId: "tt0000001",
+      requestId: "streams:movie:tt0000001",
+      playerPreferenceLoad: Promise.resolve(),
+      sourcesGate,
+      getGateActive: () => gateActive,
+      getNextSourcesResponse: () => nextSourcesResponse,
+    },
+    exports: [
+      "load",
+      "preparing: () => preparingSources",
+      "groups: () => groups",
+      "emptyReason: () => sourcesEmptyReason",
+    ],
+  });
+
+  // Before `streamsSources` resolves, `preparingSources` stays true while `groups` is empty.
+  assert.equal(view.preparing(), true);
+  const firstLoad = view.load();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(view.preparing(), true, "still preparing while streams_sources is in flight");
+  assert.equal(view.groups().length, 0);
+
+  // Once sources resolve, `preparingSources` clears and loading placeholder groups take over seamlessly.
+  releaseSources();
+  await firstLoad;
+  assert.equal(view.preparing(), false);
+  assert.equal(view.groups().length, 1);
+  assert.equal(view.groups()[0].isLoading, true);
+
+  // Refresh with no addons clears stale groups, sets `preparingSources`, then settles to NoAddonsInstalled.
+  gateActive = false;
+  nextSourcesResponse = { sources: [], emptyReason: "NoAddonsInstalled", embedded: null };
+  await view.load(true);
+  assert.equal(view.preparing(), false);
+  assert.equal(view.groups().length, 0);
+  assert.equal(view.emptyReason(), "NoAddonsInstalled");
 });

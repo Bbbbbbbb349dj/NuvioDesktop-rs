@@ -5,8 +5,6 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use nuvio_core::PlayerPlaybackSnapshot;
-use nuvio_trackers::WatchProgressPlaybackSession;
 use nuvio_trackers::mdblist::http::{system_now, tokio_sleep};
 use nuvio_trackers::simkl::api::system_jitter;
 use nuvio_trackers::simkl::sync::SimklApiSyncRemote;
@@ -18,7 +16,6 @@ use nuvio_trackers::simkl::{
     SimklConnectStart, SimklCredentialSource, SimklNetworkEngine, SimklPinOutcome, SimklPinPlan,
 };
 use nuvio_trackers::tracking_media::{TrackingRefreshIntent, TrackingScrobbleAction, TrackingScrobbleEvent};
-use nuvio_trackers::trakt::TraktScrobbleAction;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -468,46 +465,27 @@ pub fn simkl_disconnect(app: AppHandle, state: ActiveApi) -> SimklCardState {
     card_state(&bound)
 }
 
-/// Sends a Simkl scrobble (`start`, `pause` or `stop`) for the playback session when Simkl is
-/// connected (`SimklMutationRepository.scrobble` through `TrackingScrobbleCoordinator`).
-pub fn scrobble(
+/// Sends a Simkl scrobble (`start`, `pause` or `stop`) when Simkl is connected
+/// (`SimklMutationRepository.scrobble` through `TrackingScrobbleCoordinator`).
+pub(crate) async fn scrobble_now(
     app: &AppHandle,
-    progress: &WatchProgressPlaybackSession,
-    snapshot: &PlayerPlaybackSnapshot,
-    action: TraktScrobbleAction,
+    profile_id: i32,
+    action: TrackingScrobbleAction,
+    event: &TrackingScrobbleEvent,
 ) {
-    if snapshot.duration_ms <= 0 || !app.state::<SimklShell>().credentials_configured() {
+    if !app.state::<SimklShell>().credentials_configured() {
         return;
     }
-    let media = crate::mdblist_tracking::playback_reference(progress);
-    if !media.has_resolvable_identity() {
+    let Some(api) = app.state::<Shell>().active() else {
         return;
-    }
-    let progress_pct =
-        ((snapshot.position_ms.max(0) as f64 / snapshot.duration_ms as f64) * 100.0).clamp(0.0, 100.0) as f32;
-    let action = match action {
-        TraktScrobbleAction::Start => TrackingScrobbleAction::Start,
-        TraktScrobbleAction::Pause => TrackingScrobbleAction::Pause,
-        TraktScrobbleAction::Stop => TrackingScrobbleAction::Stop,
     };
-    let app = app.clone();
-    let profile_id = progress.profile_id;
-    tauri::async_runtime::spawn(async move {
-        let Some(api) = app.state::<Shell>().active() else {
-            return;
-        };
-        // `SimklMutationRepository.scrobble` only runs for the active profile.
-        if api.profile() != profile_id {
-            return;
-        }
-        let event = TrackingScrobbleEvent {
-            media,
-            progress_percent: f64::from(progress_pct),
-        };
-        if let Err(error) = crate::simkl_tracking::scrobble(&app, &api, action, event).await {
-            log::warn!("Simkl scrobble {} failed: {error}", action.wire_value());
-        }
-    });
+    // `SimklMutationRepository.scrobble` only runs for the active profile.
+    if api.profile() != profile_id {
+        return;
+    }
+    if let Err(error) = crate::simkl_tracking::scrobble(app, &api, action, event.clone()).await {
+        log::warn!("Simkl scrobble {} failed: {error}", action.wire_value());
+    }
 }
 
 #[cfg(test)]

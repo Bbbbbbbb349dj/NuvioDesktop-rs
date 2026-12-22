@@ -580,6 +580,7 @@ fn switch_to_downloaded_episode(
     replacement.is_server_restart = false;
     replacement.torrent = None;
     replacement.stream = None;
+    replacement.reopen = Some(super::lifecycle::Reopen::replacing(session));
     let app = app.clone();
     std::thread::spawn(move || {
         let host = app.state::<PlayerHost>();

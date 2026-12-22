@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import { desktopVerticalDragScroll } from "../desktopDragScroll";
   import { t } from "../i18n.svelte";
   import NuvioLoadingIndicator from "../NuvioLoadingIndicator.svelte";
   import CalendarHeader from "./CalendarHeader.svelte";
@@ -50,8 +51,6 @@
   let stickyEl: HTMLDivElement | null = $state(null);
   let headerHeight = $state(0);
   let settleTimer: ReturnType<typeof setTimeout> | undefined;
-  let touchY: number | null = null;
-  let touchActive = false;
 
   const showMonth = $derived(
     viewMode === "MONTH" && Object.keys(calendarState.daysByDate).length > 0,
@@ -75,31 +74,9 @@
     settleSoon();
   }
 
-  function handleTouchStart(event: TouchEvent) {
-    if (event.touches.length !== 1) return;
-    touchY = event.touches[0].clientY;
-    touchActive = false;
-  }
-
-  function handleTouchMove(event: TouchEvent) {
-    if (!showMonth || !scrollEl || event.touches.length !== 1 || touchY === null) return;
-    const currentY = event.touches[0].clientY;
-    const delta = touchY - currentY;
-    const canCollapse = delta > 0 && collapse.fraction < 1 && scrollEl.scrollTop <= 0;
-    const canExpand = delta < 0 && collapse.fraction > 0 && scrollEl.scrollTop <= 0;
-    if (!canCollapse && !canExpand) return;
-    collapse.move(delta);
-    touchY = currentY;
-    touchActive = true;
-    event.preventDefault();
-  }
-
-  function handleTouchEnd() {
-    touchY = null;
-    if (touchActive) {
-      touchActive = false;
-      settleSoon();
-    }
+  // `snapshotFlow { listState.isScrollInProgress }`: a month left halfway opens or closes.
+  function handleScrollInProgress(scrolling: boolean) {
+    if (!scrolling && showMonth) collapse.settle();
   }
 
   let lastViewMode: CalendarViewMode | null = null;
@@ -160,9 +137,10 @@
   aria-label={t("calendar_title")}
   bind:this={scrollEl}
   onwheel={handleWheel}
-  ontouchstart={handleTouchStart}
-  ontouchmove={handleTouchMove}
-  ontouchend={handleTouchEnd}
+  use:desktopVerticalDragScroll={{
+    connection: () => (showMonth ? collapse.connection : null),
+    onScrollInProgress: handleScrollInProgress,
+  }}
 >
   <div class="phone-sticky" bind:this={stickyEl} bind:clientHeight={headerHeight}>
     <CalendarHeader

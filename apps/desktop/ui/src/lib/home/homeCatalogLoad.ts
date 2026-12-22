@@ -86,12 +86,15 @@ interface SignatureExtra {
   isRequired: boolean;
   options: string[];
   optionsLimit: number | null;
+  defaultValue?: string | null;
 }
 interface SignatureCatalog {
   type: string;
   id: string;
   name: string;
   extra: SignatureExtra[];
+  extraRequired?: string[];
+  showInHome?: boolean | null;
 }
 interface SignatureManifest {
   id: string;
@@ -108,9 +111,13 @@ interface SignatureManifest {
 
 const MASK_64 = (1n << 64n) - 1n;
 
-/** `AddonCatalog.supportsPagination`: a `skip` extra, any case. */
-export function catalogSupportsPagination(catalog: { extra: { name: string }[] }): boolean {
-  return catalog.extra.some((extra) => extra.name.toLowerCase() === "skip");
+/** `AddonCatalog.supportsPagination`: a `skip` extra in either manifest form, any case. */
+export function catalogSupportsPagination(catalog: {
+  extra: { name: string }[];
+  extraRequired?: string[];
+}): boolean {
+  const skip = (name: string) => name.trim().toLowerCase() === "skip";
+  return catalog.extra.some((extra) => skip(extra.name)) || (catalog.extraRequired ?? []).some(skip);
 }
 
 /**
@@ -161,7 +168,10 @@ export function homeCatalogDescriptorSignature(
     addBool(extra.isRequired);
     extra.options.forEach(addText);
     addInt(extra.optionsLimit);
+    addText(extra.defaultValue);
   }
+  (catalog.extraRequired ?? []).forEach(addText);
+  addInt(catalog.showInHome === null || catalog.showInHome === undefined ? null : catalog.showInHome ? 1 : 0);
   return hash.toString(16);
 }
 

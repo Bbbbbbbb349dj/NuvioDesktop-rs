@@ -5,6 +5,7 @@
 
 pub mod addons;
 pub mod app_feature_policy;
+pub mod app_user_agent;
 pub mod badges;
 pub mod collections;
 pub mod deep_link;

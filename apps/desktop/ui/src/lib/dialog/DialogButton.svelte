@@ -12,18 +12,22 @@
     style = "secondary",
     enabled = true,
     loading = false,
+    wide = false,
   }: {
     text: string;
     onclick: () => void;
     style?: "primary" | "secondary" | "destructive";
     enabled?: boolean;
     loading?: boolean;
+    /** `Modifier.fillMaxWidth().height(52.dp)`, as the party join button. */
+    wide?: boolean;
   } = $props();
 </script>
 
 <button
   type="button"
   class="dialog-button {style}"
+  class:wide
   disabled={!enabled || loading}
   {onclick}
 >
@@ -53,6 +57,11 @@
     line-height: calc(18px * var(--nuvio-font-scale));
     font-weight: 600;
     cursor: pointer;
+  }
+
+  .dialog-button.wide {
+    width: 100%;
+    height: 52px;
   }
 
   .dialog-button-label {

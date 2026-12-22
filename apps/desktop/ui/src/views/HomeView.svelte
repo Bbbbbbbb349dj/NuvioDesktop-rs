@@ -10,9 +10,14 @@
   import { t } from "../lib/i18n.svelte";
   import { addonDisplayTitle } from "../lib/addonDisplayTitle";
   import { APP_FEATURE_POLICY } from "../lib/appFeaturePolicy";
+  import { createUiTiming } from "../lib/uiTiming";
 
   import { cloudRevision, onCloudChange } from "../lib/cloud.svelte";
   import { session } from "../lib/session.svelte";
+  import {
+    shouldShowContinueWatching,
+    takeWarmContinueWatching,
+  } from "../lib/home/continueWatchingWarm";
   import { onDestroy, onMount, untrack } from "svelte";
   import { fade } from "svelte/transition";
   import { fastOutSlowInEasing } from "../lib/easing";
@@ -27,6 +32,7 @@
     collectionSourcePage,
     collectionsList,
     continueWatchingItems,
+    type ContinueWatchingRows,
     calendarPremieresGet,
     calendarRefresh,
     continueWatchingOpensDetails,
@@ -36,8 +42,7 @@
     playbackAvailability,
     streamAutoPlayEffectivelyEnabled,
     streamAutoPlaySettingsGet,
-    homeCatalogSettings,
-    setHomeCatalogSettings,
+    homeLayoutBackend,
     serversHomeDefinitions,
     homeHeroMeta,
     imageUrl,
@@ -74,9 +79,9 @@
     catalogDefaultTitle,
     homeCatalogState,
     normalizeHomeCatalogSettings,
-    usableCatalog,
     type HomeCatalogDefinition,
   } from "../lib/homeCatalog";
+  import { normalizeStoredLayout } from "../lib/homeLayoutStore";
   import {
     cloudLibraryState,
     ensureCloudLibraryLoaded,
@@ -84,9 +89,11 @@
   } from "../lib/cloudLibrary.svelte";
   import FullscreenActionButton from "../lib/FullscreenActionButton.svelte";
   import DetailRatingsRow from "../lib/details/DetailRatingsRow.svelte";
-  import { desktopDragSwipe } from "../lib/desktopDragScroll";
+  import { ratingLogo } from "../lib/details/ratingDisplay";
+  import { desktopDragSwipe, desktopVerticalDragScroll } from "../lib/desktopDragScroll";
+  import { resolveHeroTargetPage } from "../lib/home/homeHeroPager";
   import HomeBackdrop from "../lib/home/HomeBackdrop.svelte";
-  import { featherArtworkMask } from "../lib/home/homeBackdrop";
+  import { featherArtworkMask, snapToDevicePixelsOnLinux } from "../lib/home/homeBackdrop";
   import { heroBackdropScrollMotion } from "../lib/home/heroScrollMotion";
   import {
     HeroStretchState,
@@ -94,7 +101,11 @@
     heroStretchZoom,
   } from "../lib/heroStretch.svelte";
   import HomeCatalogRowSection from "../lib/home/HomeCatalogRowSection.svelte";
-  import { showNoSources as computeShowNoSources, initialContentReady as computeInitialContentReady } from "../lib/home/homeInitialContent";
+  import {
+    showNoSources as computeShowNoSources,
+    initialContentReady as computeInitialContentReady,
+    shouldShowInitialHomeLoading,
+  } from "../lib/home/homeInitialContent";
   import { episodeFocusFromContinueWatching } from "../lib/details/episodeFocus";
   import HomeCollectionRowSection from "../lib/home/HomeCollectionRowSection.svelte";
   import { collectionFolderCardSize } from "../lib/home/collectionFolderCard";
@@ -154,6 +165,11 @@
   import HomeSkeletonRow from "../lib/home/HomeSkeletonRow.svelte";
   import { originalTmdbImageUrl } from "../lib/dominantColor";
   import { filterReleasedItems } from "../lib/release";
+  import {
+    canBeRequestedWith,
+    requiredGenreDefault,
+    shouldShowOnHome,
+  } from "../lib/addonCatalogRequirements";
   import type { PosterCardStyle } from "../lib/theme";
   import { isCancelledFailure, serverFailureText } from "../lib/servers/serverUi.svelte";
 
@@ -186,6 +202,7 @@
     onSeeAll: (request: {
       manifestUrl: string;
       catalog: AddonCatalog;
+      genre?: string | null;
       title: string;
       subtitle: string;
       posterScreen?: "home" | "library" | "collections";
@@ -269,33 +286,44 @@
   const showNoSources = $derived(
     computeShowNoSources(hasAddons, hasServerLibraries, hasRenderableCollectionRows),
   );
+  // `addonSignals.manifestsLoading`: an addon manifest is still being fetched.
+  let addonManifestsLoading = $state(false);
+  // `isInitialHomeContentLoading` = `shouldShowInitialHomeLoading(...)`.
+  const isInitialHomeContentLoading = $derived(
+    shouldShowInitialHomeLoading(homeRows.length > 0, addonManifestsLoading, loading),
+  );
   const initialContentReady = $derived(
-    computeInitialContentReady(homeRows.length > 0, showNoSources, loading),
+    computeInitialContentReady(homeRows.length > 0, showNoSources, isInitialHomeContentLoading),
   );
   let initialContentReported = false;
   $effect(() => {
     if (initialContentReported || !initialContentReady) return;
     initialContentReported = true;
     onInitialContentRendered?.();
+    // TST-31: the launch screen lifts on this; what Continue Watching shows at that moment.
+    const shown = continueWatching.length + upcoming.length;
+    requestAnimationFrame(() => homeTiming("initial content shown, continue watching", shown));
   });
 
   // `isInitialHomeContentLoading`: skeleton rows only while nothing can be shown yet.
-  const initialHomeLoading = $derived(loading && homeRows.length === 0);
+  const initialHomeLoading = $derived(isInitialHomeContentLoading);
   const hero = $derived(heroSlides[heroIndex] ?? null);
   const heroShown = $derived(hero !== null && (catalogSettings?.heroEnabled ?? true));
   $effect(() => {
     if (catalogSettings) homeHeroSetting.enabled = catalogSettings.heroEnabled;
   });
+  // `isResolvingHeroSources = addonManifestsLoading || homeUiState.isLoading`.
+  const isResolvingHeroSources = $derived(addonManifestsLoading || loading);
   // `shouldShowHomeHeroSlot`: the hero slot exists while hero sources resolve or rows exist.
   const showHeroSlot = $derived(
     (catalogSettings?.heroEnabled ?? true) &&
       (heroSlides.length > 0 ||
-        loading ||
+        isResolvingHeroSources ||
         homeRows.length > 0),
   );
 
   // `showHeroSkeleton`: the slot is shown, no hero item yet and the hero sources still resolve.
-  const showHeroSkeleton = $derived(showHeroSlot && heroSlides.length === 0 && loading);
+  const showHeroSkeleton = $derived(showHeroSlot && heroSlides.length === 0 && isResolvingHeroSources);
 
   // `MaintainHomeScrollPosition`: reset to the top on a profile change, or when the hero slot
   // appears before the list has scrolled.
@@ -317,8 +345,6 @@
   let heroWidth = $state(0);
   const HERO_BACKGROUND_PARALLAX = 0.055;
   const HERO_CONTENT_PARALLAX = 0.18;
-  const HERO_SWIPE_THRESHOLD_FRACTION = 0.16;
-  const HERO_SWIPE_VELOCITY_THRESHOLD = 300;
   const heroSettled = $derived(!heroDragging && !heroAnimating);
 
   function wrapSlideIndex(page: number, len: number): number {
@@ -406,23 +432,10 @@
   }
 
   function onHeroDragEnd(dx: number, velocityPxPerSec: number, width: number) {
-    const effectiveWidth = Math.max(1, width || heroWidth);
-    const fraction = -dx / effectiveWidth;
     const basePage = Math.round(heroDragStartPos);
-    const commitNext =
-      fraction >= HERO_SWIPE_THRESHOLD_FRACTION ||
-      (fraction > 0.04 && velocityPxPerSec <= -HERO_SWIPE_VELOCITY_THRESHOLD);
-    const commitPrev =
-      fraction <= -HERO_SWIPE_THRESHOLD_FRACTION ||
-      (fraction < -0.04 && velocityPxPerSec >= HERO_SWIPE_VELOCITY_THRESHOLD);
+    const targetPage = resolveHeroTargetPage(basePage, dx, velocityPxPerSec, Math.max(1, width || heroWidth));
     heroDragging = false;
-    if (commitNext) {
-      animateHeroTo(basePage + 1, 340);
-    } else if (commitPrev) {
-      animateHeroTo(basePage - 1, 340);
-    } else {
-      animateHeroTo(basePage, 280);
-    }
+    animateHeroTo(targetPage, targetPage === basePage ? 280 : 340);
   }
 
   onDestroy(() => {
@@ -456,13 +469,18 @@
   // exists and the page is at the top, and only for wheel events of the Home list itself (not a
   // panel or dialog above it, RHS-01). It changes the hero height/zoom, never the page scroll.
   let homeRoot = $state<HTMLElement | null>(null);
+  // TST-10/11: the Home list's mouse and touch drag (`nuvioDesktopDragScroll` on `NuvioScreen`)
+  // dispatches through the same `HeroStretchOverscroll` connection.
+  let heroStretchState: HeroStretchState | null = null;
+  let dragScrolling = false;
   onMount(() => {
     const stretch = new HeroStretchState({
       isEnabled: () => screenActive && showHeroSlot,
       isAtTop: () => window.scrollY <= 0,
-      isScrollInProgress: () => pageScrolling,
+      isScrollInProgress: () => pageScrolling || dragScrolling,
       onChange: (value) => (heroStretchPx = value),
     });
+    heroStretchState = stretch;
     const unbind = bindHeroStretchWheel(stretch, window, { root: () => homeRoot });
     return () => {
       unbind();
@@ -780,7 +798,7 @@
   const heroStyle = $derived(
     [
       `--hero-height:${heroHeightPx}px`,
-      `--hero-backdrop-height:${heroBackdropHeightPx}px`,
+      `--hero-backdrop-height:${snapToDevicePixelsOnLinux(heroBackdropHeightPx)}px`,
       `--hero-stretch:${Math.max(0, heroStretchPx)}px`,
       `--hero-pad-x:${Math.round(lerp(pagePadding(viewportWidth), 120, ultrawide))}px`,
       `--hero-pad-bottom:${Math.round(lerp(40, 192, ultrawide))}px`,
@@ -792,6 +810,7 @@
   // and language) and, with MDBList ratings on the hero (`isActive && showOnHero`), its ratings.
   // Details fetch four at a time; stale generations are dropped.
   let showMdbListRatings = $state(false);
+  let ratingOrder = $state<string[]>([]);
   let showOverallRatings = $state(true);
   let heroRatings = $state<Record<string, MetaExternalRating[]>>({});
   let heroDetails = $state<Record<string, MetaDetails>>({});
@@ -818,15 +837,18 @@
     if (generation !== heroMetaGeneration) return;
     let show = false;
     let showImdb = true;
+    let order: string[] = [];
     try {
       const [settings, screen] = await Promise.all([mdblistSettingsGet(), metaScreenSettingsGet()]);
       show = settings.enabled && settings.showOnHero && (settings.apiKey.trim() !== "" || settings.accountScope !== null);
       showImdb = screen.showOverallRatings;
+      order = settings.ratingOrder;
     } catch (failure) {
       console.warn("hero meta settings failed", failure);
     }
     if (generation !== heroMetaGeneration) return;
     showMdbListRatings = show;
+    ratingOrder = order;
     showOverallRatings = showImdb;
     const keys = new Set(items.map((item) => `${item.type}:${item.id}`));
     heroRatings = Object.fromEntries(Object.entries(heroRatings).filter(([key]) => keys.has(key)));
@@ -924,16 +946,22 @@
 
   // Pulled addons or Home layout reload the rows (`HomeRepository` follows both).
   onCloudChange(["addons", "home", "servers"], () => void load());
+  // `toHomeAddonSignals`: a manifest refresh started or ended (loading and error state).
+  onCloudChange(["addonState"], () => void refreshAddonSignals());
   // A pulled settings blob may carry new Continue Watching preferences.
   onCloudChange(["settings"], () => void loadContinueWatching());
 
+  // TST-31: the rows the profile gate loaded before Main (`warmProfileBoundRepositories`), for
+  // Home's first render (`HomeScreen.kt:374-510`); Home's own loads replace them.
+  const warmContinueWatching = takeWarmContinueWatching<ContinueWatchingRows>(session.profile);
   // Continue Watching follows the stored progress (`WatchProgressRepository.uiState`).
-  let continueWatching = $state<ContinueWatchingItem[]>([]);
+  let continueWatching = $state<ContinueWatchingItem[]>(warmContinueWatching?.rows.items ?? []);
   // `shuffleVisit`: one visit per Home screen mount, retained across refreshes and bumped
-  // when the window becomes active again (ScreenActivityEffect).
-  let shuffleVisit = $state(Date.now());
+  // when the window becomes active again (ScreenActivityEffect). The gate's rows were shuffled
+  // for this visit.
+  let shuffleVisit = $state(warmContinueWatching?.visit ?? Date.now());
   // `splitUpcomingItems` and the preferences the rows were built with.
-  let upcoming = $state<ContinueWatchingItem[]>([]);
+  let upcoming = $state<ContinueWatchingItem[]>(warmContinueWatching?.rows.upcoming ?? []);
   const hasContinueWatchingRows = $derived(continueWatching.length > 0 || upcoming.length > 0);
   function enrichCloudContinueWatching(item: ContinueWatchingItem): ContinueWatchingItem {
     if (item.parentMetaType.toLowerCase() !== "cloud") return item;
@@ -956,7 +984,9 @@
   }
   const homeContinueWatching = $derived(continueWatching.map(enrichCloudContinueWatching));
   const homeUpcoming = $derived(upcoming.map(enrichCloudContinueWatching));
-  let continueWatchingPreferences = $state<ContinueWatchingPreferences | null>(null);
+  let continueWatchingPreferences = $state<ContinueWatchingPreferences | null>(
+    warmContinueWatching?.rows.preferences ?? null,
+  );
   // `selectedContinueWatchingForActions` with its `selectedContinueWatchingZoomAnchor`.
   let continueWatchingActions = $state<{
     item: ContinueWatchingItem;
@@ -1048,6 +1078,28 @@
     });
   }
   let continueWatchingGeneration = 0;
+  // The load whose rows are on screen: 0 none yet, -1 the gate's rows.
+  let continueWatchingShown = warmContinueWatching ? -1 : 0;
+  // TST-31: Home's first frame and each change of the Continue Watching rows, in ms since the
+  // page started (and the app's start in the log).
+  const homeTiming = createUiTiming("home", 0);
+  let continueWatchingSignature: string | null = null;
+  function logContinueWatchingRows(items: ContinueWatchingItem[], more: ContinueWatchingItem[]) {
+    const signature = [...items, ...more].map((item) => `${item.parentMetaId}:${item.videoId}`).join("|");
+    if (signature === continueWatchingSignature) return;
+    const first = continueWatchingSignature === null;
+    continueWatchingSignature = signature;
+    const count = items.length + more.length;
+    requestAnimationFrame(() =>
+      homeTiming(first ? "continue watching rows first shown" : "continue watching rows changed", count),
+    );
+  }
+  onMount(() => {
+    requestAnimationFrame(() => homeTiming("first frame", continueWatching.length + upcoming.length));
+    if (warmContinueWatching) {
+      logContinueWatchingRows(warmContinueWatching.rows.items, warmContinueWatching.rows.upcoming);
+    }
+  });
   let listening = $state(false);
   const online = $derived(networkStatus.condition === "Online");
   const stopProgressEvents: (() => void)[] = [];
@@ -1086,9 +1138,13 @@
     const current = ++continueWatchingGeneration;
     try {
       const rows = await continueWatchingItems(refresh, online, shuffleVisit);
-      if (current !== continueWatchingGeneration) return;
+      if (destroyed) return;
+      const latest = continueWatchingGeneration;
+      if (!shouldShowContinueWatching(current, latest, continueWatchingShown)) return;
+      continueWatchingShown = current;
       continueWatching = rows.items;
       upcoming = rows.upcoming;
+      logContinueWatchingRows(rows.items, rows.upcoming);
       clearTimeout(premiereReloadTimer);
       if (rows.premiereNextChangeMs !== null) {
         const delay = Math.min(Math.max(rows.premiereNextChangeMs - Date.now() + 1000, 1000), 6 * 60 * 60 * 1000);
@@ -1275,14 +1331,40 @@
       buildCollectionDefinitions(nextCollections),
     );
     catalogSettings = normalized;
-    if (!sameSettings(normalized, previous)) {
+    if (!sameSettings(normalized, previous)) await saveNormalizedSettings();
+  }
+
+  // `HomeCatalogSettingsRepository` normalizes its one live copy, so `syncCatalogs` and
+  // `syncCollections` never write an old layout and never push. The Home here holds a copy read
+  // earlier, and the start-up pull can store the account's layout meanwhile (the collections pull
+  // runs beside the Home layout pull). `normalizeStoredLayout` normalizes the newest stored copy,
+  // writes it only if that copy is still the stored one and keeps it on this device (LAY-01,
+  // LAY-02); one write at a time, for the profile this Home shows (LAY-03).
+  let settingsWrites: Promise<void> = Promise.resolve();
+  let settingsWriteToken = 0;
+  let layoutProfile: number | null = null;
+
+  function saveNormalizedSettings(): Promise<void> {
+    const token = ++settingsWriteToken;
+    settingsWrites = settingsWrites.then(async () => {
+      if (destroyed) return;
       try {
-        const saved = await setHomeCatalogSettings(normalized);
-        if (!destroyed) catalogSettings = saved;
+        const stored = await normalizeStoredLayout(
+          homeLayoutBackend,
+          (settings) =>
+            normalizeHomeCatalogSettings(
+              settings,
+              catalogDefinitions,
+              buildCollectionDefinitions(homeCollections),
+            ),
+          layoutProfile,
+        );
+        if (stored && !destroyed && token === settingsWriteToken) catalogSettings = stored.settings;
       } catch (failure) {
-        console.warn("home collection settings sync failed", failure);
+        console.warn("home settings normalize save failed", failure);
       }
-    }
+    });
+    return settingsWrites;
   }
 
   /** `HomeCatalogDefinition`: one addon or server catalog the Home can load. */
@@ -1294,6 +1376,8 @@
     manifestUrl: string;
     owner: string;
     catalog: AddonCatalog;
+    /** `HomeCatalogDefinition.genre`: the required genre's default, sent with Home requests. */
+    genre: string | null;
     server: boolean;
     cacheKey: string;
   }
@@ -1500,12 +1584,17 @@
         if (!catalogSource) return [];
         const resolved = findCollectionCatalog(addons, catalogSource);
         if (!resolved) return [];
+        // `HomeRepository.kt:576-578`: the source's genre, else the catalog's required default.
+        const genre = catalogSource.genre?.trim()
+          ? catalogSource.genre
+          : requiredGenreDefault(resolved.catalog);
+        if (!canBeRequestedWith(resolved.catalog, genre)) return [];
         try {
           const page = await catalogFetch({
             manifestUrl: resolved.addon.manifestUrl,
             kind: catalogSource.type,
             catalogId: catalogSource.catalogId,
-            genre: catalogSource.genre,
+            genre,
             skip: null,
             requestId: `home-collection-hero:${catalogRouteKey(source)}`,
           });
@@ -1537,6 +1626,7 @@
         manifestUrl: definition.manifestUrl,
         kind: definition.catalog.type,
         catalogId: definition.catalog.id,
+        genre: definition.genre,
         skip: 0,
         requestId: `home:${definition.key}`,
       });
@@ -1572,6 +1662,25 @@
     }
   }
 
+  /** The manifest loading and error parts of `toHomeAddonSignals`. */
+  function applyAddonSignals(addons: ManagedAddon[]) {
+    addonManifestsLoading = addons.some((addon) => addon.isRefreshing);
+    const failedManifests = addons.filter(
+      (addon) => addon.enabled && !addon.manifest && addon.errorMessage,
+    );
+    manifestError = failedManifests[0]?.errorMessage ?? null;
+    failedManifestUrls = failedManifests.map((addon) => addon.manifestUrl);
+  }
+
+  async function refreshAddonSignals() {
+    try {
+      const addons = await addonList();
+      if (!destroyed) applyAddonSignals(addons);
+    } catch {
+      // The next load reads them again.
+    }
+  }
+
   /**
    * `HomeRepository.refresh`. The rows already loaded stay on screen while a reload runs; the same
    * catalogs only publish again unless `force`; up to four catalogs load at a time and the rows
@@ -1580,12 +1689,14 @@
    */
   async function load(force = false) {
     const generation = ++setupGeneration;
+    // TST-28: whether Home fetched its catalogs or kept the loaded rows, and how long it took.
+    const timing = createUiTiming("home catalogs");
     error = "";
     let setup;
     try {
       setup = await Promise.all([
         addonList(),
-        homeCatalogSettings(),
+        homeLayoutBackend.read(),
         collectionsList(),
         ensureCustomPosterLoaded(),
         serversHomeDefinitions(),
@@ -1598,21 +1709,19 @@
       return;
     }
     if (generation !== setupGeneration || destroyed) return;
-    const [addons, settings, collectionsNow, , serverDefs] = setup;
+    const [addons, layout, collectionsNow, , serverDefs] = setup;
+    const settings = layout.settings;
+    layoutProfile = layout.profile;
     homeCollections = collectionsNow;
     const active = addons.filter((addon) => addon.enabled && addon.manifest);
     hasAddons = active.length > 0;
-    const failedManifests = addons.filter(
-      (addon) => addon.enabled && !addon.manifest && addon.errorMessage,
-    );
-    manifestError = failedManifests[0]?.errorMessage ?? null;
-    failedManifestUrls = failedManifests.map((addon) => addon.manifestUrl);
+    applyAddonSignals(addons);
 
     const seenKeys = new Set<string>();
     const addonDefinitions: HomeLoadDefinition[] = [];
     for (const addon of active) {
       const manifest = addon.manifest!;
-      for (const catalog of manifest.catalogs.filter(usableCatalog)) {
+      for (const catalog of manifest.catalogs.filter(shouldShowOnHome)) {
         const key = `${manifest.id}:${catalog.type}:${catalog.id}`;
         // `distinctBy(HomeCatalogDefinition::key)`.
         if (seenKeys.has(key)) continue;
@@ -1625,6 +1734,7 @@
           manifestUrl: manifest.transportUrl,
           owner: manifest.transportUrl,
           catalog,
+          genre: requiredGenreDefault(catalog),
           server: false,
           cacheKey: homeCatalogCacheKey(
             key,
@@ -1636,6 +1746,7 @@
     const serverRows: HomeLoadDefinition[] = serverDefinitionsList(serverDefs).map((definition) => ({
       ...definition,
       catalogName: definition.catalog.name ?? "",
+      genre: null,
       cacheKey: homeCatalogCacheKey(definition.key, ""),
     }));
     hasServerLibraries = serverRows.length > 0;
@@ -1652,27 +1763,33 @@
       buildCollectionDefinitions(collectionsNow),
     );
     catalogSettings = normalizedSettings;
-    if (!sameSettings(normalizedSettings, settings)) {
-      void setHomeCatalogSettings(normalizedSettings)
-        .then((saved) => {
-          if (!destroyed) catalogSettings = saved;
-        })
-        .catch((failure) => console.warn("home settings normalize save failed", failure));
-    }
+    if (!sameSettings(normalizedSettings, settings)) void saveNormalizedSettings();
 
     currentDefinitions = requests;
     const requestCacheKeys = new Set(requests.map((definition) => definition.cacheKey));
     cachedSections = new Map([...cachedSections].filter(([cacheKey]) => requestCacheKeys.has(cacheKey)));
     const requestKey = homeCatalogRequestKey([...requestCacheKeys]);
     currentRequestKey = requestKey;
-    if (!force && activeRequestKey === requestKey && loading) return;
+    if (!force && activeRequestKey === requestKey && loading) {
+      timing("same catalogs already loading", requests.length);
+      return;
+    }
     if (!force && loadedRequestKey === requestKey && !loading) {
       // Same catalogs as the rows already loaded: show the new settings without fetching again
       // (`applyCurrentSettings`, which also re-checks the collection hero fallback).
+      timing("rows reused for the same catalogs", requests.length);
       publishCurrentState(false);
       void ensureCollectionHeroFallback(active, false);
       return;
     }
+    timing(
+      force
+        ? "fetching on refresh"
+        : loadedRequestKey === null && activeRequestKey === null
+          ? "fetching on first load"
+          : "fetching for changed catalogs",
+      requests.length,
+    );
     loadedRequestKey = null;
     activeRequestKey = requestKey;
     const loadToken = ++activeLoad;
@@ -1746,6 +1863,7 @@
           heroSourcesPublished,
         })
       ) {
+        if (!firstRowsPublished) timing("first rows shown", loadedSections.size);
         publishCurrentState(true, heroSourcesResolved);
         heroSourcesPublished = heroSourcesResolved;
         firstRowsPublished = true;
@@ -1757,6 +1875,7 @@
     lastErrorMessage = firstErrorMessage;
     activeRequestKey = null;
     loadedRequestKey = requestKey;
+    timing("catalogs done", attempted.size);
     publishCurrentState(false);
     void ensureCollectionHeroFallback(active, true);
     if (desktopContinuations.size > 0) {
@@ -1792,6 +1911,7 @@
                 manifestUrl: definition.manifestUrl,
                 kind: definition.catalog.type,
                 catalogId: definition.catalog.id,
+                genre: definition.genre,
                 skip,
                 requestId: `home-rest:${definition.key}:${skip}`,
               });
@@ -1939,6 +2059,11 @@
 <section
   class="home"
   bind:this={homeRoot}
+  use:desktopVerticalDragScroll={{
+    scroller: "window",
+    connection: () => (screenActive && showHeroSlot ? heroStretchState : null),
+    onScrollInProgress: (active) => (dragScrolling = active),
+  }}
   bind:clientWidth={homeWidth}
   style={`--page-pad-x:${pagePadding(viewportWidth)}px`}
   style:padding-top="{showHeroSlot ? 0 : (topChromePadding ?? 10)}px"
@@ -2042,7 +2167,7 @@
                   {#if info.imdbPrimary}
                     <span class="meta-dot"></span>
                     <span class="imdb-rating">
-                      {#if APP_FEATURE_POLICY.imdbRatingLogoEnabled}<img class="imdb-logo" src="/images/rating_imdb.png" alt={t("source_imdb")} />{/if}{info.imdbPrimary}
+                      {#if APP_FEATURE_POLICY.imdbRatingLogoEnabled}<img class="imdb-logo" {...ratingLogo("rating_imdb")} alt={t("source_imdb")} />{/if}{info.imdbPrimary}
                     </span>
                   {/if}
                 </span>
@@ -2059,7 +2184,7 @@
                     {#if info.imdbSecondary}
                       {#if info.badges.length > 0}<span class="meta-dot"></span>{/if}
                       <span class="imdb-rating">
-                        {#if APP_FEATURE_POLICY.imdbRatingLogoEnabled}<img class="imdb-logo" src="/images/rating_imdb.png" alt={t("source_imdb")} />{/if}{info.imdbSecondary}
+                        {#if APP_FEATURE_POLICY.imdbRatingLogoEnabled}<img class="imdb-logo" {...ratingLogo("rating_imdb")} alt={t("source_imdb")} />{/if}{info.imdbSecondary}
                       </span>
                     {/if}
                     {#if info.language}
@@ -2069,7 +2194,7 @@
                   </span>
                 {/if}
                 {#if info.ratings.length > 0}
-                  <DetailRatingsRow ratings={info.ratings} />
+                  <DetailRatingsRow ratings={info.ratings} order={ratingOrder} />
                 {/if}
               </span>
               {#if layer.slide.description?.trim()}
@@ -2242,6 +2367,7 @@
                         onSeeAll({
                           manifestUrl: shelf.manifestUrl,
                           catalog: shelf.catalog,
+                          genre: requiredGenreDefault(shelf.catalog),
                           title: shelf.title,
                           subtitle: shelf.addon,
                         })
@@ -2327,6 +2453,16 @@
     inset: auto 0 0;
     height: 300px;
     background: linear-gradient(180deg, transparent, var(--hero-fade-color, var(--nuvio-bg)));
+  }
+
+  /* LXV-06: the backdrop images are 3D-transformed layers, and WebKitGTK clips them to the
+     frame rounded out to device pixels, while this fade, painted with the frame, can stop short
+     of the frame's last device row: the images then show there as a thin bright line across the
+     window, under the rows. As a 3D layer the fade gets the same clip, and 4 px past the frame
+     (which clips them) it covers that row; at the frame's bottom edge it is 296/300 opaque. */
+  :global(:root[data-platform="linux"]) .hero-bottom-fade {
+    bottom: -4px;
+    transform: translateZ(0);
   }
 
   .hero-scroll-fade {

@@ -43,7 +43,7 @@ fn configured(catalogs: Vec<Catalog>, s: &HomeCatalogSettings, hero: &[String]) 
         let key = settings::catalog_key(c);
         s.items.iter().find(|p| p.key == key)
     };
-    let eligible = catalogs.into_iter().filter(|c| !c.entry.has_required_extra());
+    let eligible = catalogs.into_iter().filter(|c| c.entry.shows_on_home());
     eligible
         .into_iter()
         .filter_map(|catalog| {

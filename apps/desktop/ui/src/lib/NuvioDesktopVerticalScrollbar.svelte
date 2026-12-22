@@ -56,7 +56,11 @@
       : 0,
   );
   const maxScroll = $derived(Math.max(0, metrics.scrollHeight - metrics.clientHeight));
-  const visible = $derived(maxScroll > 0 && thumbHeight < frame.height);
+  // At Linux's fractional page zoom a container that exactly fills the window reports a
+  // `scrollHeight` rounded one pixel above its `clientHeight`; Compose sees no overflow there and
+  // hides the thumb, so a single pixel does not count on Linux (LXV-26).
+  const scrollSlack = document.documentElement.dataset.platform === "linux" ? 1 : 0;
+  const visible = $derived(maxScroll > scrollSlack && thumbHeight < frame.height);
   const thumbOffset = $derived(
     maxScroll > 0 ? (metrics.scrollTop / maxScroll) * (frame.height - thumbHeight) : 0,
   );
@@ -161,6 +165,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="scrollbar"
+    data-drag-scroll-ignore
     style:left="{frame.left}px"
     style:top="{frame.top}px"
     style:height="{frame.height}px"
