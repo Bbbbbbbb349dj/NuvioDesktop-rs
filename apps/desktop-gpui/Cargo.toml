@@ -35,6 +35,7 @@ nuvio-storage = { path = "../../crates/nuvio-storage" }
 nuvio-secret-store = { path = "../../crates/nuvio-secret-store" }
 nuvio-sync = { path = "../../crates/nuvio-sync" }
 nuvio-trackers = { path = "../../crates/nuvio-trackers" }
+nuvio-gpui-tracking = { path = "tracking" }
 log = "0.4"
 serde = {version="1", features=["derive"]}
 serde_json = "1"
@@ -42,6 +43,7 @@ sha2 = "0.10"
 futures = "0.3"
 url = "2"
 dirs = "6"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 uuid = {version = "1", features = ["v4"]}
 # What the scaled window (`ui_scale.rs`) hands on; the versions GPUI itself uses.
 raw-window-handle = "0.6"
