@@ -1,0 +1,115 @@
+{
+  "objects": [
+    {
+      "component": "mpv",
+      "linked_object": "libmpv-2.dll.p/osdep_windows_utils.c.obj",
+      "object_sha256": "51631154947c2856058c7969cd2ec3dba4b98062515201e4d2e50fdd3c362e39",
+      "observed_named_headers": [
+        "usr/lib/gcc/x86_64-w64-mingw32ucrt/14/include/stdint.h",
+        "usr/share/mingw-w64/include/stdint.h",
+        "usr/share/mingw-w64/include/stdio.h",
+        "usr/share/mingw-w64/include/winbase.h",
+        "usr/share/mingw-w64/include/windows.h",
+        "usr/share/mingw-w64/include/winnt.h"
+      ],
+      "valid_dep_log_header": "libmpv-2.dll.p/osdep_windows_utils.c.obj: #deps 282, deps mtime 1797944339266601289 (VALID)"
+    },
+    {
+      "component": "placebo",
+      "linked_object": "src/libplacebo-387.dll.p/meson-generated_.._renderer.c.obj",
+      "object_sha256": "f9120b80a6960ac2870f61b3a828107f8a49e13fd0fa408538b47c4dc83762e0",
+      "observed_named_headers": [
+        "usr/lib/gcc/x86_64-w64-mingw32ucrt/14/include/stdint.h",
+        "usr/share/mingw-w64/include/math.h",
+        "usr/share/mingw-w64/include/stdint.h",
+        "usr/share/mingw-w64/include/stdio.h",
+        "usr/share/mingw-w64/include/winbase.h",
+        "usr/share/mingw-w64/include/windows.h",
+        "usr/share/mingw-w64/include/winnt.h"
+      ],
+      "valid_dep_log_header": "src/libplacebo-387.dll.p/meson-generated_.._renderer.c.obj: #deps 258, deps mtime 1797943854941135520 (VALID)"
+    },
+    {
+      "component": "harfbuzz",
+      "linked_object": "src/libharfbuzz-0.dll.p/hb-ft.cc.obj",
+      "object_sha256": "6ab76b04f3baf05f8741248c192df25a7201e3271331a48c3ea388523476bca7",
+      "observed_named_headers": [
+        "usr/lib/gcc/x86_64-w64-mingw32ucrt/14/include/stdint.h",
+        "usr/share/mingw-w64/include/math.h",
+        "usr/share/mingw-w64/include/stdint.h",
+        "usr/share/mingw-w64/include/stdio.h",
+        "usr/share/mingw-w64/include/wchar.h",
+        "usr/share/mingw-w64/include/winbase.h",
+        "usr/share/mingw-w64/include/windows.h",
+        "usr/share/mingw-w64/include/winnt.h"
+      ],
+      "valid_dep_log_header": "src/libharfbuzz-0.dll.p/hb-ft.cc.obj: #deps 523, deps mtime 1797944065022187459 (VALID)"
+    }
+  ],
+  "packages": [
+    {
+      "control": {
+        "Built-Using": "gcc-14 (= 14.2.0-19)",
+        "Package": "gcc-mingw-w64-ucrt64",
+        "Source": "gcc-mingw-w64 (27)",
+        "Version": "14.2.0-19+27+b1"
+      },
+      "headers": [
+        {
+          "bytes": 328,
+          "member": "usr/lib/gcc/x86_64-w64-mingw32ucrt/14/include/stdint.h",
+          "sha256": "86a7914ab7d6a18465a6fb9a7b54f945cad604fdbf3ca0d10e4e0254e0037911"
+        }
+      ],
+      "package": "gcc-mingw-w64-ucrt64",
+      "package_sha256": "7436f2166611b3c9f35dcf69ae88ccac1fd8520576d91be3aabae68bcd561752"
+    },
+    {
+      "control": {
+        "Package": "mingw-w64-common",
+        "Source": "mingw-w64",
+        "Version": "12.0.0-5"
+      },
+      "headers": [
+        {
+          "bytes": 54343,
+          "member": "usr/share/mingw-w64/include/math.h",
+          "sha256": "2cc61ccb099ecff94ab314523e185b782f2ea5a7ee9545a14f40607d0a19e908"
+        },
+        {
+          "bytes": 6412,
+          "member": "usr/share/mingw-w64/include/stdint.h",
+          "sha256": "d622b8a9acd4a6ff0d0ab33b4d77d83af31f46035660bdcb9c2aa6e56308b95d"
+        },
+        {
+          "bytes": 63230,
+          "member": "usr/share/mingw-w64/include/stdio.h",
+          "sha256": "026c9e6422b4a2e2e7d9a3b571bdf2224214332de7f4d34e23766b2ed7f2a04f"
+        },
+        {
+          "bytes": 67689,
+          "member": "usr/share/mingw-w64/include/wchar.h",
+          "sha256": "06afe9cde255ef68a23502576e2efa31647d3c6a62ab2b29f3c471634f170407"
+        },
+        {
+          "bytes": 174016,
+          "member": "usr/share/mingw-w64/include/winbase.h",
+          "sha256": "f49d1f907c86bfe87d9090af4a544e1065a8f969160c7f23cdbcc5c853eb0ff7"
+        },
+        {
+          "bytes": 2529,
+          "member": "usr/share/mingw-w64/include/windows.h",
+          "sha256": "e931bc163a9980e71982a522879073f41f934c3d94b423d489ee9f387093899f"
+        },
+        {
+          "bytes": 387345,
+          "member": "usr/share/mingw-w64/include/winnt.h",
+          "sha256": "83a7868c486f3ccb230e1f9aec8e993321a5745352d7eb4e3f610732e2450779"
+        }
+      ],
+      "package": "mingw-w64-common",
+      "package_sha256": "97dce5d0d8aff1cade4786ad4ef5078345477a598829afcac2e7f2fbc5399990"
+    }
+  ],
+  "scope": "Existing valid Ninja dependency logs for three exact linked object files. Named headers matched to actual toolchain package bytes; no claim about every included header or object, nor header bytes necessarily embedded in PE."
+}

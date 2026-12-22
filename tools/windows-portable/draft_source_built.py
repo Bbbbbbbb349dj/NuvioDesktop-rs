@@ -22,7 +22,7 @@ DLL=re.compile(r"[a-z0-9][a-z0-9_.+-]{0,122}[.]dll")
 PROVIDER_CHECKS=("approved","complete_corresponding_source_reviewed","exact_binary_build_reviewed",
                  "redistribution_terms_reviewed","notices_complete_reviewed","runtime_dynamic_roots_complete_reviewed",
                  "source_origins_and_authentication_reviewed","security_applicability_reviewed",
-                 "software_only_scope_reviewed","libmpv_abi_2_reviewed")
+                 "software_only_scope_reviewed","libmpv_abi_2_reviewed","runtime_privacy_receipt_reviewed")
 COMMON_CHECKS=("approved","corresponding_source_complete","notices_complete","native_dependency_closure_reviewed",
                "runtime_loaded_components_reviewed","redistribution_terms_reviewed")
 FIXTURE_CHECKS=("project_owned_generated_media_reviewed","no_external_or_user_media_reviewed",
@@ -219,6 +219,7 @@ def build_drafts(plan,inputs,tools_root):
         req(r in provider.EVIDENCE and r not in seen,"draft-private-evidence-role")
         seen.add(r);_,ref=inputs.select(e["input"]);evidence.append({"role":r,"input":ref})
     review={"provider":provider.PROVIDER,"manifest_sha256":hash_bytes(encoded(manifest)),
+            "privacy_receipt_sha256":None,
             "project_commit":proj["git_commit"],"app_sha256":proj["app_sha256"],"private_evidence":evidence,
             "review":{"reviewer":"","scope":"DRAFT-NOT-AUTHORIZATION","non_dll_runtime_required":None,
                       **dict.fromkeys(PROVIDER_CHECKS,False)}}
@@ -245,6 +246,7 @@ def build_drafts(plan,inputs,tools_root):
           "unknown_linked_components":unknown_linked,"unobserved_dynamic_roots":sorted(set(dynamic)-dll_set),
           "features_not_observed":sorted(k for k,v in features.items() if not v),
           "missing_review_evidence":sorted(provider.EVIDENCE-seen),
+          "runtime_privacy_receipt_pending":True,
           "unselected_receipt_members":{ref["file"]:sorted(set(records)-used)
                                         for ref,records,used in inputs.receipt_bundles.values()
                                         if set(records)-used}}

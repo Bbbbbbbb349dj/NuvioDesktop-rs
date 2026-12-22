@@ -1,0 +1,94 @@
+{
+  "prior_release_validsig": [
+    "4CB50190207B4758A3F73A796ED0E7B82643E131",
+    "B8E5F13176D2A7A75220028078DBA3BC47EF2265",
+    "41587F7DB8C774BCCF131416762F67A0B2C39DE4"
+  ],
+  "release_sha256": "4a04448a82727a76452dbe2473b50f3d1f9ec5421fe7f3457b2b03b8673b1e8d",
+  "rows": [
+    {
+      "bytes": 47347,
+      "name": "gcc-14_14.2.0-19.dsc",
+      "sha256": "7db1e202cce66617e9134a662c877a3a773de5b612fd52179815877e0ecfb847",
+      "source": "gcc-14",
+      "url": "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/g/gcc-14/gcc-14_14.2.0-19.dsc",
+      "validated_url": "https://snapshot.debian.org/file/065b6e84c53e405389c312739057e1a42e41b44c/gcc-14_14.2.0-19.dsc",
+      "version": "14.2.0-19"
+    },
+    {
+      "bytes": 94299633,
+      "name": "gcc-14_14.2.0.orig.tar.gz",
+      "sha256": "e162a5ef3f0077ecae598c6556908d2ab80841532df3398072a96a6df6e6aa29",
+      "source": "gcc-14",
+      "url": "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/g/gcc-14/gcc-14_14.2.0.orig.tar.gz",
+      "validated_url": "https://snapshot.debian.org/file/40f4fae7a993865facd67321c28b95ef19aa7ab1/gcc-14_14.2.0.orig.tar.gz",
+      "version": "14.2.0-19"
+    },
+    {
+      "bytes": 2577016,
+      "name": "gcc-14_14.2.0-19.debian.tar.xz",
+      "sha256": "31cbab4bafa48aa1c540497bd8098cbcf98e673778f927651ed944709f687781",
+      "source": "gcc-14",
+      "url": "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/g/gcc-14/gcc-14_14.2.0-19.debian.tar.xz",
+      "validated_url": "https://snapshot.debian.org/file/47c1fc8b2b6a5643058a6d903ba5734cae7c03b7/gcc-14_14.2.0-19.debian.tar.xz",
+      "version": "14.2.0-19"
+    },
+    {
+      "bytes": 7737,
+      "name": "gcc-mingw-w64_27.dsc",
+      "sha256": "492f2ba821e43a3d40817841bd32caa5d49673fe66921bf5ba9c8b81c391dfea",
+      "source": "gcc-mingw-w64",
+      "url": "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/g/gcc-mingw-w64/gcc-mingw-w64_27.dsc",
+      "validated_url": "https://snapshot.debian.org/file/7ff8b9cf380d6b0e0977be989e2a0149aefeea5c/gcc-mingw-w64_27.dsc",
+      "version": "27"
+    },
+    {
+      "bytes": 36248,
+      "name": "gcc-mingw-w64_27.tar.xz",
+      "sha256": "c1bf57cbe5f952ee5a7fa8b3e91dd031474e5ce61f468628f48b00e5bcbe8e30",
+      "source": "gcc-mingw-w64",
+      "url": "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/g/gcc-mingw-w64/gcc-mingw-w64_27.tar.xz",
+      "validated_url": "https://snapshot.debian.org/file/2171842749126ae72b6b073986454e35ed3181f8/gcc-mingw-w64_27.tar.xz",
+      "version": "27"
+    },
+    {
+      "bytes": 2689,
+      "name": "mingw-w64_12.0.0-5.dsc",
+      "sha256": "534adcd192d222180ebdda13c8efa9270dcc94a560739944e8d91ea8b3f85ea1",
+      "source": "mingw-w64",
+      "url": "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mingw-w64/mingw-w64_12.0.0-5.dsc",
+      "validated_url": "https://snapshot.debian.org/file/ef33ebe8fffa068bc337af6ef80421f1fdd9ea41/mingw-w64_12.0.0-5.dsc",
+      "version": "12.0.0-5"
+    },
+    {
+      "bytes": 10474283,
+      "name": "mingw-w64_12.0.0.orig.tar.bz2",
+      "sha256": "cc41898aac4b6e8dd5cffd7331b9d9515b912df4420a3a612b5ea2955bbeed2f",
+      "source": "mingw-w64",
+      "url": "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mingw-w64/mingw-w64_12.0.0.orig.tar.bz2",
+      "validated_url": "existing verified signed-index original",
+      "version": "12.0.0-5"
+    },
+    {
+      "bytes": 269,
+      "name": "mingw-w64_12.0.0.orig.tar.bz2.asc",
+      "sha256": "f9b696450b5ed2ad5bd840903c724f935bcd88b61a8838c9e33f09ae00e2e4b7",
+      "source": "mingw-w64",
+      "url": "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mingw-w64/mingw-w64_12.0.0.orig.tar.bz2.asc",
+      "validated_url": "https://snapshot.debian.org/file/a04bc8eaa853e8455abcb5bdec4b5da5ca3eaf8b/mingw-w64_12.0.0.orig.tar.bz2.asc",
+      "version": "12.0.0-5"
+    },
+    {
+      "bytes": 162596,
+      "name": "mingw-w64_12.0.0-5.debian.tar.xz",
+      "sha256": "27513ca9c5730bc58eadda089022979b40fa1a5c05893ca3e339345d8c832dba",
+      "source": "mingw-w64",
+      "url": "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mingw-w64/mingw-w64_12.0.0-5.debian.tar.xz",
+      "validated_url": "https://snapshot.debian.org/file/f88e2d7c3b5b972b28b8f8ee0053f2ab0562eba3/mingw-w64_12.0.0-5.debian.tar.xz",
+      "version": "12.0.0-5"
+    }
+  ],
+  "scope": "Public source only; exact signed archive index. Dsc checksum tables match; maintainer signatures and detached upstream signature not independently checked. No source scripts executed or binaries shipped.",
+  "signed_source_index_sha256": "b449439c113900c8607c1005f7a1ec0704d0f3b7376ba312b2150c79e4e4e06c",
+  "total_bytes": 107607818
+}

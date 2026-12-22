@@ -5,6 +5,7 @@ import re
 import urllib.parse
 import audit as a
 import static_provider as static
+import source_built_privacy as privacy
 
 PROVIDER="source-built"
 FLAGS=("lgpl_or_compatible_only","software_render_api","native_wasapi","schannel",
@@ -58,10 +59,11 @@ def prepare(exe,root,review_file,review_sha,source_root,validator,commit):
     """No root walk beyond exact flat DLL inventory. Source and review bytes are explicit."""
     root=a.plain(root);source_root=a.plain(source_root)
     manifest_path=a.file(root/"runtime-build.json")
+    privacy_path=a.file(root/privacy.RECEIPT_NAME)
     runtime=a.plain(root/"runtime")
     review_file=a.file(review_file)
     req(review_file.parent==root and review_file.name=="provider-review.json" and
-        {v.name for v in root.iterdir()}=={"provider-review.json","runtime-build.json","runtime"} and
+        {v.name for v in root.iterdir()}=={"provider-review.json","runtime-build.json","runtime",privacy.RECEIPT_NAME} and
         runtime.is_dir() and a.sha(review_file)==digest(review_sha),"source-built-root-or-review")
     req(not source_root.is_relative_to(root) and not root.is_relative_to(source_root),
         "source-built-source-root-alias")
@@ -69,7 +71,7 @@ def prepare(exe,root,review_file,review_sha,source_root,validator,commit):
     def snapshot():
         req(a.sha(review_file)==review_sha,"source-built-review-drift")
         review=static.read_json(review_file);m=static.read_json(manifest_path)
-        keys(review,"provider manifest_sha256 project_commit app_sha256 review private_evidence")
+        keys(review,"provider manifest_sha256 privacy_receipt_sha256 project_commit app_sha256 review private_evidence")
         req(review["provider"]==PROVIDER and review["manifest_sha256"]==a.sha(manifest_path) and
             review["project_commit"]==commit and re.fullmatch(r"[a-f0-9]{40}",commit) and
             review["app_sha256"]==a.sha(exe),"source-built-review-binding")
@@ -77,7 +79,7 @@ def prepare(exe,root,review_file,review_sha,source_root,validator,commit):
         required=("approved","complete_corresponding_source_reviewed","exact_binary_build_reviewed",
                   "redistribution_terms_reviewed","notices_complete_reviewed","runtime_dynamic_roots_complete_reviewed",
                   "source_origins_and_authentication_reviewed","security_applicability_reviewed",
-                  "software_only_scope_reviewed","libmpv_abi_2_reviewed")
+                  "software_only_scope_reviewed","libmpv_abi_2_reviewed","runtime_privacy_receipt_reviewed")
         keys(human,"scope non_dll_runtime_required reviewer "+ " ".join(required))
         req(human["scope"]=="private-development-recipients" and
             human["non_dll_runtime_required"] is False and
@@ -212,6 +214,15 @@ def prepare(exe,root,review_file,review_sha,source_root,validator,commit):
             seen.add(name);add(by_name[name]["imports"])
         req(seen==names,"source-built-unreferenced-dll")
         validator.validate_windows_imports(exe,[(n,runtime/n) for n in sorted(names)])
+        # A builder-side count-only receipt must have been independently reviewed
+        # and pinned. The verifier never receives the private marker strings, and
+        # cannot certify the completeness of the nominated roots or any rights.
+        try:
+            privacy_binding=privacy.verify_receipt(
+                privacy_path,digest(review["privacy_receipt_sha256"]),
+                review["manifest_sha256"],runtime,observed)
+        except (ValueError,OSError,TypeError):
+            raise ValueError("source-built-runtime-privacy-refused") from None
         inventory={"app_sha256":a.sha(exe),"files":sorted(observed,key=lambda r:r["name"]),
                    "dynamic_roots":dynamic}
         # Output references only explicit reviewed public-source files and hashes, not
@@ -221,13 +232,14 @@ def prepare(exe,root,review_file,review_sha,source_root,validator,commit):
              "toolchain":{"target":tool["target"],"compiler":tool["compiler"],"version":tool["version"],
                           "source_receipt_sha256":tool["source_receipt"]["sha256"],
                           "config_receipt_sha256":tool["config_receipt"]["sha256"]},
-             "components":m["components"],"evidence_sha256":evidence}
+             "components":m["components"],"evidence_sha256":evidence,
+             "runtime_privacy":privacy_binding}
         return inventory,tuple(entries),pub,tuple(private)
 
     result=snapshot()
     def recheck():
         req(a.sha(review_file)==review_sha and
-            {v.name for v in root.iterdir()}=={"provider-review.json","runtime-build.json","runtime"} and
+            {v.name for v in root.iterdir()}=={"provider-review.json","runtime-build.json","runtime",privacy.RECEIPT_NAME} and
             snapshot()==result,"source-built-input-drift")
     recheck()
     inv,entries,pub,private=result

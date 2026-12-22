@@ -1,0 +1,101 @@
+{
+  "component_marker_hits": [
+    {
+      "component": "mpv",
+      "debug_sections": [
+        ".debug_aranges",
+        ".debug_info",
+        ".debug_abbrev",
+        ".debug_line",
+        ".debug_frame",
+        ".debug_str",
+        ".debug_line_str",
+        ".debug_loclists",
+        ".debug_rnglists"
+      ],
+      "known_path_hits": {
+        "source_build_root:utf-16le": {
+          "outside_sections": 0,
+          "sections": {
+            ".rdata": 2
+          },
+          "whole_file": 2
+        },
+        "source_build_root:utf-8": {
+          "outside_sections": 0,
+          "sections": {
+            ".rdata": 8
+          },
+          "whole_file": 8
+        },
+        "workspace_prefix:utf-16le": {
+          "outside_sections": 0,
+          "sections": {
+            ".rdata": 2
+          },
+          "whole_file": 2
+        },
+        "workspace_prefix:utf-8": {
+          "outside_sections": 0,
+          "sections": {
+            ".rdata": 8
+          },
+          "whole_file": 8
+        },
+        "workspace_root:utf-16le": {
+          "outside_sections": 0,
+          "sections": {
+            ".rdata": 2
+          },
+          "whole_file": 2
+        },
+        "workspace_root:utf-8": {
+          "outside_sections": 0,
+          "sections": {
+            ".rdata": 8
+          },
+          "whole_file": 8
+        }
+      }
+    },
+    {
+      "component": "placebo",
+      "debug_sections": [
+        ".debug_aranges",
+        ".debug_info",
+        ".debug_abbrev",
+        ".debug_line",
+        ".debug_frame",
+        ".debug_str",
+        ".debug_line_str",
+        ".debug_loclists",
+        ".debug_rnglists"
+      ],
+      "known_path_hits": {}
+    },
+    {
+      "component": "harfbuzz",
+      "debug_sections": [
+        ".debug_aranges",
+        ".debug_info",
+        ".debug_abbrev",
+        ".debug_line",
+        ".debug_frame",
+        ".debug_str",
+        ".debug_line_str",
+        ".debug_loclists",
+        ".debug_rnglists"
+      ],
+      "known_path_hits": {}
+    }
+  ],
+  "configuration_macro_line_sha256": "8897961b26309a3754ca0c9b3e981c96a292e6f1549556d2379891aa5c43f681",
+  "configuration_macro_mechanism": "Meson build_options is passed through set_quoted CONFIGURATION",
+  "configuration_macro_root_occurrences": 4,
+  "configuration_macro_source_line": 1779,
+  "generated_config_h_sha256": "9b16a228efa352954a11a4fb57ffbaf076502a83e0488a8589d031b4f4b6ef6d",
+  "known_header_suffix": "placebo-ucrt-prefix/include/libplacebo/utils/libav_internal.h",
+  "mpv_utf16_known_header_path_occurrences": 2,
+  "scope": "Only known build-root markers in three exact original narrow DLLs. No strings dump or broad storage scan.",
+  "source_mpv_meson_build_sha256": "04754acaf772220d3fbba3a8415167c6d923b81cc9fc95ef47e1811d43a875db"
+}

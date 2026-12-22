@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import draft_source_built as d
 import source_built_provider as provider
+import source_built_privacy as privacy
 import portable_pipeline as pipeline
 import test_source_built_provider as fixture
 
@@ -59,6 +60,8 @@ class DraftTests(unittest.TestCase):
         for flag in d.PROVIDER_CHECKS:self.assertIs(review["review"][flag],False)
         for flag in d.COMMON_CHECKS:self.assertIs(common["review"][flag],False)
         self.assertEqual(review["manifest_sha256"],d.hash_bytes(d.encoded(m)))
+        self.assertIsNone(review["privacy_receipt_sha256"])
+        self.assertTrue(docs["DRAFT-INDEX.json"]["structural_gaps"]["runtime_privacy_receipt_pending"])
         cfg=m["toolchain"]["config_receipt"]
         self.write(c.f.src/cfg["file"],docs[cfg["file"]])
         self.write(c.root/"runtime-build.json",m)
@@ -70,6 +73,14 @@ class DraftTests(unittest.TestCase):
         # Positive interface test ONLY on fictional synthetic fixtures: independent
         # test supplies review conclusions. The generator never writes any of them.
         review["review"].update(dict.fromkeys(d.PROVIDER_CHECKS,True),scope="private-development-recipients",reviewer="synthetic test only",non_dll_runtime_required=False)
+        # Actual builder-side scan on the synthetic DLL files, bound to the
+        # exact final manifest bytes; the draft generator never emits this.
+        manifest=c.root/"runtime-build.json"
+        receipt=privacy.create_receipt(manifest,review["manifest_sha256"],c.runtime_dir,
+                                       ["/synthetic/private-builder"])
+        receipt_path=c.root/privacy.RECEIPT_NAME
+        receipt_path.write_bytes(privacy.encoded(receipt))
+        review["privacy_receipt_sha256"]=pipeline.a.sha(receipt_path)
         self.write(c.args.provider_review,review)
         actual=provider.prepare(c.args.binary,c.root,c.args.provider_review,pipeline.a.sha(c.args.provider_review),c.f.src,fixture.Validator(),"f"*40)
         common["provider_review_sha256"]=pipeline.a.sha(c.args.provider_review)
@@ -85,6 +96,7 @@ class DraftTests(unittest.TestCase):
         self.assertEqual(gaps["missing_core_components"],["mpv"])
         self.assertTrue(gaps["missing_libmpv"]);self.assertEqual(gaps["features_not_observed"],["native_wasapi"])
         self.assertEqual(set(gaps["missing_review_evidence"]),provider.EVIDENCE)
+        self.assertTrue(gaps["runtime_privacy_receipt_pending"])
         self.assertIn("libwinpthread-1.dll",docs["DRAFT-INDEX.json"]["dependency_review"]["imports_without_component_receipt"])
     def test_multiple_explicit_records_from_one_pinned_aggregate(self):
         c,plan=self.make_case()

@@ -12,6 +12,7 @@ import zipfile
 
 import portable_pipeline as p
 import source_built_provider as b
+import source_built_privacy as privacy
 import test_stored_fixture as stored
 import test_provider_assembly as pa
 from preflight import pe_preflight as pe
@@ -24,6 +25,7 @@ def synthetic_pe(dll,normal,delay=()):
     struct.pack_into('<I',b,opt+60,0x200);struct.pack_into('<I',b,opt+108,16)
     struct.pack_into('<II',b,opt+112+8,0x1000,20*(len(normal)+1))
     struct.pack_into('<II',b,opt+112+13*8,0x1100,32*(len(delay)+1))
+    b[opt+0xf0:opt+0xf0+6]=b'.rdata'
     struct.pack_into('<IIII',b,opt+0xf0+8,0x800,0x1000,0x800,0x200)
     for i,name in enumerate(normal):
         n=0x400+i*64;raw=name.encode('ascii')+b'\0';b[n:n+len(raw)]=raw
@@ -116,7 +118,7 @@ class Tests(unittest.TestCase):
                                   **{k:True for k in ("approved","complete_corresponding_source_reviewed","exact_binary_build_reviewed",
                                      "redistribution_terms_reviewed","notices_complete_reviewed","runtime_dynamic_roots_complete_reviewed",
                                      "source_origins_and_authentication_reviewed","security_applicability_reviewed",
-                                     "software_only_scope_reviewed","libmpv_abi_2_reviewed")})}
+                                     "software_only_scope_reviewed","libmpv_abi_2_reviewed","runtime_privacy_receipt_reviewed")})}
         c.review.pop("package_sources")
         c.review.update(provider=b.PROVIDER,source_built_provider_sha256=p.a.sha(helper))
         c.root=root;c.runtime_dir=runtime;c.assembly=assembly;c.st=st
@@ -127,6 +129,18 @@ class Tests(unittest.TestCase):
         c.manifest["toolchain"]["config_receipt"]=entry(config)
         manifest=c.root/"runtime-build.json";manifest.write_text(json.dumps(c.manifest))
         c.provider["manifest_sha256"]=p.a.sha(manifest)
+        privacy_path=c.root/privacy.RECEIPT_NAME
+        try:
+            # Only synthetic inert PE contents and fake private roots. The actual
+            # emitter scans these exact fixture bytes, not a forged clean result.
+            receipt=privacy.create_receipt(manifest,c.provider["manifest_sha256"],c.runtime_dir,
+                                           ["/synthetic/private-builder"])
+            privacy_path.write_bytes(privacy.encoded(receipt))
+        except (ValueError,OSError):
+            # Existing negative cases intentionally alter or remove runtime inputs.
+            # Keep their prior receipt stale, never manufacture an approving one.
+            if not privacy_path.exists():raise
+        c.provider["privacy_receipt_sha256"]=p.a.sha(privacy_path)
         c.args.provider_review.write_text(json.dumps(c.provider))
         c.args.provider_review_sha256=p.a.sha(c.args.provider_review)
         c.review["provider_review_sha256"]=c.args.provider_review_sha256
@@ -152,11 +166,15 @@ class Tests(unittest.TestCase):
             self.assertEqual(m["package_scope"],"core-only")
             self.assertEqual(m["synthetic_compressed_mp4_sha256"],p.pack.MP4_SHA)
             self.assertEqual(m["source_built_provider"]["feature_scope"],"software-only-core-development")
+            self.assertEqual(m["source_built_provider"]["runtime_privacy"]["receipt_sha256"],
+                             c.provider["privacy_receipt_sha256"])
+            self.assertNotIn(privacy.RECEIPT_NAME,z.namelist())
             self.assertEqual({r["filename"] if "filename" in r else r["name"] for r in m["inventory"]["files"]},set(Validator.imports)-{"no-console.exe","nuvio-gpui.exe"})
             self.assertIn("libwinpthread-1.dll",z.namelist());self.assertNotIn("rights-review.txt",z.namelist())
         with zipfile.ZipFile(output/'NuvioGPUI-CorrespondingSource-core-only.zip') as z:
             self.assertIn("source-built/winpthreads/winpthreads-source.txt",z.namelist())
-            self.assertTrue(all('rights-review' not in n and 'tool-config' not in n for n in z.namelist()))
+            self.assertTrue(all('rights-review' not in n and 'tool-config' not in n and
+                                privacy.RECEIPT_NAME not in n for n in z.namelist()))
     def test_reviewed_input_failures_before_release(self):
         for fault in ("missing-dll","extra-dll","bad-pe","unmapped-component","source-hash","recipe-hash","rights",
                       "review-scope","dynamic-root","missing-import","observed-import-drift","source-file","wrong-flags","private-alias","config-output","config-argv","config-toolchain"):
@@ -184,8 +202,35 @@ class Tests(unittest.TestCase):
                 self.sync(c)
                 with self.assertRaises((ValueError,OSError)):self.run_case(c)
                 self.assertFalse(c.args.output.exists())
+    def test_privacy_review_and_exact_bound_receipt_required(self):
+        for fault in ("missing","review-incomplete","receipt-pin","manifest-binding","tool","coverage","hit"):
+            with self.subTest(fault=fault):
+                c=self.setup_case()
+                receipt=c.root/privacy.RECEIPT_NAME
+                if fault=="missing":
+                    receipt.unlink()
+                elif fault=="review-incomplete":
+                    c.provider["review"]["runtime_privacy_receipt_reviewed"]=False
+                elif fault=="receipt-pin":
+                    c.provider["privacy_receipt_sha256"]="0"*64
+                else:
+                    doc=json.loads(receipt.read_text())
+                    if fault=="manifest-binding":doc["manifest_sha256"]="0"*64
+                    elif fault=="tool":doc["tool"]["scanner_sha256"]="0"*64
+                    elif fault=="coverage":doc["files"].pop()
+                    elif fault=="hit":doc["files"][0]["counts"]["ascii_or_utf8"]["rdata"]=1
+                    receipt.write_bytes(privacy.encoded(doc))
+                    # Even a repinned malformed receipt cannot bypass validation.
+                    c.provider["privacy_receipt_sha256"]=p.a.sha(receipt)
+                c.args.provider_review.write_text(json.dumps(c.provider))
+                c.args.provider_review_sha256=p.a.sha(c.args.provider_review)
+                c.review["provider_review_sha256"]=c.args.provider_review_sha256
+                c.args.review.write_text(json.dumps(c.review));c.args.review_sha256=p.a.sha(c.args.review)
+                with self.assertRaises((ValueError,OSError)):self.run_case(c)
+                self.assertFalse(c.args.output.exists())
+
     def test_post_replay_mutation_and_failed_native_gate(self):
-        for name in ("runtime-build.json","provider-review.json","runtime/avcodec-62.dll","private","source"):
+        for name in ("runtime-build.json","provider-review.json",privacy.RECEIPT_NAME,"runtime/avcodec-62.dll","private","source"):
             with self.subTest(name=name):
                 c=self.setup_case()
                 def mutate(c):
