@@ -13,6 +13,8 @@ SUMMARY = re.compile(
     r"(\d+) ignored; (\d+) measured; (\d+) filtered out; finished in [0-9.]+s"
 )
 LIMIT = 16 * 1024 * 1024
+MAX_JOURNEYS = 512
+MAX_IDENTIFIER = 240
 
 def safe_text(path):
     if Path(path).stat().st_size > LIMIT:
@@ -30,6 +32,8 @@ def discover(text, minimum=86):
             sums.append(tuple(map(int, m.groups())))
         else:
             raise ValueError("unexpected-list-format")
+    if len(names) > MAX_JOURNEYS or any(len(name)>MAX_IDENTIFIER for name in names):
+        raise ValueError("discovery-receipt-too-large")
     if len(names) != len(set(names)):
         raise ValueError("duplicate-listed-test")
     if sums != [(len(names), 0)]:
@@ -39,7 +43,7 @@ def discover(text, minimum=86):
     return names
 
 def verify(expected, output, exit_code):
-    if len(expected) != len(set(expected)) or any(re.fullmatch(IDENT, x) is None for x in expected):
+    if len(expected)>MAX_JOURNEYS or len(expected) != len(set(expected)) or any(len(x)>MAX_IDENTIFIER or re.fullmatch(IDENT, x) is None for x in expected):
         raise ValueError("invalid-discovery-identifiers")
     outcomes, runs, sums = {}, [], []
     for line in output.splitlines():
@@ -78,3 +82,32 @@ def verify(expected, output, exit_code):
 
 def emit(data):
     print(json.dumps(data, sort_keys=True))
+
+def verify_single(name, output, exit_code):
+    """Terse, exact-filter run: no per-test names appear in libtest's success marker."""
+    if len(name)>MAX_IDENTIFIER or LISTED.fullmatch(name + ": test") is None:
+        raise ValueError("invalid-single-identifier")
+    runs, sums, markers = [], [], []
+    for line in output.splitlines():
+        if m := RUNNING.fullmatch(line):
+            runs.append(int(m.group(1)))
+        elif m := SUMMARY.fullmatch(line):
+            sums.append(m.groups())
+        elif line in (".", "F", "i"):
+            markers.append(line)
+        elif (line.startswith("test result:") or line.startswith("running ")
+              or (line.startswith("test ") and " ... " in line)):
+            raise ValueError("malformed-single-result")
+        elif re.fullmatch(r"[.Fi]{2,}",line):
+            raise ValueError("unexpected-terse-marker-count")
+    if runs != [1] or len(sums)!=1:
+        raise ValueError("incomplete-single-run")
+    status,p,f,i,m,filtered=sums[0]
+    p,f,i,m,filtered=map(int,(p,f,i,m,filtered))
+    if p+f+i!=1 or m!=0:
+        raise ValueError("inconsistent-single-summary")
+    # Terse normal success emits one dot. Fail closed if noise breaks that marker.
+    ok=exit_code==0 and status=="ok" and (p,f,i,m)==(1,0,0,0) and markers==["."]
+    return {"identifier":name,"passed":ok,"passed_count":p,"failed_count":f,
+            "ignored_count":i,"measured_count":m,"filtered_count":filtered,
+            "exit_code":exit_code}

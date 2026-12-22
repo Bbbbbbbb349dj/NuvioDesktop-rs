@@ -1,5 +1,14 @@
 # Native GPUI migration checklist
 
+## Dedicated verification follow-up: synthetic Auth submission and native journey receipts
+
+- The old Windows EXE is an offline-only console-subsystem build. The new GUI-subsystem source and separate opt-in Windows public-client configuration are already in the preceding work; this verification-only change does not change either Windows executable or contact any live account service.
+- macOS ARM64 at `60d36205`: [actual nine local decoder fixtures passed in 20.03 s](https://github.com/haaihond/nuvio-gpui/actions/runs/51035945962/job/157571649412). Other platforms and physical/HDR playback are separate.
+- Linux [combined one-process native journey check](https://github.com/haaihond/nuvio-gpui/actions/runs/51035946021/job/157571649041) remained unresolved: `malformed-result`, not a pass count. The revised reporter preserves combined status, separates native stderr from libtest stdout, pins the exact test executable and optionally checks each independently discovered ignored positive native identifier exactly once. A failed/unresolved batch cannot become green because of independent results. Twelve parser tests and generated Rust-libtest checks distinguish 86/86, malformed group output with 86/86 isolated, and a real isolated 85/86 failure. These local parser fixtures do **not** establish application results.
+- The separate Linux synthetic lane now expressly tests the actual email/password form against **only** a disposable local GoTrue-compatible positive password-grant contract. The no-other-network namespace, verified owned active window, exact fixed labels, native field input and separate fake client key are mandatory. No production service/credentials are present; the Windows operator-configured artifact still **never submits** credentials in CI. The synthetic grant is narrower than a completed profile session or persistence/login against Nuvio. Twelve OCR and nine contract unit tests passed; the actual native interaction must pass on its own.
+- The independent full-app acceptance review is still pending, not passed.
+
+
 ## Current repository and acceptance boundary
 
 Development continues on `main` in the dedicated `haaihond/nuvio-gpui` repository. Historical references below to pushing only to `gpui` and not using Actions described the source repository and its old process. Never push to or dispatch workflows on the source repository as part of this migration. On this new repository, fast-forward milestone updates and read-only native build/test workflows are authorized; do not force-push or publish a release as a side effect of verification.

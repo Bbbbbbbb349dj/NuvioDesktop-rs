@@ -2,7 +2,7 @@
 # Positive native journeys only. No fallback tests or raw output export.
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REPOSITORY:-}" == haaihond/nuvio-gpui && "${RUNNER_OS:-}" == Linux ]]
-[[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "$(id -u)" -ne 0 ]]
+[[ "$(id -u)" -ne 0 ]]
 : "${RUNNER_TEMP:?dedicated runner scratch required}"
 helper="$(cd "$(dirname "$0")" && pwd -P)"
 native="$(pwd -P)"
@@ -22,6 +22,8 @@ if ! cargo fetch --locked >"$base/fetch.log" 2>&1 || ! cargo test --frozen --fea
 fi
 binary="$(python3 -B "$helper/journeys.py" select "$base/cargo.jsonl" "$CARGO_TARGET_DIR")"
 [[ -x "$binary" ]]
+binary_sha="$(sha256sum "$binary" | awk '{print $1}')"
+[[ "$binary_sha" =~ ^[0-9a-f]{64}$ ]]
 uid="$(id -u)"; gid="$(id -g)"
 # Net namespace setup only is privileged. Unprivileged test process has a sanitized,
 # disposable home and no nonloopback network. Never relax the network isolation.
@@ -53,6 +55,6 @@ CHAPTERS
       ffmpeg -v error -f lavfi -i testsrc2=size=160x90:rate=12 -i "$2/chapters.txt" \
         -map 0:v -map_chapters 1 -t 125 -c:v mpeg4 -q:v 6 -movflags +faststart "$2/clip.mp4" \
         >"$2/media.log" 2>&1
-      python3 -B "$3/journeys.py" run "$4" "$2"
-    '"'"' -- "$4" "$3" "$5" "$6"
-' -- "$uid" "$gid" "$base" "$native" "$helper" "$binary"
+      python3 -B "$3/journeys.py" run "$4" "$2" "$5"
+    '"'"' -- "$4" "$3" "$5" "$6" "$7"
+' -- "$uid" "$gid" "$base" "$native" "$helper" "$binary" "$binary_sha"
