@@ -5,7 +5,7 @@ use super::{
 };
 use gpui::{
     Animation, AnimationExt, Div, FontWeight, MouseButton, ObjectFit, Role, div, linear_color_stop,
-    linear_gradient, px, rgb, rgba,
+    linear_gradient, point, px, rgb, rgba,
 };
 use nuvio_core::home_catalog::HomeCatalogSettings;
 use std::collections::HashSet;
@@ -990,22 +990,28 @@ pub(super) fn hero(a: &Desktop, width: f32, height: f32, active: bool, cx: &Cont
         (0.46, 31),
         (0.54, 0),
     ];
-    for pair in stops.windows(2) {
-        let ((start, alpha), (end, next)) = (pair[0], pair[1]);
-        stage = stage.child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(px(width * start))
-                .w(px(width * (end - start)))
-                .bg(linear_gradient(
-                    90.,
-                    linear_color_stop(surface(alpha), 0.),
-                    linear_color_stop(surface(next), 1.),
-                )),
-        );
-    }
+    let shades = stops.map(|(stop, alpha)| (width * stop, surface(alpha)));
+    stage = stage.child(
+        gpui::canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let scale = window.scale_factor();
+                let edge = |x| px(super::hero_placeholder::shared_edge(bounds.origin.x, x, scale));
+                for pair in shades.windows(2) {
+                    let ((start, from), (end, to)) = (pair[0], pair[1]);
+                    window.paint_quad(gpui::fill(
+                        gpui::Bounds::from_corners(
+                            point(bounds.left() + edge(start), bounds.top()),
+                            point(bounds.left() + edge(end), bounds.bottom()),
+                        ),
+                        linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.)),
+                    ));
+                }
+            },
+        )
+        .absolute()
+        .inset_0(),
+    );
     stage = stage
         .child(
             div()
@@ -1264,7 +1270,7 @@ mod tests {
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod native_fixture {
     use super::*;
-    use gpui::{HeadlessAppContext, WindowHandle, point, size};
+    use gpui::{HeadlessAppContext, WindowHandle, size};
     fn action<R>(
         app: &mut HeadlessAppContext,
         w: WindowHandle<Player>,

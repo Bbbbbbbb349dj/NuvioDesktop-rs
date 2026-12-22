@@ -92,6 +92,14 @@ pub(super) fn placeholder(kind: PendingKind, options: PlaceholderOptions) -> Can
     .size_full()
 }
 
+/// `offset` from `origin`, on a whole device pixel. Fills that touch must share the same edge: at a
+/// fractional display scale each one is rounded on its own, and two of them would darken the same
+/// column twice.
+pub(super) fn shared_edge(origin: Pixels, offset: f32, scale: f32) -> f32 {
+    let origin = f32::from(origin);
+    ((origin + offset) * scale).round() / scale - origin
+}
+
 fn bounds_at(b: Bounds<Pixels>, x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
     Bounds {
         origin: b.origin + point(px(x), px(y)),
@@ -147,8 +155,9 @@ pub(super) fn paint(
         start + band * 0.75,
         start + band,
     ];
+    let scale = window.scale_factor();
     for x in &mut cuts {
-        *x = x.clamp(0., w);
+        *x = shared_edge(b.origin.x, *x, scale).clamp(0., w);
     }
     cuts.sort_by(f32::total_cmp);
     for pair in cuts.windows(2) {
@@ -167,8 +176,8 @@ pub(super) fn paint(
     // Original background scrim with four evenly spaced stops, then 300px fade.
     let stops = [0.02, 0.12, 0.34, 0.78];
     for i in 0..3 {
-        let y = h * i as f32 / 3.;
-        let to = h * (i + 1) as f32 / 3.;
+        let y = shared_edge(b.origin.y, h * i as f32 / 3., scale);
+        let to = shared_edge(b.origin.y, h * (i + 1) as f32 / 3., scale);
         window.paint_quad(fill(
             bounds_at(b, 0., y, w, to - y),
             linear_gradient(
@@ -221,6 +230,17 @@ pub(super) fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn touching_fills_meet_on_a_device_pixel() {
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            for stop in [0.08, 0.16, 0.26, 0.36, 0.46, 0.54] {
+                let edge = shared_edge(px(68.), 1305.6 * stop, scale) + 68.;
+                let device = edge * scale;
+                assert!((device - device.round()).abs() < 1e-3, "{scale} {stop}");
+                assert!((edge - 68. - 1305.6 * stop).abs() <= 0.5 / scale + 1e-3);
+            }
+        }
+    }
     #[test]
     fn only_actual_pending_states_paint() {
         assert_eq!(
