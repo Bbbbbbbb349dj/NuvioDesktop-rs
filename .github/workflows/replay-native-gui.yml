@@ -28,6 +28,7 @@ jobs:
           sparse-checkout: |
             /tools/platform-gui/
             /apps/desktop-gpui/tools/package-native/
+            /LICENSE
             /apps/desktop-gpui/Cargo.toml
             /apps/desktop-gpui/assets/brand-mark.png
             /apps/desktop/src-tauri/icons/icon.icns
