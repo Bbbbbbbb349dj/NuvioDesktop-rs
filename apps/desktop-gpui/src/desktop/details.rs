@@ -5,6 +5,8 @@ use super::{
 };
 use gpui::{Div, FontWeight, ObjectFit, Role, div, linear_color_stop, linear_gradient, px, rgb, rgba, svg};
 use nuvio_core::meta_screen::{MetaScreenBackgroundMode as BackMode, MetaScreenSectionKey as SectionKey};
+
+mod open;
 const TEXT: u32 = 0xf5f7f8;
 
 /// Over a backdrop the page's scrollbar contrasts with its color, not with the theme.

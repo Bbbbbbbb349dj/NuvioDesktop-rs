@@ -11,6 +11,7 @@ use gpui::{
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 mod badges;
+mod open;
 mod shimmer;
 pub(super) mod status;
 
