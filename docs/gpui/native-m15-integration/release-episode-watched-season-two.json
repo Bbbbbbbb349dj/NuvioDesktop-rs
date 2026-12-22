@@ -1,0 +1,232 @@
+{
+  "season-two": {
+    "viewport": [
+      1150,
+      1000
+    ],
+    "expected_header": [
+      "Season 2"
+    ],
+    "expected_actions": [
+      "Mark Season 2 as watched",
+      "Mark previous seasons as watched"
+    ],
+    "exact_reference_boxes": {
+      "grip": [
+        558,
+        802,
+        592,
+        806
+      ],
+      "header-title": [
+        282,
+        829,
+        363,
+        842
+      ],
+      "header-divider": [
+        281,
+        861,
+        869,
+        862
+      ],
+      "action-1-tile": [
+        281,
+        872,
+        317,
+        908
+      ],
+      "action-1-icon": [
+        291,
+        882,
+        307,
+        898
+      ],
+      "action-1-label": [
+        333,
+        884,
+        532,
+        896
+      ],
+      "action-2-tile": [
+        281,
+        928,
+        317,
+        964
+      ],
+      "action-2-icon": [
+        290,
+        941,
+        308,
+        951
+      ],
+      "action-2-label": [
+        333,
+        940,
+        594,
+        955
+      ],
+      "panel-fill": [
+        266,
+        793,
+        884,
+        989
+      ]
+    },
+    "reference_tile_runs": [
+      [
+        873,
+        907
+      ],
+      [
+        929,
+        963
+      ]
+    ],
+    "native_boxes": {
+      "grip": [
+        559,
+        802,
+        591,
+        806
+      ],
+      "header-title": [
+        282,
+        830,
+        364,
+        843
+      ],
+      "header-divider": [
+        281,
+        861,
+        869,
+        862
+      ],
+      "action-1-tile": [
+        281,
+        872,
+        317,
+        908
+      ],
+      "action-1-icon": [
+        291,
+        882,
+        307,
+        898
+      ],
+      "action-1-label": [
+        334,
+        884,
+        533,
+        896
+      ],
+      "action-2-tile": [
+        281,
+        928,
+        317,
+        964
+      ],
+      "action-2-icon": [
+        290,
+        941,
+        308,
+        951
+      ],
+      "action-2-label": [
+        334,
+        940,
+        596,
+        955
+      ],
+      "panel-fill": [
+        266,
+        793,
+        884,
+        989
+      ]
+    },
+    "native_minus_release_edges_px": {
+      "grip": [
+        1,
+        0,
+        -1,
+        0
+      ],
+      "header-title": [
+        0,
+        1,
+        1,
+        1
+      ],
+      "header-divider": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "action-1-tile": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "action-1-icon": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "action-1-label": [
+        1,
+        0,
+        1,
+        0
+      ],
+      "action-2-tile": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "action-2-icon": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "action-2-label": [
+        1,
+        0,
+        2,
+        0
+      ],
+      "panel-fill": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "native_tile_runs": [
+      [
+        873,
+        907
+      ],
+      [
+        929,
+        963
+      ]
+    ],
+    "rgb_comparison_roi": [
+      266,
+      793,
+      884,
+      989
+    ],
+    "max_rgb_channel_threshold": 16,
+    "rgb_changed_fraction": 0.03138002773925104,
+    "failures": [],
+    "release_sha256": "31913b679e4cef753b9daf9766c8f8e56a1f9428e6b481c0adddb113541ccb92",
+    "native_sha256": "ea0ed419a9adbda2860578cc8ccf66b83f0cfdf32f322c31f14901112361ecdd"
+  }
+}

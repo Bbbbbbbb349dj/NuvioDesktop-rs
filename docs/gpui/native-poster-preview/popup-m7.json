@@ -1,0 +1,103 @@
+{
+  "pixel_bounds_inclusive": true,
+  "reference": {
+    "path": "compose-popup.png",
+    "popup": [
+      16,
+      28,
+      435,
+      375
+    ],
+    "title_ink": [
+      36,
+      221,
+      202,
+      240
+    ],
+    "metadata_ink": [
+      36,
+      281,
+      76,
+      291
+    ],
+    "primary_action": [
+      34,
+      318,
+      317,
+      357
+    ],
+    "primary_action_style": "release-bright",
+    "art_samples_rgb": [
+      [
+        81,
+        148,
+        192
+      ],
+      [
+        78,
+        143,
+        185
+      ],
+      [
+        51,
+        88,
+        112
+      ],
+      [
+        21,
+        28,
+        33
+      ]
+    ]
+  },
+  "native": {
+    "path": "gpui-popup-m7.png",
+    "popup": [
+      16,
+      28,
+      435,
+      375
+    ],
+    "title_ink": [
+      36,
+      221,
+      202,
+      239
+    ],
+    "metadata_ink": [
+      36,
+      281,
+      75,
+      291
+    ],
+    "primary_action": [
+      34,
+      318,
+      317,
+      357
+    ],
+    "primary_action_style": "release-bright",
+    "art_samples_rgb": [
+      [
+        81,
+        149,
+        193
+      ],
+      [
+        79,
+        144,
+        187
+      ],
+      [
+        50,
+        88,
+        112
+      ],
+      [
+        21,
+        29,
+        34
+      ]
+    ]
+  }
+}

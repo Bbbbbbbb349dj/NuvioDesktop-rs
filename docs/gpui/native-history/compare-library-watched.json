@@ -1,0 +1,74 @@
+{
+  "screen": "Library Saved",
+  "state": "watched",
+  "viewport_px": [
+    1024,
+    576
+  ],
+  "reference": "reference-library-watched-1024.png",
+  "gpui": "gpui-library-watched-1024.png",
+  "pixel_threshold": 16,
+  "max_edge_error_px": 2,
+  "anchors": [
+    {
+      "id": "watched-label",
+      "region": [
+        91,
+        156,
+        111,
+        25
+      ],
+      "target_rgb": [
+        245,
+        245,
+        245
+      ],
+      "color_tolerance": 24
+    },
+    {
+      "id": "dropdown-panel",
+      "region": [
+        82,
+        186,
+        184,
+        164
+      ],
+      "target_rgb": [
+        34,
+        34,
+        34
+      ],
+      "color_tolerance": 3
+    },
+    {
+      "id": "watched-option",
+      "region": [
+        91,
+        252,
+        95,
+        28
+      ],
+      "target_rgb": [
+        245,
+        245,
+        245
+      ],
+      "color_tolerance": 24
+    },
+    {
+      "id": "unwatched-option",
+      "region": [
+        91,
+        301,
+        100,
+        26
+      ],
+      "target_rgb": [
+        245,
+        245,
+        245
+      ],
+      "color_tolerance": 24
+    }
+  ]
+}

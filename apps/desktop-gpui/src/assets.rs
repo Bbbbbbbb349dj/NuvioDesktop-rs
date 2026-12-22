@@ -1,0 +1,111 @@
+use gpui::{App, AssetSource, SharedString};
+use std::borrow::Cow;
+
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        let nav: Option<&'static [u8]> = match path {
+            "episode-done-all" => Some(include_bytes!("../assets/series/done-all.svg")),
+            "episode-playlist-check" => {
+                Some(include_bytes!("../assets/series/playlist-add-check-circle.svg"))
+            }
+            "cw-icon-details" => Some(include_bytes!("../assets/continue/details.svg")),
+            "cw-icon-manual" => Some(include_bytes!("../assets/continue/manual.svg")),
+            "cw-icon-restart" => Some(include_bytes!("../assets/continue/restart.svg")),
+            "cw-icon-watched" => Some(include_bytes!("../assets/continue/watched.svg")),
+            "cw-icon-remove" => Some(include_bytes!("../assets/continue/remove.svg")),
+            "addon-extension" => Some(include_bytes!("../assets/addons/extension.svg")),
+            "addon-refresh" => Some(include_bytes!("../assets/addons/refresh.svg")),
+            "addon-delete" => Some(include_bytes!("../assets/addons/delete.svg")),
+            "addon-arrowBack" => Some(include_bytes!("../assets/addons/arrowBack.svg")),
+            "top-home" => Some(include_bytes!("../assets/nav/top-home.svg")),
+            "top-person" => Some(include_bytes!("../assets/nav/top-person.svg")),
+            "dropdown-chevron" => Some(include_bytes!("../assets/nav/dropdown.svg")),
+            "calendar-agenda-icon" => Some(include_bytes!("../assets/calendar/agenda.svg")),
+            "calendar-month-icon" => Some(include_bytes!("../assets/calendar/month.svg")),
+            "calendar-left" => Some(include_bytes!("../assets/calendar/left.svg")),
+            "calendar-right" => Some(include_bytes!("../assets/calendar/right.svg")),
+            "collection-fullscreen" => Some(include_bytes!("../assets/collections/fullscreen.svg")),
+            "nav-home" => Some(include_bytes!("../assets/nav/home.svg")),
+            "nav-close" => Some(include_bytes!("../assets/nav/close.svg")),
+            "nav-search" => Some(include_bytes!("../assets/nav/search.svg")),
+            "nav-library" => Some(include_bytes!("../assets/nav/library.svg")),
+            "poster-saved" => Some(include_bytes!("../assets/settings/poster-saved.svg")),
+            "nav-settings" => Some(include_bytes!("../assets/nav/settings.svg")),
+            "nav-profile" => Some(include_bytes!("../assets/nav/profile.svg")),
+            "settings-person" => Some(include_bytes!("../assets/settings/person.svg")),
+            "settings-palette" => Some(include_bytes!("../assets/settings/palette.svg")),
+            "settings-play" => Some(include_bytes!("../assets/settings/play.svg")),
+            "settings-link" => Some(include_bytes!("../assets/settings/link.svg")),
+            "settings-settings" => Some(include_bytes!("../assets/settings/settings.svg")),
+            "settings-layout" => Some(include_bytes!("../assets/settings/layout.svg")),
+            "settings-discover" => Some(include_bytes!("../assets/settings/discover.svg")),
+            "auth-email" => Some(include_bytes!("../assets/auth/email.svg")),
+            "auth-lock" => Some(include_bytes!("../assets/auth/lock.svg")),
+            "auth-visibility" => Some(include_bytes!("../assets/auth/visibility.svg")),
+            "auth-visibility-off" => Some(include_bytes!("../assets/auth/visibility-off.svg")),
+            "nav-back" => Some(include_bytes!("../assets/nav/back.svg")),
+            "settings-back-rtl" => Some(include_bytes!("../assets/settings/back-rtl.svg")),
+            "settings-back" => Some(include_bytes!("../assets/settings/back.svg")),
+            "hero-source-down" => Some(include_bytes!("../assets/settings/hero-source-down.svg")),
+            "hero-source-up" => Some(include_bytes!("../assets/settings/hero-source-up.svg")),
+            "nav-refresh" => Some(include_bytes!("../assets/nav/refresh.svg")),
+            _ => None,
+        };
+        if let Some(svg) = nav {
+            return Ok(Some(Cow::Borrowed(svg)));
+        }
+        if path == "wordmark.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/brand-mark.png"
+            ))));
+        }
+        // The mirrored HUD is the source of truth for the monochrome SVG paths.
+        // Extract just the requested symbol. No HTML or JavaScript is executed.
+        let symbols = include_str!("../../desktop/player-ui/controls.html");
+        let symbol = symbols
+            .split_once(&format!("<symbol id=\"{path}\" "))
+            .and_then(|(_, body)| body.split_once("</symbol>"));
+        Ok(symbol.map(|(body, _)| {
+            Cow::Owned(format!("<svg xmlns=\"http://www.w3.org/2000/svg\" {body}</svg>").into_bytes())
+        }))
+    }
+
+    fn list(&self, _: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
+// JetBrains Sans is not redistributed by this repository. GPUI resolves the
+// reference family through the OS when present; otherwise let the platform
+// supply its own UI typeface, rather than silently treating Mono as Sans.
+static UI_FONT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+fn choose_ui_font(names: &[String]) -> &'static str {
+    if names.iter().any(|name| name.eq_ignore_ascii_case("JetBrains Sans")) {
+        "JetBrains Sans"
+    } else {
+        ".SystemUIFont"
+    }
+}
+
+pub fn load_fonts(cx: &App) {
+    UI_FONT.get_or_init(|| choose_ui_font(&cx.text_system().all_font_names()));
+}
+
+pub fn ui_font_family() -> &'static str {
+    UI_FONT.get().copied().unwrap_or(".SystemUIFont")
+}
+
+#[cfg(test)]
+mod font_policy_tests {
+    use super::choose_ui_font;
+
+    #[test]
+    fn selects_only_the_installed_reference_face_or_the_system_ui_family() {
+        assert_eq!(choose_ui_font(&[]), ".SystemUIFont");
+        assert_eq!(choose_ui_font(&["JetBrains Mono".into()]), ".SystemUIFont");
+        assert_eq!(choose_ui_font(&["JetBrains Sans".into()]), "JetBrains Sans");
+    }
+}

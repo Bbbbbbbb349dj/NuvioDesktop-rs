@@ -1,0 +1,370 @@
+{
+  "viewport": [
+    1024,
+    576
+  ],
+  "input": "generated 480x270 local MPEG-4",
+  "initial": {
+    "rss_kib": 44508,
+    "threads": 4,
+    "file_descriptors": 10,
+    "smaps_rss_kib": 45596,
+    "anonymous_kib": 7088,
+    "private_dirty_kib": 7120,
+    "pss_file_kib": 38280,
+    "pss_shmem_kib": 0
+  },
+  "cycles": [
+    {
+      "cycle": 1,
+      "first_advancing_frame_ms": 354,
+      "observed_position_ms": 250,
+      "elapsed_ms": 380,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 124140,
+        "threads": 23,
+        "file_descriptors": 11,
+        "smaps_rss_kib": 124140,
+        "anonymous_kib": 30104,
+        "private_dirty_kib": 31300,
+        "pss_file_kib": 92639,
+        "pss_shmem_kib": 1164
+      },
+      "quiescent": {
+        "rss_kib": 123644,
+        "threads": 4,
+        "file_descriptors": 10,
+        "smaps_rss_kib": 123644,
+        "anonymous_kib": 30324,
+        "private_dirty_kib": 30356,
+        "pss_file_kib": 93087,
+        "pss_shmem_kib": 0
+      },
+      "sampled_owners_and_resources_quiet": true
+    },
+    {
+      "cycle": 2,
+      "first_advancing_frame_ms": 317,
+      "observed_position_ms": 250,
+      "elapsed_ms": 370,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 139532,
+        "threads": 23,
+        "file_descriptors": 11,
+        "smaps_rss_kib": 139536,
+        "anonymous_kib": 44796,
+        "private_dirty_kib": 45992,
+        "pss_file_kib": 93343,
+        "pss_shmem_kib": 1164
+      },
+      "quiescent": {
+        "rss_kib": 138592,
+        "threads": 4,
+        "file_descriptors": 10,
+        "smaps_rss_kib": 138592,
+        "anonymous_kib": 45016,
+        "private_dirty_kib": 45048,
+        "pss_file_kib": 93343,
+        "pss_shmem_kib": 0
+      },
+      "sampled_owners_and_resources_quiet": true
+    },
+    {
+      "cycle": 3,
+      "first_advancing_frame_ms": 294,
+      "observed_position_ms": 208,
+      "elapsed_ms": 321,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 149820,
+        "threads": 23,
+        "file_descriptors": 11,
+        "smaps_rss_kib": 149824,
+        "anonymous_kib": 55084,
+        "private_dirty_kib": 56280,
+        "pss_file_kib": 93343,
+        "pss_shmem_kib": 1164
+      },
+      "quiescent": {
+        "rss_kib": 148908,
+        "threads": 4,
+        "file_descriptors": 10,
+        "smaps_rss_kib": 148896,
+        "anonymous_kib": 55320,
+        "private_dirty_kib": 55352,
+        "pss_file_kib": 93343,
+        "pss_shmem_kib": 0
+      },
+      "sampled_owners_and_resources_quiet": true
+    },
+    {
+      "cycle": 4,
+      "first_advancing_frame_ms": 272,
+      "observed_position_ms": 208,
+      "elapsed_ms": 301,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 160272,
+        "threads": 23,
+        "file_descriptors": 11,
+        "smaps_rss_kib": 160272,
+        "anonymous_kib": 65532,
+        "private_dirty_kib": 66728,
+        "pss_file_kib": 93343,
+        "pss_shmem_kib": 1164
+      },
+      "quiescent": {
+        "rss_kib": 159328,
+        "threads": 4,
+        "file_descriptors": 10,
+        "smaps_rss_kib": 159328,
+        "anonymous_kib": 65752,
+        "private_dirty_kib": 65784,
+        "pss_file_kib": 93343,
+        "pss_shmem_kib": 0
+      },
+      "sampled_owners_and_resources_quiet": true
+    },
+    {
+      "cycle": 5,
+      "first_advancing_frame_ms": 283,
+      "observed_position_ms": 250,
+      "elapsed_ms": 310,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 171440,
+        "threads": 23,
+        "file_descriptors": 11,
+        "smaps_rss_kib": 171444,
+        "anonymous_kib": 76640,
+        "private_dirty_kib": 77836,
+        "pss_file_kib": 93407,
+        "pss_shmem_kib": 1164
+      },
+      "quiescent": {
+        "rss_kib": 170004,
+        "threads": 4,
+        "file_descriptors": 10,
+        "smaps_rss_kib": 170004,
+        "anonymous_kib": 76364,
+        "private_dirty_kib": 76396,
+        "pss_file_kib": 93407,
+        "pss_shmem_kib": 0
+      },
+      "sampled_owners_and_resources_quiet": true
+    },
+    {
+      "cycle": 6,
+      "first_advancing_frame_ms": 273,
+      "observed_position_ms": 250,
+      "elapsed_ms": 301,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 180996,
+        "threads": 23,
+        "file_descriptors": 11,
+        "smaps_rss_kib": 180996,
+        "anonymous_kib": 86192,
+        "private_dirty_kib": 87388,
+        "pss_file_kib": 93407,
+        "pss_shmem_kib": 1164
+      },
+      "quiescent": {
+        "rss_kib": 179556,
+        "threads": 4,
+        "file_descriptors": 10,
+        "smaps_rss_kib": 179556,
+        "anonymous_kib": 85916,
+        "private_dirty_kib": 85948,
+        "pss_file_kib": 93407,
+        "pss_shmem_kib": 0
+      },
+      "sampled_owners_and_resources_quiet": true
+    },
+    {
+      "cycle": 7,
+      "first_advancing_frame_ms": 282,
+      "observed_position_ms": 250,
+      "elapsed_ms": 312,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 191348,
+        "threads": 23,
+        "file_descriptors": 11,
+        "smaps_rss_kib": 191348,
+        "anonymous_kib": 96544,
+        "private_dirty_kib": 97740,
+        "pss_file_kib": 93407,
+        "pss_shmem_kib": 1164
+      },
+      "quiescent": {
+        "rss_kib": 189908,
+        "threads": 4,
+        "file_descriptors": 10,
+        "smaps_rss_kib": 189908,
+        "anonymous_kib": 96268,
+        "private_dirty_kib": 96300,
+        "pss_file_kib": 93407,
+        "pss_shmem_kib": 0
+      },
+      "sampled_owners_and_resources_quiet": true
+    },
+    {
+      "cycle": 8,
+      "first_advancing_frame_ms": 263,
+      "observed_position_ms": 250,
+      "elapsed_ms": 296,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 191404,
+        "threads": 23,
+        "file_descriptors": 11,
+        "smaps_rss_kib": 191408,
+        "anonymous_kib": 96604,
+        "private_dirty_kib": 97800,
+        "pss_file_kib": 93407,
+        "pss_shmem_kib": 1164
+      },
+      "quiescent": {
+        "rss_kib": 189968,
+        "threads": 4,
+        "file_descriptors": 10,
+        "smaps_rss_kib": 189968,
+        "anonymous_kib": 96328,
+        "private_dirty_kib": 96360,
+        "pss_file_kib": 93407,
+        "pss_shmem_kib": 0
+      },
+      "sampled_owners_and_resources_quiet": true
+    },
+    {
+      "cycle": 9,
+      "first_advancing_frame_ms": 305,
+      "observed_position_ms": 250,
+      "elapsed_ms": 336,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 197892,
+        "threads": 23,
+        "file_descriptors": 11,
+        "smaps_rss_kib": 197892,
+        "anonymous_kib": 103088,
+        "private_dirty_kib": 104284,
+        "pss_file_kib": 93407,
+        "pss_shmem_kib": 1164
+      },
+      "quiescent": {
+        "rss_kib": 196440,
+        "threads": 4,
+        "file_descriptors": 10,
+        "smaps_rss_kib": 196440,
+        "anonymous_kib": 102800,
+        "private_dirty_kib": 102832,
+        "pss_file_kib": 93407,
+        "pss_shmem_kib": 0
+      },
+      "sampled_owners_and_resources_quiet": true
+    },
+    {
+      "cycle": 10,
+      "first_advancing_frame_ms": 283,
+      "observed_position_ms": 250,
+      "elapsed_ms": 313,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 200792,
+        "threads": 23,
+        "file_descriptors": 11,
+        "smaps_rss_kib": 200792,
+        "anonymous_kib": 105988,
+        "private_dirty_kib": 107184,
+        "pss_file_kib": 93407,
+        "pss_shmem_kib": 1164
+      },
+      "quiescent": {
+        "rss_kib": 199856,
+        "threads": 4,
+        "file_descriptors": 10,
+        "smaps_rss_kib": 199856,
+        "anonymous_kib": 106216,
+        "private_dirty_kib": 106248,
+        "pss_file_kib": 93407,
+        "pss_shmem_kib": 0
+      },
+      "sampled_owners_and_resources_quiet": true
+    },
+    {
+      "cycle": 11,
+      "first_advancing_frame_ms": 273,
+      "observed_position_ms": 250,
+      "elapsed_ms": 307,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 201680,
+        "threads": 23,
+        "file_descriptors": 11,
+        "smaps_rss_kib": 201680,
+        "anonymous_kib": 106876,
+        "private_dirty_kib": 108072,
+        "pss_file_kib": 93407,
+        "pss_shmem_kib": 1164
+      },
+      "quiescent": {
+        "rss_kib": 200232,
+        "threads": 4,
+        "file_descriptors": 10,
+        "smaps_rss_kib": 200232,
+        "anonymous_kib": 106592,
+        "private_dirty_kib": 106624,
+        "pss_file_kib": 93407,
+        "pss_shmem_kib": 0
+      },
+      "sampled_owners_and_resources_quiet": true
+    },
+    {
+      "cycle": 12,
+      "first_advancing_frame_ms": 274,
+      "observed_position_ms": 208,
+      "elapsed_ms": 302,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 204628,
+        "threads": 23,
+        "file_descriptors": 11,
+        "smaps_rss_kib": 204628,
+        "anonymous_kib": 109824,
+        "private_dirty_kib": 111020,
+        "pss_file_kib": 93407,
+        "pss_shmem_kib": 1164
+      },
+      "quiescent": {
+        "rss_kib": 203688,
+        "threads": 4,
+        "file_descriptors": 10,
+        "smaps_rss_kib": 203688,
+        "anonymous_kib": 110048,
+        "private_dirty_kib": 110080,
+        "pss_file_kib": 93407,
+        "pss_shmem_kib": 0
+      },
+      "sampled_owners_and_resources_quiet": true
+    }
+  ],
+  "final_process": {
+    "rss_kib": 203688,
+    "threads": 4,
+    "file_descriptors": 10,
+    "smaps_rss_kib": 203688,
+    "anonymous_kib": 110048,
+    "private_dirty_kib": 110080,
+    "pss_file_kib": 93407,
+    "pss_shmem_kib": 0
+  },
+  "retained_sampled_frames": 0,
+  "scope": "identical CPU playback pipeline; no app/window renderer, atlas, draw or upload; no allocator trim",
+  "test_executable_sha256": "194879a93cd2c86e30baeffaa125b8321b2d337dd250b286115858ab90beb71b",
+  "media_sha256": "19169a978e7d75e1890052a3d714d1c63057e9c84f9b8b6be368cdc3125a9276",
+  "test_wall_seconds": 3.88
+}

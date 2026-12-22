@@ -1,0 +1,291 @@
+{
+  "screen": "addons",
+  "viewport_px": [
+    1024,
+    576
+  ],
+  "scope_bounds": [
+    68,
+    0,
+    1024,
+    576
+  ],
+  "max_anchor_edge_error_px": 2,
+  "channel_difference_threshold": 16,
+  "scope_changed_fraction": 0.02646116631799163,
+  "scope_any_difference_fraction": 0.11666085541608551,
+  "scope_mean_absolute_channel_difference": [
+    2.782092631334263,
+    2.7838232943979544,
+    2.851299177708043
+  ],
+  "anchors": {
+    "title": {
+      "reference_box": [
+        141,
+        19,
+        282,
+        48
+      ],
+      "gpui_box": [
+        141,
+        21,
+        285,
+        49
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        2,
+        3,
+        1
+      ],
+      "within_budget": false,
+      "search_region_xywh": [
+        125,
+        10,
+        334,
+        57
+      ],
+      "mask": 230
+    },
+    "overview-label": {
+      "reference_box": [
+        85,
+        77,
+        147,
+        86
+      ],
+      "gpui_box": [
+        85,
+        77,
+        142,
+        86
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        -5,
+        0
+      ],
+      "within_budget": false,
+      "search_region_xywh": [
+        82,
+        67,
+        196,
+        30
+      ],
+      "mask": 130
+    },
+    "overview-surface": {
+      "reference_box": [
+        84,
+        101,
+        1008,
+        201
+      ],
+      "gpui_box": [
+        84,
+        101,
+        1008,
+        201
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "within_budget": true,
+      "search_region_xywh": [
+        80,
+        95,
+        933,
+        112
+      ],
+      "mask": [
+        26,
+        26,
+        26
+      ]
+    },
+    "add-addon-surface": {
+      "reference_box": [
+        84,
+        240,
+        1008,
+        402
+      ],
+      "gpui_box": [
+        84,
+        240,
+        1008,
+        402
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "within_budget": true,
+      "search_region_xywh": [
+        80,
+        237,
+        933,
+        166
+      ],
+      "mask": [
+        26,
+        26,
+        26
+      ]
+    },
+    "installed-addons-surface": {
+      "reference_box": [
+        84,
+        441,
+        1008,
+        569
+      ],
+      "gpui_box": [
+        84,
+        441,
+        1008,
+        569
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "within_budget": true,
+      "search_region_xywh": [
+        80,
+        430,
+        933,
+        139
+      ],
+      "mask": [
+        26,
+        26,
+        26
+      ]
+    },
+    "add-addon-label": {
+      "reference_box": [
+        85,
+        216,
+        158,
+        225
+      ],
+      "gpui_box": [
+        84,
+        216,
+        152,
+        225
+      ],
+      "gpui_minus_reference_px": [
+        -1,
+        0,
+        -6,
+        0
+      ],
+      "within_budget": false,
+      "search_region_xywh": [
+        82,
+        203,
+        260,
+        29
+      ],
+      "mask": 130
+    },
+    "addon-url-placeholder": {
+      "reference_box": [
+        119,
+        280,
+        204,
+        292
+      ],
+      "gpui_box": [
+        120,
+        280,
+        204,
+        292
+      ],
+      "gpui_minus_reference_px": [
+        1,
+        0,
+        0,
+        0
+      ],
+      "within_budget": true,
+      "search_region_xywh": [
+        109,
+        268,
+        237,
+        34
+      ],
+      "mask": 130
+    },
+    "installed-addons-label": {
+      "reference_box": [
+        85,
+        417,
+        200,
+        426
+      ],
+      "gpui_box": [
+        85,
+        417,
+        188,
+        426
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        -12,
+        0
+      ],
+      "within_budget": false,
+      "search_region_xywh": [
+        82,
+        404,
+        254,
+        31
+      ],
+      "mask": 130
+    },
+    "addon-name": {
+      "reference_box": [
+        185,
+        465,
+        366,
+        490
+      ],
+      "gpui_box": [
+        181,
+        470,
+        361,
+        493
+      ],
+      "gpui_minus_reference_px": [
+        -4,
+        5,
+        -5,
+        3
+      ],
+      "within_budget": false,
+      "search_region_xywh": [
+        172,
+        452,
+        365,
+        49
+      ],
+      "mask": 230
+    }
+  },
+  "geometry_within_budget": false,
+  "reference_sha256": "f98409c262e00b4589909781705a3c53b566327e82244e26eb83d2484d491a92",
+  "gpui_sha256": "bab3e14859411ecba5a4b2d955c5c2febac81a89be2684e3b472eb18fe0e88d8"
+}

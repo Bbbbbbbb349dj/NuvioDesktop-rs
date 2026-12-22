@@ -1,0 +1,10 @@
+* text=auto eol=lf
+
+# Player UI files are mirrored byte-for-byte from NuvioDesktop; never normalize them.
+apps/desktop/player-ui/** -text
+
+*.png binary
+*.ico binary
+*.icns binary
+*.ttf binary
+*.dll binary

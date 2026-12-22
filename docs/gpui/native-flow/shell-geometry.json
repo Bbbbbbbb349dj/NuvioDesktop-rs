@@ -1,0 +1,91 @@
+{
+  "source": "https://github.com/NuvioMedia/NuvioDesktop/blob/e0625970a7e5770780c90afb5daf435492607394/composeApp/src/commonMain/kotlin/com/nuvio/app/AppShellComponents.kt",
+  "state": "1024x576, 1x, selected main tabs",
+  "kind": "source geometry; no reference screenshot",
+  "anchors": {
+    "home": {
+      "expected": [
+        15,
+        185,
+        53,
+        223
+      ],
+      "actual": [
+        15,
+        185,
+        53,
+        223
+      ],
+      "edge_delta": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pass": true
+    },
+    "search": {
+      "expected": [
+        15,
+        241,
+        53,
+        279
+      ],
+      "actual": [
+        15,
+        241,
+        53,
+        279
+      ],
+      "edge_delta": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pass": true
+    },
+    "library": {
+      "expected": [
+        15,
+        297,
+        53,
+        335
+      ],
+      "actual": [
+        15,
+        297,
+        53,
+        335
+      ],
+      "edge_delta": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pass": true
+    },
+    "settings": {
+      "expected": [
+        15,
+        353,
+        53,
+        391
+      ],
+      "actual": [
+        15,
+        353,
+        53,
+        391
+      ],
+      "edge_delta": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pass": true
+    }
+  }
+}

@@ -1,0 +1,8 @@
+collapsed selected=[first, second] homeHero=[Second fixture movie, First fixture movie] visibleShelves=[Second catalog - Movies, Third catalog - Movies]
+capped selected=[first, second] homeHero=[Second fixture movie, First fixture movie] visibleShelves=[Second catalog - Movies, Third catalog - Movies]
+replaced selected=[second, third] homeHero=[Third fixture movie, Second fixture movie] visibleShelves=[Second catalog - Movies, Third catalog - Movies]
+cleared selected=[] homeHero=[] visibleShelves=[Second catalog - Movies, Third catalog - Movies]
+before-reload selected=[second, third] homeHero=[Third fixture movie, Second fixture movie] visibleShelves=[Second catalog - Movies, Third catalog - Movies]
+after-reload selected=[second, third] homeHero=[Third fixture movie, Second fixture movie] visibleShelves=[Second catalog - Movies, Third catalog - Movies]
+localPayload={"heroEnabled":true,"showCatalogType":true,"hideUnreleasedContent":false,"followAddonsOrder":false,"items":[{"key":"fixture.hero:movie:first","customTitle":"","enabled":false,"heroSourceEnabled":false,"order":0},{"key":"fixture.hero:movie:second","customTitle":"","enabled":true,"heroSourceEnabled":true,"order":1},{"key":"fixture.hero:movie:third","customTitle":"","enabled":true,"heroSourceEnabled":true,"order":2}]}
+selected-home selected=[second, third] homeHero=[Third fixture movie, Second fixture movie] visibleShelves=[Second catalog - Movies, Third catalog - Movies]

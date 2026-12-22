@@ -1,0 +1,856 @@
+{
+  "sheet": {
+    "reference": {
+      "grip": [
+        495,
+        141,
+        529,
+        145
+      ],
+      "poster": [
+        218,
+        163,
+        282,
+        255
+      ],
+      "header-divider": [
+        218,
+        269,
+        806,
+        270
+      ],
+      "details-icon-tile": [
+        218,
+        280,
+        254,
+        316
+      ],
+      "details-icon": [
+        228,
+        290,
+        244,
+        306
+      ],
+      "manual-icon-tile": [
+        218,
+        336,
+        254,
+        372
+      ],
+      "manual-icon": [
+        233,
+        349,
+        241,
+        359
+      ],
+      "restart-icon-tile": [
+        218,
+        392,
+        254,
+        428
+      ],
+      "restart-icon": [
+        230,
+        402,
+        242,
+        417
+      ],
+      "watched-icon-tile": [
+        218,
+        448,
+        254,
+        484
+      ],
+      "watched-icon": [
+        228,
+        458,
+        244,
+        474
+      ],
+      "remove-icon-tile": [
+        218,
+        504,
+        254,
+        540
+      ],
+      "remove-icon": [
+        230,
+        515,
+        242,
+        529
+      ],
+      "panel-fill": [
+        203,
+        132,
+        821,
+        565
+      ]
+    },
+    "native": {
+      "grip": [
+        495,
+        141,
+        529,
+        145
+      ],
+      "poster": [
+        218,
+        163,
+        282,
+        255
+      ],
+      "header-divider": [
+        218,
+        269,
+        806,
+        270
+      ],
+      "details-icon-tile": [
+        219,
+        281,
+        255,
+        317
+      ],
+      "details-icon": [
+        229,
+        291,
+        245,
+        307
+      ],
+      "manual-icon-tile": [
+        218,
+        336,
+        254,
+        372
+      ],
+      "manual-icon": [
+        233,
+        349,
+        241,
+        359
+      ],
+      "restart-icon-tile": [
+        218,
+        392,
+        254,
+        428
+      ],
+      "restart-icon": [
+        230,
+        401,
+        242,
+        417
+      ],
+      "watched-icon-tile": [
+        218,
+        448,
+        254,
+        484
+      ],
+      "watched-icon": [
+        228,
+        458,
+        244,
+        474
+      ],
+      "remove-icon-tile": [
+        218,
+        504,
+        254,
+        540
+      ],
+      "remove-icon": [
+        230,
+        515,
+        242,
+        529
+      ],
+      "panel-fill": [
+        203,
+        132,
+        821,
+        565
+      ]
+    },
+    "edge_delta_px": {
+      "grip": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "poster": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "header-divider": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "details-icon-tile": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "details-icon": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "manual-icon-tile": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "manual-icon": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "restart-icon-tile": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "restart-icon": [
+        0,
+        -1,
+        0,
+        0
+      ],
+      "watched-icon-tile": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "watched-icon": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "remove-icon-tile": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "remove-icon": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "panel-fill": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "diagnostic_nonbudgeted_ink": {
+      "handle": {
+        "reference": [
+          495,
+          141,
+          529,
+          145
+        ],
+        "native": [
+          495,
+          141,
+          529,
+          145
+        ],
+        "delta": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "title": {
+        "reference": [
+          298,
+          192,
+          413,
+          205
+        ],
+        "native": [
+          298,
+          193,
+          412,
+          206
+        ],
+        "delta": [
+          0,
+          1,
+          -1,
+          1
+        ]
+      },
+      "subtitle": {
+        "reference": [
+          297,
+          217,
+          434,
+          228
+        ],
+        "native": [
+          297,
+          215,
+          433,
+          226
+        ],
+        "delta": [
+          0,
+          -2,
+          -1,
+          -2
+        ]
+      },
+      "details-label": {
+        "reference": [
+          269,
+          292,
+          364,
+          304
+        ],
+        "native": [
+          270,
+          292,
+          365,
+          304
+        ],
+        "delta": [
+          1,
+          0,
+          1,
+          0
+        ]
+      },
+      "manual-label": {
+        "reference": [
+          270,
+          348,
+          370,
+          363
+        ],
+        "native": [
+          270,
+          348,
+          369,
+          363
+        ],
+        "delta": [
+          0,
+          0,
+          -1,
+          0
+        ]
+      },
+      "restart-label": {
+        "reference": [
+          269,
+          404,
+          424,
+          419
+        ],
+        "native": [
+          269,
+          404,
+          422,
+          419
+        ],
+        "delta": [
+          0,
+          0,
+          -2,
+          0
+        ]
+      },
+      "watched-label": {
+        "reference": [
+          270,
+          460,
+          396,
+          472
+        ],
+        "native": [
+          270,
+          460,
+          395,
+          472
+        ],
+        "delta": [
+          0,
+          0,
+          -1,
+          0
+        ]
+      },
+      "remove-label": {
+        "reference": [
+          270,
+          516,
+          329,
+          528
+        ],
+        "native": [
+          270,
+          516,
+          329,
+          528
+        ],
+        "delta": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "violations": [],
+    "settled_origin_poster_like_fraction": null,
+    "roi": [
+      202,
+      131,
+      822,
+      566
+    ],
+    "channel_threshold": 16,
+    "scoped_rgb_fraction": 0.02542825361512792,
+    "reference_sha256": "f3b0c82caab1942bd6d5f0a5c45a1bfd280ef8c364207a40e5a3138e82fd7a37",
+    "native_sha256": "3cc65f5f3033121018403d494321d1f86b5618a417c6d22d52ce309f6ea350d5"
+  },
+  "zoom": {
+    "reference": {
+      "poster": [
+        427,
+        0,
+        598,
+        253
+      ],
+      "progress-pill": [
+        437,
+        228,
+        588,
+        243
+      ],
+      "progress-fill": [
+        443,
+        234,
+        477,
+        237
+      ],
+      "details-icon": [
+        616,
+        345,
+        632,
+        361
+      ],
+      "details-lower-divider": [
+        450,
+        379,
+        600,
+        380
+      ],
+      "manual-icon": [
+        621,
+        401,
+        629,
+        411
+      ],
+      "manual-lower-divider": [
+        450,
+        432,
+        600,
+        433
+      ],
+      "restart-icon": [
+        618,
+        451,
+        630,
+        466
+      ],
+      "restart-lower-divider": [
+        450,
+        485,
+        600,
+        486
+      ],
+      "watched-icon": [
+        616,
+        504,
+        632,
+        520
+      ],
+      "watched-lower-divider": [
+        450,
+        538,
+        600,
+        539
+      ],
+      "panel-fill": [
+        372,
+        327,
+        652,
+        576
+      ]
+    },
+    "native": {
+      "poster": [
+        427,
+        0,
+        598,
+        253
+      ],
+      "progress-pill": [
+        437,
+        228,
+        588,
+        243
+      ],
+      "progress-fill": [
+        443,
+        234,
+        478,
+        237
+      ],
+      "details-icon": [
+        616,
+        345,
+        632,
+        361
+      ],
+      "details-lower-divider": [
+        450,
+        379,
+        600,
+        380
+      ],
+      "manual-icon": [
+        621,
+        401,
+        629,
+        411
+      ],
+      "manual-lower-divider": [
+        450,
+        432,
+        600,
+        433
+      ],
+      "restart-icon": [
+        618,
+        451,
+        630,
+        466
+      ],
+      "restart-lower-divider": [
+        450,
+        485,
+        600,
+        486
+      ],
+      "watched-icon": [
+        616,
+        504,
+        632,
+        520
+      ],
+      "watched-lower-divider": [
+        450,
+        538,
+        600,
+        539
+      ],
+      "panel-fill": [
+        372,
+        327,
+        652,
+        576
+      ]
+    },
+    "edge_delta_px": {
+      "poster": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "progress-pill": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "progress-fill": [
+        0,
+        0,
+        1,
+        0
+      ],
+      "details-icon": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "details-lower-divider": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "manual-icon": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "manual-lower-divider": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "restart-icon": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "restart-lower-divider": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "watched-icon": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "watched-lower-divider": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "panel-fill": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "diagnostic_nonbudgeted_ink": {
+      "title": {
+        "reference": [
+          462,
+          275,
+          564,
+          287
+        ],
+        "native": [
+          462,
+          274,
+          563,
+          286
+        ],
+        "delta": [
+          0,
+          -1,
+          -1,
+          -1
+        ]
+      },
+      "subtitle": {
+        "reference": [
+          443,
+          298,
+          580,
+          309
+        ],
+        "native": [
+          443,
+          296,
+          579,
+          307
+        ],
+        "delta": [
+          0,
+          -2,
+          -1,
+          -2
+        ]
+      },
+      "details-label": {
+        "reference": [
+          391,
+          347,
+          486,
+          359
+        ],
+        "native": [
+          391,
+          347,
+          486,
+          359
+        ],
+        "delta": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "manual-label": {
+        "reference": [
+          392,
+          400,
+          492,
+          415
+        ],
+        "native": [
+          392,
+          400,
+          491,
+          415
+        ],
+        "delta": [
+          0,
+          0,
+          -1,
+          0
+        ]
+      },
+      "restart-label": {
+        "reference": [
+          391,
+          453,
+          546,
+          468
+        ],
+        "native": [
+          391,
+          453,
+          544,
+          468
+        ],
+        "delta": [
+          0,
+          0,
+          -2,
+          0
+        ]
+      },
+      "watched-label": {
+        "reference": [
+          392,
+          506,
+          518,
+          518
+        ],
+        "native": [
+          392,
+          506,
+          517,
+          518
+        ],
+        "delta": [
+          0,
+          0,
+          -1,
+          0
+        ]
+      },
+      "remove-label": {
+        "reference": [
+          392,
+          558,
+          399,
+          560
+        ],
+        "native": [
+          391,
+          559,
+          451,
+          571
+        ],
+        "delta": [
+          -1,
+          1,
+          52,
+          11
+        ]
+      },
+      "remove-icon": {
+        "reference": [
+          623,
+          556,
+          626,
+          560
+        ],
+        "native": [
+          618,
+          557,
+          630,
+          573
+        ],
+        "delta": [
+          -5,
+          1,
+          4,
+          13
+        ]
+      }
+    },
+    "violations": [],
+    "settled_origin_poster_like_fraction": 0.0,
+    "roi": [
+      372,
+      327,
+      652,
+      576
+    ],
+    "channel_threshold": 16,
+    "scoped_rgb_fraction": 0.047346528973035,
+    "reference_sha256": "f45f446d94d949fa5097cb721e8adc29047e089ee8cba323821957d3ee58ecb0",
+    "native_sha256": "f73f3bf29e662b40acaffe42ef819450097b0e28f74c04404f9c65eed71f969b"
+  },
+  "onset": {
+    "origin_bounds": [
+      92,
+      60,
+      268,
+      321
+    ],
+    "expected_native_origin": [
+      92,
+      60,
+      268,
+      321
+    ],
+    "edge_delta_px": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "violations": [],
+    "native_sha256": "6b96f0232713c9c6d6b6637c91ca58ec3778e9196776fa9427e150515db65edf"
+  }
+}

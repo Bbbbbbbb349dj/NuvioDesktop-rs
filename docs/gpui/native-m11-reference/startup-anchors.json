@@ -1,0 +1,122 @@
+{
+  "startup-wait-128ms": {
+    "viewport": [
+      1024,
+      576
+    ],
+    "background_rgb": [
+      13,
+      13,
+      13
+    ],
+    "reference_sha256": "19698cfd0fc45800962d298e0a2bf862c301e2fa31e1c97c30d5ec0ac2f7b82c",
+    "boxes": {
+      "wordmark": {
+        "reference": [
+          435,
+          264,
+          590,
+          313
+        ]
+      },
+      "rotating-arc": {
+        "reference": [
+          514,
+          342,
+          521,
+          348
+        ]
+      }
+    }
+  },
+  "startup-wait-832ms": {
+    "viewport": [
+      1024,
+      576
+    ],
+    "background_rgb": [
+      13,
+      13,
+      13
+    ],
+    "reference_sha256": "d25ef45dd4ccd7254815ec88448a0e2da7eae057368f84a00031ed8382ed1ea7",
+    "boxes": {
+      "wordmark": {
+        "reference": [
+          435,
+          264,
+          590,
+          313
+        ]
+      },
+      "rotating-arc": {
+        "reference": [
+          497,
+          344,
+          507,
+          369
+        ]
+      }
+    }
+  },
+  "startup-wait": {
+    "viewport": [
+      1024,
+      576
+    ],
+    "background_rgb": [
+      13,
+      13,
+      13
+    ],
+    "reference_sha256": "44a7a3096a2491224bc6faca9aea79ba4e02ee97cb0d0829fa11b8aa708aef3d",
+    "boxes": {
+      "wordmark": {
+        "reference": [
+          435,
+          264,
+          590,
+          313
+        ]
+      },
+      "rotating-arc": {
+        "reference": [
+          497,
+          350,
+          504,
+          367
+        ]
+      }
+    }
+  },
+  "startup-wait-narrow": {
+    "viewport": [
+      720,
+      576
+    ],
+    "background_rgb": [
+      13,
+      13,
+      13
+    ],
+    "reference_sha256": "f0d5305221a7e19c7df4d75e7872f50ac78e1814be663a08e4b7daec559e7abe",
+    "boxes": {
+      "wordmark": {
+        "reference": [
+          283,
+          264,
+          438,
+          313
+        ]
+      },
+      "rotating-arc": {
+        "reference": [
+          345,
+          350,
+          352,
+          367
+        ]
+      }
+    }
+  }
+}

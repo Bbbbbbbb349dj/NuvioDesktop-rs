@@ -1,0 +1,565 @@
+//! Native Home rows derived from the active profile; cache never grants playback authorization.
+use super::{Data, Result, err, now, tracking_cache::CacheStatus};
+use nuvio_core::meta::MetaDetails;
+use nuvio_storage::profile_setting_key;
+use nuvio_trackers::{
+    ContinueWatchingItem, WatchedState,
+    continue_watching::merge_home_items_with_cache,
+    next_up::{NextUpCache, seeds},
+    preferences::{self, ClickAction, ContinueWatchingPreferences, SectionStyle, SortMode},
+    progress::is_series_like,
+};
+
+#[derive(Default)]
+pub(crate) struct Rows {
+    pub(crate) local: bool,
+    pub(crate) prefs: ContinueWatchingPreferences,
+    pub(crate) poster: nuvio_core::PosterCardStyle,
+    pub(crate) items: Vec<ContinueWatchingItem>,
+    pub(crate) upcoming: Vec<ContinueWatchingItem>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Setting {
+    Visible(bool),
+    Style(SectionStyle),
+    Thumbnails(bool),
+    Spoilers(bool),
+    Unaired(bool),
+    Furthest(bool),
+    Sort(SortMode),
+    Click(ClickAction),
+}
+
+impl Data {
+    pub(crate) fn continue_preferences(&self) -> Result<ContinueWatchingPreferences> {
+        let raw = self
+            .db
+            .get_setting(&profile_setting_key(preferences::STORAGE_KEY, self.profile))
+            .map_err(err)?;
+        Ok(ContinueWatchingPreferences::from_payload(raw.as_deref()))
+    }
+
+    pub(crate) fn set_continue_preference(&self, setting: Setting) -> Result<ContinueWatchingPreferences> {
+        let key = profile_setting_key(preferences::STORAGE_KEY, self.profile);
+        let raw = self.db.get_setting(&key).map_err(err)?;
+        let mut values = raw
+            .as_deref()
+            .map(serde_json::from_str::<serde_json::Map<String, serde_json::Value>>)
+            .transpose()
+            .map_err(|_| "The saved Continue Watching preferences could not be read.")?
+            .unwrap_or_default();
+        let (field, value) = match setting {
+            Setting::Visible(v) => ("isVisible", serde_json::json!(v)),
+            Setting::Style(v) => ("style", serde_json::json!(v)),
+            Setting::Thumbnails(v) => ("use_episode_thumbnails_in_cw", serde_json::json!(v)),
+            Setting::Spoilers(v) => ("blur_continue_watching_next_up", serde_json::json!(v)),
+            Setting::Unaired(v) => ("show_unaired_next_up", serde_json::json!(v)),
+            Setting::Furthest(v) => ("upNextFromFurthestEpisode", serde_json::json!(v)),
+            Setting::Sort(v) => ("sort_mode", serde_json::json!(v)),
+            Setting::Click(v) => ("click_action", serde_json::json!(v)),
+        };
+        values.insert(field.to_owned(), value);
+        let raw = serde_json::Value::Object(values).to_string();
+        self.db.set_setting(&key, &raw).map_err(err)?;
+        Ok(ContinueWatchingPreferences::from_payload(Some(&raw)))
+    }
+
+    /// Update the native local Next Up cache from verified metadata already used to play this
+    /// series. No new addon request, provider credentials or stream URL is persisted here.
+    pub(crate) fn remember_completed_series(&self, meta: &MetaDetails, video: &str) -> Result<bool> {
+        if !is_series_like(&meta.kind, true) {
+            return Ok(false);
+        }
+        let entries = self.progress()?.entries();
+        if !entries.iter().any(|entry| {
+            entry.parent_meta_id == meta.id
+                && entry.video_id == video
+                && entry.should_use_as_completed_seed_for_continue_watching()
+        }) {
+            return Ok(false);
+        }
+        let watched =
+            WatchedState::decode(self.db.watched_payload(self.profile).map_err(err)?.as_deref()).items();
+        let prefs = self.continue_preferences()?;
+        let candidates = seeds(&entries, &watched, prefs.up_next_from_furthest_episode);
+        let Some(seed) = candidates
+            .iter()
+            .find(|seed| seed.id == meta.id && seed.kind == meta.kind)
+        else {
+            return Ok(false);
+        };
+        let key = profile_setting_key("cw_enrichment_cache_nuvio_sync", self.profile);
+        let old = self.db.get_setting(&key).map_err(err)?;
+        let mut cache: NextUpCache = match old.as_deref() {
+            Some(data) if data.len() <= 16 * 1024 * 1024 => {
+                serde_json::from_str(data).map_err(|_| "The saved Next Up cache could not be read.")?
+            }
+            Some(_) => return Err("The saved Next Up cache is too large.".into()),
+            None => NextUpCache::default(),
+        };
+        let timestamp = now();
+        let restored = cache.fallback_item(seed, timestamp, true);
+        let Ok(next) = seed.resolve_candidate(
+            meta,
+            &nuvio_core::release_date::today_iso_date(),
+            timestamp,
+            true,
+            restored.as_ref(),
+        ) else {
+            return Ok(false);
+        };
+        let mut previous = cache.restore(&candidates, timestamp, true, false, |_| false);
+        previous.retain(|(_, item)| item.parent_meta_id != meta.id || item.parent_meta_type != meta.kind);
+        previous.extend(next);
+        if cache.replace(&candidates, &previous, timestamp) {
+            let raw = serde_json::to_string(&cache).map_err(err)?;
+            self.db.set_setting(&key, &raw).map_err(err)?;
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn continue_watching(&self) -> Result<Rows> {
+        let prefs = self.continue_preferences()?;
+        if !prefs.is_visible {
+            return Ok(Rows {
+                prefs,
+                ..Rows::default()
+            });
+        }
+        let style = self
+            .db
+            .get_setting(&profile_setting_key("poster_card_style", self.profile))
+            .map_err(err)?;
+        let poster = nuvio_core::PosterCardStyle::decode(style.as_deref());
+        let mut entries = self.progress()?.entries();
+        let mut watched =
+            WatchedState::decode(self.db.watched_payload(self.profile).map_err(err)?.as_deref()).items();
+        let mut source = "nuvio_sync";
+        // Never reconstruct a provider's active progress set from a stale enrichment cache.
+        if let Ok(offline) = self.offline_tracking()
+            && let Some(progress) = offline.progress.filter(|p| p.status == CacheStatus::Cached)
+        {
+            source = progress.provider.storage_id();
+            entries = progress.rows;
+            watched = offline
+                .watched
+                .filter(|p| p.provider == progress.provider && p.status == CacheStatus::Cached)
+                .map(|w| w.rows)
+                .unwrap_or_default();
+        }
+        let raw = self
+            .db
+            .get_setting(&profile_setting_key(
+                &format!("cw_enrichment_cache_{source}"),
+                self.profile,
+            ))
+            .map_err(err)?;
+        let cache: NextUpCache = raw
+            .as_deref()
+            .filter(|raw| raw.len() <= 16 * 1024 * 1024)
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_default();
+        let timestamp = now();
+        let mut candidates = seeds(&entries, &watched, prefs.up_next_from_furthest_episode);
+        candidates.retain(|seed| !prefs.is_dismissed(&seed.id));
+        let next = cache.restore(&candidates, timestamp, prefs.show_unaired_next_up, true, |id| {
+            prefs.is_dismissed(id)
+        });
+        let merged = merge_home_items_with_cache(&entries, &cache.in_progress_by_key(), &next);
+        let sorted = preferences::sort_items(merged, prefs.sort_mode, timestamp);
+        let (items, upcoming) = preferences::split_upcoming(sorted, prefs.sort_mode, timestamp);
+        Ok(Rows {
+            local: source == "nuvio_sync",
+            prefs,
+            poster,
+            items,
+            upcoming,
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum Removal {
+    Progress(Box<nuvio_trackers::WatchProgressEntry>),
+    NextUp,
+}
+
+pub(crate) fn same_item(a: &ContinueWatchingItem, b: &ContinueWatchingItem) -> bool {
+    a.parent_meta_id == b.parent_meta_id
+        && a.parent_meta_type == b.parent_meta_type
+        && a.video_id == b.video_id
+        && a.season_number == b.season_number
+        && a.episode_number == b.episode_number
+        && a.is_next_up == b.is_next_up
+}
+
+impl Data {
+    pub(crate) fn continue_removal(&self, item: &ContinueWatchingItem) -> Result<Option<Removal>> {
+        let rows = self.continue_watching()?;
+        if !rows.local
+            || !rows
+                .items
+                .iter()
+                .chain(&rows.upcoming)
+                .any(|p| same_item(p, item))
+        {
+            return Ok(None);
+        }
+        if item.is_next_up {
+            return Ok(Some(Removal::NextUp));
+        }
+        let entries = self.progress()?.entries();
+        let mut exact = entries.into_iter().filter(|e| {
+            e.is_in_progress_for_continue_watching() && same_item(&e.to_continue_watching_item(), item)
+        });
+        let found = exact.next();
+        Ok(found
+            .filter(|_| exact.next().is_none())
+            .map(|e| Removal::Progress(Box::new(e))))
+    }
+
+    pub(crate) fn mark_continue_watched(
+        &self,
+        item: &ContinueWatchingItem,
+        selected: &Removal,
+    ) -> Result<Rows> {
+        let stale = || String::from("This Continue Watching item changed. Open its actions again.");
+        let current = self.continue_removal(item)?.ok_or_else(stale)?;
+        if preferences::is_upcoming(item, now())
+            || item.is_watched
+            || !matches!(
+                (selected, &current),
+                (Removal::Progress(_), Removal::Progress(_)) | (Removal::NextUp, Removal::NextUp)
+            )
+            || is_series_like(&item.parent_meta_type, true)
+                && item.season_number.zip(item.episode_number).is_none()
+        {
+            return Err(stale());
+        }
+        let watched_item = nuvio_trackers::watched::continue_watching_watched_item(item);
+        let updated = self
+            .db
+            .update_watched_with_progress(self.profile, |w, p| {
+                let mut watched = WatchedState::decode(w);
+                let mut progress = nuvio_trackers::WatchProgressState::decode(p);
+                let updated_progress = match selected {
+                    Removal::Progress(exact) if progress.remove_confirmed_history_entry(exact) => {
+                        Some(progress.encode())
+                    }
+                    Removal::Progress(_) => return (None, None, false),
+                    Removal::NextUp => None,
+                };
+                watched.mark(std::slice::from_ref(&watched_item), now());
+                (Some(watched.encode()), updated_progress, true)
+            })
+            .map_err(err)?;
+        if !updated {
+            return Err(stale());
+        }
+        self.continue_watching()
+    }
+
+    pub(crate) fn remove_continue_item(
+        &self,
+        item: &ContinueWatchingItem,
+        selected: &Removal,
+    ) -> Result<Rows> {
+        let stale = || String::from("This Continue Watching item changed. Open its actions again.");
+        let current = self.continue_removal(item)?.ok_or_else(stale)?;
+        match (selected, current) {
+            (Removal::Progress(exact), Removal::Progress(_)) => {
+                let changed = self
+                    .db
+                    .update_watch_progress(self.profile, |raw| {
+                        let mut state = nuvio_trackers::WatchProgressState::decode(raw);
+                        let removed = state.remove_confirmed_history_entry(exact);
+                        (removed.then(|| state.encode()), removed)
+                    })
+                    .map_err(err)?;
+                if !changed {
+                    return Err(stale());
+                }
+            }
+            (Removal::NextUp, Removal::NextUp) => {
+                let key = profile_setting_key(preferences::STORAGE_KEY, self.profile);
+                let mut raw = self
+                    .db
+                    .get_setting(&key)
+                    .map_err(err)?
+                    .as_deref()
+                    .map(serde_json::from_str::<serde_json::Map<String, serde_json::Value>>)
+                    .transpose()
+                    .map_err(err)?
+                    .unwrap_or_default();
+                let mut prefs = self.continue_preferences()?;
+                if !prefs.add_dismissed(&item.parent_meta_id) {
+                    return Err(stale());
+                }
+                raw.insert(
+                    "dismissedNextUpKeys".into(),
+                    serde_json::json!(prefs.dismissed_next_up_keys),
+                );
+                self.db
+                    .set_setting(&key, &serde_json::Value::Object(raw).to_string())
+                    .map_err(err)?;
+            }
+            _ => return Err(stale()),
+        }
+        self.continue_watching()
+    }
+}
+
+/// Prefer the stored ID, then match the exact season and episode when a current addon replaced
+/// its episode IDs. Never fall through to a different or first episode.
+pub(crate) fn target(meta: &MetaDetails, item: &ContinueWatchingItem) -> Result<String> {
+    if !is_series_like(&item.parent_meta_type, true) {
+        return Ok(if item.video_id.trim().is_empty() {
+            meta.id.clone()
+        } else {
+            item.video_id.clone()
+        });
+    }
+    meta.videos
+        .iter()
+        .find(|e| {
+            !item.video_id.trim().is_empty()
+                && e.id == item.video_id
+                && item.season_number.is_none_or(|s| e.season == Some(s))
+                && item.episode_number.is_none_or(|n| e.episode == Some(n))
+        })
+        .or_else(|| {
+            let (season, number) = (item.season_number?, item.episode_number?);
+            let mut matching = meta
+                .videos
+                .iter()
+                .filter(|e| e.season == Some(season) && e.episode == Some(number) && !e.id.trim().is_empty());
+            let found = matching.next()?;
+            matching.next().is_none().then_some(found)
+        })
+        .map(|v| v.id.clone())
+        .ok_or_else(|| "The exact saved episode is not available from this source.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nuvio_core::meta::MetaVideo;
+    use nuvio_trackers::{WatchProgressEntry, WatchProgressState};
+    use std::sync::Arc;
+
+    #[test]
+    fn confirmed_continue_removal_preserves_sibling_and_other_profile() {
+        let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
+        let local = Data::new(db.clone(), 1, 1).unwrap();
+        let other = Data::new(db.clone(), 2, 2).unwrap();
+        let make = |episode: i32| {
+            let video = format!("fixture-series:1:{episode}");
+            let mut item = WatchProgressEntry::new("series", "fixture-series", "series", &video, "Fixture");
+            item.last_position_ms = 25_000;
+            item.duration_ms = 120_000;
+            item.last_updated_epoch_ms = now();
+            item.season_number = Some(1);
+            item.episode_number = Some(episode);
+            item
+        };
+        let one = make(1);
+        let two = make(2);
+        for profile in [1, 2] {
+            db.update_watch_progress(profile, |_| {
+                let mut state = WatchProgressState::default();
+                state.apply_external_progress(vec![one.clone(), two.clone()]);
+                (Some(state.encode()), ())
+            })
+            .unwrap();
+        }
+        let card = local
+            .continue_watching()
+            .unwrap()
+            .items
+            .into_iter()
+            .next()
+            .unwrap();
+        let selected = local.continue_removal(&card).unwrap().unwrap();
+        assert_eq!(local.progress().unwrap().entries().len(), 2);
+        local.remove_continue_item(&card, &selected).unwrap();
+        assert_eq!(local.progress().unwrap().entries().len(), 1);
+        assert!(
+            local
+                .progress()
+                .unwrap()
+                .entries()
+                .iter()
+                .all(|e| e.video_id != card.video_id)
+        );
+        assert_eq!(other.progress().unwrap().entries().len(), 2);
+        assert!(local.remove_continue_item(&card, &selected).is_err());
+    }
+
+    #[test]
+    fn continue_mark_watched_preserves_episode_identity_and_profile_scope() {
+        let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
+        let local = Data::new(db.clone(), 1, 1).unwrap();
+        let other = Data::new(db.clone(), 2, 2).unwrap();
+        let make = |episode: i32| {
+            let video = format!("fixture-series:1:{episode}");
+            let mut item = WatchProgressEntry::new("series", "fixture-series", "series", &video, "Fixture");
+            item.last_position_ms = 25_000;
+            item.duration_ms = 120_000;
+            item.last_updated_epoch_ms = now();
+            item.season_number = Some(1);
+            item.episode_number = Some(episode);
+            item.episode_title = Some(format!("Fixture episode {episode}"));
+            item.background = Some("https://fixture.invalid/poster.png".into());
+            item
+        };
+        let one = make(1);
+        let two = make(2);
+        for profile in [1, 2] {
+            db.update_watch_progress(profile, |_| {
+                let mut state = WatchProgressState::default();
+                state.apply_external_progress(vec![one.clone(), two.clone()]);
+                (Some(state.encode()), ())
+            })
+            .unwrap();
+        }
+        let card = local
+            .continue_watching()
+            .unwrap()
+            .items
+            .into_iter()
+            .next()
+            .unwrap();
+        let selected = local.continue_removal(&card).unwrap().unwrap();
+        assert_eq!(local.progress().unwrap().entries().len(), 2);
+        local.mark_continue_watched(&card, &selected).unwrap();
+        let episode = card.episode_number.unwrap();
+        let sibling = if episode == 1 { 2 } else { 1 };
+        let marks = WatchedState::decode(db.watched_payload(1).unwrap().as_deref());
+        assert!(marks.is_watched("fixture-series", "series", Some(1), Some(episode)));
+        assert!(!marks.is_watched("fixture-series", "series", Some(1), Some(sibling)));
+        assert!(
+            WatchedState::decode(db.watched_payload(2).unwrap().as_deref())
+                .items()
+                .is_empty()
+        );
+        let items = marks.items();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, format!("Fixture episode {episode}"));
+        assert_eq!(items[0].video_id.as_deref(), Some(card.video_id.as_str()));
+        assert_eq!(
+            items[0].poster.as_deref(),
+            Some("https://fixture.invalid/poster.png")
+        );
+        let remaining = local.progress().unwrap().entries();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].episode_number, Some(sibling));
+        assert_eq!(other.progress().unwrap().entries().len(), 2);
+    }
+
+    #[test]
+    fn exact_episode_prevents_wrong_season_and_ambiguous_fallback() {
+        let series = WatchProgressEntry::new("series", "tt1", "series", "reused-id", "Series");
+        let mut item = series.to_continue_watching_item();
+        item.season_number = Some(2);
+        item.episode_number = Some(1);
+        let mut meta = MetaDetails {
+            kind: "series".into(),
+            id: "tt1".into(),
+            videos: vec![
+                MetaVideo {
+                    id: "reused-id".into(),
+                    season: Some(1),
+                    episode: Some(1),
+                    ..Default::default()
+                },
+                MetaVideo {
+                    id: "new-id".into(),
+                    season: Some(2),
+                    episode: Some(1),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(target(&meta, &item).unwrap(), "new-id");
+        let mut duplicate = meta.videos[1].clone();
+        duplicate.id = "another".into();
+        meta.videos.push(duplicate);
+        assert!(target(&meta, &item).is_err());
+    }
+
+    #[test]
+    fn profile_scoped_styles_and_real_cache_restore_for_matching_seed_only() {
+        let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
+        let a = Data::new(db.clone(), 1, 1).unwrap();
+        let b = Data::new(db.clone(), 2, 1).unwrap();
+        let key = profile_setting_key(preferences::STORAGE_KEY, 1);
+        db.set_setting(
+            &key,
+            r#"{"dismissedNextUpKeys":["tt-dismissed"],"future":{"retain":true}}"#,
+        )
+        .unwrap();
+        let pref = a
+            .set_continue_preference(Setting::Style(SectionStyle::Poster))
+            .unwrap();
+        assert_eq!(pref.style, SectionStyle::Poster);
+        assert!(pref.is_dismissed("tt-dismissed"));
+        assert_eq!(b.continue_preferences().unwrap().style, SectionStyle::Card);
+        assert!(db.get_setting(&key).unwrap().unwrap().contains("retain"));
+
+        let mut row = WatchProgressEntry::new("series", "tt1", "series", "ep1", "Fixture series");
+        row.season_number = Some(1);
+        row.episode_number = Some(1);
+        row.duration_ms = 80_000;
+        row.last_position_ms = 80_000;
+        row.is_completed = true;
+        row.last_updated_epoch_ms = now() - 3_600_000;
+        let mut state = WatchProgressState::default();
+        state.apply_playback(row.clone(), false);
+        db.update_watch_progress(1, |_| (Some(state.encode()), ()))
+            .unwrap();
+        let meta = MetaDetails {
+            kind: "series".into(),
+            id: "tt1".into(),
+            name: "Fixture series".into(),
+            background: Some("https://synthetic.invalid/series.png".into()),
+            videos: vec![
+                MetaVideo {
+                    id: "ep1".into(),
+                    title: "Episode 1".into(),
+                    season: Some(1),
+                    episode: Some(1),
+                    available: true,
+                    ..Default::default()
+                },
+                MetaVideo {
+                    id: "ep2".into(),
+                    title: "Episode 2".into(),
+                    season: Some(1),
+                    episode: Some(2),
+                    available: true,
+                    released: Some("2099-12-01T12:00:00Z".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(!b.remember_completed_series(&meta, "ep1").unwrap());
+        assert!(a.remember_completed_series(&meta, "ep1").unwrap());
+        let raw = db
+            .get_setting(&profile_setting_key("cw_enrichment_cache_nuvio_sync", 1))
+            .unwrap()
+            .unwrap();
+        db.set_setting(&profile_setting_key("cw_enrichment_cache_nuvio_sync", 2), &raw)
+            .unwrap();
+        a.set_continue_preference(Setting::Sort(SortMode::SplitUpcoming))
+            .unwrap();
+        let rows = a.continue_watching().unwrap();
+        assert!(rows.items.is_empty());
+        assert_eq!(rows.upcoming[0].video_id, "ep2");
+        assert!(b.continue_watching().unwrap().upcoming.is_empty());
+        a.set_continue_preference(Setting::Unaired(false)).unwrap();
+        assert!(a.continue_watching().unwrap().upcoming.is_empty());
+    }
+}

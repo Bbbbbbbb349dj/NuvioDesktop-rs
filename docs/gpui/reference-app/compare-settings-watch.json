@@ -1,0 +1,119 @@
+{
+  "state": "wide-watch",
+  "viewport": [
+    1100,
+    860
+  ],
+  "comparison_region": [
+    68,
+    105,
+    1067,
+    434
+  ],
+  "boxes": {
+    "sidebar-divider": {
+      "reference_box": [
+        70,
+        180,
+        347,
+        181
+      ],
+      "native_box": [
+        70,
+        180,
+        347,
+        181
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "watch-active-indicator": {
+      "reference_box": [
+        80,
+        313,
+        336,
+        369
+      ],
+      "native_box": [
+        80,
+        313,
+        336,
+        369
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "watch-icon-backplate": {
+      "reference_box": [
+        96,
+        325,
+        128,
+        357
+      ],
+      "native_box": [
+        96,
+        325,
+        128,
+        357
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "watch-header-ink": {
+      "reference_box": [
+        391,
+        118,
+        466,
+        138
+      ],
+      "native_box": [
+        389,
+        119,
+        471,
+        138
+      ],
+      "native_minus_reference_px": [
+        -2,
+        1,
+        5,
+        0
+      ]
+    },
+    "watch-rows-surface": {
+      "reference_box": [
+        389,
+        238,
+        1059,
+        385
+      ],
+      "native_box": [
+        388,
+        237,
+        1060,
+        386
+      ],
+      "native_minus_reference_px": [
+        -1,
+        -1,
+        1,
+        1
+      ]
+    }
+  },
+  "channel_difference_threshold": 16,
+  "scoped_changed_fraction": 0.03042251978422191,
+  "release_sha256": "c65b8d611b3908bd445e66f46702ef84028ee900b61fc3f8db469ebc0dd54e7b",
+  "native_sha256": "6ef29311c8790f81a04687eef451d7d2e7d88072857b0c4454113fb02741dea9"
+}

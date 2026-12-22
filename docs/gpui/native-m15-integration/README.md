@@ -1,0 +1,16 @@
+# Native M15 application evidence
+
+The four routes below use real GPUI windows, backend state and synthetic services under Linux. No live account, cloud file, NNTP service or GitHub Actions was used.
+
+- **Season selection.** The Season-chip context action is separate from the Episode Watched sheet. Mouse and keyboard open the actual invoking chip, Tab stays in the modal, dismissal restores chip focus, and right-clicking an inactive season leaves the existing episode rail in place. Mark/clear current Season and mark-only Previous Seasons honor released episodes and existing sibling/profile data. Seven separate original states cover both menus.
+- **Home hero source choice.** The original inline selector caps choices at two, persists replacement and clear, and feeds the actual Home list. A hidden shelf remains eligible for an explicitly selected hero. Unknown settings and unrelated profiles are preserved. [Original frames, original storage readback and native test command](../native-hero-source-picker/README.md).
+- **Cloud Library → player.** A user click on an eligible file can open an ordinary supported media representation through the selected account's configured provider. The TorBox local fixture verifies actual advancing libmpv frames and return to the same filtered list. The separate Premiumize fixture exercises the provider-issued link, not general remote-file playback. No provider/API credential is handed to the decoder; playback has its own revocable profile lease. URLs that require redirects, changing/weak validators or unsupported media formats are refused instead of falling back to an unsafe guess.
+- **Usenet statistics and diagnostics.** A real source operation feeds scoped aggregate counters; the UI has filters, confirmed reset and a separate diagnostics page. A separate local Newznab/NZB/NNTP range fixture and pinned sidecar exercised actual transfer and measured first-frame reporting. Tests use synthetic content only; they establish neither live provider compatibility nor permission to contact configured servers.
+
+These are isolated runtime results, not full-platform or complete migration certification.
+
+## Frozen full run
+
+79 native window workflows passed together in 186.38 seconds. Here are all 13 visual reports and the 18 untouched new captures from that run, listed in [SHA256SUMS](SHA256SUMS). Seven original Episode/Season sheet states match all **77** declared geometric bounds within two pixels (53 Episode and 24 independent Season checks). Ten original Home selector/Home frames and two original readback logs reproduced byte-for-byte; the eight paired selectors have **94/94** native anchors inside the original two-pixel budget. See [the full result, including every individual miss](release-screen-hero-sources.json). These are not whole-image or whole-app identity claims.
+
+The actual Home Layout now includes the original Background Mode control. Normal leaves Home unchanged, Dominant blends the current guarded artwork swatch, and Cinematic uses the existing bounded blur. Actual native pointer selection, different rendered pixels and selected-profile restart were exercised with local generated artwork. There is no claim of matching every transition, blur radius or compositor.

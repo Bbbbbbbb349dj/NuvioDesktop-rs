@@ -1,0 +1,95 @@
+{
+  "screen": "profile-form-create",
+  "viewport_px": [
+    1024,
+    576
+  ],
+  "boxes": {
+    "heading-ink": {
+      "reference_box": [
+        73,
+        19,
+        274,
+        48
+      ],
+      "gpui_box": [
+        73,
+        20,
+        273,
+        47
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        1,
+        -1,
+        -1
+      ]
+    },
+    "identity-card-fill": {
+      "reference_box": [
+        16,
+        74,
+        1008,
+        334
+      ],
+      "gpui_box": [
+        16,
+        74,
+        1008,
+        334
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "name-field-fill": {
+      "reference_box": [
+        35,
+        197,
+        989,
+        251
+      ],
+      "gpui_box": [
+        35,
+        197,
+        989,
+        251
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "url-field-fill": {
+      "reference_box": [
+        35,
+        426,
+        989,
+        480
+      ],
+      "gpui_box": [
+        35,
+        426,
+        989,
+        480
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  "max_declared_edge_difference_px": 2,
+  "geometry_within_budget": true,
+  "raw_channel_difference_threshold": 16,
+  "raw_changed_fraction": 0.047449747721354164,
+  "reference_sha256": "6d7b38901d81909e6e39e6e6de6f675892fdde8cdff959995658d7277e4223a7",
+  "gpui_sha256": "7362c7563e40aca437f37d1a38ec76bfcd2681c66911cda2f2f77016dff33a8d"
+}

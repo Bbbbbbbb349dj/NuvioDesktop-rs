@@ -1,0 +1,655 @@
+{
+  "default": {
+    "viewport": [
+      1150,
+      1000
+    ],
+    "expected_header": [
+      "Second",
+      "S1 E2 \u2022 Season 1"
+    ],
+    "expected_actions": [
+      "Mark as watched",
+      "Mark previous as watched",
+      "Mark Season 1 as watched"
+    ],
+    "exact_reference_boxes": {
+      "grip": [
+        558,
+        724,
+        592,
+        728
+      ],
+      "header-title": [
+        282,
+        751,
+        350,
+        764
+      ],
+      "header-divider": [
+        281,
+        805,
+        869,
+        806
+      ],
+      "header-subtitle": [
+        282,
+        776,
+        393,
+        787
+      ],
+      "action-1-tile": [
+        281,
+        816,
+        317,
+        852
+      ],
+      "action-1-icon": [
+        291,
+        826,
+        307,
+        842
+      ],
+      "action-1-label": [
+        333,
+        828,
+        459,
+        840
+      ],
+      "action-2-tile": [
+        281,
+        872,
+        317,
+        908
+      ],
+      "action-2-icon": [
+        290,
+        885,
+        308,
+        895
+      ],
+      "action-2-label": [
+        333,
+        884,
+        529,
+        899
+      ],
+      "action-3-tile": [
+        281,
+        928,
+        317,
+        964
+      ],
+      "action-3-icon": [
+        291,
+        938,
+        307,
+        954
+      ],
+      "action-3-label": [
+        333,
+        940,
+        529,
+        952
+      ],
+      "panel-fill": [
+        266,
+        715,
+        884,
+        989
+      ]
+    },
+    "reference_tile_runs": [
+      [
+        817,
+        851
+      ],
+      [
+        873,
+        907
+      ],
+      [
+        929,
+        963
+      ]
+    ],
+    "release_sha256": "403baeafa1292539ab77220d4fad345d62f27c60568c2cffc990d7d0a8adae2a"
+  },
+  "previous-marked": {
+    "viewport": [
+      1150,
+      1000
+    ],
+    "expected_header": [
+      "Second",
+      "S1 E2 \u2022 Season 1"
+    ],
+    "expected_actions": [
+      "Mark as watched",
+      "Mark previous as unwatched",
+      "Mark Season 1 as watched"
+    ],
+    "exact_reference_boxes": {
+      "grip": [
+        558,
+        724,
+        592,
+        728
+      ],
+      "header-title": [
+        282,
+        751,
+        350,
+        764
+      ],
+      "header-divider": [
+        281,
+        805,
+        869,
+        806
+      ],
+      "header-subtitle": [
+        282,
+        776,
+        393,
+        787
+      ],
+      "action-1-tile": [
+        281,
+        816,
+        317,
+        852
+      ],
+      "action-1-icon": [
+        291,
+        826,
+        307,
+        842
+      ],
+      "action-1-label": [
+        333,
+        828,
+        459,
+        840
+      ],
+      "action-2-tile": [
+        281,
+        872,
+        317,
+        908
+      ],
+      "action-2-icon": [
+        290,
+        885,
+        308,
+        895
+      ],
+      "action-2-label": [
+        333,
+        884,
+        548,
+        899
+      ],
+      "action-3-tile": [
+        281,
+        928,
+        317,
+        964
+      ],
+      "action-3-icon": [
+        291,
+        938,
+        307,
+        954
+      ],
+      "action-3-label": [
+        333,
+        940,
+        529,
+        952
+      ],
+      "panel-fill": [
+        266,
+        715,
+        884,
+        989
+      ]
+    },
+    "reference_tile_runs": [
+      [
+        817,
+        851
+      ],
+      [
+        873,
+        907
+      ],
+      [
+        929,
+        963
+      ]
+    ],
+    "release_sha256": "761c50eea0b6739161eec6ac66b1eac50d16e3c3d2f5d2346ff2497895972a56"
+  },
+  "all-marked": {
+    "viewport": [
+      1150,
+      1000
+    ],
+    "expected_header": [
+      "Second",
+      "S1 E2 \u2022 Season 1"
+    ],
+    "expected_actions": [
+      "Mark as unwatched",
+      "Mark previous as unwatched",
+      "Mark Season 1 as unwatched"
+    ],
+    "exact_reference_boxes": {
+      "grip": [
+        558,
+        724,
+        592,
+        728
+      ],
+      "header-title": [
+        282,
+        751,
+        350,
+        764
+      ],
+      "header-divider": [
+        281,
+        805,
+        869,
+        806
+      ],
+      "header-subtitle": [
+        282,
+        776,
+        393,
+        787
+      ],
+      "action-1-tile": [
+        281,
+        816,
+        317,
+        852
+      ],
+      "action-1-icon": [
+        291,
+        826,
+        307,
+        842
+      ],
+      "action-1-label": [
+        333,
+        828,
+        478,
+        840
+      ],
+      "action-2-tile": [
+        281,
+        872,
+        317,
+        908
+      ],
+      "action-2-icon": [
+        290,
+        885,
+        308,
+        895
+      ],
+      "action-2-label": [
+        333,
+        884,
+        548,
+        899
+      ],
+      "action-3-tile": [
+        281,
+        928,
+        317,
+        964
+      ],
+      "action-3-icon": [
+        291,
+        938,
+        307,
+        954
+      ],
+      "action-3-label": [
+        333,
+        940,
+        548,
+        952
+      ],
+      "panel-fill": [
+        266,
+        715,
+        884,
+        989
+      ]
+    },
+    "reference_tile_runs": [
+      [
+        817,
+        851
+      ],
+      [
+        873,
+        907
+      ],
+      [
+        929,
+        963
+      ]
+    ],
+    "release_sha256": "33ed90b6e1f8b68dc8eba0625aa3e5940ce60c8ba552d59ddca3940f6430cb02"
+  },
+  "first": {
+    "viewport": [
+      1150,
+      1000
+    ],
+    "expected_header": [
+      "First",
+      "S1 E1 \u2022 Season 1"
+    ],
+    "expected_actions": [
+      "Mark as watched",
+      "Mark Season 1 as watched"
+    ],
+    "exact_reference_boxes": {
+      "grip": [
+        558,
+        780,
+        592,
+        784
+      ],
+      "header-title": [
+        283,
+        807,
+        322,
+        820
+      ],
+      "header-divider": [
+        281,
+        861,
+        869,
+        862
+      ],
+      "header-subtitle": [
+        282,
+        832,
+        390,
+        843
+      ],
+      "action-1-tile": [
+        281,
+        872,
+        317,
+        908
+      ],
+      "action-1-icon": [
+        291,
+        882,
+        307,
+        898
+      ],
+      "action-1-label": [
+        333,
+        884,
+        459,
+        896
+      ],
+      "action-2-tile": [
+        281,
+        928,
+        317,
+        964
+      ],
+      "action-2-icon": [
+        291,
+        938,
+        307,
+        954
+      ],
+      "action-2-label": [
+        333,
+        940,
+        529,
+        952
+      ],
+      "panel-fill": [
+        266,
+        771,
+        884,
+        989
+      ]
+    },
+    "reference_tile_runs": [
+      [
+        873,
+        907
+      ],
+      [
+        929,
+        963
+      ]
+    ],
+    "release_sha256": "3bbc3e3604d346789318098e8cfb36e9b5df5a4b8f2d4db44fc8754abd93d4f7"
+  },
+  "season-two": {
+    "viewport": [
+      1150,
+      1000
+    ],
+    "expected_header": [
+      "Season 2"
+    ],
+    "expected_actions": [
+      "Mark Season 2 as watched",
+      "Mark previous seasons as watched"
+    ],
+    "exact_reference_boxes": {
+      "grip": [
+        558,
+        802,
+        592,
+        806
+      ],
+      "header-title": [
+        282,
+        829,
+        363,
+        842
+      ],
+      "header-divider": [
+        281,
+        861,
+        869,
+        862
+      ],
+      "action-1-tile": [
+        281,
+        872,
+        317,
+        908
+      ],
+      "action-1-icon": [
+        291,
+        882,
+        307,
+        898
+      ],
+      "action-1-label": [
+        333,
+        884,
+        532,
+        896
+      ],
+      "action-2-tile": [
+        281,
+        928,
+        317,
+        964
+      ],
+      "action-2-icon": [
+        290,
+        941,
+        308,
+        951
+      ],
+      "action-2-label": [
+        333,
+        940,
+        594,
+        955
+      ],
+      "panel-fill": [
+        266,
+        793,
+        884,
+        989
+      ]
+    },
+    "reference_tile_runs": [
+      [
+        873,
+        907
+      ],
+      [
+        929,
+        963
+      ]
+    ],
+    "release_sha256": "31913b679e4cef753b9daf9766c8f8e56a1f9428e6b481c0adddb113541ccb92"
+  },
+  "season-previous-seasons-marked": {
+    "viewport": [
+      1150,
+      1000
+    ],
+    "expected_header": [
+      "Season 2"
+    ],
+    "expected_actions": [
+      "Mark Season 2 as watched"
+    ],
+    "exact_reference_boxes": {
+      "grip": [
+        558,
+        858,
+        592,
+        862
+      ],
+      "header-title": [
+        282,
+        885,
+        363,
+        898
+      ],
+      "header-divider": [
+        281,
+        917,
+        869,
+        918
+      ],
+      "action-1-tile": [
+        281,
+        928,
+        317,
+        964
+      ],
+      "action-1-icon": [
+        291,
+        938,
+        307,
+        954
+      ],
+      "action-1-label": [
+        333,
+        940,
+        532,
+        952
+      ],
+      "panel-fill": [
+        266,
+        849,
+        884,
+        989
+      ]
+    },
+    "reference_tile_runs": [
+      [
+        929,
+        963
+      ]
+    ],
+    "release_sha256": "76d217f155eab451cbf753f5d8304fcee9babb5f71934a36cded21caf502216c"
+  },
+  "season-first-season": {
+    "viewport": [
+      1150,
+      1000
+    ],
+    "expected_header": [
+      "Season 1"
+    ],
+    "expected_actions": [
+      "Mark Season 1 as watched"
+    ],
+    "exact_reference_boxes": {
+      "grip": [
+        558,
+        858,
+        592,
+        862
+      ],
+      "header-title": [
+        282,
+        885,
+        358,
+        898
+      ],
+      "header-divider": [
+        281,
+        917,
+        869,
+        918
+      ],
+      "action-1-tile": [
+        281,
+        928,
+        317,
+        964
+      ],
+      "action-1-icon": [
+        291,
+        938,
+        307,
+        954
+      ],
+      "action-1-label": [
+        333,
+        940,
+        529,
+        952
+      ],
+      "panel-fill": [
+        266,
+        849,
+        884,
+        989
+      ]
+    },
+    "reference_tile_runs": [
+      [
+        929,
+        963
+      ]
+    ],
+    "release_sha256": "d2546924387fbd8f061124e1c012a3f1d2377ee148e37df527d0eefc3a08c414"
+  }
+}

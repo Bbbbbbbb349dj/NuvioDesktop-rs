@@ -1,0 +1,137 @@
+{
+  "screen": "Downloads",
+  "state": "One completed movie named Completed fixture, 4 B, no artwork, no playback history, no sheet",
+  "viewport_px": [
+    1024,
+    576
+  ],
+  "pixel_threshold": 16,
+  "changed_pixels": 5833,
+  "changed_fraction": 0.009889390733506944,
+  "mean_abs_rgb": [
+    0.8799218071831597,
+    0.8973931206597222,
+    0.9217614067925347
+  ],
+  "max_edge_error_px": 2.0,
+  "anchors": {
+    "downloads-title": {
+      "reference_box": [
+        75,
+        19,
+        280,
+        48
+      ],
+      "gpui_box": [
+        75,
+        20,
+        279,
+        48
+      ],
+      "edge_delta": [
+        0,
+        1,
+        -1,
+        0
+      ],
+      "size_delta": [
+        -1,
+        -1
+      ],
+      "center_delta": [
+        -0.5,
+        0.5
+      ],
+      "within_budget": true
+    },
+    "downloaded-section": {
+      "reference_box": [
+        17,
+        115,
+        101,
+        124
+      ],
+      "gpui_box": [
+        17,
+        113,
+        99,
+        124
+      ],
+      "edge_delta": [
+        0,
+        -2,
+        -2,
+        0
+      ],
+      "size_delta": [
+        -2,
+        2
+      ],
+      "center_delta": [
+        -1.0,
+        -1.0
+      ],
+      "within_budget": true
+    },
+    "completed-poster": {
+      "reference_box": [
+        16,
+        139,
+        64,
+        210
+      ],
+      "gpui_box": [
+        16,
+        139,
+        64,
+        211
+      ],
+      "edge_delta": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "size_delta": [
+        0,
+        1
+      ],
+      "center_delta": [
+        0.0,
+        0.5
+      ],
+      "within_budget": true
+    },
+    "movie-title": {
+      "reference_box": [
+        77,
+        163,
+        225,
+        178
+      ],
+      "gpui_box": [
+        77,
+        163,
+        223,
+        178
+      ],
+      "edge_delta": [
+        0,
+        0,
+        -2,
+        0
+      ],
+      "size_delta": [
+        -2,
+        0
+      ],
+      "center_delta": [
+        -1.0,
+        0.0
+      ],
+      "within_budget": true
+    }
+  },
+  "geometry_within_budget": true,
+  "declared_checks_passed": true
+}

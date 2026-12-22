@@ -1,0 +1,120 @@
+{
+  "viewport": [
+    720,
+    576
+  ],
+  "top_chrome_comparison_region": [
+    0,
+    7,
+    720,
+    62
+  ],
+  "boxes": {
+    "selected-fill": {
+      "reference_box": [
+        250,
+        14,
+        360,
+        52
+      ],
+      "native_box": [
+        250,
+        14,
+        360,
+        52
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "home-icon-and-label": {
+      "reference_box": [
+        164,
+        27,
+        232,
+        38
+      ],
+      "native_box": [
+        165,
+        27,
+        231,
+        38
+      ],
+      "native_minus_reference_px": [
+        1,
+        0,
+        -1,
+        0
+      ]
+    },
+    "search-icon-and-label": {
+      "reference_box": [
+        271,
+        27,
+        344,
+        39
+      ],
+      "native_box": [
+        272,
+        27,
+        343,
+        39
+      ],
+      "native_minus_reference_px": [
+        1,
+        0,
+        -1,
+        0
+      ]
+    },
+    "library-icon-and-label": {
+      "reference_box": [
+        381,
+        26,
+        455,
+        40
+      ],
+      "native_box": [
+        381,
+        26,
+        453,
+        40
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        -2,
+        0
+      ]
+    },
+    "settings-avatar-and-label": {
+      "reference_box": [
+        483,
+        24,
+        569,
+        42
+      ],
+      "native_box": [
+        484,
+        24,
+        568,
+        42
+      ],
+      "native_minus_reference_px": [
+        1,
+        0,
+        -1,
+        0
+      ]
+    }
+  },
+  "max_declared_edge_difference_px": 2,
+  "geometry_within_budget": true,
+  "channel_difference_threshold": 16,
+  "top_chrome_changed_fraction": 0.031742424242424246,
+  "release_sha256": "dd5e39da10286c03851bd655e86b6f0507b164aafb0d0b61000772b76fa9fde8",
+  "native_sha256": "71af566b0cf90607e5350ee7fbab549c7fab39394767514f86ba5f79cba5d867"
+}

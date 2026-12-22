@@ -1,0 +1,385 @@
+{
+  "mesh_regions": [
+    [
+      0,
+      0,
+      310,
+      460
+    ],
+    [
+      715,
+      0,
+      1024,
+      460
+    ],
+    [
+      0,
+      480,
+      1024,
+      576
+    ]
+  ],
+  "sample_xy": [
+    [
+      12,
+      12
+    ],
+    [
+      140,
+      96
+    ],
+    [
+      320,
+      180
+    ],
+    [
+      930,
+      90
+    ],
+    [
+      700,
+      400
+    ],
+    [
+      500,
+      550
+    ]
+  ],
+  "phases": {
+    "idle": {
+      "reference_sha256": "15dde8a91005fea128c3f156076c746a772c7981b5c3004752edd98d1ffdc43c",
+      "reference_samples": [
+        [
+          43,
+          23,
+          55
+        ],
+        [
+          53,
+          29,
+          67
+        ],
+        [
+          36,
+          21,
+          42
+        ],
+        [
+          27,
+          20,
+          32
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "native_sha256": "42530fc4c66d3222eb5fed11c5ab1a247a6e1703425371e46defff128e452d1a",
+      "native_samples": [
+        [
+          43,
+          23,
+          56
+        ],
+        [
+          52,
+          28,
+          67
+        ],
+        [
+          34,
+          19,
+          42
+        ],
+        [
+          27,
+          19,
+          31
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "comparison": {
+        "pixels": 383044,
+        "rgb_mae": [
+          0.44413174465596644,
+          0.39549764517914393,
+          0.4910166978206159
+        ],
+        "fraction_any_channel_diff_over_4": 0.0011330291037061017,
+        "fraction_any_channel_diff_over_16": 0.0
+      }
+    },
+    "256ms": {
+      "reference_sha256": "c8e7c3650487a3cc742841303f630ef1ea6006603a57432de52a7919ef823b73",
+      "reference_samples": [
+        [
+          33,
+          42,
+          48
+        ],
+        [
+          42,
+          52,
+          58
+        ],
+        [
+          27,
+          34,
+          39
+        ],
+        [
+          23,
+          27,
+          29
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "native_sha256": "0cd9d216e5caa2585d0e326c054d0a37f830d366ad11d64775bd5449065d1981",
+      "native_samples": [
+        [
+          30,
+          45,
+          47
+        ],
+        [
+          38,
+          54,
+          57
+        ],
+        [
+          26,
+          34,
+          36
+        ],
+        [
+          22,
+          27,
+          28
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "comparison": {
+        "pixels": 383044,
+        "rgb_mae": [
+          1.066044631948288,
+          0.40350194755693863,
+          0.7866380885746808
+        ],
+        "fraction_any_channel_diff_over_4": 0.001991938262967179,
+        "fraction_any_channel_diff_over_16": 0.0
+      }
+    },
+    "end": {
+      "reference_sha256": "569cc228df3bb2fba6abd77c6f7935016c21e5e5f6e33199cac3374aa5188faa",
+      "reference_samples": [
+        [
+          16,
+          53,
+          42
+        ],
+        [
+          23,
+          64,
+          51
+        ],
+        [
+          19,
+          42,
+          34
+        ],
+        [
+          19,
+          31,
+          26
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "native_sha256": "fb75aa3cddf179b5677ce75718123165caf722b4fd3f1ec4a72cf55d4237fdc3",
+      "native_samples": [
+        [
+          16,
+          53,
+          42
+        ],
+        [
+          21,
+          63,
+          51
+        ],
+        [
+          17,
+          40,
+          33
+        ],
+        [
+          19,
+          30,
+          26
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "comparison": {
+        "pixels": 383044,
+        "rgb_mae": [
+          0.4349343678533015,
+          0.48215087561742254,
+          0.44866125040465327
+        ],
+        "fraction_any_channel_diff_over_4": 0.0010520984534413802,
+        "fraction_any_channel_diff_over_16": 0.0
+      }
+    },
+    "return": {
+      "reference_sha256": "15dde8a91005fea128c3f156076c746a772c7981b5c3004752edd98d1ffdc43c",
+      "reference_samples": [
+        [
+          43,
+          23,
+          55
+        ],
+        [
+          53,
+          29,
+          67
+        ],
+        [
+          36,
+          21,
+          42
+        ],
+        [
+          27,
+          20,
+          32
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "native_sha256": "37bab7e59a6d0b266f565afb3dab55f981ea750cff40fdcde9e7c4039f2045dd",
+      "native_samples": [
+        [
+          43,
+          23,
+          56
+        ],
+        [
+          52,
+          28,
+          67
+        ],
+        [
+          34,
+          19,
+          42
+        ],
+        [
+          27,
+          19,
+          31
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "comparison": {
+        "pixels": 383044,
+        "rgb_mae": [
+          0.4410616012781821,
+          0.40247073443259784,
+          0.49163281502908285
+        ],
+        "fraction_any_channel_diff_over_4": 0.001122586439155815,
+        "fraction_any_channel_diff_over_16": 0.0
+      }
+    }
+  },
+  "native_idle_vs_return": {
+    "full_frame_rgb_difference_box": [
+      1022,
+      0,
+      1024,
+      576
+    ],
+    "mesh_comparison": {
+      "pixels": 383044,
+      "rgb_mae": [
+        0.01668737795135807,
+        0.02157193429475465,
+        0.024153883104813024
+      ],
+      "fraction_any_channel_diff_over_4": 0.0018718476206388821,
+      "fraction_any_channel_diff_over_16": 0.0005351865582021908
+    }
+  },
+  "native_reduced_vs_settled": {
+    "reduced_sha256": "fb75aa3cddf179b5677ce75718123165caf722b4fd3f1ec4a72cf55d4237fdc3",
+    "settled_sha256": "fb75aa3cddf179b5677ce75718123165caf722b4fd3f1ec4a72cf55d4237fdc3",
+    "raw_frames_byte_identical": true
+  }
+}

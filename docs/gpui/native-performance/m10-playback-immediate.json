@@ -1,0 +1,165 @@
+{
+  "viewport": [
+    1024,
+    576
+  ],
+  "input": "generated 480x270 local MPEG-4",
+  "initial": {
+    "rss_kib": 245904,
+    "threads": 53,
+    "file_descriptors": 21
+  },
+  "cycles": [
+    {
+      "cycle": 1,
+      "first_advancing_frame_ms": 388,
+      "observed_position_ms": 250,
+      "elapsed_ms": 402,
+      "retained_sampled_frames": 1,
+      "process": {
+        "rss_kib": 320276,
+        "threads": 58,
+        "file_descriptors": 21
+      }
+    },
+    {
+      "cycle": 2,
+      "first_advancing_frame_ms": 279,
+      "observed_position_ms": 208,
+      "elapsed_ms": 288,
+      "retained_sampled_frames": 1,
+      "process": {
+        "rss_kib": 337452,
+        "threads": 72,
+        "file_descriptors": 22
+      }
+    },
+    {
+      "cycle": 3,
+      "first_advancing_frame_ms": 325,
+      "observed_position_ms": 208,
+      "elapsed_ms": 334,
+      "retained_sampled_frames": 1,
+      "process": {
+        "rss_kib": 355032,
+        "threads": 70,
+        "file_descriptors": 22
+      }
+    },
+    {
+      "cycle": 4,
+      "first_advancing_frame_ms": 292,
+      "observed_position_ms": 250,
+      "elapsed_ms": 300,
+      "retained_sampled_frames": 1,
+      "process": {
+        "rss_kib": 367704,
+        "threads": 72,
+        "file_descriptors": 22
+      }
+    },
+    {
+      "cycle": 5,
+      "first_advancing_frame_ms": 281,
+      "observed_position_ms": 250,
+      "elapsed_ms": 290,
+      "retained_sampled_frames": 1,
+      "process": {
+        "rss_kib": 375476,
+        "threads": 72,
+        "file_descriptors": 22
+      }
+    },
+    {
+      "cycle": 6,
+      "first_advancing_frame_ms": 308,
+      "observed_position_ms": 250,
+      "elapsed_ms": 317,
+      "retained_sampled_frames": 1,
+      "process": {
+        "rss_kib": 387976,
+        "threads": 72,
+        "file_descriptors": 22
+      }
+    },
+    {
+      "cycle": 7,
+      "first_advancing_frame_ms": 299,
+      "observed_position_ms": 208,
+      "elapsed_ms": 310,
+      "retained_sampled_frames": 1,
+      "process": {
+        "rss_kib": 399828,
+        "threads": 72,
+        "file_descriptors": 22
+      }
+    },
+    {
+      "cycle": 8,
+      "first_advancing_frame_ms": 324,
+      "observed_position_ms": 208,
+      "elapsed_ms": 335,
+      "retained_sampled_frames": 1,
+      "process": {
+        "rss_kib": 409980,
+        "threads": 62,
+        "file_descriptors": 22
+      }
+    },
+    {
+      "cycle": 9,
+      "first_advancing_frame_ms": 280,
+      "observed_position_ms": 250,
+      "elapsed_ms": 290,
+      "retained_sampled_frames": 1,
+      "process": {
+        "rss_kib": 418184,
+        "threads": 72,
+        "file_descriptors": 22
+      }
+    },
+    {
+      "cycle": 10,
+      "first_advancing_frame_ms": 277,
+      "observed_position_ms": 250,
+      "elapsed_ms": 287,
+      "retained_sampled_frames": 1,
+      "process": {
+        "rss_kib": 420680,
+        "threads": 72,
+        "file_descriptors": 22
+      }
+    },
+    {
+      "cycle": 11,
+      "first_advancing_frame_ms": 297,
+      "observed_position_ms": 250,
+      "elapsed_ms": 307,
+      "retained_sampled_frames": 1,
+      "process": {
+        "rss_kib": 432848,
+        "threads": 72,
+        "file_descriptors": 22
+      }
+    },
+    {
+      "cycle": 12,
+      "first_advancing_frame_ms": 312,
+      "observed_position_ms": 250,
+      "elapsed_ms": 322,
+      "retained_sampled_frames": 1,
+      "process": {
+        "rss_kib": 448224,
+        "threads": 72,
+        "file_descriptors": 22
+      }
+    }
+  ],
+  "final_process": {
+    "rss_kib": 447296,
+    "threads": 53,
+    "file_descriptors": 21
+  },
+  "retained_sampled_frames": 0,
+  "scope": "one sample per cycle; process RSS includes renderer/allocator caches; not a universal leak or hardware claim"
+}

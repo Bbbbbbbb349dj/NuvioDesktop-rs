@@ -1,0 +1,160 @@
+{
+  "viewport": [
+    1024,
+    576
+  ],
+  "comparison_region": [
+    80,
+    205,
+    510,
+    413
+  ],
+  "boxes": {
+    "genre-chip-fill": {
+      "reference_box": [
+        303,
+        210,
+        435,
+        245
+      ],
+      "native_box": [
+        303,
+        210,
+        435,
+        244
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        -1
+      ]
+    },
+    "popover-fill": {
+      "reference_box": [
+        313,
+        244,
+        493,
+        404
+      ],
+      "native_box": [
+        313,
+        244,
+        493,
+        404
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "checked-option-ink": {
+      "reference_box": [
+        325,
+        271,
+        397,
+        282
+      ],
+      "native_box": [
+        326,
+        270,
+        397,
+        281
+      ],
+      "native_minus_reference_px": [
+        1,
+        -1,
+        0,
+        -1
+      ]
+    },
+    "checkmark-ink": {
+      "reference_box": [
+        461,
+        271,
+        474,
+        281
+      ],
+      "native_box": [
+        460,
+        271,
+        474,
+        281
+      ],
+      "native_minus_reference_px": [
+        -1,
+        0,
+        0,
+        0
+      ]
+    },
+    "second-option-ink": {
+      "reference_box": [
+        326,
+        319,
+        371,
+        330
+      ],
+      "native_box": [
+        327,
+        318,
+        371,
+        329
+      ],
+      "native_minus_reference_px": [
+        1,
+        -1,
+        0,
+        -1
+      ]
+    },
+    "third-option-ink": {
+      "reference_box": [
+        326,
+        367,
+        385,
+        380
+      ],
+      "native_box": [
+        326,
+        366,
+        385,
+        379
+      ],
+      "native_minus_reference_px": [
+        0,
+        -1,
+        0,
+        -1
+      ]
+    },
+    "visible-poster-fill": {
+      "reference_box": [
+        84,
+        286,
+        306,
+        413
+      ],
+      "native_box": [
+        84,
+        286,
+        306,
+        413
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  "max_declared_edge_difference_px": 2,
+  "geometry_within_budget": true,
+  "channel_difference_threshold": 16,
+  "scoped_changed_fraction": 0.0318984794275492,
+  "release_sha256": "5844432169d97ebb01cbb374dda13cf705720f4ce60f5e5dd94c1581949a4706",
+  "native_sha256": "69dbf511f17e6c693a98a21701b4b4afb5189d40d4c910e3fb7a9319233af26a"
+}

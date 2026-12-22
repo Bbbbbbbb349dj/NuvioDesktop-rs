@@ -1,0 +1,36 @@
+# Rust
+/target/
+**/target/
+
+# Node / Vite
+node_modules/
+/apps/desktop/dist/
+*.tsbuildinfo
+.svelte-kit/
+.vite/
+
+# Tauri generated schemas and staged native binaries
+/apps/desktop/src-tauri/gen/
+/apps/desktop/src-tauri/binaries/*
+!/apps/desktop/src-tauri/binaries/.gitkeep
+
+# Local configuration and secrets (never commit)
+.env
+.env.local
+.env.*.local
+*.local.json
+
+# Editors / OS
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+.DS_Store
+Thumbs.db
+
+# Python
+__pycache__/
+*.pyc
+
+# Local review screenshots
+/review-shots/

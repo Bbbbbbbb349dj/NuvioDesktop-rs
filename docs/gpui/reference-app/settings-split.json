@@ -1,0 +1,89 @@
+{
+  "fixture": "Settings root Look, 1100\u00d7860 at 1\u00d7; differing session state and copy",
+  "anchors": {
+    "category-pane": {
+      "reference_box": [
+        68,
+        20,
+        348,
+        90
+      ],
+      "gpui_box": [
+        68,
+        20,
+        348,
+        90
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "search-field": {
+      "reference_box": [
+        389,
+        164,
+        1059,
+        218
+      ],
+      "gpui_box": [
+        388,
+        163,
+        1060,
+        219
+      ],
+      "gpui_minus_reference_px": [
+        -1,
+        -1,
+        1,
+        1
+      ]
+    },
+    "appearance-and-layout-group": {
+      "reference_box": [
+        389,
+        238,
+        1059,
+        385
+      ],
+      "gpui_box": [
+        388,
+        237,
+        1060,
+        385
+      ],
+      "gpui_minus_reference_px": [
+        -1,
+        -1,
+        1,
+        0
+      ]
+    },
+    "look-heading": {
+      "reference_box": [
+        391,
+        118,
+        449,
+        138
+      ],
+      "gpui_box": [
+        391,
+        119,
+        450,
+        138
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        1,
+        1,
+        0
+      ]
+    }
+  },
+  "channel_difference_threshold": 16,
+  "informational_raw_changed_fraction": 0.01805919661733615,
+  "reference_sha256": "4f32d9073613f304a5ef26d848546cf79f4aceab7094e195f7d8faf9ae725de3",
+  "gpui_sha256": "723f88d6fe70181df3f40dd4378b68e84d464c58aa0593a700d175569d9dd3ac"
+}

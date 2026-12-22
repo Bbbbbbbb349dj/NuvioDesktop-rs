@@ -1,0 +1,155 @@
+{
+  "screen": "auth-signin",
+  "viewport_px": [
+    1024,
+    576
+  ],
+  "boxes": {
+    "brand-mark-ink": {
+      "reference_box": [
+        75,
+        190,
+        245,
+        212
+      ],
+      "gpui_box": [
+        75,
+        190,
+        246,
+        212
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        1,
+        0
+      ]
+    },
+    "brand-tagline-ink": {
+      "reference_box": [
+        57,
+        274,
+        410,
+        361
+      ],
+      "gpui_box": [
+        57,
+        276,
+        410,
+        359
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        2,
+        0,
+        -2
+      ]
+    },
+    "brand-caption-ink": {
+      "reference_box": [
+        58,
+        386,
+        403,
+        402
+      ],
+      "gpui_box": [
+        58,
+        386,
+        405,
+        402
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        2,
+        0
+      ]
+    },
+    "heading-ink": {
+      "reference_box": [
+        629,
+        10,
+        849,
+        33
+      ],
+      "gpui_box": [
+        629,
+        12,
+        848,
+        33
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        2,
+        -1,
+        0
+      ]
+    },
+    "subtitle-ink": {
+      "reference_box": [
+        629,
+        52,
+        947,
+        67
+      ],
+      "gpui_box": [
+        629,
+        53,
+        948,
+        68
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        1,
+        1,
+        1
+      ]
+    },
+    "primary-fill": {
+      "reference_box": [
+        628,
+        254,
+        960,
+        310
+      ],
+      "gpui_box": [
+        628,
+        255,
+        960,
+        311
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        1,
+        0,
+        1
+      ]
+    },
+    "guest-label-ink": {
+      "reference_box": [
+        693,
+        510,
+        895,
+        522
+      ],
+      "gpui_box": [
+        693,
+        512,
+        894,
+        523
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        2,
+        -1,
+        1
+      ]
+    }
+  },
+  "max_declared_edge_difference_px": 2,
+  "geometry_within_budget": true,
+  "raw_channel_difference_threshold": 16,
+  "raw_changed_fraction": 0.042853461371527776,
+  "reference_sha256": "05d8048bb14b46fcd9abdd3735d95daeee87ca9e18156935c1615907e0a25cbb",
+  "gpui_sha256": "c24ff87a5232c97b237de11dcec58aa2bf74d4696caa63aeeadcb48baa9e105e"
+}

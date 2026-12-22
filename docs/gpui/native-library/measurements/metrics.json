@@ -1,0 +1,195 @@
+{
+  "screen": "Library",
+  "state": "Saved default horizontal layout, recently added, one Fixture movie, collapsed adaptive sidebar",
+  "viewport_px": [
+    1024,
+    576
+  ],
+  "pixel_threshold": 16,
+  "changed_pixels": 3944,
+  "changed_fraction": 0.006686740451388889,
+  "mean_abs_rgb": [
+    0.5947299533420138,
+    0.6073540581597222,
+    0.6116349962022569
+  ],
+  "max_edge_error_px": 2.0,
+  "anchors": {
+    "library-title": {
+      "reference_box": [
+        87,
+        19,
+        211,
+        55
+      ],
+      "gpui_box": [
+        87,
+        20,
+        211,
+        53
+      ],
+      "edge_delta": [
+        0,
+        1,
+        0,
+        -2
+      ],
+      "size_delta": [
+        0,
+        -3
+      ],
+      "center_delta": [
+        0.0,
+        -0.5
+      ],
+      "within_budget": true
+    },
+    "sort-control": {
+      "reference_box": [
+        84,
+        111,
+        246,
+        145
+      ],
+      "gpui_box": [
+        84,
+        111,
+        246,
+        145
+      ],
+      "edge_delta": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "size_delta": [
+        0,
+        0
+      ],
+      "center_delta": [
+        0.0,
+        0.0
+      ],
+      "within_budget": true
+    },
+    "movie-heading": {
+      "reference_box": [
+        86,
+        167,
+        150,
+        180
+      ],
+      "gpui_box": [
+        86,
+        168,
+        148,
+        181
+      ],
+      "edge_delta": [
+        0,
+        1,
+        -2,
+        1
+      ],
+      "size_delta": [
+        -2,
+        0
+      ],
+      "center_delta": [
+        -1.0,
+        1.0
+      ],
+      "within_budget": true
+    },
+    "movie-poster": {
+      "reference_box": [
+        84,
+        199,
+        260,
+        460
+      ],
+      "gpui_box": [
+        84,
+        199,
+        260,
+        460
+      ],
+      "edge_delta": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "size_delta": [
+        0,
+        0
+      ],
+      "center_delta": [
+        0.0,
+        0.0
+      ],
+      "within_budget": true
+    },
+    "movie-caption": {
+      "reference_box": [
+        86,
+        469,
+        180,
+        480
+      ],
+      "gpui_box": [
+        86,
+        469,
+        179,
+        480
+      ],
+      "edge_delta": [
+        0,
+        0,
+        -1,
+        0
+      ],
+      "size_delta": [
+        -1,
+        0
+      ],
+      "center_delta": [
+        -0.5,
+        0.0
+      ],
+      "within_budget": true
+    },
+    "selected-library-rail": {
+      "reference_box": [
+        15,
+        297,
+        53,
+        335
+      ],
+      "gpui_box": [
+        15,
+        297,
+        53,
+        335
+      ],
+      "edge_delta": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "size_delta": [
+        0,
+        0
+      ],
+      "center_delta": [
+        0.0,
+        0.0
+      ],
+      "within_budget": true
+    }
+  },
+  "geometry_within_budget": true,
+  "declared_checks_passed": true
+}

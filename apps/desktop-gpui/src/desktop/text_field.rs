@@ -1,0 +1,266 @@
+//! A shaped native line handles pointer selection, IME placement, marked text and caret.
+//! Only masked text ever reaches the operating system or glyph layout for protected fields.
+use super::edit::normalized;
+use super::*;
+use gpui::{
+    Bounds, ContentMask, Div, MouseButton, Pixels, Point, ShapedLine, Stateful, TextAlign, TextRun,
+    UnderlineStyle, canvas, div, fill, point, px, rgb, size,
+};
+use std::{cell::RefCell, ops::Range, rc::Rc};
+#[derive(Clone)]
+pub(super) struct Layout {
+    field: Field,
+    line: ShapedLine,
+    origin: Point<Pixels>,
+    height: Pixels,
+    empty: bool,
+}
+impl Layout {
+    fn byte(&self, u: usize) -> usize {
+        if self.empty {
+            0
+        } else {
+            normalized(self.line.text.as_ref(), u..u).0.start
+        }
+    }
+    pub(super) fn range(&self, f: Field, r: Range<usize>) -> Option<Bounds<Pixels>> {
+        if self.field != f {
+            return None;
+        }
+        let (x1, x2) = (
+            self.line.x_for_index(self.byte(r.start)),
+            self.line.x_for_index(self.byte(r.end)),
+        );
+        Some(Bounds::new(
+            point(self.origin.x + x1.min(x2), self.origin.y),
+            size((x2 - x1).abs().max(px(1.)), self.height),
+        ))
+    }
+    pub(super) fn index(&self, f: Field, p: Point<Pixels>) -> Option<usize> {
+        if self.field != f {
+            return None;
+        }
+        if self.empty {
+            return Some(0);
+        }
+        let i = self.line.closest_index_for_x(p.x - self.origin.x);
+        Some(self.line.text[..i].encode_utf16().count())
+    }
+}
+pub(super) fn input(
+    f: Field,
+    id: &'static str,
+    label: &'static str,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
+    styled_input(f, id, label, a, None, cx)
+}
+pub(super) fn auth_input(
+    f: Field,
+    id: &'static str,
+    label: &'static str,
+    a: &Desktop,
+    scale: f32,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
+    styled_input(f, id, label, a, Some(scale), cx)
+}
+fn styled_input(
+    f: Field,
+    id: &'static str,
+    label: &'static str,
+    a: &Desktop,
+    auth: Option<f32>,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
+    let raw = a.fields.get(f);
+    let empty = raw.is_empty();
+    let protected = Fields::protected(f);
+    let text = if empty {
+        label.to_owned()
+    } else if protected && !(auth.is_some() && f == Field::Password && a.auth_ui.revealed) {
+        "•".repeat(raw.encode_utf16().count())
+    } else {
+        raw.to_owned()
+    };
+    let selected = a.fields.selection.clone();
+    let marked = a.fields.marked.clone();
+    let active = a.fields.focus == Some(f);
+    let cursor = if a.fields.reversed {
+        selected.start
+    } else {
+        selected.end
+    };
+    let entity = cx.entity();
+    let input_handle = a.input_handles.as_ref().and_then(|h| h.handle(f));
+    let focus = input_handle.clone().or_else(|| a.input_focus.clone());
+    let request_focus = a.fields.pending_focus.clone();
+    let live = a.fields.layout.clone();
+    let local = Rc::new(RefCell::new(None::<Layout>));
+    let draw = local.clone();
+    let mouse = local.clone();
+    let line = canvas(
+        |_, _, _| (),
+        move |bounds, _, w, cx| {
+            let style = w.text_style();
+            let line_height = w.line_height();
+            let base = TextRun {
+                len: text.len(),
+                font: style.font(),
+                color: if empty {
+                    rgb(if auth.is_some() { 0x6e7178 } else { 0x9a9a9a }).into()
+                } else {
+                    style.color
+                },
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let runs = if let Some(r) = marked.as_ref().filter(|_| active && !empty) {
+                let b = normalized(&text, r.clone()).0;
+                [
+                    TextRun {
+                        len: b.start,
+                        ..base.clone()
+                    },
+                    TextRun {
+                        len: b.len(),
+                        underline: Some(UnderlineStyle {
+                            color: Some(base.color),
+                            thickness: px(1.),
+                            wavy: false,
+                        }),
+                        ..base.clone()
+                    },
+                    TextRun {
+                        len: text.len() - b.end,
+                        ..base
+                    },
+                ]
+                .into_iter()
+                .filter(|r| r.len > 0)
+                .collect()
+            } else {
+                vec![base]
+            };
+            let line = w.text_system().shape_line(
+                text.clone().into(),
+                style.font_size.to_pixels(w.rem_size()),
+                &runs,
+                None,
+            );
+            let cursorbyte = if empty {
+                0
+            } else {
+                normalized(&text, cursor..cursor).0.start
+            };
+            let scroll = if active {
+                (line.x_for_index(cursorbyte) - bounds.size.width + px(3.)).max(px(0.))
+            } else {
+                px(0.)
+            };
+            let layout = Layout {
+                field: f,
+                origin: point(
+                    bounds.left() - scroll,
+                    bounds.top() + (bounds.size.height - line_height) * 0.5,
+                ),
+                height: line_height,
+                line,
+                empty,
+            };
+            w.with_content_mask(Some(ContentMask { bounds }), |w| {
+                if active
+                    && !selected.is_empty()
+                    && let Some(box_) = layout.range(f, selected.clone())
+                {
+                    w.paint_quad(fill(box_, rgb(0x4c5369)))
+                }
+                let _ = layout
+                    .line
+                    .paint(layout.origin, line_height, TextAlign::Left, None, w, cx);
+                if active
+                    && selected.is_empty()
+                    && let Some(handle) = &focus
+                    && handle.is_focused(w)
+                    && let Some(box_) = layout.range(f, cursor..cursor)
+                {
+                    w.paint_quad(fill(box_, rgb(0xf5f5f5)))
+                }
+            });
+            if active {
+                if request_focus.replace(false)
+                    && let Some(h) = focus.as_ref().filter(|h| !h.is_focused(w))
+                {
+                    let h = h.clone();
+                    w.defer(cx, move |w, cx| h.focus(w, cx));
+                }
+                *live.borrow_mut() = Some(layout.clone());
+                if let Some(handle) = &focus {
+                    w.handle_input(handle, gpui::ElementInputHandler::new(bounds, entity.clone()), cx)
+                }
+            }
+            *draw.borrow_mut() = Some(layout);
+        },
+    )
+    .w_full()
+    .h(px(24.));
+    div()
+        .id(id)
+        .aria_label(label)
+        .tab_index(0)
+        .when_some(input_handle, |b, h| b.track_focus(&h))
+        .cursor_text()
+        .w_full()
+        .when(auth.is_none(), |s| {
+            s.max_w(px(440.))
+                .px_4()
+                .py_3()
+                .bg(rgb(shell::colors(a).background_elevated.to_rgb_u32()))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(rgb(if active { 0xf5f5f5 } else { 0x3c3c3c }))
+        })
+        .when_some(auth, |s, scale| {
+            s.max_w_full()
+                .h_full()
+                .flex()
+                .items_center()
+                .text_size(px(17.28 * scale))
+                .line_height(px(23.76 * scale))
+                .text_color(rgb(0xf5f7f8))
+        })
+        .overflow_hidden()
+        .child(line)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |v, e: &gpui::MouseDownEvent, w, cx| {
+                let new = mouse
+                    .borrow()
+                    .as_ref()
+                    .and_then(|l| l.index(f, e.position))
+                    .unwrap_or(0);
+                let fields = &mut v.app().fields;
+                if fields.focus != Some(f) {
+                    fields.focus_on(f)
+                }
+                fields.pointer(f, new, e.modifiers.shift);
+                if let Some(h) = v.app().input_handles.as_ref().and_then(|i| i.handle(f)) {
+                    h.focus(w, cx)
+                } else {
+                    v.focus.focus(w, cx)
+                }
+                cx.notify()
+            }),
+        )
+        .on_mouse_move(cx.listener(move |v, e: &gpui::MouseMoveEvent, _, cx| {
+            if e.pressed_button == Some(MouseButton::Left)
+                && v.app().fields.focus == Some(f)
+                && let Some(i) = local.borrow().as_ref().and_then(|l| l.index(f, e.position))
+            {
+                v.app().fields.pointer(f, i, true);
+                cx.notify()
+            }
+        }))
+}

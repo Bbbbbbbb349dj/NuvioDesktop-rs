@@ -1,0 +1,200 @@
+{
+  "viewport": [
+    720,
+    576
+  ],
+  "episodes_comparison_region": [
+    0,
+    68,
+    720,
+    368
+  ],
+  "boxes": {
+    "section-title-ink": {
+      "reference_box": [
+        17,
+        75,
+        92,
+        88
+      ],
+      "native_box": [
+        17,
+        75,
+        92,
+        88
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "selected-season-fill": {
+      "reference_box": [
+        131,
+        105,
+        233,
+        148
+      ],
+      "native_box": [
+        131,
+        105,
+        233,
+        148
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "first-thumbnail-top-and-sides": {
+      "reference_box": [
+        16,
+        164,
+        312,
+        233
+      ],
+      "native_box": [
+        16,
+        164,
+        312,
+        233
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "second-thumbnail-top-and-sides": {
+      "reference_box": [
+        324,
+        164,
+        620,
+        233
+      ],
+      "native_box": [
+        324,
+        164,
+        620,
+        233
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "first-episode-title-ink": {
+      "reference_box": [
+        27,
+        276,
+        112,
+        287
+      ],
+      "native_box": [
+        27,
+        278,
+        112,
+        289
+      ],
+      "native_minus_reference_px": [
+        0,
+        2,
+        0,
+        2
+      ]
+    },
+    "first-episode-overview-ink": {
+      "reference_box": [
+        26,
+        300,
+        187,
+        313
+      ],
+      "native_box": [
+        27,
+        302,
+        186,
+        313
+      ],
+      "native_minus_reference_px": [
+        1,
+        2,
+        -1,
+        0
+      ]
+    },
+    "first-episode-date-ink": {
+      "reference_box": [
+        245,
+        324,
+        299,
+        334
+      ],
+      "native_box": [
+        246,
+        325,
+        300,
+        333
+      ],
+      "native_minus_reference_px": [
+        1,
+        1,
+        1,
+        -1
+      ]
+    },
+    "unavailable-badge-fill": {
+      "reference_box": [
+        509,
+        174,
+        610,
+        197
+      ],
+      "native_box": [
+        508,
+        174,
+        610,
+        197
+      ],
+      "native_minus_reference_px": [
+        -1,
+        0,
+        0,
+        0
+      ]
+    },
+    "horizontal-scroll-thumb": {
+      "reference_box": [
+        16,
+        356,
+        541,
+        362
+      ],
+      "native_box": [
+        16,
+        356,
+        541,
+        362
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  "max_declared_edge_difference_px": 2,
+  "geometry_within_budget": true,
+  "channel_difference_threshold": 16,
+  "episode_region_changed_fraction": 0.029347222222222222,
+  "release_sha256": "414f6398e3efc4a4952bed7f1063e3ececce5772f4fbaf068907bf927526007d",
+  "native_sha256": "d52f44d532be5f8323ec65436b763cfb40d07472887a25daf80ecd331a524ba3"
+}

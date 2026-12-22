@@ -1,0 +1,438 @@
+{
+  "calendar-month": {
+    "release_sha256": "4a5ed9e9662b254b51ba591c0df8995ef321b90cd555de145e80523fa02b2e12",
+    "anchors": {
+      "header": {
+        "region": [
+          64,
+          12,
+          257,
+          55
+        ],
+        "reference": [
+          73,
+          18,
+          241,
+          49
+        ]
+      },
+      "month": {
+        "region": [
+          8,
+          83,
+          194,
+          116
+        ],
+        "reference": [
+          17,
+          92,
+          165,
+          105
+        ]
+      },
+      "last_full_row_first_cell": {
+        "region": [
+          10,
+          625,
+          109,
+          748
+        ],
+        "reference": [
+          16,
+          629,
+          106,
+          742
+        ]
+      },
+      "panel": {
+        "region": [
+          670,
+          68,
+          1017,
+          749
+        ],
+        "reference": [
+          688,
+          74,
+          1008,
+          742
+        ]
+      },
+      "panel_date": {
+        "region": [
+          691,
+          84,
+          940,
+          112
+        ],
+        "reference": [
+          705,
+          94,
+          883,
+          109
+        ]
+      },
+      "mode": {
+        "region": [
+          959,
+          13,
+          1010,
+          58
+        ],
+        "reference": [
+          975,
+          25,
+          993,
+          43
+        ]
+      }
+    }
+  },
+  "calendar-month-selected": {
+    "release_sha256": "c06171e1c44b669d370e7daf553171ff8ff40330f9ef5b9c4de67cb357f34afc",
+    "anchors": {
+      "header": {
+        "region": [
+          64,
+          12,
+          257,
+          55
+        ],
+        "reference": [
+          73,
+          18,
+          241,
+          49
+        ]
+      },
+      "month": {
+        "region": [
+          8,
+          83,
+          194,
+          116
+        ],
+        "reference": [
+          17,
+          92,
+          165,
+          105
+        ]
+      },
+      "panel": {
+        "region": [
+          670,
+          68,
+          1017,
+          749
+        ],
+        "reference": [
+          688,
+          74,
+          1008,
+          742
+        ]
+      },
+      "panel_date": {
+        "region": [
+          691,
+          84,
+          940,
+          112
+        ],
+        "reference": [
+          705,
+          94,
+          884,
+          109
+        ]
+      },
+      "episode_placeholder": {
+        "region": [
+          694,
+          142,
+          817,
+          223
+        ],
+        "reference": [
+          704,
+          155,
+          808,
+          214
+        ]
+      },
+      "episode_title": {
+        "region": [
+          811,
+          146,
+          968,
+          176
+        ],
+        "reference": [
+          821,
+          157,
+          930,
+          169
+        ]
+      }
+    }
+  },
+  "calendar-agenda": {
+    "release_sha256": "c44e5d005f3c4beede53cad361a2e2dc8043354573fce32620600d3010a7bf7a",
+    "anchors": {
+      "header": {
+        "region": [
+          64,
+          12,
+          257,
+          55
+        ],
+        "reference": [
+          73,
+          18,
+          241,
+          49
+        ]
+      },
+      "date_badge": {
+        "region": [
+          19,
+          102,
+          75,
+          180
+        ],
+        "reference": [
+          33,
+          116,
+          63,
+          173
+        ]
+      },
+      "agenda_card": {
+        "region": [
+          85,
+          65,
+          344,
+          216
+        ],
+        "reference": [
+          92,
+          74,
+          339,
+          176
+        ]
+      },
+      "mode": {
+        "region": [
+          959,
+          13,
+          1010,
+          58
+        ],
+        "reference": [
+          975,
+          25,
+          993,
+          44
+        ]
+      }
+    }
+  },
+  "calendar-compact-month": {
+    "release_sha256": "4ed7d723064d0268300956ee74b4aca09a2d84e126474e906a8059b93e8049d1",
+    "anchors": {
+      "month": {
+        "region": [
+          62,
+          13,
+          228,
+          55
+        ],
+        "reference": [
+          69,
+          28,
+          217,
+          41
+        ]
+      },
+      "weekday_sun": {
+        "region": [
+          23,
+          63,
+          75,
+          83
+        ],
+        "reference": [
+          38,
+          69,
+          60,
+          78
+        ]
+      },
+      "last_full_row_first_cell": {
+        "region": [
+          10,
+          465,
+          83,
+          566
+        ],
+        "reference": [
+          16,
+          467,
+          82,
+          558
+        ]
+      },
+      "panel_date": {
+        "region": [
+          513,
+          62,
+          721,
+          86
+        ],
+        "reference": [
+          521,
+          70,
+          699,
+          85
+        ]
+      },
+      "mode": {
+        "region": [
+          959,
+          13,
+          1010,
+          58
+        ],
+        "reference": [
+          975,
+          25,
+          993,
+          43
+        ]
+      }
+    }
+  },
+  "calendar-compact-agenda": {
+    "release_sha256": "4d5639d485450a9faf8eddc44fbf0232a71ddfa452bfbc858fe33a6f2a36f97b",
+    "anchors": {
+      "header": {
+        "region": [
+          62,
+          13,
+          228,
+          55
+        ],
+        "reference": [
+          69,
+          28,
+          152,
+          41
+        ]
+      },
+      "date_badge": {
+        "region": [
+          17,
+          72,
+          72,
+          147
+        ],
+        "reference": [
+          27,
+          83,
+          57,
+          140
+        ]
+      },
+      "episode_placeholder": {
+        "region": [
+          75,
+          72,
+          189,
+          147
+        ],
+        "reference": [
+          80,
+          82,
+          184,
+          141
+        ]
+      },
+      "episode_title": {
+        "region": [
+          190,
+          75,
+          327,
+          105
+        ],
+        "reference": [
+          197,
+          84,
+          305,
+          96
+        ]
+      },
+      "mode": {
+        "region": [
+          959,
+          13,
+          1010,
+          58
+        ],
+        "reference": [
+          975,
+          25,
+          993,
+          44
+        ]
+      }
+    }
+  },
+  "calendar-empty": {
+    "release_sha256": "a363cac9d046213fc89583d6cf57fbc1e24aef2bcf71904e5fce1b2f1d311e67",
+    "anchors": {
+      "header": {
+        "region": [
+          64,
+          12,
+          257,
+          55
+        ],
+        "reference": [
+          73,
+          18,
+          241,
+          49
+        ]
+      },
+      "empty_surface": {
+        "region": [
+          8,
+          68,
+          1016,
+          200
+        ],
+        "reference": [
+          16,
+          74,
+          1008,
+          160
+        ]
+      },
+      "mode": {
+        "region": [
+          959,
+          13,
+          1010,
+          58
+        ],
+        "reference": [
+          975,
+          25,
+          993,
+          43
+        ]
+      }
+    }
+  }
+}

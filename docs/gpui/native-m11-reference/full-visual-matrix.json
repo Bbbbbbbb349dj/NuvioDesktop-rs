@@ -1,0 +1,658 @@
+{
+  "scope": "Six M11 Linux GPUI offscreen states; no whole-screen/app, text, OS runtime, or pixel parity claim",
+  "result": "measured_layout_regression_gate_passed",
+  "states": {
+    "startup-wait-128ms": {
+      "viewport": [
+        1024,
+        576
+      ],
+      "comparison_region": [
+        402,
+        245,
+        622,
+        390
+      ],
+      "native_sha256": "a09c6f69bfbcd03d99c7cb74dec38dfb40a561b37c57f559bd40582930056aa6",
+      "release_sha256": "19698cfd0fc45800962d298e0a2bf862c301e2fa31e1c97c30d5ec0ac2f7b82c",
+      "anchors": {
+        "wordmark": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "rotating-arc": [
+          1,
+          0,
+          0,
+          0
+        ]
+      },
+      "scoped_rgb_gt16_fraction": 0.0012852664576802509,
+      "scoped_fraction_cap": 0.006,
+      "strict_all_anchors_within_2px": true,
+      "documented_ink_differences_not_parity": {},
+      "failures": []
+    },
+    "startup-wait-832ms": {
+      "viewport": [
+        1024,
+        576
+      ],
+      "comparison_region": [
+        402,
+        245,
+        622,
+        390
+      ],
+      "native_sha256": "2542b1a7b481dc75e9c35370e807998e275f7102ab5c0a33000724722a47756b",
+      "release_sha256": "d25ef45dd4ccd7254815ec88448a0e2da7eae057368f84a00031ed8382ed1ea7",
+      "anchors": {
+        "wordmark": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "rotating-arc": [
+          0,
+          -1,
+          2,
+          -1
+        ]
+      },
+      "scoped_rgb_gt16_fraction": 0.002664576802507837,
+      "scoped_fraction_cap": 0.006,
+      "strict_all_anchors_within_2px": true,
+      "documented_ink_differences_not_parity": {},
+      "failures": []
+    },
+    "startup-wait": {
+      "viewport": [
+        1024,
+        576
+      ],
+      "comparison_region": [
+        402,
+        245,
+        622,
+        390
+      ],
+      "native_sha256": "b2c6f7d0d86a25562bedf2f262c9287ba0b837b6e8a40039a758530bbbee43b5",
+      "release_sha256": "44a7a3096a2491224bc6faca9aea79ba4e02ee97cb0d0829fa11b8aa708aef3d",
+      "anchors": {
+        "wordmark": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "rotating-arc": [
+          0,
+          -1,
+          -1,
+          -2
+        ]
+      },
+      "scoped_rgb_gt16_fraction": 0.0017554858934169279,
+      "scoped_fraction_cap": 0.006,
+      "strict_all_anchors_within_2px": true,
+      "documented_ink_differences_not_parity": {},
+      "failures": []
+    },
+    "startup-wait-narrow": {
+      "viewport": [
+        720,
+        576
+      ],
+      "comparison_region": [
+        250,
+        245,
+        470,
+        390
+      ],
+      "native_sha256": "6b865faf9b6f4b44e1b5676f628758698ae9de0730d5141daf4057532abffff8",
+      "release_sha256": "f0d5305221a7e19c7df4d75e7872f50ac78e1814be663a08e4b7daec559e7abe",
+      "anchors": {
+        "wordmark": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "rotating-arc": [
+          0,
+          -1,
+          -1,
+          -2
+        ]
+      },
+      "scoped_rgb_gt16_fraction": 0.0017554858934169279,
+      "scoped_fraction_cap": 0.006,
+      "strict_all_anchors_within_2px": true,
+      "documented_ink_differences_not_parity": {},
+      "failures": []
+    },
+    "search-no-results": {
+      "viewport": [
+        1024,
+        576
+      ],
+      "comparison_region": [
+        80,
+        66,
+        1009,
+        239
+      ],
+      "native_sha256": "0746e6a832db1f949052aa39e39ac8de15ee36f100bbb04bd5cfbc1244c20226",
+      "release_sha256": "5bfb5315823fd2e2a7da057b8f73b801a38057f839b059ea8f555b5c815e5619",
+      "anchors": {
+        "query-field-fill": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "query-ink": [
+          1,
+          0,
+          0,
+          0
+        ],
+        "clear-glyph": [
+          -1,
+          -1,
+          1,
+          1
+        ],
+        "no-results-card-fill": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "title-ink": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "support-ink": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "scoped_rgb_gt16_fraction": 0.031434135779040175,
+      "scoped_fraction_cap": 0.035,
+      "strict_all_anchors_within_2px": true,
+      "documented_ink_differences_not_parity": {},
+      "failures": []
+    },
+    "settings-playback": {
+      "viewport": [
+        1100,
+        860
+      ],
+      "comparison_region": [
+        68,
+        105,
+        1065,
+        815
+      ],
+      "native_sha256": "5fde9cc157740bceeca5ea2c93216f6c1779c87324b2dd25dc50e9844181d73e",
+      "release_sha256": "126d844decd50d2ac6559dd68cb8f9cfc48354de0ffd29ffcecd660cd126141e",
+      "anchors": {
+        "active-media-pill": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "active-media-backplate": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "media-caption": [
+          -1,
+          0,
+          -1,
+          -1
+        ],
+        "back-arrow": [
+          -11,
+          -1,
+          -6,
+          -8
+        ],
+        "playback-header": [
+          0,
+          0,
+          2,
+          -2
+        ],
+        "playback-rows-surface": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "player-title": [
+          1,
+          -1,
+          1,
+          -1
+        ],
+        "player-subtitle": [
+          1,
+          -1,
+          86,
+          -1
+        ],
+        "stream-selection-title": [
+          1,
+          -1,
+          1,
+          -1
+        ],
+        "stream-selection-subtitle": [
+          1,
+          -1,
+          -24,
+          -1
+        ],
+        "up-next-title": [
+          0,
+          -1,
+          3,
+          -1
+        ],
+        "up-next-subtitle": [
+          1,
+          -1,
+          -25,
+          -1
+        ],
+        "skip-segments-title": [
+          1,
+          -1,
+          1,
+          -1
+        ],
+        "skip-segments-subtitle": [
+          2,
+          -1,
+          29,
+          -1
+        ],
+        "player-interface-title": [
+          1,
+          -1,
+          2,
+          -1
+        ],
+        "player-interface-subtitle": [
+          1,
+          -1,
+          -71,
+          -1
+        ],
+        "audio-title": [
+          1,
+          -1,
+          0,
+          -1
+        ],
+        "audio-subtitle": [
+          1,
+          -1,
+          -95,
+          -1
+        ],
+        "subtitles-title": [
+          1,
+          -1,
+          1,
+          -1
+        ],
+        "subtitles-subtitle": [
+          1,
+          -1,
+          59,
+          -1
+        ],
+        "video-title": [
+          0,
+          -1,
+          1,
+          -1
+        ],
+        "video-subtitle": [
+          0,
+          -1,
+          -89,
+          -1
+        ],
+        "p2p-title": [
+          1,
+          -1,
+          1,
+          -1
+        ],
+        "p2p-subtitle": [
+          1,
+          -1,
+          -83,
+          -1
+        ]
+      },
+      "scoped_rgb_gt16_fraction": 0.04261375676324749,
+      "scoped_fraction_cap": 0.046,
+      "strict_all_anchors_within_2px": false,
+      "documented_ink_differences_not_parity": {
+        "back-arrow": {
+          "reason": "shared Back glyph",
+          "signed_limits": [
+            [
+              -11,
+              2
+            ],
+            [
+              -2,
+              2
+            ],
+            [
+              -6,
+              2
+            ],
+            [
+              -8,
+              2
+            ]
+          ],
+          "delta": [
+            -11,
+            -1,
+            -6,
+            -8
+          ]
+        },
+        "player-subtitle": {
+          "reason": "different truthful native copy",
+          "signed_limits": [
+            [
+              -2,
+              2
+            ],
+            [
+              -2,
+              2
+            ],
+            [
+              -2,
+              86
+            ],
+            [
+              -2,
+              2
+            ]
+          ],
+          "delta": [
+            1,
+            -1,
+            86,
+            -1
+          ]
+        },
+        "stream-selection-subtitle": {
+          "reason": "same semantics, shorter ink",
+          "signed_limits": [
+            [
+              -2,
+              2
+            ],
+            [
+              -2,
+              2
+            ],
+            [
+              -24,
+              2
+            ],
+            [
+              -2,
+              2
+            ]
+          ],
+          "delta": [
+            1,
+            -1,
+            -24,
+            -1
+          ]
+        },
+        "up-next-title": {
+          "reason": "title ink right edge",
+          "signed_limits": [
+            [
+              -2,
+              2
+            ],
+            [
+              -2,
+              2
+            ],
+            [
+              -2,
+              3
+            ],
+            [
+              -2,
+              2
+            ]
+          ],
+          "delta": [
+            0,
+            -1,
+            3,
+            -1
+          ]
+        },
+        "up-next-subtitle": {
+          "reason": "same semantics, shorter ink",
+          "signed_limits": [
+            [
+              -2,
+              2
+            ],
+            [
+              -2,
+              2
+            ],
+            [
+              -25,
+              2
+            ],
+            [
+              -2,
+              2
+            ]
+          ],
+          "delta": [
+            1,
+            -1,
+            -25,
+            -1
+          ]
+        },
+        "skip-segments-subtitle": {
+          "reason": "different truthful native copy",
+          "signed_limits": [
+            [
+              -2,
+              2
+            ],
+            [
+              -2,
+              2
+            ],
+            [
+              -2,
+              29
+            ],
+            [
+              -2,
+              2
+            ]
+          ],
+          "delta": [
+            2,
+            -1,
+            29,
+            -1
+          ]
+        },
+        "player-interface-subtitle": {
+          "reason": "different truthful native copy",
+          "signed_limits": [
+            [
+              -2,
+              2
+            ],
+            [
+              -2,
+              2
+            ],
+            [
+              -71,
+              2
+            ],
+            [
+              -2,
+              2
+            ]
+          ],
+          "delta": [
+            1,
+            -1,
+            -71,
+            -1
+          ]
+        },
+        "audio-subtitle": {
+          "reason": "different truthful native copy",
+          "signed_limits": [
+            [
+              -2,
+              2
+            ],
+            [
+              -2,
+              2
+            ],
+            [
+              -95,
+              2
+            ],
+            [
+              -2,
+              2
+            ]
+          ],
+          "delta": [
+            1,
+            -1,
+            -95,
+            -1
+          ]
+        },
+        "subtitles-subtitle": {
+          "reason": "different truthful native copy",
+          "signed_limits": [
+            [
+              -2,
+              2
+            ],
+            [
+              -2,
+              2
+            ],
+            [
+              -2,
+              59
+            ],
+            [
+              -2,
+              2
+            ]
+          ],
+          "delta": [
+            1,
+            -1,
+            59,
+            -1
+          ]
+        },
+        "video-subtitle": {
+          "reason": "different truthful native copy",
+          "signed_limits": [
+            [
+              -2,
+              2
+            ],
+            [
+              -2,
+              2
+            ],
+            [
+              -89,
+              2
+            ],
+            [
+              -2,
+              2
+            ]
+          ],
+          "delta": [
+            0,
+            -1,
+            -89,
+            -1
+          ]
+        },
+        "p2p-subtitle": {
+          "reason": "different truthful native copy",
+          "signed_limits": [
+            [
+              -2,
+              2
+            ],
+            [
+              -2,
+              2
+            ],
+            [
+              -83,
+              2
+            ],
+            [
+              -2,
+              2
+            ]
+          ],
+          "delta": [
+            1,
+            -1,
+            -83,
+            -1
+          ]
+        }
+      },
+      "failures": []
+    }
+  }
+}

@@ -1,0 +1,101 @@
+{
+  "method": "Linux headless process reports; no comparator or GPU claim",
+  "cases": {
+    "fresh-empty": {
+      "runs": 3,
+      "startup_home_readback_ms": {
+        "n": 3,
+        "median": 2294.745546,
+        "p95_nearest_rank": 2352.5033620000004
+      },
+      "startup_home_draw_ms": {
+        "n": 3,
+        "median": 1184.8029549999999,
+        "p95_nearest_rank": 1456.258756
+      },
+      "seeded_first_artwork_draw_ms": {
+        "n": 0,
+        "median": null,
+        "p95_nearest_rank": null
+      },
+      "per_run_median_cycle_wall_ms": {
+        "n": 3,
+        "median": 46.035081500000004,
+        "p95_nearest_rank": 46.270772
+      },
+      "first_cycle_wall_ms": {
+        "n": 3,
+        "median": 164.586112,
+        "p95_nearest_rank": 184.798598
+      },
+      "last_cycle_wall_ms": {
+        "n": 3,
+        "median": 45.474259,
+        "p95_nearest_rank": 46.612810999999994
+      },
+      "startup_process_rss_bytes": {
+        "n": 3,
+        "median": 287490048,
+        "p95_nearest_rank": 287760384
+      },
+      "post_idle_process_rss_bytes": {
+        "n": 3,
+        "median": 293429248,
+        "p95_nearest_rank": 295436288
+      },
+      "per_run_max_navigation_rss_bytes": {
+        "n": 3,
+        "median": 293429248,
+        "p95_nearest_rank": 295436288
+      }
+    },
+    "seeded": {
+      "runs": 3,
+      "startup_home_readback_ms": {
+        "n": 3,
+        "median": 2257.9090069999997,
+        "p95_nearest_rank": 2689.2735930000003
+      },
+      "startup_home_draw_ms": {
+        "n": 3,
+        "median": 1398.61574,
+        "p95_nearest_rank": 1429.003799
+      },
+      "seeded_first_artwork_draw_ms": {
+        "n": 3,
+        "median": 2435.273694,
+        "p95_nearest_rank": 2723.1872319999998
+      },
+      "per_run_median_cycle_wall_ms": {
+        "n": 3,
+        "median": 91.289218,
+        "p95_nearest_rank": 94.58128500000001
+      },
+      "first_cycle_wall_ms": {
+        "n": 3,
+        "median": 225.73195600000003,
+        "p95_nearest_rank": 262.224741
+      },
+      "last_cycle_wall_ms": {
+        "n": 3,
+        "median": 92.286098,
+        "p95_nearest_rank": 95.605738
+      },
+      "startup_process_rss_bytes": {
+        "n": 3,
+        "median": 316080128,
+        "p95_nearest_rank": 316940288
+      },
+      "post_idle_process_rss_bytes": {
+        "n": 3,
+        "median": 322269184,
+        "p95_nearest_rank": 322359296
+      },
+      "per_run_max_navigation_rss_bytes": {
+        "n": 3,
+        "median": 322269184,
+        "p95_nearest_rank": 322359296
+      }
+    }
+  }
+}

@@ -1,0 +1,166 @@
+{
+  "screen": "Library Saved",
+  "state": "vertical",
+  "viewport_px": [
+    1024,
+    576
+  ],
+  "pixel_threshold": 16,
+  "changed_pixels": 8263,
+  "changed_fraction": 0.014009263780381944,
+  "mean_abs_rgb": [
+    1.1339484320746527,
+    1.1612752278645833,
+    1.2426079644097223
+  ],
+  "max_edge_error_px": 2.0,
+  "anchors": {
+    "title": {
+      "reference_box": [
+        87,
+        19,
+        211,
+        54
+      ],
+      "gpui_box": [
+        87,
+        20,
+        211,
+        53
+      ],
+      "edge_delta": [
+        0,
+        1,
+        0,
+        -1
+      ],
+      "size_delta": [
+        0,
+        -2
+      ],
+      "center_delta": [
+        0.0,
+        0.0
+      ],
+      "within_budget": true
+    },
+    "type-label": {
+      "reference_box": [
+        97,
+        122,
+        159,
+        135
+      ],
+      "gpui_box": [
+        97,
+        122,
+        159,
+        135
+      ],
+      "edge_delta": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "size_delta": [
+        0,
+        0
+      ],
+      "center_delta": [
+        0.0,
+        0.0
+      ],
+      "within_budget": true
+    },
+    "sort-label": {
+      "reference_box": [
+        218,
+        122,
+        328,
+        135
+      ],
+      "gpui_box": [
+        218,
+        122,
+        328,
+        135
+      ],
+      "edge_delta": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "size_delta": [
+        0,
+        0
+      ],
+      "center_delta": [
+        0.0,
+        0.0
+      ],
+      "within_budget": true
+    },
+    "watched-chip": {
+      "reference_box": [
+        84,
+        153,
+        1008,
+        187
+      ],
+      "gpui_box": [
+        84,
+        153,
+        1008,
+        187
+      ],
+      "edge_delta": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "size_delta": [
+        0,
+        0
+      ],
+      "center_delta": [
+        0.0,
+        0.0
+      ],
+      "within_budget": true
+    },
+    "fixture-poster": {
+      "reference_box": [
+        84,
+        199,
+        306,
+        525
+      ],
+      "gpui_box": [
+        84,
+        199,
+        306,
+        525
+      ],
+      "edge_delta": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "size_delta": [
+        0,
+        0
+      ],
+      "center_delta": [
+        0.0,
+        0.0
+      ],
+      "within_budget": true
+    }
+  },
+  "geometry_within_budget": true,
+  "declared_checks_passed": true
+}

@@ -1,0 +1,166 @@
+"""Portable packager tests; the fake compiler inspects NSIS source, not a Windows install."""
+import argparse
+import importlib.util
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("native_package", Path(__file__).with_name("package.py"))
+pkg = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pkg)
+
+
+def pe(path, machine=0x8664, dll=False, normal=(), delay=()):
+    # Synthetic PE metadata only. It has no executable instructions.
+    data = bytearray(0x1200)
+    data[:2] = b"MZ"
+    struct.pack_into("<I", data, 60, 64)
+    struct.pack_into("<4sHHIIIHH", data, 64, b"PE\0\0", machine, 1, 0, 0, 0, 240,
+                     0x2002 if dll else 2)
+    optional, raw, section_rva = 88, 0x200, 0x1000
+    struct.pack_into("<H", data, optional, 0x20b)
+    struct.pack_into("<I", data, optional + 60, raw)
+    struct.pack_into("<I", data, optional + 108, 16)
+    struct.pack_into("<8sIIII", data, optional + 240, b".idata", 0x1000, section_rva, 0x1000, raw)
+    next_name = 0x400
+    for names, index, stride, name_offset, begin in ((normal, 1, 20, 12, 0),
+                                                   (delay, 13, 32, 4, 0x200)):
+        if not names:
+            continue
+        struct.pack_into("<II", data, optional + 112 + index * 8, section_rva + begin,
+                         (len(names) + 1) * stride)
+        for i, name in enumerate(names):
+            name_bytes = name.encode("ascii") + b"\0"
+            descriptor = raw + begin + i * stride
+            if index == 13:
+                struct.pack_into("<I", data, descriptor, 1)
+            struct.pack_into("<I", data, descriptor + name_offset, section_rva + next_name)
+            data[raw + next_name:raw + next_name + len(name_bytes)] = name_bytes
+            next_name += len(name_bytes)
+    path.write_bytes(data)
+    return path
+
+
+class PackagingMetadata(unittest.TestCase):
+    def setUp(self):
+        self.temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.base = Path(self.temp)
+        self.stage, self.target = self.base / "stage", self.base / "target"
+        self.stage.mkdir()
+        self.target.mkdir()
+        (self.base / "unrelated-private-data.txt").write_text("never include this")
+        self.args = argparse.Namespace(
+            binary=pe(self.base / "nuvio.exe"),
+            runtime=[pe(self.base / "libmpv-2.dll", dll=True)],
+            runtime_license=self.base / "runtime.txt",
+            enable_protocol=False, makensis="mock",
+        )
+        self.args.runtime_license.write_text("test runtime notices")
+
+    def compiler(self, *args, cwd):
+        self.assertEqual(args, ("mock", "installer.nsi"))
+        self.script = (cwd / "installer.nsi").read_text()
+        self.assertEqual(set(p.name for p in cwd.iterdir()), {
+            "installer.nsi", "nuvio-gpui.exe", "icon.ico", "LICENSE.txt", "RuntimeNotices.txt",
+        } | {dll.name.lower() for dll in self.args.runtime})
+        (cwd / "NuvioGPUI-Setup.exe").write_bytes(b"synthetic test stand-in")
+
+    def test_windows_uses_only_explicit_payload_and_no_protocol_by_default(self):
+        with patch.object(pkg, "run", self.compiler):
+            out = pkg.windows(self.args, self.stage, self.target)
+        self.assertTrue(out.is_file())
+        self.assertIn('File "libmpv-2.dll"', self.script)
+        self.assertNotIn("Software\\Classes", self.script)
+        self.assertNotIn("RMDir /r", self.script)
+        self.assertIn("UninstallString", self.script)
+        self.assertIn("io.github.kernexshadow.NuvioGPUI", self.script)
+
+    def test_windows_opt_in_scheme_and_quoted_executable(self):
+        self.args.enable_protocol = True
+        with patch.object(pkg, "run", self.compiler):
+            pkg.windows(self.args, self.stage, self.target)
+        self.assertIn('Section /o "Handle nuvio-gpui links"', self.script)
+        self.assertIn(' --open-uri $\\"%1$\\"', self.script)
+        self.assertIn("ReadRegStr $0", self.script)
+        self.assertNotIn("x-scheme-handler/nuvio;", self.script)
+
+    def test_mismatched_runtime_machine_is_rejected(self):
+        self.args.runtime = [pe(self.base / "libmpv-2.dll", machine=0xaa64, dll=True)]
+        with self.assertRaisesRegex(ValueError, "Wrong-architecture"):
+            pkg.windows(self.args, self.stage, self.target)
+
+    def test_requires_transitive_and_delay_loaded_dependencies(self):
+        self.args.binary = pe(self.base / "nuvio.exe", normal=("KERNEL32.dll",),
+                              delay=("libmpv-2.dll", "WINspool.drv"))
+        mpv = pe(self.base / "libmpv-2.dll", dll=True, normal=("AVCodec.dll",),
+                 delay=("VCRUNTIME140.dll", "api-ms-win-crt-runtime-l1-1-0.dll"))
+        codec = pe(self.base / "AvCodec.dll", dll=True, normal=("bcrypt.dll", "DecoderSupport.dll"))
+        self.args.runtime = [mpv, codec]
+        with patch.object(pkg, "run") as compiler:
+            with self.assertRaisesRegex(ValueError, "libmpv-2.dll requires unstaged Windows DLL.*vcruntime140.dll"):
+                pkg.windows(self.args, self.stage, self.target)
+            compiler.assert_not_called()
+        self.assertEqual(list(self.stage.iterdir()), [])
+        redist = pe(self.base / "vcruntime140.dll", dll=True, normal=("ucrtbase.dll",))
+        self.args.runtime.append(redist)
+        with patch.object(pkg, "run") as compiler:
+            with self.assertRaisesRegex(ValueError, "AvCodec.dll requires unstaged Windows DLL.*decodersupport.dll"):
+                pkg.windows(self.args, self.stage, self.target)
+            compiler.assert_not_called()
+        support = pe(self.base / "decodersupport.dll", dll=True)
+        self.args.runtime.append(support)
+        with patch.object(pkg, "run", self.compiler):
+            out = pkg.windows(self.args, self.stage, self.target)
+        self.assertTrue(out.is_file())
+        self.assertIn('File "vcruntime140.dll"', self.script)
+        self.assertIn('File "decodersupport.dll"', self.script)
+        self.assertNotIn('File "kernel32.dll"', self.script)
+
+    def test_rejects_inbox_and_two_mpv_aliases(self):
+        self.args.runtime.append(pe(self.base / "kernel32.dll", dll=True))
+        with self.assertRaisesRegex(ValueError, "Do not bundle Windows inbox"):
+            pkg.windows(self.args, self.stage, self.target)
+        self.args.runtime[-1] = pe(self.base / "mpv-2.dll", dll=True)
+        with self.assertRaisesRegex(ValueError, "Select exactly one"):
+            pkg.windows(self.args, self.stage, self.target)
+
+    def test_rejects_malformed_normal_and_delay_metadata(self):
+        exe = pe(self.base / "synthetic.exe", normal=("good.dll",), delay=("later.dll",))
+        original = exe.read_bytes()
+        self.assertEqual(pkg.pe_imports(exe), {"good.dll", "later.dll"})
+        for offset, value, message in [
+            (0x200 + 12, 0x900000, "RVA"),
+            (0x400, 0x00, "delay import attributes"),
+            (88 + 112 + 8 + 4, 20, "terminator"),
+        ]:
+            with self.subTest(offset=offset):
+                mutable = bytearray(original)
+                struct.pack_into("<I", mutable, offset, value)
+                exe.write_bytes(mutable)
+                with self.assertRaisesRegex(ValueError, message):
+                    pkg.pe_imports(exe)
+        bad = pe(self.base / "unsafe-basename.exe", normal=("child/library.dll",))
+        with self.assertRaisesRegex(ValueError, "plain DLL basename"):
+            pkg.pe_imports(bad)
+
+    def test_macho_linkage_rejects_an_unresolved_bundle_dependency(self):
+        def otool(_, flag, path):
+            if flag == "-l":
+                return "cmd LC_RPATH\n cmdsize 40\n path @loader_path (offset 12)\n"
+            return "app:\n\t@rpath/libmpv.2.dylib (compatibility version 2.0.0, current version 2.0.0)\n"
+        with patch.object(pkg, "output", otool):
+            with self.assertRaisesRegex(ValueError, "unstaged"):
+                pkg.validate_macho_links(self.args.binary, set())
+            pkg.validate_macho_links(self.args.binary, {"libmpv.2.dylib"})
+
+    def test_sym_link_cannot_select_an_unintended_file(self):
+        link = self.base / "linked.exe"
+        link.symlink_to(self.args.binary)
+        with self.assertRaisesRegex(ValueError, "explicit regular artifact"):
+            pkg.artifact(link)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,26 @@
+{
+  "addons-delete-before.png": {
+    "pinned_sha256": "521e3e56ee300d4caa3a279f406691bb056e03ec5e1758213cddba7416bd59eb",
+    "fresh_sha256": "521e3e56ee300d4caa3a279f406691bb056e03ec5e1758213cddba7416bd59eb",
+    "identical_bytes": true,
+    "rgb_exact": true,
+    "changed_pixels": 0,
+    "difference_bounds": null
+  },
+  "addons-delete-dismissed.png": {
+    "pinned_sha256": "521e3e56ee300d4caa3a279f406691bb056e03ec5e1758213cddba7416bd59eb",
+    "fresh_sha256": "521e3e56ee300d4caa3a279f406691bb056e03ec5e1758213cddba7416bd59eb",
+    "identical_bytes": true,
+    "rgb_exact": true,
+    "changed_pixels": 0,
+    "difference_bounds": null
+  },
+  "addons-delete-open.png": {
+    "pinned_sha256": "df9fd082d594f517f148ef15ec3ae915029996b3e74468680830377d919cfade",
+    "fresh_sha256": "df9fd082d594f517f148ef15ec3ae915029996b3e74468680830377d919cfade",
+    "identical_bytes": true,
+    "rgb_exact": true,
+    "changed_pixels": 0,
+    "difference_bounds": null
+  }
+}

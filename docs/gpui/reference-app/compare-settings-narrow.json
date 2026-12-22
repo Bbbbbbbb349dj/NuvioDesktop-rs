@@ -1,0 +1,59 @@
+{
+  "state": "narrow-root",
+  "viewport": [
+    1024,
+    576
+  ],
+  "comparison_region": [
+    80,
+    12,
+    1007,
+    138
+  ],
+  "boxes": {
+    "settings-header-ink": {
+      "reference_box": [
+        86,
+        18,
+        238,
+        55
+      ],
+      "native_box": [
+        86,
+        20,
+        243,
+        54
+      ],
+      "native_minus_reference_px": [
+        0,
+        2,
+        5,
+        -1
+      ]
+    },
+    "search-field-fill": {
+      "reference_box": [
+        85,
+        75,
+        1007,
+        129
+      ],
+      "native_box": [
+        84,
+        74,
+        1008,
+        130
+      ],
+      "native_minus_reference_px": [
+        -1,
+        -1,
+        1,
+        1
+      ]
+    }
+  },
+  "channel_difference_threshold": 16,
+  "scoped_changed_fraction": 0.025907090632009726,
+  "release_sha256": "24b7a50b3ba8d8f887f0d5d1ea039fbd98fa41f4c9c645a26a05bdca60af23da",
+  "native_sha256": "973e91414874937030298b28d2fb215477a6c4aac5a8bd228e982b8fc6d1aa4b"
+}

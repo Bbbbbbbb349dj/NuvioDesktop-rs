@@ -1,0 +1,88 @@
+{
+  "scope": "offscreen libmpv to GPUI image; no GPU upload, display or audio device",
+  "os": "Linux",
+  "arch": "x86_64",
+  "cargo_profile": "release",
+  "fixture": {
+    "size": "1920x1080",
+    "fps": 24,
+    "seconds": 6,
+    "codec": "mpeg4"
+  },
+  "reported_decoders": [
+    "no"
+  ],
+  "prepare_bucket_upper_us": [
+    4000,
+    8000,
+    16667,
+    33333,
+    null
+  ],
+  "test_process": {
+    "wall_seconds": 18.2,
+    "user_cpu_seconds": 12.533,
+    "system_cpu_seconds": 0.622,
+    "mean_cpu_cores": 0.723,
+    "peak_rss_bytes": 171286528
+  },
+  "cycles": [
+    {
+      "cycle": 1,
+      "first_full_size_ms": 147,
+      "eof_ms": 6085,
+      "teardown_ms": 26,
+      "observed_latest_frames": 143,
+      "prepared_frames": 146,
+      "prepared_bytes": 1210982400,
+      "rss_after_close_bytes": 112771072,
+      "prepare_total_ms": 1044,
+      "prepare_max_us": 92644,
+      "prepare_buckets": [
+        44,
+        83,
+        12,
+        3,
+        4
+      ]
+    },
+    {
+      "cycle": 2,
+      "first_full_size_ms": 35,
+      "eof_ms": 5996,
+      "teardown_ms": 33,
+      "observed_latest_frames": 139,
+      "prepared_frames": 142,
+      "prepared_bytes": 1177804800,
+      "rss_after_close_bytes": 134746112,
+      "prepare_total_ms": 1414,
+      "prepare_max_us": 133765,
+      "prepare_buckets": [
+        19,
+        94,
+        16,
+        8,
+        5
+      ]
+    },
+    {
+      "cycle": 3,
+      "first_full_size_ms": 42,
+      "eof_ms": 6000,
+      "teardown_ms": 27,
+      "observed_latest_frames": 133,
+      "prepared_frames": 135,
+      "prepared_bytes": 1119744000,
+      "rss_after_close_bytes": 154296320,
+      "prepare_total_ms": 1668,
+      "prepare_max_us": 188032,
+      "prepare_buckets": [
+        40,
+        70,
+        10,
+        4,
+        11
+      ]
+    }
+  ]
+}

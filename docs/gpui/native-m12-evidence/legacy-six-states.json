@@ -1,0 +1,281 @@
+{
+  "scope": "declared live states and regions only; not whole-app parity",
+  "states": {
+    "home-shelf": {
+      "anchors": {
+        "poster_decoded_fill": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "featured_heading_ink": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "poster_title_ink": [
+          0,
+          -1,
+          0,
+          -1
+        ]
+      },
+      "metric": null,
+      "fraction": null,
+      "cap": null,
+      "failures": [],
+      "native": "hover-before.png",
+      "native_sha256": "0b6da3ae787493bff6d4ccd1de0862b1165474502b84fc77bd4426c934a26b82",
+      "release_sha256": "d723df9221634550e00f074aecd55e8230145afc359bda37fc289d6940b6aef8"
+    },
+    "discover-genre": {
+      "anchors": {
+        "genre-chip-fill": [
+          0,
+          0,
+          0,
+          -1
+        ],
+        "popover-fill": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "checked-option-ink": [
+          1,
+          -1,
+          0,
+          -1
+        ],
+        "checkmark-ink": [
+          -1,
+          0,
+          0,
+          0
+        ],
+        "second-option-ink": [
+          1,
+          -1,
+          0,
+          -1
+        ],
+        "third-option-ink": [
+          0,
+          -1,
+          0,
+          -1
+        ],
+        "visible-poster-fill": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "metric": "scoped_changed_fraction",
+      "fraction": 0.0318984794275492,
+      "cap": 0.04,
+      "failures": [],
+      "native": "discover-menu-native.png",
+      "native_sha256": "69dbf511f17e6c693a98a21701b4b4afb5189d40d4c910e3fb7a9319233af26a",
+      "release_sha256": "5844432169d97ebb01cbb374dda13cf705720f4ce60f5e5dd94c1581949a4706"
+    },
+    "series-one": {
+      "anchors": {
+        "section-title-ink": [
+          1,
+          0,
+          0,
+          0
+        ],
+        "selected-season-fill": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "first-thumbnail-top-and-sides": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "second-thumbnail-top-and-sides": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "first-episode-title-ink": [
+          0,
+          1,
+          0,
+          1
+        ],
+        "first-episode-overview-ink": [
+          1,
+          2,
+          0,
+          0
+        ],
+        "first-episode-date-ink": [
+          0,
+          1,
+          0,
+          -1
+        ],
+        "visible-progress-fill": [
+          -1,
+          0,
+          0,
+          0
+        ],
+        "horizontal-scroll-thumb": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "metric": "episode_region_changed_fraction",
+      "fraction": 0.01995849609375,
+      "cap": 0.03,
+      "failures": [],
+      "native": "series-season-one-native.png",
+      "native_sha256": "6905eadc0cfb67acbaae4aedc01755705b0e5ff621b1122f521e50c64304091d",
+      "release_sha256": "0a9fa12c064286e484dc6d4ec116f778669b682aee8ebf7c28872de03dfa40e9"
+    },
+    "series-two": {
+      "anchors": {
+        "section-title-ink": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "selected-season-fill": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "first-thumbnail-top-and-sides": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "second-thumbnail-top-and-sides": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "first-episode-title-ink": [
+          0,
+          2,
+          0,
+          2
+        ],
+        "first-episode-overview-ink": [
+          1,
+          2,
+          -1,
+          0
+        ],
+        "first-episode-date-ink": [
+          1,
+          1,
+          1,
+          -1
+        ],
+        "unavailable-badge-fill": [
+          -1,
+          0,
+          0,
+          0
+        ],
+        "horizontal-scroll-thumb": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "metric": "episode_region_changed_fraction",
+      "fraction": 0.029347222222222222,
+      "cap": 0.04,
+      "failures": [],
+      "native": "series-season-two-native.png",
+      "native_sha256": "d52f44d532be5f8323ec65436b763cfb40d07472887a25daf80ecd331a524ba3",
+      "release_sha256": "414f6398e3efc4a4952bed7f1063e3ececce5772f4fbaf068907bf927526007d"
+    },
+    "settings-watch": {
+      "anchors": {
+        "sidebar-divider": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "watch-active-indicator": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "watch-icon-backplate": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "watch-header-ink": [
+          -2,
+          1,
+          5,
+          0
+        ],
+        "watch-rows-surface": [
+          -1,
+          -1,
+          1,
+          1
+        ]
+      },
+      "metric": "scoped_changed_fraction",
+      "fraction": 0.03042251978422191,
+      "cap": 0.04,
+      "failures": [],
+      "native": "settings-watch-native.png",
+      "native_sha256": "6ef29311c8790f81a04687eef451d7d2e7d88072857b0c4454113fb02741dea9",
+      "release_sha256": "c65b8d611b3908bd445e66f46702ef84028ee900b61fc3f8db469ebc0dd54e7b"
+    },
+    "settings-narrow": {
+      "anchors": {
+        "settings-header-ink": [
+          0,
+          2,
+          5,
+          -1
+        ],
+        "search-field-fill": [
+          -1,
+          -1,
+          1,
+          1
+        ]
+      },
+      "metric": "scoped_changed_fraction",
+      "fraction": 0.025907090632009726,
+      "cap": 0.035,
+      "failures": [],
+      "native": "settings-compact.png",
+      "native_sha256": "973e91414874937030298b28d2fb215477a6c4aac5a8bd228e982b8fc6d1aa4b",
+      "release_sha256": "24b7a50b3ba8d8f887f0d5d1ea039fbd98fa41f4c9c645a26a05bdca60af23da"
+    }
+  }
+}

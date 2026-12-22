@@ -1,0 +1,74 @@
+{
+  "screen": "Downloads",
+  "state": "Season view with three completed episodes",
+  "viewport_px": [
+    1024,
+    576
+  ],
+  "reference": "reference-downloads-series-detail-1024.png",
+  "gpui": "gpui-downloads-series-detail-1024.png",
+  "pixel_threshold": 16,
+  "max_edge_error_px": 2,
+  "anchors": [
+    {
+      "id": "series-title",
+      "region": [
+        68,
+        11,
+        280,
+        47
+      ],
+      "target_rgb": [
+        245,
+        245,
+        245
+      ],
+      "color_tolerance": 24
+    },
+    {
+      "id": "season-heading",
+      "region": [
+        12,
+        108,
+        90,
+        25
+      ],
+      "target_rgb": [
+        156,
+        160,
+        166
+      ],
+      "color_tolerance": 30
+    },
+    {
+      "id": "episode-thumbnail",
+      "region": [
+        8,
+        134,
+        106,
+        65
+      ],
+      "target_rgb": [
+        32,
+        32,
+        32
+      ],
+      "color_tolerance": 5
+    },
+    {
+      "id": "first-episode-title",
+      "region": [
+        121,
+        144,
+        220,
+        24
+      ],
+      "target_rgb": [
+        245,
+        245,
+        245
+      ],
+      "color_tolerance": 24
+    }
+  ]
+}

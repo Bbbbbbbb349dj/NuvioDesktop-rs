@@ -1,0 +1,15 @@
+{
+  "screen": "Downloads",
+  "state": "One completed movie named Completed fixture, 4 B, no artwork, no playback history, no sheet",
+  "viewport_px": [1024, 576],
+  "reference": "reference-downloads-1024.png",
+  "gpui": "gpui-downloads-1024.png",
+  "pixel_threshold": 16,
+  "max_edge_error_px": 2,
+  "anchors": [
+    {"id": "downloads-title", "region": [68, 11, 235, 47], "target_rgb": [245,245,245], "color_tolerance": 24},
+    {"id": "downloaded-section", "region": [12, 106, 115, 25], "target_rgb": [156,160,166], "color_tolerance": 30},
+    {"id": "completed-poster", "region": [8, 131, 66, 90], "target_rgb": [27,27,27], "color_tolerance": 4},
+    {"id": "movie-title", "region": [70, 154, 183, 28], "target_rgb": [245,245,245], "color_tolerance": 24}
+  ]
+}

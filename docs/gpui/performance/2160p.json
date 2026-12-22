@@ -1,0 +1,126 @@
+{
+  "scope": "offscreen libmpv to GPUI image; no GPU upload, display or audio device",
+  "os": "Linux",
+  "arch": "x86_64",
+  "cargo_profile": "release",
+  "fixture": {
+    "size": "3840x2160",
+    "fps": 24,
+    "seconds": 6,
+    "codec": "mpeg4"
+  },
+  "reported_decoders": [
+    "no"
+  ],
+  "prepare_bucket_upper_us": [
+    4000,
+    8000,
+    16667,
+    33333,
+    null
+  ],
+  "test_process": {
+    "wall_seconds": 31.208,
+    "user_cpu_seconds": 49.187,
+    "system_cpu_seconds": 2.952,
+    "mean_cpu_cores": 1.671,
+    "peak_rss_bytes": 549752832
+  },
+  "cycles": [
+    {
+      "cycle": 1,
+      "first_full_size_ms": 170,
+      "eof_ms": 6087,
+      "teardown_ms": 290,
+      "observed_latest_frames": 139,
+      "prepared_frames": 140,
+      "prepared_bytes": 4644864000,
+      "rss_after_close_bytes": 220557312,
+      "prepare_total_ms": 3125,
+      "prepare_max_us": 245888,
+      "prepare_buckets": [
+        0,
+        0,
+        48,
+        86,
+        6
+      ]
+    },
+    {
+      "cycle": 2,
+      "first_full_size_ms": 192,
+      "eof_ms": 6104,
+      "teardown_ms": 29,
+      "observed_latest_frames": 142,
+      "prepared_frames": 144,
+      "prepared_bytes": 4777574400,
+      "rss_after_close_bytes": 389873664,
+      "prepare_total_ms": 2745,
+      "prepare_max_us": 123667,
+      "prepare_buckets": [
+        0,
+        0,
+        82,
+        54,
+        8
+      ]
+    },
+    {
+      "cycle": 3,
+      "first_full_size_ms": 75,
+      "eof_ms": 6011,
+      "teardown_ms": 30,
+      "observed_latest_frames": 137,
+      "prepared_frames": 139,
+      "prepared_bytes": 4611686400,
+      "rss_after_close_bytes": 402124800,
+      "prepare_total_ms": 2840,
+      "prepare_max_us": 173607,
+      "prepare_buckets": [
+        0,
+        0,
+        92,
+        36,
+        11
+      ]
+    },
+    {
+      "cycle": 4,
+      "first_full_size_ms": 64,
+      "eof_ms": 6004,
+      "teardown_ms": 223,
+      "observed_latest_frames": 142,
+      "prepared_frames": 144,
+      "prepared_bytes": 4777574400,
+      "rss_after_close_bytes": 460681216,
+      "prepare_total_ms": 2545,
+      "prepare_max_us": 82500,
+      "prepare_buckets": [
+        0,
+        0,
+        95,
+        44,
+        5
+      ]
+    },
+    {
+      "cycle": 5,
+      "first_full_size_ms": 152,
+      "eof_ms": 6115,
+      "teardown_ms": 229,
+      "observed_latest_frames": 145,
+      "prepared_frames": 147,
+      "prepared_bytes": 4877107200,
+      "rss_after_close_bytes": 466636800,
+      "prepare_total_ms": 2533,
+      "prepare_max_us": 95803,
+      "prepare_buckets": [
+        0,
+        0,
+        101,
+        42,
+        4
+      ]
+    }
+  ]
+}

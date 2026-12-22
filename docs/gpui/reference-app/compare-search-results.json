@@ -1,0 +1,138 @@
+{
+  "viewport": [
+    1024,
+    576
+  ],
+  "comparison_region": [
+    80,
+    65,
+    1010,
+    483
+  ],
+  "boxes": {
+    "query-field": {
+      "reference_box": [
+        85,
+        69,
+        1007,
+        123
+      ],
+      "native_box": [
+        85,
+        69,
+        1007,
+        123
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "owl-query-ink": {
+      "reference_box": [
+        101,
+        90,
+        126,
+        102
+      ],
+      "native_box": [
+        102,
+        90,
+        127,
+        102
+      ],
+      "native_minus_reference_px": [
+        1,
+        0,
+        1,
+        0
+      ]
+    },
+    "clear-glyph-ink": {
+      "reference_box": [
+        978,
+        90,
+        990,
+        102
+      ],
+      "native_box": [
+        977,
+        89,
+        991,
+        103
+      ],
+      "native_minus_reference_px": [
+        -1,
+        -1,
+        1,
+        1
+      ]
+    },
+    "shelf-heading": {
+      "reference_box": [
+        94,
+        160,
+        259,
+        173
+      ],
+      "native_box": [
+        94,
+        160,
+        260,
+        173
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        1,
+        0
+      ]
+    },
+    "poster-fill": {
+      "reference_box": [
+        92,
+        192,
+        268,
+        453
+      ],
+      "native_box": [
+        92,
+        192,
+        268,
+        453
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "poster-label": {
+      "reference_box": [
+        93,
+        462,
+        213,
+        473
+      ],
+      "native_box": [
+        93,
+        461,
+        213,
+        472
+      ],
+      "native_minus_reference_px": [
+        0,
+        -1,
+        0,
+        -1
+      ]
+    }
+  },
+  "channel_difference_threshold": 16,
+  "scoped_changed_fraction": 0.016962494212069763,
+  "release_sha256": "1c207e4756ab0667755451a15966d8949e557ac68ed29ee72790c71e6903c308",
+  "native_sha256": "66983628e56539b4f16cd23e2c5b8d1d7047c981146d1818f2f658827f1bdd14"
+}

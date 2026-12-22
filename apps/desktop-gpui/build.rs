@@ -1,0 +1,47 @@
+//! Bundle only native interface keys from the shared desktop dictionaries. Never translate
+//! user/provider titles by matching their text; widgets choose explicit resource identifiers.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, fs,
+    path::PathBuf,
+};
+fn main() {
+    // Build scripts can be reused by Cargo across worktrees. Read resources from the
+    // crate being built at execution time, not the crate which compiled this helper.
+    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"));
+    let root = manifest.join("../desktop/ui/public/i18n");
+    let keys_path = manifest.join("locales.keys");
+    let source_keys = fs::read_to_string(&keys_path).expect("native translation keys");
+    let keys = source_keys
+        .lines()
+        .filter(|s| !s.is_empty())
+        .collect::<BTreeSet<_>>();
+    println!("cargo:rerun-if-changed={}", keys_path.display());
+    println!("cargo:rerun-if-changed={}", root.display());
+    let mut rows = BTreeMap::new();
+    for dir in fs::read_dir(root).expect("desktop language dictionaries") {
+        let path = dir.unwrap().path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let code = path.file_stem().unwrap().to_str().unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for key in &keys {
+            if let Some(value) = data.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                rows.insert((code.to_string(), key.to_string()), value.to_string());
+            } else if code == "en" {
+                panic!("unknown English native translation key {key}");
+            }
+        }
+    }
+    let mut generated = String::from("static MESSAGES:&[(&str,&str,&str)]=&[\n");
+    for ((code, key), value) in rows {
+        generated.push_str(&format!("({code:?},{key:?},{value:?}),\n"));
+    }
+    generated.push_str("];\n");
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("locale.rs"),
+        generated,
+    )
+    .unwrap();
+}

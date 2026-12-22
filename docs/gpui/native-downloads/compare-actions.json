@@ -1,0 +1,74 @@
+{
+  "screen": "Downloads",
+  "state": "Movie actions sheet",
+  "viewport_px": [
+    1024,
+    576
+  ],
+  "reference": "reference-downloads-actions-1024.png",
+  "gpui": "gpui-downloads-actions-1024.png",
+  "pixel_threshold": 16,
+  "max_edge_error_px": 2,
+  "anchors": [
+    {
+      "id": "sheet-drag-handle",
+      "region": [
+        485,
+        261,
+        53,
+        18
+      ],
+      "target_rgb": [
+        56,
+        61,
+        61
+      ],
+      "color_tolerance": 9
+    },
+    {
+      "id": "sheet-title",
+      "region": [
+        270,
+        294,
+        245,
+        40
+      ],
+      "target_rgb": [
+        245,
+        245,
+        245
+      ],
+      "color_tolerance": 24
+    },
+    {
+      "id": "play-label",
+      "region": [
+        266,
+        397,
+        100,
+        26
+      ],
+      "target_rgb": [
+        245,
+        245,
+        245
+      ],
+      "color_tolerance": 24
+    },
+    {
+      "id": "delete-label",
+      "region": [
+        266,
+        509,
+        100,
+        28
+      ],
+      "target_rgb": [
+        245,
+        245,
+        245
+      ],
+      "color_tolerance": 24
+    }
+  ]
+}

@@ -1,0 +1,95 @@
+{
+  "screen": "profile-pin",
+  "viewport_px": [
+    1024,
+    576
+  ],
+  "boxes": {
+    "dialog-fill": {
+      "reference_box": [
+        293,
+        59,
+        731,
+        517
+      ],
+      "gpui_box": [
+        293,
+        57,
+        731,
+        518
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        -2,
+        0,
+        1
+      ]
+    },
+    "title-ink": {
+      "reference_box": [
+        455,
+        84,
+        570,
+        104
+      ],
+      "gpui_box": [
+        454,
+        84,
+        570,
+        103
+      ],
+      "gpui_minus_reference_px": [
+        -1,
+        0,
+        0,
+        -1
+      ]
+    },
+    "first-digit-ink": {
+      "reference_box": [
+        432,
+        228,
+        439,
+        248
+      ],
+      "gpui_box": [
+        431,
+        228,
+        438,
+        248
+      ],
+      "gpui_minus_reference_px": [
+        -1,
+        0,
+        -1,
+        0
+      ]
+    },
+    "zero-ink": {
+      "reference_box": [
+        505,
+        456,
+        520,
+        476
+      ],
+      "gpui_box": [
+        504,
+        456,
+        519,
+        476
+      ],
+      "gpui_minus_reference_px": [
+        -1,
+        0,
+        -1,
+        0
+      ]
+    }
+  },
+  "max_declared_edge_difference_px": 2,
+  "geometry_within_budget": true,
+  "raw_channel_difference_threshold": 16,
+  "raw_changed_fraction": 0.008746676974826388,
+  "reference_sha256": "8b88a071a7d2a7b1467171401abe0a9777cb77122dde33605e5294fa629ec75e",
+  "gpui_sha256": "38f7dbbb97693c2603f083d0c3014e46fa9602ec9071900875474e28e8191ceb"
+}

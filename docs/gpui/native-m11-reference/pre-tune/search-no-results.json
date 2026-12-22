@@ -1,0 +1,140 @@
+{
+  "scene": "Search: nothing, ready, public catalog no matches",
+  "viewport": [
+    1024,
+    576
+  ],
+  "reference_sha256": "5bfb5315823fd2e2a7da057b8f73b801a38057f839b059ea8f555b5c815e5619",
+  "native_sha256": "cd88340cccdfe5dc1c16715c20c9ee9e66ef7df0f7aa4eb830782bf54c43b76d",
+  "comparison_region": [
+    80,
+    66,
+    1009,
+    239
+  ],
+  "channel_difference_threshold": 16,
+  "scoped_changed_fraction": 0.04008287860027253,
+  "measured_bounds_within_2px": false,
+  "boxes": {
+    "query-field-fill": {
+      "reference_box": [
+        85,
+        69,
+        1007,
+        123
+      ],
+      "native_box": [
+        85,
+        69,
+        1007,
+        123
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "query-ink": {
+      "reference_box": [
+        102,
+        90,
+        158,
+        105
+      ],
+      "native_box": [
+        103,
+        90,
+        158,
+        105
+      ],
+      "native_minus_reference_px": [
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    "clear-glyph": {
+      "reference_box": [
+        978,
+        90,
+        990,
+        102
+      ],
+      "native_box": [
+        977,
+        89,
+        991,
+        103
+      ],
+      "native_minus_reference_px": [
+        -1,
+        -1,
+        1,
+        1
+      ]
+    },
+    "no-results-card-fill": {
+      "reference_box": [
+        92,
+        150,
+        1000,
+        236
+      ],
+      "native_box": [
+        92,
+        150,
+        1000,
+        236
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "title-ink": {
+      "reference_box": [
+        112,
+        173,
+        261,
+        186
+      ],
+      "native_box": [
+        112,
+        173,
+        261,
+        186
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "support-ink": {
+      "reference_box": [
+        112,
+        202,
+        646,
+        217
+      ],
+      "native_box": [
+        112,
+        202,
+        642,
+        217
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        -4,
+        0
+      ]
+    }
+  }
+}

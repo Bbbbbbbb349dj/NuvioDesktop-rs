@@ -1,0 +1,169 @@
+{
+  "season-previous-seasons-marked": {
+    "viewport": [
+      1150,
+      1000
+    ],
+    "expected_header": [
+      "Season 2"
+    ],
+    "expected_actions": [
+      "Mark Season 2 as watched"
+    ],
+    "exact_reference_boxes": {
+      "grip": [
+        558,
+        858,
+        592,
+        862
+      ],
+      "header-title": [
+        282,
+        885,
+        363,
+        898
+      ],
+      "header-divider": [
+        281,
+        917,
+        869,
+        918
+      ],
+      "action-1-tile": [
+        281,
+        928,
+        317,
+        964
+      ],
+      "action-1-icon": [
+        291,
+        938,
+        307,
+        954
+      ],
+      "action-1-label": [
+        333,
+        940,
+        532,
+        952
+      ],
+      "panel-fill": [
+        266,
+        849,
+        884,
+        989
+      ]
+    },
+    "reference_tile_runs": [
+      [
+        929,
+        963
+      ]
+    ],
+    "native_boxes": {
+      "grip": [
+        559,
+        858,
+        591,
+        862
+      ],
+      "header-title": [
+        282,
+        886,
+        364,
+        899
+      ],
+      "header-divider": [
+        281,
+        917,
+        869,
+        918
+      ],
+      "action-1-tile": [
+        281,
+        928,
+        317,
+        964
+      ],
+      "action-1-icon": [
+        291,
+        938,
+        307,
+        954
+      ],
+      "action-1-label": [
+        334,
+        940,
+        533,
+        952
+      ],
+      "panel-fill": [
+        266,
+        849,
+        884,
+        989
+      ]
+    },
+    "native_minus_release_edges_px": {
+      "grip": [
+        1,
+        0,
+        -1,
+        0
+      ],
+      "header-title": [
+        0,
+        1,
+        1,
+        1
+      ],
+      "header-divider": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "action-1-tile": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "action-1-icon": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "action-1-label": [
+        1,
+        0,
+        1,
+        0
+      ],
+      "panel-fill": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "native_tile_runs": [
+      [
+        929,
+        963
+      ]
+    ],
+    "rgb_comparison_roi": [
+      266,
+      849,
+      884,
+      989
+    ],
+    "max_rgb_channel_threshold": 16,
+    "rgb_changed_fraction": 0.02419093851132686,
+    "failures": [],
+    "release_sha256": "76d217f155eab451cbf753f5d8304fcee9babb5f71934a36cded21caf502216c",
+    "native_sha256": "e7914e0d31da4b6ac746c529064d3d1666b07666a7c2dc619b73a0db795b194c"
+  }
+}

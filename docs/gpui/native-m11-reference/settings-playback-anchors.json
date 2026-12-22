@@ -1,0 +1,346 @@
+{
+  "scene": "Settings Playback root, Media category, nine release rows",
+  "viewport": [
+    1100,
+    860
+  ],
+  "reference_sha256": "126d844decd50d2ac6559dd68cb8f9cfc48354de0ffd29ffcecd660cd126141e",
+  "boxes": {
+    "active-media-pill": {
+      "roi": [
+        75,
+        306,
+        340,
+        376
+      ],
+      "reference_box": [
+        80,
+        313,
+        336,
+        369
+      ]
+    },
+    "active-media-backplate": {
+      "roi": [
+        94,
+        321,
+        131,
+        360
+      ],
+      "reference_box": [
+        96,
+        325,
+        128,
+        357
+      ]
+    },
+    "media-caption": {
+      "roi": [
+        136,
+        327,
+        228,
+        358
+      ],
+      "reference_box": [
+        142,
+        335,
+        187,
+        347
+      ]
+    },
+    "back-arrow": {
+      "roi": [
+        388,
+        112,
+        421,
+        148
+      ],
+      "reference_box": [
+        400,
+        124,
+        406,
+        136
+      ]
+    },
+    "playback-header": {
+      "roi": [
+        426,
+        110,
+        620,
+        153
+      ],
+      "reference_box": [
+        439,
+        120,
+        549,
+        145
+      ]
+    },
+    "playback-rows-surface": {
+      "roi": [
+        384,
+        160,
+        1064,
+        817
+      ],
+      "reference_box": [
+        389,
+        167,
+        1059,
+        812
+      ]
+    },
+    "player-title": {
+      "roi": [
+        404,
+        179,
+        742,
+        202
+      ],
+      "reference_box": [
+        410,
+        185,
+        454,
+        200
+      ]
+    },
+    "player-subtitle": {
+      "roi": [
+        404,
+        203,
+        856,
+        229
+      ],
+      "reference_box": [
+        410,
+        206,
+        656,
+        219
+      ]
+    },
+    "stream-selection-title": {
+      "roi": [
+        404,
+        251,
+        742,
+        274
+      ],
+      "reference_box": [
+        409,
+        257,
+        535,
+        269
+      ]
+    },
+    "stream-selection-subtitle": {
+      "roi": [
+        404,
+        275,
+        856,
+        301
+      ],
+      "reference_box": [
+        409,
+        278,
+        767,
+        291
+      ]
+    },
+    "up-next-title": {
+      "roi": [
+        404,
+        323,
+        742,
+        346
+      ],
+      "reference_box": [
+        410,
+        329,
+        466,
+        344
+      ]
+    },
+    "up-next-subtitle": {
+      "roi": [
+        404,
+        347,
+        856,
+        373
+      ],
+      "reference_box": [
+        410,
+        350,
+        784,
+        363
+      ]
+    },
+    "skip-segments-title": {
+      "roi": [
+        404,
+        395,
+        742,
+        418
+      ],
+      "reference_box": [
+        409,
+        401,
+        519,
+        416
+      ]
+    },
+    "skip-segments-subtitle": {
+      "roi": [
+        404,
+        419,
+        856,
+        445
+      ],
+      "reference_box": [
+        409,
+        422,
+        625,
+        435
+      ]
+    },
+    "player-interface-title": {
+      "roi": [
+        404,
+        467,
+        742,
+        490
+      ],
+      "reference_box": [
+        410,
+        473,
+        525,
+        488
+      ]
+    },
+    "player-interface-subtitle": {
+      "roi": [
+        404,
+        491,
+        856,
+        517
+      ],
+      "reference_box": [
+        409,
+        494,
+        785,
+        507
+      ]
+    },
+    "audio-title": {
+      "roi": [
+        404,
+        539,
+        742,
+        562
+      ],
+      "reference_box": [
+        409,
+        545,
+        452,
+        557
+      ]
+    },
+    "audio-subtitle": {
+      "roi": [
+        404,
+        563,
+        856,
+        589
+      ],
+      "reference_box": [
+        410,
+        566,
+        677,
+        579
+      ]
+    },
+    "subtitles-title": {
+      "roi": [
+        404,
+        611,
+        742,
+        634
+      ],
+      "reference_box": [
+        409,
+        617,
+        475,
+        629
+      ]
+    },
+    "subtitles-subtitle": {
+      "roi": [
+        404,
+        635,
+        856,
+        661
+      ],
+      "reference_box": [
+        410,
+        638,
+        632,
+        651
+      ]
+    },
+    "video-title": {
+      "roi": [
+        404,
+        683,
+        742,
+        706
+      ],
+      "reference_box": [
+        409,
+        689,
+        451,
+        701
+      ]
+    },
+    "video-subtitle": {
+      "roi": [
+        404,
+        707,
+        856,
+        733
+      ],
+      "reference_box": [
+        410,
+        710,
+        646,
+        723
+      ]
+    },
+    "p2p-title": {
+      "roi": [
+        404,
+        755,
+        742,
+        778
+      ],
+      "reference_box": [
+        410,
+        761,
+        517,
+        776
+      ]
+    },
+    "p2p-subtitle": {
+      "roi": [
+        404,
+        779,
+        856,
+        805
+      ],
+      "reference_box": [
+        409,
+        782,
+        660,
+        795
+      ]
+    }
+  }
+}

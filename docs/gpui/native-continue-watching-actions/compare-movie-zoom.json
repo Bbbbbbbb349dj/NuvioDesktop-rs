@@ -1,0 +1,337 @@
+{
+  "phase": "zoom",
+  "viewport": [
+    1024,
+    576
+  ],
+  "reference_boxes": {
+    "poster": [
+      427,
+      0,
+      598,
+      253
+    ],
+    "title": [
+      459,
+      275,
+      567,
+      287
+    ],
+    "subtitle": [
+      492,
+      298,
+      533,
+      309
+    ],
+    "details-label": [
+      391,
+      347,
+      486,
+      359
+    ],
+    "details-icon": [
+      616,
+      345,
+      632,
+      361
+    ],
+    "details-lower-divider": [
+      450,
+      379,
+      600,
+      380
+    ],
+    "manual-label": [
+      392,
+      400,
+      492,
+      415
+    ],
+    "manual-icon": [
+      621,
+      401,
+      629,
+      411
+    ],
+    "manual-lower-divider": [
+      450,
+      432,
+      600,
+      433
+    ],
+    "restart-label": [
+      391,
+      453,
+      546,
+      468
+    ],
+    "restart-icon": [
+      618,
+      451,
+      630,
+      466
+    ],
+    "restart-lower-divider": [
+      450,
+      485,
+      600,
+      486
+    ],
+    "watched-label": [
+      392,
+      506,
+      518,
+      518
+    ],
+    "watched-icon": [
+      616,
+      504,
+      632,
+      520
+    ],
+    "watched-lower-divider": [
+      450,
+      538,
+      600,
+      539
+    ],
+    "remove-label": [
+      392,
+      558,
+      399,
+      560
+    ],
+    "remove-icon": [
+      623,
+      556,
+      626,
+      560
+    ],
+    "panel-fill": [
+      372,
+      327,
+      652,
+      576
+    ]
+  },
+  "reference_sha256": "702c192714f9f7446c8ca7ee9c7707e543e39397264c592dd8c23f4d82a78fc8",
+  "native_boxes": {
+    "poster": [
+      426,
+      0,
+      597,
+      253
+    ],
+    "title": [
+      462,
+      275,
+      562,
+      287
+    ],
+    "subtitle": null,
+    "details-label": [
+      391,
+      347,
+      487,
+      359
+    ],
+    "details-icon": [
+      616,
+      345,
+      632,
+      361
+    ],
+    "details-lower-divider": [
+      450,
+      379,
+      600,
+      380
+    ],
+    "manual-label": [
+      392,
+      400,
+      491,
+      415
+    ],
+    "manual-icon": [
+      621,
+      401,
+      629,
+      411
+    ],
+    "manual-lower-divider": [
+      450,
+      432,
+      600,
+      433
+    ],
+    "restart-label": [
+      391,
+      453,
+      544,
+      468
+    ],
+    "restart-icon": [
+      618,
+      451,
+      630,
+      466
+    ],
+    "restart-lower-divider": [
+      450,
+      485,
+      600,
+      486
+    ],
+    "watched-label": [
+      392,
+      506,
+      517,
+      518
+    ],
+    "watched-icon": [
+      616,
+      504,
+      632,
+      520
+    ],
+    "watched-lower-divider": [
+      450,
+      538,
+      600,
+      539
+    ],
+    "remove-label": [
+      391,
+      559,
+      451,
+      571
+    ],
+    "remove-icon": [
+      618,
+      557,
+      630,
+      573
+    ],
+    "panel-fill": [
+      372,
+      327,
+      652,
+      576
+    ]
+  },
+  "native_sha256": "e31863d6c8978ef674caea52642bf83ba95c32ba5ba27b75ed80e7c547dbb20a",
+  "native_minus_reference_px": {
+    "poster": [
+      -1,
+      0,
+      -1,
+      0
+    ],
+    "title": [
+      3,
+      0,
+      -5,
+      0
+    ],
+    "subtitle": null,
+    "details-label": [
+      0,
+      0,
+      1,
+      0
+    ],
+    "details-icon": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "details-lower-divider": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "manual-label": [
+      0,
+      0,
+      -1,
+      0
+    ],
+    "manual-icon": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "manual-lower-divider": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "restart-label": [
+      0,
+      0,
+      -2,
+      0
+    ],
+    "restart-icon": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "restart-lower-divider": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "watched-label": [
+      0,
+      0,
+      -1,
+      0
+    ],
+    "watched-icon": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "watched-lower-divider": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "remove-label": [
+      -1,
+      1,
+      52,
+      11
+    ],
+    "remove-icon": [
+      -5,
+      1,
+      4,
+      13
+    ],
+    "panel-fill": [
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "comparison_region": [
+    372,
+    327,
+    652,
+    576
+  ],
+  "channel_difference_threshold": 16,
+  "scoped_changed_fraction": 0.04847963281698221
+}

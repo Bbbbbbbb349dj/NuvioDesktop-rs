@@ -1,0 +1,68 @@
+{
+  "inclusive_bounds": true,
+  "viewport": [
+    1024,
+    576
+  ],
+  "release": {
+    "poster_decoded_fill": [
+      92,
+      52,
+      267,
+      312
+    ],
+    "featured_heading_ink": [
+      94,
+      20,
+      173,
+      32
+    ],
+    "poster_title_ink": [
+      94,
+      322,
+      187,
+      332
+    ]
+  },
+  "native": {
+    "poster_decoded_fill": [
+      92,
+      52,
+      267,
+      312
+    ],
+    "featured_heading_ink": [
+      94,
+      20,
+      173,
+      32
+    ],
+    "poster_title_ink": [
+      94,
+      321,
+      187,
+      331
+    ]
+  },
+  "delta": {
+    "poster_decoded_fill": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "featured_heading_ink": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "poster_title_ink": [
+      0,
+      -1,
+      0,
+      -1
+    ]
+  },
+  "within_2px": true
+}

@@ -1,0 +1,75 @@
+{
+  "screen": "account-signout",
+  "viewport_px": [
+    1024,
+    576
+  ],
+  "boxes": {
+    "dialog-fill": {
+      "reference_box": [
+        293,
+        209,
+        731,
+        368
+      ],
+      "gpui_box": [
+        293,
+        208,
+        731,
+        368
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        -1,
+        0,
+        0
+      ]
+    },
+    "title-ink": {
+      "reference_box": [
+        313,
+        233,
+        400,
+        249
+      ],
+      "gpui_box": [
+        314,
+        234,
+        402,
+        250
+      ],
+      "gpui_minus_reference_px": [
+        1,
+        1,
+        2,
+        1
+      ]
+    },
+    "confirm-fill": {
+      "reference_box": [
+        517,
+        301,
+        712,
+        349
+      ],
+      "gpui_box": [
+        517,
+        300,
+        711,
+        348
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        -1,
+        -1,
+        -1
+      ]
+    }
+  },
+  "max_declared_edge_difference_px": 2,
+  "geometry_within_budget": true,
+  "raw_channel_difference_threshold": 16,
+  "raw_changed_fraction": 0.029200236002604168,
+  "reference_sha256": "d14c7dbd116296514f695069e399588d6a97c49050d78290305468345f160bbe",
+  "gpui_sha256": "6c33466722dba535af9892183350f3281329b2fd97f85e8460b051c8f1705c9b"
+}

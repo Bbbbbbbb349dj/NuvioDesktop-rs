@@ -1,0 +1,137 @@
+{
+  "screen": "Downloads",
+  "state": "Movie actions sheet",
+  "viewport_px": [
+    1024,
+    576
+  ],
+  "pixel_threshold": 16,
+  "changed_pixels": 8408,
+  "changed_fraction": 0.014255099826388888,
+  "mean_abs_rgb": [
+    1.8443501790364583,
+    1.8600667317708333,
+    1.87744140625
+  ],
+  "max_edge_error_px": 2.0,
+  "anchors": {
+    "sheet-drag-handle": {
+      "reference_box": [
+        494,
+        268,
+        530,
+        272
+      ],
+      "gpui_box": [
+        494,
+        269,
+        530,
+        273
+      ],
+      "edge_delta": [
+        0,
+        1,
+        0,
+        1
+      ],
+      "size_delta": [
+        0,
+        0
+      ],
+      "center_delta": [
+        0.0,
+        1.0
+      ],
+      "within_budget": true
+    },
+    "sheet-title": {
+      "reference_box": [
+        281,
+        311,
+        448,
+        328
+      ],
+      "gpui_box": [
+        281,
+        312,
+        447,
+        328
+      ],
+      "edge_delta": [
+        0,
+        1,
+        -1,
+        0
+      ],
+      "size_delta": [
+        -1,
+        -1
+      ],
+      "center_delta": [
+        -0.5,
+        0.5
+      ],
+      "within_budget": true
+    },
+    "play-label": {
+      "reference_box": [
+        270,
+        404,
+        299,
+        419
+      ],
+      "gpui_box": [
+        270,
+        404,
+        298,
+        419
+      ],
+      "edge_delta": [
+        0,
+        0,
+        -1,
+        0
+      ],
+      "size_delta": [
+        -1,
+        0
+      ],
+      "center_delta": [
+        -0.5,
+        0.0
+      ],
+      "within_budget": true
+    },
+    "delete-label": {
+      "reference_box": [
+        270,
+        516,
+        318,
+        528
+      ],
+      "gpui_box": [
+        270,
+        516,
+        317,
+        528
+      ],
+      "edge_delta": [
+        0,
+        0,
+        -1,
+        0
+      ],
+      "size_delta": [
+        -1,
+        0
+      ],
+      "center_delta": [
+        -0.5,
+        0.0
+      ],
+      "within_budget": true
+    }
+  },
+  "geometry_within_budget": true,
+  "declared_checks_passed": true
+}

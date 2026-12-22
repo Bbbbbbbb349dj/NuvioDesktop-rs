@@ -1,0 +1,17 @@
+{
+  "screen": "Library",
+  "state": "Saved default horizontal layout, recently added, one Fixture movie, collapsed adaptive sidebar",
+  "viewport_px": [1024, 576],
+  "reference": "reference-library-1024.png",
+  "gpui": "gpui-library-1024.png",
+  "pixel_threshold": 16,
+  "max_edge_error_px": 2,
+  "anchors": [
+    {"id": "library-title", "region": [75, 10, 160, 52], "target_rgb": [245,245,245], "color_tolerance": 24},
+    {"id": "sort-control", "region": [80, 107, 170, 41], "target_rgb": [27,27,27], "color_tolerance": 10},
+    {"id": "movie-heading", "region": [75, 151, 110, 40], "target_rgb": [245,245,245], "color_tolerance": 24},
+    {"id": "movie-poster", "region": [74, 190, 196, 280], "target_rgb": [82,151,196], "color_tolerance": 2},
+    {"id": "movie-caption", "region": [75, 463, 125, 28], "target_rgb": [245,245,245], "color_tolerance": 24},
+    {"id": "selected-library-rail", "region": [0, 287, 68, 58], "target_rgb": [245,245,245], "color_tolerance": 24}
+  ]
+}

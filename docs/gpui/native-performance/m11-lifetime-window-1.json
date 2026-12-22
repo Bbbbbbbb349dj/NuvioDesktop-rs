@@ -1,0 +1,382 @@
+{
+  "viewport": [
+    1024,
+    576
+  ],
+  "input": "generated 480x270 local MPEG-4",
+  "initial": {
+    "rss_kib": 209152,
+    "threads": 53,
+    "file_descriptors": 21,
+    "smaps_rss_kib": 209344,
+    "anonymous_kib": 54232,
+    "private_dirty_kib": 54284,
+    "pss_file_kib": 154853,
+    "pss_shmem_kib": 20
+  },
+  "cycles": [
+    {
+      "cycle": 1,
+      "first_advancing_frame_ms": 664,
+      "observed_position_ms": 375,
+      "elapsed_ms": 715,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 326504,
+        "threads": 59,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 326504,
+        "anonymous_kib": 96228,
+        "private_dirty_kib": 97444,
+        "pss_file_kib": 228645,
+        "pss_shmem_kib": 1184
+      },
+      "quiescent": {
+        "rss_kib": 325612,
+        "threads": 53,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 325612,
+        "anonymous_kib": 96436,
+        "private_dirty_kib": 96488,
+        "pss_file_kib": 228708,
+        "pss_shmem_kib": 20
+      },
+      "sampled_owners_and_resources_quiet": true,
+      "after_trim": null
+    },
+    {
+      "cycle": 2,
+      "first_advancing_frame_ms": 317,
+      "observed_position_ms": 250,
+      "elapsed_ms": 377,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 341936,
+        "threads": 57,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 341924,
+        "anonymous_kib": 111328,
+        "private_dirty_kib": 112544,
+        "pss_file_kib": 228965,
+        "pss_shmem_kib": 1184
+      },
+      "quiescent": {
+        "rss_kib": 340992,
+        "threads": 53,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 340992,
+        "anonymous_kib": 111560,
+        "private_dirty_kib": 111612,
+        "pss_file_kib": 228965,
+        "pss_shmem_kib": 20
+      },
+      "sampled_owners_and_resources_quiet": true,
+      "after_trim": null
+    },
+    {
+      "cycle": 3,
+      "first_advancing_frame_ms": 326,
+      "observed_position_ms": 208,
+      "elapsed_ms": 380,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 353136,
+        "threads": 57,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 353136,
+        "anonymous_kib": 122540,
+        "private_dirty_kib": 123756,
+        "pss_file_kib": 228965,
+        "pss_shmem_kib": 1184
+      },
+      "quiescent": {
+        "rss_kib": 351660,
+        "threads": 53,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 351660,
+        "anonymous_kib": 122228,
+        "private_dirty_kib": 122280,
+        "pss_file_kib": 228965,
+        "pss_shmem_kib": 20
+      },
+      "sampled_owners_and_resources_quiet": true,
+      "after_trim": null
+    },
+    {
+      "cycle": 4,
+      "first_advancing_frame_ms": 302,
+      "observed_position_ms": 250,
+      "elapsed_ms": 349,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 363428,
+        "threads": 72,
+        "file_descriptors": 22,
+        "smaps_rss_kib": 363428,
+        "anonymous_kib": 132768,
+        "private_dirty_kib": 133984,
+        "pss_file_kib": 229029,
+        "pss_shmem_kib": 1184
+      },
+      "quiescent": {
+        "rss_kib": 361972,
+        "threads": 53,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 361972,
+        "anonymous_kib": 132476,
+        "private_dirty_kib": 132528,
+        "pss_file_kib": 229029,
+        "pss_shmem_kib": 20
+      },
+      "sampled_owners_and_resources_quiet": true,
+      "after_trim": null
+    },
+    {
+      "cycle": 5,
+      "first_advancing_frame_ms": 291,
+      "observed_position_ms": 208,
+      "elapsed_ms": 338,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 372960,
+        "threads": 72,
+        "file_descriptors": 22,
+        "smaps_rss_kib": 372960,
+        "anonymous_kib": 142300,
+        "private_dirty_kib": 143516,
+        "pss_file_kib": 229029,
+        "pss_shmem_kib": 1184
+      },
+      "quiescent": {
+        "rss_kib": 372000,
+        "threads": 53,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 372000,
+        "anonymous_kib": 142504,
+        "private_dirty_kib": 142556,
+        "pss_file_kib": 229029,
+        "pss_shmem_kib": 20
+      },
+      "sampled_owners_and_resources_quiet": true,
+      "after_trim": null
+    },
+    {
+      "cycle": 6,
+      "first_advancing_frame_ms": 279,
+      "observed_position_ms": 208,
+      "elapsed_ms": 326,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 373984,
+        "threads": 64,
+        "file_descriptors": 22,
+        "smaps_rss_kib": 373984,
+        "anonymous_kib": 143324,
+        "private_dirty_kib": 144540,
+        "pss_file_kib": 229029,
+        "pss_shmem_kib": 1184
+      },
+      "quiescent": {
+        "rss_kib": 372508,
+        "threads": 53,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 372508,
+        "anonymous_kib": 143012,
+        "private_dirty_kib": 143064,
+        "pss_file_kib": 229029,
+        "pss_shmem_kib": 20
+      },
+      "sampled_owners_and_resources_quiet": true,
+      "after_trim": null
+    },
+    {
+      "cycle": 7,
+      "first_advancing_frame_ms": 279,
+      "observed_position_ms": 208,
+      "elapsed_ms": 312,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 372636,
+        "threads": 53,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 372624,
+        "anonymous_kib": 143128,
+        "private_dirty_kib": 143180,
+        "pss_file_kib": 229030,
+        "pss_shmem_kib": 20
+      },
+      "quiescent": {
+        "rss_kib": 372604,
+        "threads": 53,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 372604,
+        "anonymous_kib": 143108,
+        "private_dirty_kib": 143160,
+        "pss_file_kib": 229030,
+        "pss_shmem_kib": 20
+      },
+      "sampled_owners_and_resources_quiet": true,
+      "after_trim": null
+    },
+    {
+      "cycle": 8,
+      "first_advancing_frame_ms": 392,
+      "observed_position_ms": 250,
+      "elapsed_ms": 458,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 385040,
+        "threads": 59,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 385040,
+        "anonymous_kib": 154380,
+        "private_dirty_kib": 155596,
+        "pss_file_kib": 229029,
+        "pss_shmem_kib": 1184
+      },
+      "quiescent": {
+        "rss_kib": 383580,
+        "threads": 53,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 383580,
+        "anonymous_kib": 154084,
+        "private_dirty_kib": 154136,
+        "pss_file_kib": 229029,
+        "pss_shmem_kib": 20
+      },
+      "sampled_owners_and_resources_quiet": true,
+      "after_trim": null
+    },
+    {
+      "cycle": 9,
+      "first_advancing_frame_ms": 330,
+      "observed_position_ms": 208,
+      "elapsed_ms": 355,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 385148,
+        "threads": 57,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 385148,
+        "anonymous_kib": 154488,
+        "private_dirty_kib": 155704,
+        "pss_file_kib": 229029,
+        "pss_shmem_kib": 1184
+      },
+      "quiescent": {
+        "rss_kib": 383832,
+        "threads": 53,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 383744,
+        "anonymous_kib": 154248,
+        "private_dirty_kib": 154300,
+        "pss_file_kib": 229029,
+        "pss_shmem_kib": 20
+      },
+      "sampled_owners_and_resources_quiet": true,
+      "after_trim": null
+    },
+    {
+      "cycle": 10,
+      "first_advancing_frame_ms": 293,
+      "observed_position_ms": 208,
+      "elapsed_ms": 345,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 395436,
+        "threads": 58,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 395436,
+        "anonymous_kib": 164776,
+        "private_dirty_kib": 165992,
+        "pss_file_kib": 229029,
+        "pss_shmem_kib": 1184
+      },
+      "quiescent": {
+        "rss_kib": 393980,
+        "threads": 53,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 393980,
+        "anonymous_kib": 164484,
+        "private_dirty_kib": 164536,
+        "pss_file_kib": 229029,
+        "pss_shmem_kib": 20
+      },
+      "sampled_owners_and_resources_quiet": true,
+      "after_trim": null
+    },
+    {
+      "cycle": 11,
+      "first_advancing_frame_ms": 328,
+      "observed_position_ms": 250,
+      "elapsed_ms": 385,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 405932,
+        "threads": 70,
+        "file_descriptors": 22,
+        "smaps_rss_kib": 405932,
+        "anonymous_kib": 175272,
+        "private_dirty_kib": 176488,
+        "pss_file_kib": 229029,
+        "pss_shmem_kib": 1184
+      },
+      "quiescent": {
+        "rss_kib": 404472,
+        "threads": 53,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 404472,
+        "anonymous_kib": 174976,
+        "private_dirty_kib": 175028,
+        "pss_file_kib": 229029,
+        "pss_shmem_kib": 20
+      },
+      "sampled_owners_and_resources_quiet": true,
+      "after_trim": null
+    },
+    {
+      "cycle": 12,
+      "first_advancing_frame_ms": 301,
+      "observed_position_ms": 208,
+      "elapsed_ms": 360,
+      "retained_sampled_frames": 0,
+      "process": {
+        "rss_kib": 412420,
+        "threads": 59,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 412420,
+        "anonymous_kib": 181760,
+        "private_dirty_kib": 182976,
+        "pss_file_kib": 229029,
+        "pss_shmem_kib": 1184
+      },
+      "quiescent": {
+        "rss_kib": 410940,
+        "threads": 53,
+        "file_descriptors": 21,
+        "smaps_rss_kib": 410940,
+        "anonymous_kib": 181444,
+        "private_dirty_kib": 181496,
+        "pss_file_kib": 229029,
+        "pss_shmem_kib": 20
+      },
+      "sampled_owners_and_resources_quiet": true,
+      "after_trim": null
+    }
+  ],
+  "final_process": {
+    "rss_kib": 411004,
+    "threads": 53,
+    "file_descriptors": 21,
+    "smaps_rss_kib": 411004,
+    "anonymous_kib": 181444,
+    "private_dirty_kib": 181496,
+    "pss_file_kib": 229093,
+    "pss_shmem_kib": 20
+  },
+  "retained_sampled_frames": 0,
+  "scope": "one sample per cycle; process RSS includes renderer/allocator caches; not a universal leak or hardware claim",
+  "test_executable_sha256": "194879a93cd2c86e30baeffaa125b8321b2d337dd250b286115858ab90beb71b",
+  "media_sha256": "19169a978e7d75e1890052a3d714d1c63057e9c84f9b8b6be368cdc3125a9276",
+  "test_wall_seconds": 5.54
+}

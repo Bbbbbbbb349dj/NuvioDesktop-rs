@@ -1,0 +1,78 @@
+{
+  "os": "linux",
+  "arch": "x86_64",
+  "debug_assertions": true,
+  "viewport_px": [
+    1024,
+    576
+  ],
+  "input": "localhost synthetic addon; actual SQLite, guarded image decode and GPUI Vulkan software output",
+  "pre_window_rss_bytes": 59301888,
+  "window_ms": 888.1787009999999,
+  "first_catalog_ms": 1612.148781,
+  "first_decoded_artwork_ms": 3061.801034,
+  "elapsed_ms": 3998.178455,
+  "process_cpu_ticks": 418,
+  "cycles": [
+    {
+      "iteration": 1,
+      "details_wall_ms": 50.934484000000005,
+      "cycle_wall_ms": 205.467145,
+      "rss_bytes": 264192000
+    },
+    {
+      "iteration": 2,
+      "details_wall_ms": 18.547897,
+      "cycle_wall_ms": 85.204111,
+      "rss_bytes": 264200192
+    },
+    {
+      "iteration": 3,
+      "details_wall_ms": 22.198576000000003,
+      "cycle_wall_ms": 80.945664,
+      "rss_bytes": 264212480
+    },
+    {
+      "iteration": 4,
+      "details_wall_ms": 21.17321,
+      "cycle_wall_ms": 84.930295,
+      "rss_bytes": 264228864
+    },
+    {
+      "iteration": 5,
+      "details_wall_ms": 13.325923999999999,
+      "cycle_wall_ms": 67.866344,
+      "rss_bytes": 264228864
+    },
+    {
+      "iteration": 6,
+      "details_wall_ms": 18.854208,
+      "cycle_wall_ms": 74.055493,
+      "rss_bytes": 264237056
+    },
+    {
+      "iteration": 7,
+      "details_wall_ms": 20.949143,
+      "cycle_wall_ms": 74.566118,
+      "rss_bytes": 264237056
+    },
+    {
+      "iteration": 8,
+      "details_wall_ms": 20.746464,
+      "cycle_wall_ms": 108.25907,
+      "rss_bytes": 264241152
+    },
+    {
+      "iteration": 9,
+      "details_wall_ms": 21.848472,
+      "cycle_wall_ms": 86.353278,
+      "rss_bytes": 264241152
+    },
+    {
+      "iteration": 10,
+      "details_wall_ms": 20.735683,
+      "cycle_wall_ms": 67.390363,
+      "rss_bytes": 264241152
+    }
+  ]
+}

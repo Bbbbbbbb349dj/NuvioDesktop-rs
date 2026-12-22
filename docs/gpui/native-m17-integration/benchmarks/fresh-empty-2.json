@@ -1,0 +1,816 @@
+{
+  "schema": 2,
+  "case": "fresh-empty",
+  "os": "linux",
+  "arch": "x86_64",
+  "debug_assertions": true,
+  "viewport_px": [
+    1024,
+    576
+  ],
+  "scale": 1,
+  "method": "empty argv; shared production GPUI startup; Linux headless renderer; isolated local storage",
+  "cpu_ticks_hz": 100,
+  "platform_ready_ms": 57.586376,
+  "device_window": "previously-floating-1024x576",
+  "window_ready_ms": 556.264317,
+  "first_draw_ms": 557.560717,
+  "settled_home_ms": 1183.324415,
+  "first_settled_home_draw_ms": 1184.8029549999999,
+  "first_settled_home_readback_ms": 2352.5033620000004,
+  "first_artwork_draw_ms": null,
+  "pre_platform_process": {
+    "rss_bytes": 32382976,
+    "anonymous_rss_bytes": 6987776,
+    "file_rss_bytes": 25395200,
+    "peak_process_rss_bytes": 32382976,
+    "cpu_ticks_since_phase_start": 0,
+    "cpu_ms_since_phase_start": 0.0
+  },
+  "after_startup_process": {
+    "rss_bytes": 287490048,
+    "anonymous_rss_bytes": 90480640,
+    "file_rss_bytes": 185180160,
+    "peak_process_rss_bytes": 288047104,
+    "cpu_ticks_since_phase_start": 248,
+    "cpu_ms_since_phase_start": 2480.0
+  },
+  "starting_state": {
+    "back_depth": 0,
+    "catalog_rails": 0,
+    "library_rows": 0,
+    "artwork_entries": 0,
+    "artwork_pending": 0,
+    "artwork_accounted_bytes": 0
+  },
+  "cycles": [
+    {
+      "iteration": 1,
+      "details_draw_ms": null,
+      "library_draw_ms": 118.932179,
+      "calendar_draw_ms": 37.926753,
+      "back_to_library_draw_ms": 17.248224,
+      "home_tab_draw_ms": 10.689599,
+      "cycle_wall_ms": 184.798598,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 21,
+        "cpu_ms_since_phase_start": 210.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 2,
+      "details_draw_ms": null,
+      "library_draw_ms": 17.119043,
+      "calendar_draw_ms": 5.505239,
+      "back_to_library_draw_ms": 14.76055,
+      "home_tab_draw_ms": 8.874659999999999,
+      "cycle_wall_ms": 46.261294,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 4,
+        "cpu_ms_since_phase_start": 40.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 3,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.590806,
+      "calendar_draw_ms": 5.0961039999999995,
+      "back_to_library_draw_ms": 15.525729,
+      "home_tab_draw_ms": 9.066218,
+      "cycle_wall_ms": 46.28025,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 4,
+        "cpu_ms_since_phase_start": 40.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 4,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.743412,
+      "calendar_draw_ms": 5.157830000000001,
+      "back_to_library_draw_ms": 14.635477,
+      "home_tab_draw_ms": 8.936846,
+      "cycle_wall_ms": 45.474907,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 5,
+        "cpu_ms_since_phase_start": 50.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 5,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.473758,
+      "calendar_draw_ms": 5.276201,
+      "back_to_library_draw_ms": 15.13079,
+      "home_tab_draw_ms": 9.239561,
+      "cycle_wall_ms": 46.121734,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 5,
+        "cpu_ms_since_phase_start": 50.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 6,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.295255,
+      "calendar_draw_ms": 4.9026440000000004,
+      "back_to_library_draw_ms": 14.857771000000001,
+      "home_tab_draw_ms": 8.929783,
+      "cycle_wall_ms": 44.986695,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 4,
+        "cpu_ms_since_phase_start": 40.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 7,
+      "details_draw_ms": null,
+      "library_draw_ms": 19.518553,
+      "calendar_draw_ms": 5.203115,
+      "back_to_library_draw_ms": 16.662771,
+      "home_tab_draw_ms": 9.936993999999999,
+      "cycle_wall_ms": 51.323385,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 6,
+        "cpu_ms_since_phase_start": 60.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 8,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.928967999999998,
+      "calendar_draw_ms": 5.332225,
+      "back_to_library_draw_ms": 15.049569,
+      "home_tab_draw_ms": 8.985326,
+      "cycle_wall_ms": 46.297652,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 5,
+        "cpu_ms_since_phase_start": 50.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 9,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.68392,
+      "calendar_draw_ms": 5.3160359999999995,
+      "back_to_library_draw_ms": 15.390335,
+      "home_tab_draw_ms": 13.219444000000001,
+      "cycle_wall_ms": 50.61157,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 5,
+        "cpu_ms_since_phase_start": 50.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 10,
+      "details_draw_ms": null,
+      "library_draw_ms": 25.071219,
+      "calendar_draw_ms": 5.158091,
+      "back_to_library_draw_ms": 15.547269,
+      "home_tab_draw_ms": 9.078821000000001,
+      "cycle_wall_ms": 54.857434,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 6,
+        "cpu_ms_since_phase_start": 60.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 11,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.515756,
+      "calendar_draw_ms": 5.022377,
+      "back_to_library_draw_ms": 15.336394,
+      "home_tab_draw_ms": 8.992811,
+      "cycle_wall_ms": 45.868712,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 4,
+        "cpu_ms_since_phase_start": 40.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 12,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.39979,
+      "calendar_draw_ms": 5.55403,
+      "back_to_library_draw_ms": 15.753502999999998,
+      "home_tab_draw_ms": 9.139865,
+      "cycle_wall_ms": 46.848721000000005,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 5,
+        "cpu_ms_since_phase_start": 50.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 13,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.96773,
+      "calendar_draw_ms": 5.0751859999999995,
+      "back_to_library_draw_ms": 14.700568,
+      "home_tab_draw_ms": 9.100601999999999,
+      "cycle_wall_ms": 45.845498,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 5,
+        "cpu_ms_since_phase_start": 50.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 14,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.34625,
+      "calendar_draw_ms": 5.165795,
+      "back_to_library_draw_ms": 14.694175,
+      "home_tab_draw_ms": 9.050257,
+      "cycle_wall_ms": 45.258030999999995,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 4,
+        "cpu_ms_since_phase_start": 40.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 15,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.485720999999998,
+      "calendar_draw_ms": 5.034139,
+      "back_to_library_draw_ms": 14.875344,
+      "home_tab_draw_ms": 9.406863,
+      "cycle_wall_ms": 45.8036,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 5,
+        "cpu_ms_since_phase_start": 50.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 16,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.404729,
+      "calendar_draw_ms": 5.127153,
+      "back_to_library_draw_ms": 14.83597,
+      "home_tab_draw_ms": 9.025562,
+      "cycle_wall_ms": 45.395097,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 5,
+        "cpu_ms_since_phase_start": 50.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 17,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.840833,
+      "calendar_draw_ms": 5.1881569999999995,
+      "back_to_library_draw_ms": 14.569933,
+      "home_tab_draw_ms": 9.254269,
+      "cycle_wall_ms": 45.854344999999995,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 5,
+        "cpu_ms_since_phase_start": 50.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 18,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.217769999999998,
+      "calendar_draw_ms": 4.931037,
+      "back_to_library_draw_ms": 15.079825,
+      "home_tab_draw_ms": 11.963398,
+      "cycle_wall_ms": 48.19336199999999,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 5,
+        "cpu_ms_since_phase_start": 50.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 19,
+      "details_draw_ms": null,
+      "library_draw_ms": 19.863056,
+      "calendar_draw_ms": 5.1517990000000005,
+      "back_to_library_draw_ms": 14.437795999999999,
+      "home_tab_draw_ms": 8.843462,
+      "cycle_wall_ms": 48.297516,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 5,
+        "cpu_ms_since_phase_start": 50.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 20,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.536004,
+      "calendar_draw_ms": 4.910769,
+      "back_to_library_draw_ms": 14.363107,
+      "home_tab_draw_ms": 8.865342,
+      "cycle_wall_ms": 44.676216,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 5,
+        "cpu_ms_since_phase_start": 50.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 21,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.120919,
+      "calendar_draw_ms": 4.993523,
+      "back_to_library_draw_ms": 14.564193,
+      "home_tab_draw_ms": 8.760266,
+      "cycle_wall_ms": 44.440404,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 4,
+        "cpu_ms_since_phase_start": 40.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 22,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.306686,
+      "calendar_draw_ms": 4.9660720000000005,
+      "back_to_library_draw_ms": 14.925137,
+      "home_tab_draw_ms": 8.812973999999999,
+      "cycle_wall_ms": 45.011962000000004,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 5,
+        "cpu_ms_since_phase_start": 50.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 23,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.58723,
+      "calendar_draw_ms": 5.028389000000001,
+      "back_to_library_draw_ms": 14.36437,
+      "home_tab_draw_ms": 8.743145,
+      "cycle_wall_ms": 44.724144,
+      "process": {
+        "rss_bytes": 292921344,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 190586880,
+        "peak_process_rss_bytes": 292921344,
+        "cpu_ticks_since_phase_start": 4,
+        "cpu_ms_since_phase_start": 40.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 24,
+      "details_draw_ms": null,
+      "library_draw_ms": 98.49016900000001,
+      "calendar_draw_ms": 30.575537999999998,
+      "back_to_library_draw_ms": 20.276759,
+      "home_tab_draw_ms": 26.994402,
+      "cycle_wall_ms": 176.374227,
+      "process": {
+        "rss_bytes": 295436288,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 193101824,
+        "peak_process_rss_bytes": 295436288,
+        "cpu_ticks_since_phase_start": 20,
+        "cpu_ms_since_phase_start": 200.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 25,
+      "details_draw_ms": null,
+      "library_draw_ms": 17.539649,
+      "calendar_draw_ms": 5.829725,
+      "back_to_library_draw_ms": 15.740108999999999,
+      "home_tab_draw_ms": 9.392507,
+      "cycle_wall_ms": 48.503371,
+      "process": {
+        "rss_bytes": 295436288,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 193101824,
+        "peak_process_rss_bytes": 295436288,
+        "cpu_ticks_since_phase_start": 5,
+        "cpu_ms_since_phase_start": 50.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 26,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.734965000000003,
+      "calendar_draw_ms": 4.92738,
+      "back_to_library_draw_ms": 15.898294,
+      "home_tab_draw_ms": 9.491713,
+      "cycle_wall_ms": 47.053333,
+      "process": {
+        "rss_bytes": 295436288,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 193101824,
+        "peak_process_rss_bytes": 295436288,
+        "cpu_ticks_since_phase_start": 4,
+        "cpu_ms_since_phase_start": 40.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 27,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.536366,
+      "calendar_draw_ms": 5.1456669999999995,
+      "back_to_library_draw_ms": 15.198547,
+      "home_tab_draw_ms": 8.968556000000001,
+      "cycle_wall_ms": 45.850016000000004,
+      "process": {
+        "rss_bytes": 295436288,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 193101824,
+        "peak_process_rss_bytes": 295436288,
+        "cpu_ticks_since_phase_start": 5,
+        "cpu_ms_since_phase_start": 50.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 28,
+      "details_draw_ms": null,
+      "library_draw_ms": 18.254543,
+      "calendar_draw_ms": 4.888918,
+      "back_to_library_draw_ms": 15.282274000000001,
+      "home_tab_draw_ms": 9.689141,
+      "cycle_wall_ms": 48.115706,
+      "process": {
+        "rss_bytes": 295436288,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 193101824,
+        "peak_process_rss_bytes": 295436288,
+        "cpu_ticks_since_phase_start": 5,
+        "cpu_ms_since_phase_start": 50.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 29,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.744073,
+      "calendar_draw_ms": 5.112715000000001,
+      "back_to_library_draw_ms": 14.967566,
+      "home_tab_draw_ms": 9.954195,
+      "cycle_wall_ms": 46.779502,
+      "process": {
+        "rss_bytes": 295436288,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 193101824,
+        "peak_process_rss_bytes": 295436288,
+        "cpu_ticks_since_phase_start": 5,
+        "cpu_ms_since_phase_start": 50.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    },
+    {
+      "iteration": 30,
+      "details_draw_ms": null,
+      "library_draw_ms": 16.961869,
+      "calendar_draw_ms": 4.881535,
+      "back_to_library_draw_ms": 15.320415,
+      "home_tab_draw_ms": 9.448081,
+      "cycle_wall_ms": 46.612810999999994,
+      "process": {
+        "rss_bytes": 295436288,
+        "anonymous_rss_bytes": 90505216,
+        "file_rss_bytes": 193101824,
+        "peak_process_rss_bytes": 295436288,
+        "cpu_ticks_since_phase_start": 5,
+        "cpu_ms_since_phase_start": 50.0
+      },
+      "state": {
+        "back_depth": 0,
+        "catalog_rails": 0,
+        "library_rows": 0,
+        "artwork_entries": 0,
+        "artwork_pending": 0,
+        "artwork_accounted_bytes": 0
+      }
+    }
+  ],
+  "post_idle_wall_ms": 304.084023,
+  "after_idle_process": {
+    "rss_bytes": 295436288,
+    "anonymous_rss_bytes": 90505216,
+    "file_rss_bytes": 193101824,
+    "peak_process_rss_bytes": 295436288,
+    "cpu_ticks_since_phase_start": 0,
+    "cpu_ms_since_phase_start": 0.0
+  },
+  "after_idle_state": {
+    "back_depth": 0,
+    "catalog_rails": 0,
+    "library_rows": 0,
+    "artwork_entries": 0,
+    "artwork_pending": 0,
+    "artwork_accounted_bytes": 0
+  },
+  "closed_window": true
+}

@@ -1,0 +1,139 @@
+{
+  "screen": "shell",
+  "viewport_px": [
+    1024,
+    576
+  ],
+  "scope_bounds": [
+    0,
+    175,
+    68,
+    401
+  ],
+  "max_anchor_edge_error_px": 2,
+  "channel_difference_threshold": 16,
+  "scope_changed_fraction": 0.051795939614783966,
+  "scope_any_difference_fraction": 0.062467464862051014,
+  "scope_mean_absolute_channel_difference": [
+    2.1039172306090577,
+    1.8520301926080167,
+    1.5530322748568455
+  ],
+  "anchors": {
+    "selected-pill": {
+      "reference_box": [
+        15,
+        185,
+        53,
+        223
+      ],
+      "gpui_box": [
+        15,
+        185,
+        53,
+        223
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "within_budget": true,
+      "search_region_xywh": [
+        0,
+        179,
+        68,
+        50
+      ],
+      "mask": 235
+    },
+    "search-icon": {
+      "reference_box": [
+        25,
+        251,
+        43,
+        269
+      ],
+      "gpui_box": [
+        24,
+        250,
+        43,
+        269
+      ],
+      "gpui_minus_reference_px": [
+        -1,
+        -1,
+        0,
+        0
+      ],
+      "within_budget": true,
+      "search_region_xywh": [
+        0,
+        232,
+        68,
+        56
+      ],
+      "mask": 130
+    },
+    "library-icon": {
+      "reference_box": [
+        24,
+        306,
+        44,
+        326
+      ],
+      "gpui_box": [
+        24,
+        306,
+        44,
+        326
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "within_budget": true,
+      "search_region_xywh": [
+        0,
+        288,
+        68,
+        56
+      ],
+      "mask": 130
+    },
+    "settings-icon": {
+      "reference_box": [
+        25,
+        362,
+        43,
+        382
+      ],
+      "gpui_box": [
+        25,
+        362,
+        43,
+        382
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "within_budget": true,
+      "search_region_xywh": [
+        0,
+        344,
+        68,
+        56
+      ],
+      "mask": 130
+    }
+  },
+  "geometry_within_budget": true,
+  "reference_sha256": "51d4cdc2a860b1967ebfa9ecda88a32cb01d18d0216c224d5a460f0ad7649327",
+  "gpui_sha256": "cc2602fbfe228a70b0634da086b7e877d646c4f375e74d1c0e3ba8f2b6ce72ed"
+}

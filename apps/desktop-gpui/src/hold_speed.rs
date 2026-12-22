@@ -1,0 +1,111 @@
+//! An ordinary primary-button long press on the actual video backdrop.
+use super::Player;
+use gpui::{Context, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Task, Window, px};
+use std::time::Duration;
+
+const HOLD: Duration = Duration::from_millis(220);
+
+#[derive(Default)]
+pub(crate) struct HoldSpeed {
+    origin: Option<Point<Pixels>>,
+    timer: Option<Task<()>>,
+    pub(crate) active: bool,
+    swallow_click: bool,
+}
+
+#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+impl HoldSpeed {
+    pub(crate) fn armed(&self) -> bool {
+        self.origin.is_some() && self.timer.is_some()
+    }
+}
+
+impl Player {
+    fn can_hold_speed(&self, window: &Window) -> bool {
+        self.interface.hold_speed_enabled
+            && self.commands.is_some()
+            && self.output.frame.is_some()
+            && self.output.error.is_none()
+            && self.output.playback.is_playing()
+            && self.main_window.window_id() == window.window_handle().window_id()
+            && window.is_window_active()
+            && self.pip.is_none()
+            && !self.opening_pip
+            && !self.party_room_active()
+            && self.panel.is_none()
+            && !self.playback_panel_open()
+            && !self.still_watching_open()
+            && self.volume_drag.is_none()
+            && self.scrub_ms.is_none()
+    }
+
+    pub(crate) fn hold_speed_press(
+        &mut self,
+        e: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_hold_speed();
+        self.hold_speed.swallow_click = false;
+        if !self.can_hold_speed(window)
+            || e.click_count != 1
+            || e.modifiers.alt
+            || e.modifiers.control
+            || e.modifiers.platform
+            || e.modifiers.shift
+        {
+            return;
+        }
+        let target = f64::from(self.interface.hold_speed);
+        if (f64::from(self.output.playback.speed) - target).abs() < 0.0001 {
+            return;
+        }
+        self.hold_speed.origin = Some(e.position);
+        self.hold_speed.timer = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(HOLD).await;
+            let _ = this.update_in(cx, |v, w, cx| {
+                if v.hold_speed.origin.is_some()
+                    && v.can_hold_speed(w)
+                    && let Some(connection) = v.commands.as_ref()
+                {
+                    connection.set_speed_hold(Some(target));
+                    v.hold_speed.active = true;
+                    v.hold_speed.swallow_click = true;
+                    v.interact(cx);
+                }
+            });
+        }));
+    }
+
+    pub(crate) fn hold_speed_motion(&mut self, e: &MouseMoveEvent, window: &Window) {
+        let Some(origin) = self.hold_speed.origin else {
+            return;
+        };
+        let viewport = window.viewport_size();
+        let outside = e.position.x < px(0.)
+            || e.position.x >= viewport.width
+            || e.position.y < px(0.)
+            || e.position.y >= viewport.height;
+        let dx = f32::from(e.position.x - origin.x).abs();
+        let dy = f32::from(e.position.y - origin.y).abs();
+        let dragged = !self.hold_speed.active && (dx > 12. || dy > 12.);
+        if outside || dragged || e.pressed_button != Some(MouseButton::Left) {
+            self.hold_speed.swallow_click |= outside || dragged;
+            self.cancel_hold_speed();
+        }
+    }
+
+    pub(crate) fn cancel_hold_speed(&mut self) {
+        self.hold_speed.origin = None;
+        self.hold_speed.timer = None;
+        if std::mem::take(&mut self.hold_speed.active)
+            && let Some(connection) = self.commands.as_ref()
+        {
+            connection.set_speed_hold(None);
+        }
+    }
+
+    pub(crate) fn consume_hold_click(&mut self) -> bool {
+        std::mem::take(&mut self.hold_speed.swallow_click)
+    }
+}

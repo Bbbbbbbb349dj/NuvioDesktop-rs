@@ -1,0 +1,231 @@
+{
+  "screen": "search",
+  "viewport_px": [
+    1024,
+    576
+  ],
+  "scope_bounds": [
+    68,
+    0,
+    1024,
+    576
+  ],
+  "max_anchor_edge_error_px": 2,
+  "channel_difference_threshold": 16,
+  "scope_changed_fraction": 0.025373372849837286,
+  "scope_any_difference_fraction": 0.04573999012087404,
+  "scope_mean_absolute_channel_difference": [
+    2.267375639237564,
+    2.273651789865179,
+    2.3091839551371454
+  ],
+  "anchors": {
+    "title": {
+      "reference_box": [
+        86,
+        18,
+        211,
+        48
+      ],
+      "gpui_box": [
+        86,
+        18,
+        214,
+        46
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        3,
+        -2
+      ],
+      "within_budget": false,
+      "search_region_xywh": [
+        82,
+        8,
+        205,
+        51
+      ],
+      "mask": 230
+    },
+    "search-placeholder": {
+      "reference_box": [
+        101,
+        90,
+        278,
+        105
+      ],
+      "gpui_box": [
+        102,
+        90,
+        277,
+        105
+      ],
+      "gpui_minus_reference_px": [
+        1,
+        0,
+        -1,
+        0
+      ],
+      "within_budget": true,
+      "search_region_xywh": [
+        95,
+        78,
+        328,
+        35
+      ],
+      "mask": 125
+    },
+    "search-field-fill": {
+      "reference_box": [
+        85,
+        69,
+        1007,
+        123
+      ],
+      "gpui_box": [
+        85,
+        69,
+        1007,
+        123
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "within_budget": true,
+      "search_region_xywh": [
+        75,
+        59,
+        939,
+        72
+      ],
+      "mask": [
+        34,
+        34,
+        34
+      ]
+    },
+    "poster-fill": {
+      "reference_box": [
+        84,
+        286,
+        306,
+        570
+      ],
+      "gpui_box": [
+        84,
+        286,
+        306,
+        570
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "within_budget": true,
+      "search_region_xywh": [
+        81,
+        280,
+        230,
+        290
+      ],
+      "mask": [
+        82,
+        151,
+        196
+      ]
+    },
+    "discover-title": {
+      "reference_box": [
+        88,
+        160,
+        239,
+        189
+      ],
+      "gpui_box": [
+        88,
+        164,
+        232,
+        189
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        4,
+        -7,
+        0
+      ],
+      "within_budget": false,
+      "search_region_xywh": [
+        82,
+        150,
+        302,
+        53
+      ],
+      "mask": 225
+    },
+    "type-filter": {
+      "reference_box": [
+        98,
+        221,
+        147,
+        232
+      ],
+      "gpui_box": [
+        102,
+        217,
+        153,
+        229
+      ],
+      "gpui_minus_reference_px": [
+        4,
+        -4,
+        6,
+        -3
+      ],
+      "within_budget": false,
+      "search_region_xywh": [
+        85,
+        211,
+        76,
+        33
+      ],
+      "mask": 213
+    },
+    "catalog-filter": {
+      "reference_box": [
+        206,
+        221,
+        268,
+        232
+      ],
+      "gpui_box": [
+        222,
+        217,
+        282,
+        229
+      ],
+      "gpui_minus_reference_px": [
+        16,
+        -4,
+        14,
+        -3
+      ],
+      "within_budget": false,
+      "search_region_xywh": [
+        196,
+        211,
+        86,
+        33
+      ],
+      "mask": 213
+    }
+  },
+  "geometry_within_budget": false,
+  "reference_sha256": "bc8970ddb8ebe7c62e508c256f634c3dcb3e6bdd3aced6a356e0358ff1eb249e",
+  "gpui_sha256": "24d4684b9b40add00d4ec1508b9a1ab616a86054288fa8395aadd249265539bf"
+}

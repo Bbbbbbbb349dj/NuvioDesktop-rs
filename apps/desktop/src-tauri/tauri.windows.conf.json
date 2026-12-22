@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "../../../target/audiosync/sherpa-onnx/v1.13.8/win-x64/lib/sherpa-onnx-c-api.dll": "audiosync-runtime/sherpa-onnx-c-api.dll",
+      "../../../target/audiosync/sherpa-onnx/v1.13.8/win-x64/lib/onnxruntime.dll": "audiosync-runtime/onnxruntime.dll",
+      "../../../target/audiosync/sherpa-onnx/v1.13.8/win-x64/lib/onnxruntime_providers_shared.dll": "audiosync-runtime/onnxruntime_providers_shared.dll",
+      "binaries/libmpv-2.dll": "binaries/libmpv-2.dll",
+      "binaries/nuvio_engine.dll": "binaries/nuvio_engine.dll"
+    }
+  }
+}

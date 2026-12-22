@@ -1,0 +1,118 @@
+{
+  "phase": "zoom",
+  "viewport": [
+    1024,
+    576
+  ],
+  "reference_boxes": {
+    "poster": [
+      427,
+      0,
+      598,
+      253
+    ],
+    "title": [
+      462,
+      275,
+      564,
+      287
+    ],
+    "subtitle": [
+      443,
+      298,
+      580,
+      309
+    ],
+    "details-label": [
+      391,
+      347,
+      486,
+      359
+    ],
+    "details-icon": [
+      616,
+      345,
+      632,
+      361
+    ],
+    "details-lower-divider": [
+      450,
+      379,
+      600,
+      380
+    ],
+    "manual-label": [
+      392,
+      400,
+      492,
+      415
+    ],
+    "manual-icon": [
+      621,
+      401,
+      629,
+      411
+    ],
+    "manual-lower-divider": [
+      450,
+      432,
+      600,
+      433
+    ],
+    "restart-label": [
+      391,
+      453,
+      546,
+      468
+    ],
+    "restart-icon": [
+      618,
+      451,
+      630,
+      466
+    ],
+    "restart-lower-divider": [
+      450,
+      485,
+      600,
+      486
+    ],
+    "watched-label": [
+      392,
+      506,
+      518,
+      518
+    ],
+    "watched-icon": [
+      616,
+      504,
+      632,
+      520
+    ],
+    "watched-lower-divider": [
+      450,
+      538,
+      600,
+      539
+    ],
+    "remove-label": [
+      392,
+      558,
+      399,
+      560
+    ],
+    "remove-icon": [
+      623,
+      556,
+      626,
+      560
+    ],
+    "panel-fill": [
+      372,
+      327,
+      652,
+      576
+    ]
+  },
+  "reference_sha256": "f45f446d94d949fa5097cb721e8adc29047e089ee8cba323821957d3ee58ecb0"
+}

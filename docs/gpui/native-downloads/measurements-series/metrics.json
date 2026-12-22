@@ -1,0 +1,108 @@
+{
+  "screen": "Downloads",
+  "state": "Completed series summary",
+  "viewport_px": [
+    1024,
+    576
+  ],
+  "pixel_threshold": 16,
+  "changed_pixels": 4604,
+  "changed_fraction": 0.007805718315972222,
+  "mean_abs_rgb": [
+    0.8316752115885416,
+    0.8519422743055556,
+    0.8775855170355903
+  ],
+  "max_edge_error_px": 2.0,
+  "anchors": {
+    "downloads-title": {
+      "reference_box": [
+        75,
+        19,
+        280,
+        48
+      ],
+      "gpui_box": [
+        75,
+        20,
+        279,
+        48
+      ],
+      "edge_delta": [
+        0,
+        1,
+        -1,
+        0
+      ],
+      "size_delta": [
+        -1,
+        -1
+      ],
+      "center_delta": [
+        -0.5,
+        0.5
+      ],
+      "within_budget": true
+    },
+    "series-title": {
+      "reference_box": [
+        77,
+        163,
+        183,
+        175
+      ],
+      "gpui_box": [
+        77,
+        163,
+        181,
+        175
+      ],
+      "edge_delta": [
+        0,
+        0,
+        -2,
+        0
+      ],
+      "size_delta": [
+        -2,
+        0
+      ],
+      "center_delta": [
+        -1.0,
+        0.0
+      ],
+      "within_budget": true
+    },
+    "summary-poster": {
+      "reference_box": [
+        16,
+        139,
+        64,
+        210
+      ],
+      "gpui_box": [
+        16,
+        139,
+        64,
+        211
+      ],
+      "edge_delta": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "size_delta": [
+        0,
+        1
+      ],
+      "center_delta": [
+        0.0,
+        0.5
+      ],
+      "within_budget": true
+    }
+  },
+  "geometry_within_budget": true,
+  "declared_checks_passed": true
+}

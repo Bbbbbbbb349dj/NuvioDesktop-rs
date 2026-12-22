@@ -1,0 +1,52 @@
+[package]
+name = "nuvio-gpui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "GPL-3.0-only"
+publish = false
+
+# Keep the prototype's renderer dependencies out of the shipping app and its lockfile.
+[workspace]
+resolver = "2"
+
+[features]
+# Real text, atlas and rasterization on a deterministic in-process test surface.
+# No test support or extra renderer dependencies in the production binary.
+offscreen-fixtures = ["gpui_platform/test-support", "nuvio-sync/offscreen-fixtures"]
+
+[dependencies]
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["wayland", "x11", "runtime_shaders"] }
+image = { version = "0.25", default-features = false }
+nuvio-core = { path = "../../crates/nuvio-core" }
+nuvio-controller = { path = "../../crates/nuvio-controller" }
+nuvio-discord = { path = "../../crates/nuvio-discord" }
+nuvio-player = { path = "../../crates/nuvio-player", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+nuvio-party = { path = "../../crates/nuvio-party" }
+nuvio-engines = { path = "../../crates/nuvio-engines" }
+tempfile = "3"
+sys-locale = "0.3"
+nuvio-metadata = { path = "../../crates/nuvio-metadata" }
+nuvio-addons = { path = "../../crates/nuvio-addons" }
+nuvio-net = { path = "../../crates/nuvio-net" }
+nuvio-storage = { path = "../../crates/nuvio-storage" }
+nuvio-secret-store = { path = "../../crates/nuvio-secret-store" }
+nuvio-sync = { path = "../../crates/nuvio-sync" }
+nuvio-trackers = { path = "../../crates/nuvio-trackers" }
+serde = {version="1", features=["derive"]}
+serde_json = "1"
+futures = "0.3"
+url = "2"
+dirs = "6"
+uuid = {version = "1", features = ["v4"]}
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1.1", features = ["fs", "process"] }
+
+[profile.dev]
+debug = 0
+
+[build-dependencies]
+serde_json = "1"

@@ -1,0 +1,251 @@
+{
+  "first": {
+    "viewport": [
+      1150,
+      1000
+    ],
+    "expected_header": [
+      "First",
+      "S1 E1 \u2022 Season 1"
+    ],
+    "expected_actions": [
+      "Mark as watched",
+      "Mark Season 1 as watched"
+    ],
+    "exact_reference_boxes": {
+      "grip": [
+        558,
+        780,
+        592,
+        784
+      ],
+      "header-title": [
+        283,
+        807,
+        322,
+        820
+      ],
+      "header-divider": [
+        281,
+        861,
+        869,
+        862
+      ],
+      "header-subtitle": [
+        282,
+        832,
+        390,
+        843
+      ],
+      "action-1-tile": [
+        281,
+        872,
+        317,
+        908
+      ],
+      "action-1-icon": [
+        291,
+        882,
+        307,
+        898
+      ],
+      "action-1-label": [
+        333,
+        884,
+        459,
+        896
+      ],
+      "action-2-tile": [
+        281,
+        928,
+        317,
+        964
+      ],
+      "action-2-icon": [
+        291,
+        938,
+        307,
+        954
+      ],
+      "action-2-label": [
+        333,
+        940,
+        529,
+        952
+      ],
+      "panel-fill": [
+        266,
+        771,
+        884,
+        989
+      ]
+    },
+    "reference_tile_runs": [
+      [
+        873,
+        907
+      ],
+      [
+        929,
+        963
+      ]
+    ],
+    "native_boxes": {
+      "grip": [
+        559,
+        780,
+        591,
+        784
+      ],
+      "header-title": [
+        283,
+        807,
+        322,
+        820
+      ],
+      "header-divider": [
+        281,
+        861,
+        869,
+        862
+      ],
+      "header-subtitle": [
+        282,
+        832,
+        391,
+        843
+      ],
+      "action-1-tile": [
+        281,
+        872,
+        317,
+        908
+      ],
+      "action-1-icon": [
+        291,
+        882,
+        307,
+        898
+      ],
+      "action-1-label": [
+        333,
+        884,
+        459,
+        896
+      ],
+      "action-2-tile": [
+        281,
+        928,
+        317,
+        964
+      ],
+      "action-2-icon": [
+        291,
+        938,
+        307,
+        954
+      ],
+      "action-2-label": [
+        333,
+        940,
+        529,
+        952
+      ],
+      "panel-fill": [
+        266,
+        771,
+        884,
+        989
+      ]
+    },
+    "native_minus_release_edges_px": {
+      "grip": [
+        1,
+        0,
+        -1,
+        0
+      ],
+      "header-title": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "header-divider": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "header-subtitle": [
+        0,
+        0,
+        1,
+        0
+      ],
+      "action-1-tile": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "action-1-icon": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "action-1-label": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "action-2-tile": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "action-2-icon": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "action-2-label": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "panel-fill": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "native_tile_runs": [
+      [
+        872,
+        908
+      ],
+      [
+        928,
+        964
+      ]
+    ],
+    "rgb_comparison_roi": [
+      266,
+      771,
+      884,
+      989
+    ],
+    "max_rgb_channel_threshold": 16,
+    "rgb_changed_fraction": 0.013316112942014785,
+    "failures": [],
+    "release_sha256": "3bbc3e3604d346789318098e8cfb36e9b5df5a4b8f2d4db44fc8754abd93d4f7",
+    "native_sha256": "84bc59bc12284b236b224a57a515a8ad6de14b5165fb7227adf154b62740d0ec"
+  }
+}

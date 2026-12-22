@@ -1,0 +1,221 @@
+{
+  "card": {
+    "viewport": [
+      1024,
+      576
+    ],
+    "scope": [
+      68,
+      0,
+      815,
+      247
+    ],
+    "raw_sha256": {
+      "release-cw-card.png": "839323624c7fbd6981879dc9488bcc220b0c637a9690e9f8dea7b7238148dc4a",
+      "cw-card.png": "c37fcbe09c81e384cc05d6011ad55e78a237e2637141c7f57803ec9f1ded77e4"
+    },
+    "anchors": [
+      {
+        "artwork": 1,
+        "region": [
+          84,
+          40,
+          448,
+          120
+        ],
+        "release_bounds": [
+          92,
+          50,
+          438,
+          120
+        ],
+        "gpui_bounds": [
+          92,
+          50,
+          438,
+          120
+        ],
+        "gpui_minus_release": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "artwork": 2,
+        "region": [
+          449,
+          40,
+          808,
+          120
+        ],
+        "release_bounds": [
+          454,
+          50,
+          800,
+          120
+        ],
+        "gpui_bounds": [
+          454,
+          50,
+          800,
+          120
+        ],
+        "gpui_minus_release": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
+    "percent_pixels_exceeding_channel_delta_16": 7.206
+  },
+  "wide": {
+    "viewport": [
+      1024,
+      576
+    ],
+    "scope": [
+      68,
+      0,
+      765,
+      182
+    ],
+    "raw_sha256": {
+      "release-cw-wide.png": "4a0b236e6e7d3c00b2cf35ced640cd3020a08522d66debbba1e071c88ad74ce1",
+      "cw-wide.png": "26de655e9770e9675cbf8c72eca33e340b1c37561dfd3e59729fe3b57d36e530"
+    },
+    "anchors": [
+      {
+        "artwork": 1,
+        "region": [
+          84,
+          40,
+          183,
+          181
+        ],
+        "release_bounds": [
+          92,
+          50,
+          177,
+          180
+        ],
+        "gpui_bounds": [
+          92,
+          50,
+          177,
+          180
+        ],
+        "gpui_minus_release": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "artwork": 2,
+        "region": [
+          421,
+          40,
+          518,
+          181
+        ],
+        "release_bounds": [
+          428,
+          50,
+          513,
+          180
+        ],
+        "gpui_bounds": [
+          428,
+          50,
+          513,
+          180
+        ],
+        "gpui_minus_release": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
+    "percent_pixels_exceeding_channel_delta_16": 6.261
+  },
+  "poster": {
+    "viewport": [
+      1024,
+      576
+    ],
+    "scope": [
+      68,
+      0,
+      475,
+      337
+    ],
+    "raw_sha256": {
+      "release-cw-poster.png": "6c896b177f38a007c5f769708c77cf8d553286bd1bace9298bd3da4d8e3d1a19",
+      "cw-poster.png": "4a189f59d0c533fa7c3db914adae7039b4a90c99c2f4d19dfefd82e9c3d803ec"
+    },
+    "anchors": [
+      {
+        "artwork": 1,
+        "region": [
+          84,
+          40,
+          276,
+          314
+        ],
+        "release_bounds": [
+          92,
+          50,
+          268,
+          311
+        ],
+        "gpui_bounds": [
+          92,
+          50,
+          268,
+          311
+        ],
+        "gpui_minus_release": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "artwork": 2,
+        "region": [
+          277,
+          40,
+          467,
+          314
+        ],
+        "release_bounds": [
+          284,
+          50,
+          460,
+          311
+        ],
+        "gpui_bounds": [
+          284,
+          50,
+          460,
+          311
+        ],
+        "gpui_minus_release": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
+    "percent_pixels_exceeding_channel_delta_16": 2.37
+  }
+}

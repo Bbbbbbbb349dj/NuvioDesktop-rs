@@ -1,0 +1,124 @@
+{
+  "1024x576": {
+    "reference": {
+      "back_glyph": [
+        45,
+        49,
+        59,
+        62
+      ],
+      "title_glyph": [
+        31,
+        106,
+        187,
+        134
+      ],
+      "subtitle_glyph": [
+        30,
+        153,
+        132,
+        165
+      ],
+      "first_poster_top": 192,
+      "first_poster_left": 28,
+      "horizontal_pitch": 188,
+      "vertical_pitch": 309,
+      "empty_poster_rgb": [
+        26,
+        26,
+        26
+      ]
+    },
+    "native": {
+      "back_glyph": [
+        44,
+        48,
+        59,
+        63
+      ],
+      "title_glyph": [
+        31,
+        103,
+        183,
+        129
+      ],
+      "subtitle_glyph": [
+        29,
+        153,
+        130,
+        166
+      ],
+      "first_poster_top": 192,
+      "first_poster_left": 28,
+      "horizontal_pitch": 188,
+      "vertical_pitch": 309,
+      "empty_poster_rgb": [
+        26,
+        26,
+        26
+      ]
+    },
+    "mean_abs_rgb_delta": 2.696
+  },
+  "1440x900": {
+    "reference": {
+      "back_glyph": [
+        49,
+        49,
+        63,
+        62
+      ],
+      "title_glyph": [
+        35,
+        106,
+        191,
+        134
+      ],
+      "subtitle_glyph": [
+        34,
+        153,
+        136,
+        165
+      ],
+      "first_poster_top": 192,
+      "first_poster_left": 32,
+      "horizontal_pitch": 188,
+      "vertical_pitch": 309,
+      "empty_poster_rgb": [
+        26,
+        26,
+        26
+      ]
+    },
+    "native": {
+      "back_glyph": [
+        48,
+        48,
+        63,
+        63
+      ],
+      "title_glyph": [
+        35,
+        103,
+        187,
+        129
+      ],
+      "subtitle_glyph": [
+        33,
+        153,
+        134,
+        166
+      ],
+      "first_poster_top": 192,
+      "first_poster_left": 32,
+      "horizontal_pitch": 188,
+      "vertical_pitch": 309,
+      "empty_poster_rgb": [
+        26,
+        26,
+        26
+      ]
+    },
+    "mean_abs_rgb_delta": 2.838
+  }
+}

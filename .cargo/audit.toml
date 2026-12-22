@@ -1,0 +1,22 @@
+# cargo-audit configuration (SEC-09, docs/audits/2026-12-17-security.md).
+#
+# Every vulnerability advisory is fixed by upgrading (zip 9, rsa 0.10, p256/p384/p521 0.14).
+# The entries below are "unmaintained" warnings only: no patched release exists and no
+# vulnerability is known. Each one is listed on purpose, with its reason, so it is not hidden.
+# Review them whenever a dependency below is upgraded, and drop an entry once it is gone.
+
+[advisories]
+ignore = [
+    # chrono 0.4: date parsing/formatting across nuvio-core, nuvio-engines, nuvio-trackers and the
+    # app. No fixed release; replacing it (jiff/time) touches every date path, too invasive here.
+    "RUSTSEC-2026-0543",
+    # ttf-parser 0.25: reads font family names for the subtitle style picker
+    # (player_host/styling/fonts.rs), on local system fonts only. No fixed release.
+    "RUSTSEC-2026-0192",
+    # zbus_names, zvariant, zvariant_derive (3.x/4.x via secret-service -> zbus 4, 4.x/5.x via
+    # zbus 5 used by nuvio-platform and rfd/ashpd): Linux D-Bus only, not built on Windows.
+    # No fixed release; they leave with the next zbus/secret-service upgrade.
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0372",
+]

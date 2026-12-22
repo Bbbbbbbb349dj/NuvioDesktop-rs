@@ -1,0 +1,3023 @@
+{
+  "1440": {
+    "manifest": {
+      "screen": "player",
+      "state": "paused at 5s",
+      "viewport_px": [
+        1440,
+        810
+      ],
+      "max_edge_error_px": 2,
+      "pixel_threshold": 16,
+      "reference": "reference-1440.png",
+      "gpui": "gpui-1440.png",
+      "anchors": [
+        {
+          "id": "pipButton",
+          "region": [
+            1260,
+            28,
+            44,
+            44
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "fullscreenButton",
+          "region": [
+            1314,
+            28,
+            44,
+            44
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "backButton",
+          "region": [
+            1368,
+            28,
+            44,
+            44
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "title",
+          "region": [
+            24,
+            662,
+            196,
+            40
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "seek",
+          "region": [
+            28,
+            708,
+            1384,
+            10
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "toggle",
+          "region": [
+            28,
+            734,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "resize",
+          "region": [
+            86,
+            734,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "speed",
+          "region": [
+            144,
+            734,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "subtitles",
+          "region": [
+            202,
+            734,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "audio",
+          "region": [
+            260,
+            734,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "streamInfoButton",
+          "region": [
+            318,
+            734,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "volumeButton",
+          "region": [
+            1080,
+            734,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "volumeSlider",
+          "region": [
+            1131,
+            746,
+            150,
+            24
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88,
+          "exclude_y": [
+            753,
+            763
+          ]
+        },
+        {
+          "id": "timeLabel",
+          "region": [
+            1295,
+            745,
+            121,
+            26
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        }
+      ]
+    },
+    "measurements": {
+      "screen": "player",
+      "state": "paused at 5s",
+      "viewport_px": [
+        1440,
+        810
+      ],
+      "pixel_threshold": 16,
+      "changed_pixels": 3151,
+      "changed_fraction": 0.002701474622770919,
+      "mean_abs_rgb": [
+        0.35530521262002746,
+        0.37354509602194785,
+        0.38488425925925923
+      ],
+      "max_edge_error_px": 2.0,
+      "anchors": {
+        "pipButton": {
+          "reference_box": [
+            1269,
+            40,
+            1295,
+            60
+          ],
+          "gpui_box": [
+            1269,
+            40,
+            1295,
+            60
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "fullscreenButton": {
+          "reference_box": [
+            1324,
+            38,
+            1348,
+            62
+          ],
+          "gpui_box": [
+            1324,
+            38,
+            1348,
+            62
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "backButton": {
+          "reference_box": [
+            1382,
+            43,
+            1398,
+            57
+          ],
+          "gpui_box": [
+            1382,
+            42,
+            1398,
+            58
+          ],
+          "edge_delta": [
+            0,
+            -1,
+            0,
+            1
+          ],
+          "size_delta": [
+            0,
+            2
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "title": {
+          "reference_box": [
+            29,
+            671,
+            216,
+            696
+          ],
+          "gpui_box": [
+            29,
+            671,
+            216,
+            696
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "seek": {
+          "reference_box": [
+            28,
+            708,
+            374,
+            718
+          ],
+          "gpui_box": [
+            28,
+            708,
+            374,
+            718
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "toggle": {
+          "reference_box": [
+            28,
+            734,
+            76,
+            782
+          ],
+          "gpui_box": [
+            28,
+            734,
+            76,
+            782
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "resize": {
+          "reference_box": [
+            100,
+            749,
+            120,
+            767
+          ],
+          "gpui_box": [
+            100,
+            749,
+            120,
+            767
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "speed": {
+          "reference_box": [
+            158,
+            750,
+            178,
+            766
+          ],
+          "gpui_box": [
+            158,
+            750,
+            178,
+            766
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "subtitles": {
+          "reference_box": [
+            214,
+            749,
+            238,
+            767
+          ],
+          "gpui_box": [
+            214,
+            749,
+            238,
+            767
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "audio": {
+          "reference_box": [
+            276,
+            748,
+            292,
+            768
+          ],
+          "gpui_box": [
+            276,
+            748,
+            292,
+            768
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "streamInfoButton": {
+          "reference_box": [
+            332,
+            748,
+            352,
+            768
+          ],
+          "gpui_box": [
+            332,
+            748,
+            352,
+            768
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "volumeButton": {
+          "reference_box": [
+            1092,
+            746,
+            1120,
+            770
+          ],
+          "gpui_box": [
+            1091,
+            746,
+            1119,
+            770
+          ],
+          "edge_delta": [
+            -1,
+            0,
+            -1,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            -1.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "volumeSlider": {
+          "reference_box": [
+            1197,
+            747,
+            1215,
+            769
+          ],
+          "gpui_box": [
+            1196,
+            747,
+            1214,
+            769
+          ],
+          "edge_delta": [
+            -1,
+            0,
+            -1,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            -1.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "timeLabel": {
+          "reference_box": [
+            1300,
+            751,
+            1411,
+            764
+          ],
+          "gpui_box": [
+            1299,
+            752,
+            1410,
+            764
+          ],
+          "edge_delta": [
+            -1,
+            1,
+            -1,
+            0
+          ],
+          "size_delta": [
+            0,
+            -1
+          ],
+          "center_delta": [
+            -1.0,
+            0.5
+          ],
+          "within_budget": true
+        }
+      },
+      "geometry_within_budget": true,
+      "declared_checks_passed": true
+    }
+  },
+  "1024": {
+    "manifest": {
+      "screen": "player",
+      "state": "paused at 5s",
+      "viewport_px": [
+        1024,
+        576
+      ],
+      "max_edge_error_px": 2,
+      "pixel_threshold": 16,
+      "reference": "reference-1024.png",
+      "gpui": "gpui-1024.png",
+      "anchors": [
+        {
+          "id": "pipButton",
+          "region": [
+            854,
+            24,
+            42,
+            42
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "fullscreenButton",
+          "region": [
+            906,
+            24,
+            42,
+            42
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "backButton",
+          "region": [
+            958,
+            24,
+            42,
+            42
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "title",
+          "region": [
+            20,
+            436,
+            169,
+            36
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "seek",
+          "region": [
+            24,
+            478,
+            976,
+            10
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "toggle",
+          "region": [
+            24,
+            504,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "resize",
+          "region": [
+            82,
+            504,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "speed",
+          "region": [
+            140,
+            504,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "subtitles",
+          "region": [
+            198,
+            504,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "audio",
+          "region": [
+            256,
+            504,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "streamInfoButton",
+          "region": [
+            314,
+            504,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "volumeButton",
+          "region": [
+            668,
+            504,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "volumeSlider",
+          "region": [
+            719,
+            516,
+            150,
+            24
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88,
+          "exclude_y": [
+            523,
+            533
+          ]
+        },
+        {
+          "id": "timeLabel",
+          "region": [
+            883,
+            515,
+            121,
+            26
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        }
+      ]
+    },
+    "measurements": {
+      "screen": "player",
+      "state": "paused at 5s",
+      "viewport_px": [
+        1024,
+        576
+      ],
+      "pixel_threshold": 16,
+      "changed_pixels": 2821,
+      "changed_fraction": 0.004782782660590278,
+      "mean_abs_rgb": [
+        0.6006418863932291,
+        0.6195882161458334,
+        0.6287909613715278
+      ],
+      "max_edge_error_px": 2.0,
+      "anchors": {
+        "pipButton": {
+          "reference_box": [
+            863,
+            36,
+            887,
+            54
+          ],
+          "gpui_box": [
+            863,
+            36,
+            887,
+            54
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "fullscreenButton": {
+          "reference_box": [
+            916,
+            34,
+            938,
+            56
+          ],
+          "gpui_box": [
+            916,
+            34,
+            938,
+            56
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "backButton": {
+          "reference_box": [
+            972,
+            38,
+            986,
+            52
+          ],
+          "gpui_box": [
+            972,
+            38,
+            986,
+            52
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "title": {
+          "reference_box": [
+            25,
+            444,
+            184,
+            465
+          ],
+          "gpui_box": [
+            25,
+            444,
+            185,
+            465
+          ],
+          "edge_delta": [
+            0,
+            0,
+            1,
+            0
+          ],
+          "size_delta": [
+            1,
+            0
+          ],
+          "center_delta": [
+            0.5,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "seek": {
+          "reference_box": [
+            24,
+            478,
+            268,
+            488
+          ],
+          "gpui_box": [
+            24,
+            478,
+            268,
+            488
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "toggle": {
+          "reference_box": [
+            24,
+            504,
+            72,
+            552
+          ],
+          "gpui_box": [
+            24,
+            504,
+            72,
+            552
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "resize": {
+          "reference_box": [
+            96,
+            519,
+            116,
+            537
+          ],
+          "gpui_box": [
+            96,
+            519,
+            116,
+            537
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "speed": {
+          "reference_box": [
+            154,
+            520,
+            174,
+            536
+          ],
+          "gpui_box": [
+            154,
+            520,
+            174,
+            536
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "subtitles": {
+          "reference_box": [
+            210,
+            519,
+            234,
+            537
+          ],
+          "gpui_box": [
+            210,
+            519,
+            234,
+            537
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "audio": {
+          "reference_box": [
+            272,
+            518,
+            288,
+            538
+          ],
+          "gpui_box": [
+            272,
+            518,
+            288,
+            538
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "streamInfoButton": {
+          "reference_box": [
+            328,
+            518,
+            348,
+            538
+          ],
+          "gpui_box": [
+            328,
+            518,
+            348,
+            538
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "volumeButton": {
+          "reference_box": [
+            680,
+            516,
+            708,
+            540
+          ],
+          "gpui_box": [
+            679,
+            516,
+            707,
+            540
+          ],
+          "edge_delta": [
+            -1,
+            0,
+            -1,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            -1.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "volumeSlider": {
+          "reference_box": [
+            785,
+            517,
+            803,
+            539
+          ],
+          "gpui_box": [
+            784,
+            517,
+            802,
+            539
+          ],
+          "edge_delta": [
+            -1,
+            0,
+            -1,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            -1.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "timeLabel": {
+          "reference_box": [
+            888,
+            521,
+            999,
+            534
+          ],
+          "gpui_box": [
+            887,
+            522,
+            998,
+            534
+          ],
+          "edge_delta": [
+            -1,
+            1,
+            -1,
+            0
+          ],
+          "size_delta": [
+            0,
+            -1
+          ],
+          "center_delta": [
+            -1.0,
+            0.5
+          ],
+          "within_budget": true
+        }
+      },
+      "geometry_within_budget": true,
+      "declared_checks_passed": true
+    }
+  },
+  "768": {
+    "manifest": {
+      "screen": "player",
+      "state": "paused at 5s",
+      "viewport_px": [
+        768,
+        432
+      ],
+      "max_edge_error_px": 2,
+      "pixel_threshold": 16,
+      "reference": "reference-768.png",
+      "gpui": "gpui-768.png",
+      "anchors": [
+        {
+          "id": "pipButton",
+          "region": [
+            614,
+            20,
+            38,
+            38
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "fullscreenButton",
+          "region": [
+            662,
+            20,
+            38,
+            38
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "backButton",
+          "region": [
+            710,
+            20,
+            38,
+            38
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "title",
+          "region": [
+            16,
+            298,
+            157,
+            34
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "seek",
+          "region": [
+            20,
+            338,
+            728,
+            10
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "toggle",
+          "region": [
+            20,
+            364,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "resize",
+          "region": [
+            78,
+            364,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "speed",
+          "region": [
+            136,
+            364,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "subtitles",
+          "region": [
+            194,
+            364,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "audio",
+          "region": [
+            252,
+            364,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "streamInfoButton",
+          "region": [
+            310,
+            364,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "volumeButton",
+          "region": [
+            416,
+            364,
+            48,
+            48
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "volumeSlider",
+          "region": [
+            467,
+            376,
+            150,
+            24
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88,
+          "exclude_y": [
+            383,
+            393
+          ]
+        },
+        {
+          "id": "timeLabel",
+          "region": [
+            631,
+            375,
+            121,
+            26
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        }
+      ]
+    },
+    "measurements": {
+      "screen": "player",
+      "state": "paused at 5s",
+      "viewport_px": [
+        768,
+        432
+      ],
+      "pixel_threshold": 16,
+      "changed_pixels": 2719,
+      "changed_fraction": 0.008195288387345678,
+      "mean_abs_rgb": [
+        0.9383710696373457,
+        0.9608561197916666,
+        0.9710286458333334
+      ],
+      "max_edge_error_px": 2.0,
+      "anchors": {
+        "pipButton": {
+          "reference_box": [
+            622,
+            31,
+            644,
+            47
+          ],
+          "gpui_box": [
+            622,
+            31,
+            644,
+            47
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "fullscreenButton": {
+          "reference_box": [
+            671,
+            29,
+            691,
+            49
+          ],
+          "gpui_box": [
+            671,
+            29,
+            691,
+            49
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "backButton": {
+          "reference_box": [
+            723,
+            33,
+            735,
+            45
+          ],
+          "gpui_box": [
+            722,
+            32,
+            736,
+            46
+          ],
+          "edge_delta": [
+            -1,
+            -1,
+            1,
+            1
+          ],
+          "size_delta": [
+            2,
+            2
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "title": {
+          "reference_box": [
+            21,
+            306,
+            168,
+            326
+          ],
+          "gpui_box": [
+            21,
+            306,
+            168,
+            326
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "seek": {
+          "reference_box": [
+            20,
+            338,
+            202,
+            348
+          ],
+          "gpui_box": [
+            20,
+            338,
+            202,
+            348
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "toggle": {
+          "reference_box": [
+            20,
+            364,
+            68,
+            412
+          ],
+          "gpui_box": [
+            20,
+            364,
+            68,
+            412
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "resize": {
+          "reference_box": [
+            92,
+            379,
+            112,
+            397
+          ],
+          "gpui_box": [
+            92,
+            379,
+            112,
+            397
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "speed": {
+          "reference_box": [
+            150,
+            380,
+            170,
+            396
+          ],
+          "gpui_box": [
+            150,
+            380,
+            170,
+            396
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "subtitles": {
+          "reference_box": [
+            206,
+            379,
+            230,
+            397
+          ],
+          "gpui_box": [
+            206,
+            379,
+            230,
+            397
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "audio": {
+          "reference_box": [
+            268,
+            378,
+            284,
+            398
+          ],
+          "gpui_box": [
+            268,
+            378,
+            284,
+            398
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "streamInfoButton": {
+          "reference_box": [
+            324,
+            378,
+            344,
+            398
+          ],
+          "gpui_box": [
+            324,
+            378,
+            344,
+            398
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "volumeButton": {
+          "reference_box": [
+            428,
+            376,
+            456,
+            400
+          ],
+          "gpui_box": [
+            427,
+            376,
+            455,
+            400
+          ],
+          "edge_delta": [
+            -1,
+            0,
+            -1,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            -1.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "volumeSlider": {
+          "reference_box": [
+            533,
+            377,
+            551,
+            399
+          ],
+          "gpui_box": [
+            532,
+            377,
+            550,
+            399
+          ],
+          "edge_delta": [
+            -1,
+            0,
+            -1,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            -1.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "timeLabel": {
+          "reference_box": [
+            636,
+            381,
+            747,
+            394
+          ],
+          "gpui_box": [
+            635,
+            382,
+            746,
+            394
+          ],
+          "edge_delta": [
+            -1,
+            1,
+            -1,
+            0
+          ],
+          "size_delta": [
+            0,
+            -1
+          ],
+          "center_delta": [
+            -1.0,
+            0.5
+          ],
+          "within_budget": true
+        }
+      },
+      "geometry_within_budget": true,
+      "declared_checks_passed": true
+    }
+  },
+  "640": {
+    "manifest": {
+      "screen": "player",
+      "state": "paused at 5s",
+      "viewport_px": [
+        640,
+        360
+      ],
+      "max_edge_error_px": 2,
+      "pixel_threshold": 16,
+      "reference": "reference-640.png",
+      "gpui": "gpui-640.png",
+      "anchors": [
+        {
+          "id": "pipButton",
+          "region": [
+            486,
+            16,
+            38,
+            38
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "fullscreenButton",
+          "region": [
+            534,
+            16,
+            38,
+            38
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "backButton",
+          "region": [
+            582,
+            16,
+            38,
+            38
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "title",
+          "region": [
+            16,
+            235,
+            128,
+            29
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "seek",
+          "region": [
+            20,
+            270,
+            600,
+            10
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "toggle",
+          "region": [
+            25,
+            299,
+            59,
+            42
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "resize",
+          "region": [
+            84,
+            299,
+            54,
+            42
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "speed",
+          "region": [
+            138,
+            299,
+            51,
+            42
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "subtitles",
+          "region": [
+            189,
+            299,
+            63,
+            42
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "audio",
+          "region": [
+            251,
+            299,
+            67,
+            42
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "volumeButton",
+          "region": [
+            341,
+            299,
+            42,
+            42
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "volumeSlider",
+          "region": [
+            387,
+            308,
+            144,
+            24
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88,
+          "exclude_y": [
+            315,
+            325
+          ]
+        },
+        {
+          "id": "timeLabel",
+          "region": [
+            543,
+            310,
+            81,
+            20
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        }
+      ]
+    },
+    "measurements": {
+      "screen": "player",
+      "state": "paused at 5s",
+      "viewport_px": [
+        640,
+        360
+      ],
+      "pixel_threshold": 16,
+      "changed_pixels": 2511,
+      "changed_fraction": 0.0108984375,
+      "mean_abs_rgb": [
+        1.2683680555555557,
+        1.2839453125,
+        1.2929340277777779
+      ],
+      "max_edge_error_px": 2.0,
+      "anchors": {
+        "pipButton": {
+          "reference_box": [
+            494,
+            27,
+            516,
+            43
+          ],
+          "gpui_box": [
+            494,
+            27,
+            516,
+            43
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "fullscreenButton": {
+          "reference_box": [
+            543,
+            25,
+            563,
+            45
+          ],
+          "gpui_box": [
+            543,
+            25,
+            563,
+            45
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "backButton": {
+          "reference_box": [
+            595,
+            29,
+            607,
+            41
+          ],
+          "gpui_box": [
+            594,
+            28,
+            608,
+            42
+          ],
+          "edge_delta": [
+            -1,
+            -1,
+            1,
+            1
+          ],
+          "size_delta": [
+            2,
+            2
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "title": {
+          "reference_box": [
+            21,
+            242,
+            139,
+            258
+          ],
+          "gpui_box": [
+            20,
+            241,
+            141,
+            258
+          ],
+          "edge_delta": [
+            -1,
+            -1,
+            2,
+            0
+          ],
+          "size_delta": [
+            3,
+            1
+          ],
+          "center_delta": [
+            0.5,
+            -0.5
+          ],
+          "within_budget": true
+        },
+        "seek": {
+          "reference_box": [
+            20,
+            270,
+            170,
+            280
+          ],
+          "gpui_box": [
+            20,
+            270,
+            170,
+            280
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "toggle": {
+          "reference_box": [
+            25,
+            299,
+            84,
+            341
+          ],
+          "gpui_box": [
+            25,
+            299,
+            84,
+            341
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "resize": {
+          "reference_box": [
+            98,
+            313,
+            126,
+            327
+          ],
+          "gpui_box": [
+            97,
+            313,
+            126,
+            327
+          ],
+          "edge_delta": [
+            -1,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            1,
+            0
+          ],
+          "center_delta": [
+            -0.5,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "speed": {
+          "reference_box": [
+            152,
+            314,
+            166,
+            326
+          ],
+          "gpui_box": [
+            151,
+            314,
+            167,
+            326
+          ],
+          "edge_delta": [
+            -1,
+            0,
+            1,
+            0
+          ],
+          "size_delta": [
+            2,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "subtitles": {
+          "reference_box": [
+            201,
+            313,
+            240,
+            327
+          ],
+          "gpui_box": [
+            200,
+            313,
+            239,
+            327
+          ],
+          "edge_delta": [
+            -1,
+            0,
+            -1,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            -1.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "audio": {
+          "reference_box": [
+            266,
+            313,
+            303,
+            327
+          ],
+          "gpui_box": [
+            266,
+            312,
+            303,
+            328
+          ],
+          "edge_delta": [
+            0,
+            -1,
+            0,
+            1
+          ],
+          "size_delta": [
+            0,
+            2
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "volumeButton": {
+          "reference_box": [
+            351,
+            309,
+            376,
+            331
+          ],
+          "gpui_box": [
+            350,
+            309,
+            375,
+            331
+          ],
+          "edge_delta": [
+            -1,
+            0,
+            -1,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            -1.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "volumeSlider": {
+          "reference_box": [
+            450,
+            309,
+            468,
+            331
+          ],
+          "gpui_box": [
+            449,
+            309,
+            467,
+            331
+          ],
+          "edge_delta": [
+            -1,
+            0,
+            -1,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            -1.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "timeLabel": {
+          "reference_box": [
+            548,
+            315,
+            620,
+            324
+          ],
+          "gpui_box": [
+            547,
+            316,
+            619,
+            324
+          ],
+          "edge_delta": [
+            -1,
+            1,
+            -1,
+            0
+          ],
+          "size_delta": [
+            0,
+            -1
+          ],
+          "center_delta": [
+            -1.0,
+            0.5
+          ],
+          "within_budget": true
+        }
+      },
+      "geometry_within_budget": true,
+      "declared_checks_passed": true
+    }
+  },
+  "480": {
+    "manifest": {
+      "screen": "player",
+      "state": "paused at 5s, PiP",
+      "viewport_px": [
+        480,
+        270
+      ],
+      "max_edge_error_px": 2,
+      "pixel_threshold": 16,
+      "reference": "reference-480.png",
+      "gpui": "gpui-480.png",
+      "anchors": [
+        {
+          "id": "pipLockButton",
+          "region": [
+            364,
+            26,
+            38,
+            38
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "pipButton",
+          "region": [
+            412,
+            26,
+            38,
+            38
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "seek",
+          "region": [
+            20,
+            182,
+            440,
+            10
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "toggle",
+          "region": [
+            25,
+            211,
+            40,
+            40
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "subtitles",
+          "region": [
+            65,
+            211,
+            40,
+            40
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "audio",
+          "region": [
+            105,
+            211,
+            40,
+            40
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "volumeButton",
+          "region": [
+            257,
+            210,
+            42,
+            42
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        },
+        {
+          "id": "volumeSlider",
+          "region": [
+            303,
+            219,
+            76,
+            24
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88,
+          "exclude_y": [
+            226,
+            236
+          ]
+        },
+        {
+          "id": "timeLabel",
+          "region": [
+            383,
+            221,
+            81,
+            20
+          ],
+          "target_rgb": [
+            255,
+            255,
+            255
+          ],
+          "color_tolerance": 88
+        }
+      ]
+    },
+    "measurements": {
+      "screen": "player",
+      "state": "paused at 5s, PiP",
+      "viewport_px": [
+        480,
+        270
+      ],
+      "pixel_threshold": 16,
+      "changed_pixels": 1214,
+      "changed_fraction": 0.009367283950617283,
+      "mean_abs_rgb": [
+        1.2880632716049383,
+        1.3110725308641975,
+        1.314591049382716
+      ],
+      "max_edge_error_px": 2.0,
+      "anchors": {
+        "pipLockButton": {
+          "reference_box": [
+            376,
+            35,
+            390,
+            54
+          ],
+          "gpui_box": [
+            376,
+            35,
+            390,
+            54
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "pipButton": {
+          "reference_box": [
+            420,
+            37,
+            442,
+            53
+          ],
+          "gpui_box": [
+            420,
+            37,
+            442,
+            53
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "seek": {
+          "reference_box": [
+            20,
+            182,
+            130,
+            192
+          ],
+          "gpui_box": [
+            20,
+            182,
+            130,
+            192
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "toggle": {
+          "reference_box": [
+            25,
+            211,
+            65,
+            251
+          ],
+          "gpui_box": [
+            25,
+            211,
+            65,
+            251
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "subtitles": {
+          "reference_box": [
+            76,
+            224,
+            94,
+            238
+          ],
+          "gpui_box": [
+            76,
+            224,
+            94,
+            238
+          ],
+          "edge_delta": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "audio": {
+          "reference_box": [
+            119,
+            224,
+            131,
+            238
+          ],
+          "gpui_box": [
+            119,
+            223,
+            131,
+            239
+          ],
+          "edge_delta": [
+            0,
+            -1,
+            0,
+            1
+          ],
+          "size_delta": [
+            0,
+            2
+          ],
+          "center_delta": [
+            0.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "volumeButton": {
+          "reference_box": [
+            267,
+            220,
+            292,
+            242
+          ],
+          "gpui_box": [
+            266,
+            220,
+            291,
+            242
+          ],
+          "edge_delta": [
+            -1,
+            0,
+            -1,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            -1.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "volumeSlider": {
+          "reference_box": [
+            332,
+            220,
+            350,
+            242
+          ],
+          "gpui_box": [
+            331,
+            220,
+            349,
+            242
+          ],
+          "edge_delta": [
+            -1,
+            0,
+            -1,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "center_delta": [
+            -1.0,
+            0.0
+          ],
+          "within_budget": true
+        },
+        "timeLabel": {
+          "reference_box": [
+            388,
+            226,
+            460,
+            235
+          ],
+          "gpui_box": [
+            387,
+            227,
+            459,
+            235
+          ],
+          "edge_delta": [
+            -1,
+            1,
+            -1,
+            0
+          ],
+          "size_delta": [
+            0,
+            -1
+          ],
+          "center_delta": [
+            -1.0,
+            0.5
+          ],
+          "within_budget": true
+        }
+      },
+      "geometry_within_budget": true,
+      "declared_checks_passed": true
+    }
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "scene": "Search: nothing, ready, public catalog no matches",
+  "viewport": [
+    1024,
+    576
+  ],
+  "reference_sha256": "5bfb5315823fd2e2a7da057b8f73b801a38057f839b059ea8f555b5c815e5619",
+  "boxes": {
+    "query-field-fill": {
+      "reference_box": [
+        85,
+        69,
+        1007,
+        123
+      ]
+    },
+    "query-ink": {
+      "reference_box": [
+        102,
+        90,
+        158,
+        105
+      ]
+    },
+    "clear-glyph": {
+      "reference_box": [
+        978,
+        90,
+        990,
+        102
+      ]
+    },
+    "no-results-card-fill": {
+      "reference_box": [
+        92,
+        150,
+        1000,
+        236
+      ]
+    },
+    "title-ink": {
+      "reference_box": [
+        112,
+        173,
+        261,
+        186
+      ]
+    },
+    "support-ink": {
+      "reference_box": [
+        112,
+        202,
+        646,
+        217
+      ]
+    }
+  }
+}

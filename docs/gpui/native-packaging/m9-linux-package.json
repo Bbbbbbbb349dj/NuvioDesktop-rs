@@ -1,0 +1,30 @@
+{
+  "scope": "M9 local optimized Linux amd64 packaging; no installed compositor or native Windows or macOS execution",
+  "profile": "cargo build --locked --offline --release -j1",
+  "version": "0.1.0",
+  "architecture": "amd64",
+  "gpui_lock_sha256": "3e0ff654d518f77396e7807c4f185af425231b03e70852c7289e945812aa6209",
+  "binary": {
+    "bytes": 89262904,
+    "sha256": "ebeebbe78130f25dfacd8fe23f7ba352c1eea5401feb61becd52c08023b6c831"
+  },
+  "debian_package": {
+    "bytes": 19436940,
+    "sha256": "f4bc64827bba8bb511d860c97157c5c6622c4483098869956ab59d8a7a35f0bd"
+  },
+  "dependencies": "libc6 (>= 2.39), libdbus-1-3, libfontconfig1, libgcc-s1, libmpv2, libudev1, libvulkan1, libxcb1, libxkbcommon-x11-0, libxkbcommon0",
+  "validated": [
+    "unpacked bytes equal selected optimized input",
+    "desktop metadata and isolation",
+    "--help",
+    "controlled no-display launch returned a failure without profile writes"
+  ],
+  "not_validated": [
+    "system package installation",
+    "native GUI compositor",
+    "hardware decode",
+    "Windows",
+    "macOS",
+    "signed release"
+  ]
+}

@@ -1,0 +1,120 @@
+{
+  "viewport": [
+    1024,
+    576
+  ],
+  "top_chrome_comparison_region": [
+    0,
+    7,
+    1024,
+    62
+  ],
+  "boxes": {
+    "selected-fill": {
+      "reference_box": [
+        416,
+        14,
+        464,
+        54
+      ],
+      "native_box": [
+        416,
+        14,
+        464,
+        54
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "home-icon": {
+      "reference_box": [
+        433,
+        28,
+        447,
+        40
+      ],
+      "native_box": [
+        433,
+        28,
+        447,
+        40
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "search-icon": {
+      "reference_box": [
+        481,
+        27,
+        495,
+        41
+      ],
+      "native_box": [
+        481,
+        27,
+        495,
+        41
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "library-icon": {
+      "reference_box": [
+        529,
+        27,
+        543,
+        41
+      ],
+      "native_box": [
+        528,
+        26,
+        544,
+        42
+      ],
+      "native_minus_reference_px": [
+        -1,
+        -1,
+        1,
+        1
+      ]
+    },
+    "profile-icon": {
+      "reference_box": [
+        575,
+        25,
+        593,
+        43
+      ],
+      "native_box": [
+        575,
+        25,
+        593,
+        43
+      ],
+      "native_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  "max_declared_edge_difference_px": 2,
+  "geometry_within_budget": true,
+  "channel_difference_threshold": 16,
+  "top_chrome_changed_fraction": 0.0032670454545454543,
+  "release_sha256": "ae8e32b98c3715e4b9217567b46d1b58d3a99e01df751e66843c660ae309f2fb",
+  "native_sha256": "511a6405e1aaac9d11b4f2af0c35865ad9074ab4ba5bb8228603ebbce96fd65c"
+}

@@ -1,0 +1,167 @@
+{
+  "screen": "home",
+  "viewport_px": [
+    1024,
+    576
+  ],
+  "scope_bounds": [
+    68,
+    0,
+    1024,
+    576
+  ],
+  "max_anchor_edge_error_px": 2,
+  "channel_difference_threshold": 16,
+  "scope_changed_fraction": 0.013992401789865178,
+  "scope_any_difference_fraction": 0.7268621426080892,
+  "scope_mean_absolute_channel_difference": [
+    1.7923694647838215,
+    1.7018901092515109,
+    1.7778576824732681
+  ],
+  "anchors": {
+    "hero-title": {
+      "reference_box": [
+        96,
+        344,
+        423,
+        380
+      ],
+      "gpui_box": [
+        96,
+        346,
+        424,
+        382
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        2,
+        1,
+        2
+      ],
+      "within_budget": true,
+      "search_region_xywh": [
+        70,
+        310,
+        490,
+        80
+      ],
+      "mask": 230
+    },
+    "hero-type": {
+      "reference_box": [
+        94,
+        408,
+        135,
+        419
+      ],
+      "gpui_box": [
+        94,
+        408,
+        135,
+        419
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "within_budget": true,
+      "search_region_xywh": [
+        70,
+        393,
+        128,
+        42
+      ],
+      "mask": 230
+    },
+    "details-button": {
+      "reference_box": [
+        92,
+        447,
+        234,
+        495
+      ],
+      "gpui_box": [
+        92,
+        447,
+        236,
+        495
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        2,
+        0
+      ],
+      "within_budget": true,
+      "search_region_xywh": [
+        70,
+        430,
+        200,
+        95
+      ],
+      "mask": 230
+    },
+    "featured-heading": {
+      "reference_box": [
+        94,
+        557,
+        174,
+        570
+      ],
+      "gpui_box": [
+        94,
+        552,
+        176,
+        567
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        -5,
+        2,
+        -3
+      ],
+      "within_budget": false,
+      "search_region_xywh": [
+        82,
+        542,
+        104,
+        34
+      ],
+      "mask": 230
+    },
+    "immersive-icon": {
+      "reference_box": [
+        965,
+        45,
+        987,
+        67
+      ],
+      "gpui_box": [
+        965,
+        45,
+        987,
+        67
+      ],
+      "gpui_minus_reference_px": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "within_budget": true,
+      "search_region_xywh": [
+        942,
+        20,
+        68,
+        72
+      ],
+      "mask": 160
+    }
+  },
+  "geometry_within_budget": false,
+  "reference_sha256": "dd1aed3710156a150e06ed55a7cf9d9ea48b39461884f4dd9208f094a9ffeb68",
+  "gpui_sha256": "cc2602fbfe228a70b0634da086b7e877d646c4f375e74d1c0e3ba8f2b6ce72ed"
+}
