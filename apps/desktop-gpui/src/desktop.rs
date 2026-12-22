@@ -968,7 +968,7 @@ impl Player {
                     .as_ref()
                     .map_or(Choice::Wait, |(_, policy)| policy.on_results(&state));
                 if choice == Choice::Wait {
-                    if state.complete {
+                    if state.settled() {
                         break true;
                     }
                     let changed = std::pin::pin!(search.changed());
@@ -976,12 +976,12 @@ impl Player {
                         Some(due) => futures::future::select(changed, due).await,
                         None => match changed.await {
                             Ok(()) => continue,
-                            Err(_) => break false,
+                            Err(_) => break state.complete,
                         },
                     };
                     match wake {
                         futures::future::Either::Left((Ok(()), _)) => continue,
-                        futures::future::Either::Left((Err(_), _)) => break false,
+                        futures::future::Either::Left((Err(_), _)) => break state.complete,
                         futures::future::Either::Right(_) => timer = None,
                     }
                     if let Some((_, policy)) = auto.as_mut() {

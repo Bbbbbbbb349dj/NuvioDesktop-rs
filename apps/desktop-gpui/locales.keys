@@ -276,6 +276,14 @@ playback_unavailable
 stream_default_name
 streams_empty_no_streams_message
 streams_refresh
+streams_size
+unit_bytes_gb
+unit_bytes_mb
+usenet_badge_unavailable
+usenet_badge_available
+usenet_badge_season_pack
+usenet_badge_episode_failed
+usenet_badge_episode_played
 streams_finding_source
 debrid_resolving_stream
 usenet_opening

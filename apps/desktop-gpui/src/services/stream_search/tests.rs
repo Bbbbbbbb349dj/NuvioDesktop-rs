@@ -1,6 +1,8 @@
 use super::*;
 use crate::services::debrid::Debrid;
-use nuvio_engines::debrid::{TORBOX_ID, api::DebridApiBases, provider_apis::DebridProviderApis, settings::keys};
+use nuvio_engines::debrid::{
+    TORBOX_ID, api::DebridApiBases, provider_apis::DebridProviderApis, settings::keys,
+};
 use nuvio_net::{HttpClient, NetConfig};
 use nuvio_storage::Database;
 use std::{
@@ -76,7 +78,14 @@ fn names(state: &State) -> Vec<(&str, usize, bool, bool)> {
     state
         .groups
         .iter()
-        .map(|group| (group.name.as_str(), group.streams.len(), group.loading, group.failed))
+        .map(|group| {
+            (
+                group.name.as_str(),
+                group.streams.len(),
+                group.loading,
+                group.failed,
+            )
+        })
         .collect()
 }
 
@@ -223,7 +232,8 @@ async fn torrents_the_debrid_account_holds_are_shown_and_play_from_its_link() {
     let mut data = data();
     install(&data, &addon, "torrents", "Torrents");
     let meta = movie();
-    let rows = |state: &State| -> Vec<String> { state.rows().into_iter().filter_map(|row| row.name).collect() };
+    let rows =
+        |state: &State| -> Vec<String> { state.rows().into_iter().filter_map(|row| row.name).collect() };
 
     // Without an account nothing is checked or hidden, and a torrent needs the torrent engine.
     let mut search = data.search_streams(&meta, &meta.id, false).await.unwrap();
@@ -270,7 +280,10 @@ fn install_plugins(data: &Data, grouped: bool) {
             "supportedTypes": ["movie", "tv"], "enabled": enabled, "manifestEnabled": true, "code": code,
         })
     };
-    let (one, two) = ("https://one.example.invalid/manifest.json", "https://two.example.invalid/manifest.json");
+    let (one, two) = (
+        "https://one.example.invalid/manifest.json",
+        "https://two.example.invalid/manifest.json",
+    );
     let state = serde_json::json!({
         "pluginsEnabled": true,
         "groupStreamsByRepository": grouped,
@@ -329,9 +342,63 @@ async fn enabled_plugin_providers_are_searched_and_grouped_like_the_profile_asks
         names(&complete),
         [("Zeta", 1, false, false), ("alpha", 2, false, false)]
     );
-    apart.revoke_plugin_consent(crate::services::plugin_inventory::Revoke::All).unwrap();
+    apart
+        .revoke_plugin_consent(crate::services::plugin_inventory::Revoke::All)
+        .unwrap();
     let mut search = apart.search_streams(&meta, &meta.id, false).await.unwrap();
     assert!(until(&mut search, |state| state.complete).await.groups.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn results_are_shown_first_and_get_the_badges_of_the_active_pack_later() {
+    let streams: Vec<_> = (0..60)
+        .map(|index| {
+            let quality = if index % 2 == 0 { "2160p" } else { "720p" };
+            serde_json::json!({ "name": format!("{quality} {index}"), "url": format!("https://media.example.invalid/{index}.mp4") })
+        })
+        .collect();
+    let body = serde_json::json!({ "streams": streams }).to_string();
+    let (base, requests) = serve(move |_, _| (200, body.clone()));
+    let data = data();
+    install(&data, &base, "many", "Many");
+    let pack = |name: &str| {
+        serde_json::json!({ "imports": [{
+            "sourceUrl": "https://badges.example.invalid/pack.json", "isActive": true,
+            "filters": [{ "id": "4k", "name": name, "pattern": "2160p", "tagStyle": "label", "tagColor": "#112233" }],
+        }] })
+        .to_string()
+    };
+    data.put_preference("stream_badge_rules", Some(&pack("4K")))
+        .unwrap();
+    let meta = movie();
+    let mut search = data.search_streams(&meta, &meta.id, false).await.unwrap();
+    let badges = |state: &State| -> Vec<String> {
+        state
+            .rows()
+            .iter()
+            .map(|row| row.badges.iter().map(|badge| badge.name.as_str()).collect())
+            .collect()
+    };
+    let settled = until(&mut search, State::settled).await;
+    let found = badges(&settled);
+    assert_eq!(found.len(), 60);
+    assert!(
+        found
+            .iter()
+            .enumerate()
+            .all(|(index, badge)| (badge == "4K") == (index % 2 == 0)),
+        "{found:?}"
+    );
+
+    // The held results keep their badges; another pack makes another search.
+    let held = data.search_streams(&meta, &meta.id, false).await.unwrap();
+    assert_eq!(badges(&held.borrow()), found);
+    data.put_preference("stream_badge_rules", Some(&pack("UHD")))
+        .unwrap();
+    let mut search = data.search_streams(&meta, &meta.id, false).await.unwrap();
+    let settled = until(&mut search, State::settled).await;
+    assert_eq!(badges(&settled)[0], "UHD");
+    assert_eq!(requests.lock().unwrap().len(), 2);
 }
 
 #[test]

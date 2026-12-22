@@ -34,7 +34,11 @@ fn repository_label(manifest_url: &str) -> String {
     let plain = manifest_url.split('?').next().unwrap_or(manifest_url);
     let rest = plain.split_once("://").map_or(plain, |(_, rest)| rest);
     let host = rest.split('/').next().unwrap_or_default();
-    if host.is_empty() { plain.to_owned() } else { host.to_owned() }
+    if host.is_empty() {
+        plain.to_owned()
+    } else {
+        host.to_owned()
+    }
 }
 
 /// `toPluginProviderGroups`: one group per provider, or per repository when the profile asks so.
@@ -96,9 +100,7 @@ fn stream(result: PluginRuntimeResult, scraper: &PluginScraper, group: &Group) -
         .into_iter()
         .flatten()
         .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
-        .filter(|(name, value)| {
-            !name.is_empty() && !value.is_empty() && !name.eq_ignore_ascii_case("range")
-        })
+        .filter(|(name, value)| !name.is_empty() && !value.is_empty() && !name.eq_ignore_ascii_case("range"))
         .collect();
     StreamItem {
         name: Some(result.name.unwrap_or(result.title)),

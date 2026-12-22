@@ -144,6 +144,18 @@ const STREAM_LOGOS: &str = "show_addon_logo";
 const STREAM_PLACEMENT: &str = "stream_badge_placement";
 
 impl Data {
+    /// The imported badge packs (`stream_badge_rules`), or the ones kept under the key debrid
+    /// results used before.
+    pub(super) fn stream_badge_rules(&self) -> nuvio_core::badges::StreamBadgeRules {
+        ["stream_badge_rules", "debrid_stream_badge_rules"]
+            .into_iter()
+            .find_map(|key| {
+                let raw = self.preference(key).ok().flatten()?;
+                nuvio_core::badges::parse_stream_badge_rules(&raw)
+            })
+            .unwrap_or_default()
+    }
+
     pub fn stream_appearance(&self) -> Result<StreamAppearance> {
         let defaults = StreamAppearance::default();
         let flag = |key, fallback| -> Result<_> {

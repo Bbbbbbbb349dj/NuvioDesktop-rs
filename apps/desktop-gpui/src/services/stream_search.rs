@@ -6,6 +6,7 @@ use super::{Data, Result, err, plugins, usenet::StreamTarget};
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use nuvio_core::{
     addons::{AddonManifest, ManagedAddon},
+    badges::{CompiledBadgeRules, StreamBadgeRules, compiled_rules, matched_badges, with_badges},
     meta::MetaDetails,
     stream_auto_play::{StreamGroupOrder, order_addon_streams},
     streams::StreamItem,
@@ -73,9 +74,15 @@ pub(crate) struct State {
     pub groups: Vec<Group>,
     pub complete: bool,
     completed_at: Option<Instant>,
+    /// Groups whose badges are still being matched. They are already shown without them.
+    matching: usize,
 }
 
 impl State {
+    /// Nothing about this search will change any more.
+    pub(crate) fn settled(&self) -> bool {
+        self.complete && self.matching == 0
+    }
     pub(crate) fn rows(&self) -> Vec<StreamItem> {
         self.groups
             .iter()
@@ -252,6 +259,8 @@ struct Search {
     /// Season and episode, when the title is one.
     numbers: (Option<i32>, Option<i32>),
     debrid: Arc<DebridSettings>,
+    /// The profile's badge packs, when it imported any.
+    badges: Option<Arc<CompiledBadgeRules>>,
     installed_order: Vec<String>,
     force: bool,
 }
@@ -277,12 +286,13 @@ impl Search {
         order_addon_streams(groups, &self.installed_order, &HashSet::new())
     }
 
-    fn apply(&self, publisher: &watch::Sender<State>, answer: Answer) {
+    fn apply(&self, publisher: &Arc<watch::Sender<State>>, answer: Answer) {
         // `presentStreamGroup`: the profile's debrid filters, order and texts.
         let streams = Arc::new(presentation::apply(answer.streams, &self.debrid));
+        let rules = self.badges.clone().filter(|_| !streams.is_empty());
         publisher.send_modify(|state| {
             if let Some(group) = state.groups.iter_mut().find(|group| group.id == answer.id) {
-                group.streams = streams;
+                group.streams = streams.clone();
                 group.loading = answer.loading;
                 group.failed = answer.failed;
             }
@@ -291,12 +301,48 @@ impl Search {
                 &self.installed_order,
                 &HashSet::new(),
             );
+            state.matching += usize::from(rules.is_some());
         });
+        if let Some(rules) = rules {
+            let (publisher, group) = (publisher.clone(), answer.id);
+            tokio::task::spawn_blocking(move || {
+                match_badges(&publisher, &group, streams, &rules);
+                publisher.send_modify(|state| state.matching -= 1);
+            });
+        }
+    }
+
+    /// The names of debrid results can be made from their badges, so those are matched before the
+    /// results are shown.
+    async fn with_debrid_badges(&self, streams: Vec<StreamItem>) -> Vec<StreamItem> {
+        let Some(rules) = self.badges.clone().filter(|_| {
+            self.debrid.can_resolve_playable_links()
+                && streams.iter().any(presentation::is_managed_debrid_stream)
+        }) else {
+            return streams;
+        };
+        let held = streams.clone();
+        tokio::task::spawn_blocking(move || {
+            let filters = rules.filters();
+            streams
+                .into_iter()
+                .map(|stream| {
+                    if presentation::is_managed_debrid_stream(&stream) {
+                        let found = matched_badges(&stream, &filters);
+                        with_badges(stream, &found)
+                    } else {
+                        stream
+                    }
+                })
+                .collect()
+        })
+        .await
+        .unwrap_or(held)
     }
 
     /// One provider of a group finished: its results join the others', and the group stays
     /// loading until the last one answers.
-    fn merge(&self, publisher: &watch::Sender<State>, group: &str, found: Vec<StreamItem>, last: bool) {
+    fn merge(&self, publisher: &Arc<watch::Sender<State>>, group: &str, found: Vec<StreamItem>, last: bool) {
         let mut streams = publisher
             .borrow()
             .groups
@@ -316,7 +362,7 @@ impl Search {
         );
     }
 
-    async fn ask_plugins(&self, group: &plugins::Group, publisher: &watch::Sender<State>) {
+    async fn ask_plugins(&self, group: &plugins::Group, publisher: &Arc<watch::Sender<State>>) {
         let mut answers: FuturesUnordered<_> = group
             .scrapers
             .iter()
@@ -354,15 +400,16 @@ impl Search {
             .collect();
         // `withDebridAvailability`: once per search, so every screen joining it gets the result.
         let apis = self.data.debrid.apis();
+        let streams = availability::with_debrid_availability(streams, &self.debrid, apis).await;
         Answer {
             id: addon.id.clone(),
-            streams: availability::with_debrid_availability(streams, &self.debrid, apis).await,
+            streams: self.with_debrid_badges(streams).await,
             loading: false,
             failed,
         }
     }
 
-    async fn run(self, publisher: watch::Sender<State>) {
+    async fn run(self, publisher: Arc<watch::Sender<State>>) {
         let mut sources: FuturesUnordered<BoxFuture<'_, ()>> = FuturesUnordered::new();
         let publisher = &publisher;
         let search = &self;
@@ -403,6 +450,45 @@ impl Search {
     }
 }
 
+/// `DeferredStreamBadges`: results are shown at once and get their badges as they are matched, a
+/// part of the group at a time. A large pack tries thousands of patterns on every result.
+fn match_badges(
+    publisher: &watch::Sender<State>,
+    group: &str,
+    mut streams: Arc<Vec<StreamItem>>,
+    rules: &CompiledBadgeRules,
+) {
+    let filters = rules.filters();
+    if filters.is_empty() {
+        return;
+    }
+    let part = streams.len().div_ceil(8).max(24);
+    for start in (0..streams.len()).step_by(part) {
+        let end = (start + part).min(streams.len());
+        let mut next = (*streams).clone();
+        for stream in &mut next[start..end] {
+            let found = matched_badges(stream, &filters);
+            *stream = with_badges(std::mem::take(stream), &found);
+        }
+        let next = Arc::new(next);
+        let current = publisher.send_if_modified(|state| {
+            let Some(shown) = state.groups.iter_mut().find(|shown| shown.id == group) else {
+                return false;
+            };
+            // The source answered again since: that answer has its own matching.
+            if !Arc::ptr_eq(&shown.streams, &streams) {
+                return false;
+            }
+            shown.streams = next.clone();
+            true
+        });
+        if !current || publisher.is_closed() {
+            return;
+        }
+        streams = next;
+    }
+}
+
 fn finish(publisher: &watch::Sender<State>) {
     publisher.send_modify(|state| {
         for group in &mut state.groups {
@@ -411,6 +497,14 @@ fn finish(publisher: &watch::Sender<State>) {
         state.complete = true;
         state.completed_at = Some(Instant::now());
     });
+}
+
+/// Results are held with their badges, so other packs need another search.
+fn badge_setup(rules: &StreamBadgeRules) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(rules).unwrap_or_default().hash(&mut hasher);
+    format!("badges:{:x}", hasher.finish())
 }
 
 /// A state that will not change: one source that already answered.
@@ -478,6 +572,12 @@ impl Data {
             usenet.as_ref().map(|_| BUILT_IN_USENET_GROUP_NAME),
             usenet.as_ref().and_then(|target| target.addons_above()),
         );
+        // Compiled once for the whole app, on a thread of its own while the sources answer.
+        let rules = self.stream_badge_rules();
+        let badges = rules.has_import().then(|| compiled_rules(&rules));
+        if let Some(rules) = &badges {
+            rules.prepare();
+        }
         // `sourceConfiguration`: changes whenever the queried sources or the debrid account do.
         let mut setup: Vec<String> = addons.iter().map(|addon| addon.id.clone()).collect();
         setup.extend(usenet.as_ref().map(StreamTarget::configuration_key));
@@ -485,6 +585,7 @@ impl Data {
             let scrapers: Vec<_> = group.scrapers.iter().map(|scraper| scraper.id.as_str()).collect();
             format!("{}:{}", group.id, scrapers.join(","))
         }));
+        setup.push(badge_setup(&rules));
         if let Some(account) = availability::cache_check_account(&debrid) {
             setup.push(format!("debrid:{}:{}", account.provider.id, account.api_key));
         }
@@ -510,6 +611,7 @@ impl Data {
                 .find(|episode| episode.id == video)
                 .map_or((None, None), |episode| (episode.season, episode.episode)),
             debrid,
+            badges,
             installed_order,
             force,
         };
@@ -528,7 +630,7 @@ impl Data {
             },
             move |publisher| {
                 publisher.send_modify(|state| state.groups = search.placeholders());
-                tokio::spawn(search.run(publisher)).abort_handle()
+                tokio::spawn(search.run(Arc::new(publisher))).abort_handle()
             },
         ))
     }

@@ -86,6 +86,18 @@ impl Artwork {
             .find(|e| e.key.1 == 1920 && !e.key.2 && e.key.0 == url)
             .and_then(|e| e.dominant_rgb)
     }
+    /// Width over height of an image already decoded for this profile.
+    pub(super) fn aspect(&self, url: &str, edge: u32) -> Option<f32> {
+        let state = self.0.borrow();
+        let image = state
+            .ready
+            .iter()
+            .find(|e| !e.key.2 && e.key.1 == edge && e.key.0 == url)?
+            .image
+            .as_ref()?;
+        let size = image.size(0);
+        Some(i32::from(size.width) as f32 / i32::from(size.height).max(1) as f32)
+    }
     fn lookup(&self, key: Key, cache: &ImageCache, cx: &mut App) -> Option<Arc<RenderImage>> {
         let mut state = self.0.borrow_mut();
         if let Some(i) = state.ready.iter().position(|e| e.key == key) {

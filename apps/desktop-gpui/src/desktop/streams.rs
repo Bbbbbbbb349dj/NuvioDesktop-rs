@@ -10,6 +10,7 @@ use gpui::{
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
+mod badges;
 mod shimmer;
 pub(super) mod status;
 
@@ -401,7 +402,10 @@ impl Results {
     /// The first row on screen and the scroll offset inside it, when the list left its top.
     pub(super) fn top_row(&self) -> Option<(usize, gpui::Pixels)> {
         let cache = self.0.borrow();
-        let viewport = cache.viewport.as_ref()?;
+        // Replaced again before it was drawn: the row it was about to keep at the top.
+        let Some(viewport) = cache.viewport.as_ref() else {
+            return cache.anchor;
+        };
         let top = viewport.list.as_ref()?.logical_scroll_top();
         if top.item_ix == 0 && top.offset_in_item <= px(0.) {
             return None;
@@ -511,45 +515,6 @@ pub(super) fn navigate_virtual(a: &Desktop, key: &str, window: &Window) -> bool 
         a.spatial.reveal_focus(format!("stream:{target}"));
     }
     true
-}
-
-fn row_tags(stream: &StreamItem, prefs: StreamAppearance) -> Vec<String> {
-    let size = prefs
-        .sizes
-        .then(|| {
-            stream
-                .behavior_hints
-                .video_size
-                .and_then(nuvio_core::badges::format_file_size)
-        })
-        .flatten();
-    size.into_iter()
-        .chain(stream.badges.iter().take(12).filter_map(|badge| {
-            let name: String = badge
-                .name
-                .trim()
-                .chars()
-                .filter(|ch| !ch.is_control())
-                .take(48)
-                .collect();
-            (!name.is_empty()).then_some(name)
-        }))
-        .collect()
-}
-
-fn tag_row(tags: Vec<String>) -> Div {
-    row()
-        .gap(px(5.))
-        .flex_wrap()
-        .children(tags.into_iter().map(|name| {
-            div()
-                .rounded(px(5.))
-                .px(px(6.))
-                .py(px(2.))
-                .text_size(px(11.))
-                .bg(rgba(0xffffff21))
-                .child(name)
-        }))
 }
 
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
@@ -857,7 +822,8 @@ pub(super) fn screen(
                 let Page::Streams { meta, video, rows } = &a.page else {
                     return div().into_any_element();
                 };
-                let mut item = col().w_full().pb(px(5.));
+                let gap = if matches!(entry, Entry::Result(_)) { 10. } else { 5. };
+                let mut item = col().w_full().pb(px(gap));
                 match entry {
                     Entry::Heading(group) => item = item.child(heading(group, &groups, cx)),
                     Entry::Source(group, source) => {
@@ -880,7 +846,8 @@ pub(super) fn screen(
             .unwrap_or_else(|_| div().into_any_element())
         })
         .size_full()
-        .px(px(12.));
+        .px(px(12.))
+        .pt(px(12.));
         let bar = super::scrollbar::vertical(
             "streams-scrollbar",
             super::scrollbar::Target::Rows {
@@ -899,8 +866,7 @@ pub(super) fn screen(
         .track_scroll(&scroll)
         .restrict_scroll_to_axis()
         .px(px(12.))
-        .pt(px(12.))
-        .gap(px(5.));
+        .pt(px(12.));
     if viewport.row_order.is_empty() {
         // The placeholder cards stand for every provider on screen until the first result.
         let state = if groups.loading(viewport.selected) {
@@ -920,14 +886,18 @@ pub(super) fn screen(
     for entry in &viewport.entries {
         match *entry {
             Entry::Heading(_) if viewport.row_order.is_empty() => {}
-            Entry::Heading(group) => list = list.child(heading(group, &groups, cx)),
+            Entry::Heading(group) => list = list.child(heading(group, &groups, cx).pb(px(5.))),
             Entry::Source(group, source) => {
-                list = list.child(source_heading(&groups.sections[group].sources[source].0));
+                list = list.child(
+                    source_heading(&groups.sections[group].sources[source].0).mb(px(5.)),
+                );
             }
             Entry::Checking => list = list.child(checking_more(cx)),
             Entry::Result(i) => {
                 let (result, menu) = result_row(i, &streams[i], m, vid, a, appearance, cx);
-                list = list.child(result).children(menu);
+                list = list
+                    .child(result.mb(px(if menu.is_some() { 5. } else { 10. })))
+                    .children(menu.map(|menu| menu.mb(px(10.))));
             }
         }
     }
@@ -1021,7 +991,7 @@ fn heading(group: usize, groups: &Grouping, cx: &gpui::App) -> gpui::Stateful<Di
         .flex()
         .items_center()
         .justify_between()
-        .pt(px(17.))
+        .pt(px(if group == 0 { 17. } else { 8. }))
         .px(px(12.))
         .child(
             div()
@@ -1114,7 +1084,7 @@ impl Desktop {
             .and_then(|(row, offset)| Some((moved(row)?, offset)));
         let selected = self
             .spatial
-            .selected(window)
+            .destination(window)
             .and_then(|id| id.strip_prefix("stream:")?.parse::<usize>().ok());
         if let Some(row) = selected
             && let Some(place) = moved(row).filter(|place| *place != row)
@@ -1161,47 +1131,65 @@ fn result_row(
         .or(stream.title.as_deref())
         .unwrap_or(crate::locale::tr(cx, "stream_default_name", "Stream"))
         .to_owned();
-    let title = stream
-        .title
-        .as_ref()
-        .filter(|t| t.as_str() != label)
-        .or(stream.description.as_ref())
-        .cloned();
+    let subtitle = stream
+        .description
+        .as_deref()
+        .filter(|text| !text.trim().is_empty());
     let binding = BoundRow::new(a, m, vid, i, stream);
     let pointer_stamp = binding.clone();
     let keyboard_stamp = binding.clone();
-    let tags = row_tags(stream, appearance);
-    let mut desc = col().gap(px(4.)).flex_1().min_w_0();
-    if !tags.is_empty() && appearance.placement == StreamBadgePlacement::Top {
-        desc = desc.child(tag_row(tags.clone()));
-    }
-    desc = desc.child(
-        div()
-            .text_size(px(15.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .line_clamp(2)
-            .child(label.clone()),
-    );
-    if let Some(t) = title {
-        desc = desc.child(muted(t).text_size(px(13.)).line_clamp(3))
-    }
-    if !tags.is_empty() && appearance.placement == StreamBadgePlacement::Bottom {
-        desc = desc.child(tag_row(tags));
-    }
-    let logo = if appearance.logos {
-        a.data
+    let tags = badges::row(stream, appearance, a, cx);
+    let (above, below) = match appearance.placement {
+        StreamBadgePlacement::Top => (tags, None),
+        StreamBadgePlacement::Bottom => (None, tags),
+    };
+    let desc = col()
+        .gap_0()
+        .flex_1()
+        .min_w_0()
+        .children(above.map(|tags| tags.mb(px(6.))))
+        .child(
+            div()
+                .text_size(px(15.))
+                .line_height(px(20.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(label.clone()),
+        )
+        // The provider's own lines, all of them.
+        .children(subtitle.map(|text| {
+            muted(text.to_owned())
+                .mt(px(2.))
+                .text_size(px(12.))
+                .line_height(px(18.))
+        }))
+        .children(below.map(|tags| tags.mt(px(5.))));
+    let addon = appearance.logos.then(|| {
+        let logo = a
+            .data
             .as_ref()
             .and_then(|d| d.images.as_ref())
-            .zip(stream.addon_logo.as_ref())
+            .zip(stream.addon_logo.as_ref().filter(|url| !url.trim().is_empty()))
             .map(|(cache, url)| {
                 a.artwork
-                    .fitted(cache.clone(), url.clone(), 48, 0., ObjectFit::Contain)
+                    .fitted(cache.clone(), url.clone(), 48, 6., ObjectFit::Contain)
                     .size(px(28.))
                     .flex_none()
-            })
-    } else {
-        None
-    };
+            });
+        col()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .max_w(px(96.))
+            .ml(px(12.))
+            .children(logo)
+            .child(
+                muted(stream.addon_name.clone())
+                    .max_w_full()
+                    .text_size(px(10.))
+                    .line_height(px(14.))
+                    .truncate(),
+            )
+    });
     let main = div()
         .id(("stream", i))
         .role(Role::Button)
@@ -1214,10 +1202,9 @@ fn result_row(
         .min_h(px(68.))
         .items_center()
         .pl(px(14.))
-        .py(px(8.))
-        .gap(px(10.))
-        .children(logo)
+        .py(px(14.))
         .child(desc)
+        .children(addon)
         .on_click(cx.listener(move |v, _, _, cx| {
             if let Some(stamp) = &pointer_stamp {
                 v.play_visible_stream(stamp, cx);
@@ -1269,8 +1256,9 @@ fn result_row(
         .gap_1()
         .w_full()
         .pr(px(6.))
-        .rounded(px(14.))
+        .rounded(px(12.))
         .bg(rgba(0xffffff0d))
+        .hover(|card| card.bg(rgba(0xffffff20)))
         .child(main)
         .child(more);
     let menu = (a.stream_menu == Some(i)).then(|| {
@@ -1296,24 +1284,6 @@ fn result_row(
             .child(super::party::stream_action(m, vid, binding, cx))
     });
     (result, menu)
-}
-
-#[cfg(test)]
-#[test]
-fn stream_tags_respect_known_positive_sizes_and_keep_addon_labels() {
-    let mut stream = StreamItem::default();
-    stream.behavior_hints.video_size = Some(1_610_612_736);
-    stream.badges.push(nuvio_core::badges::StreamBadge {
-        name: " 1080p ".into(),
-        ..Default::default()
-    });
-    let mut prefs = StreamAppearance::default();
-    assert_eq!(row_tags(&stream, prefs), ["1.5 GB", "1080p"]);
-    prefs.sizes = false;
-    assert_eq!(row_tags(&stream, prefs), ["1080p"]);
-    prefs.sizes = true;
-    stream.behavior_hints.video_size = Some(0);
-    assert_eq!(row_tags(&stream, prefs), ["1080p"]);
 }
 
 #[cfg(test)]
@@ -1384,6 +1354,9 @@ fn stream_grouping_follows_the_search_and_falls_back_to_addon_names() {
     assert!(cache.is_current(&filtered));
     cache.invalidate();
     assert!(!cache.is_current(&filtered));
+    // Two updates before the next frame keep the place of the first.
+    cache.replace(Some((2, px(12.))));
+    assert_eq!(cache.top_row(), Some((2, px(12.))));
 }
 
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]

@@ -143,6 +143,11 @@ impl Spatial {
             .find(|(_, n)| n.focus.is_focused(window))
             .map(|(id, _)| id.clone())
     }
+    /// The selection after the focus change still waiting for its element to be drawn, if any.
+    pub(super) fn destination(&self, window: &Window) -> Option<String> {
+        let waiting = self.0.borrow().restore.clone();
+        waiting.or_else(|| self.selected(window))
+    }
     pub(super) fn remember_details_focus(&self, scope: String, id: String) {
         let mut state = self.0.borrow_mut();
         if state.scope.as_deref() == Some(scope.as_str()) {
