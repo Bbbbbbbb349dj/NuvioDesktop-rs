@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/linux-native.yml'
       - 'apps/desktop-gpui/tools/verify-x11-local.sh'
+      - 'tools/desktop-smoke/**'
 permissions:
   contents: read
 jobs:
@@ -31,7 +32,8 @@ jobs:
             libasound2-dev libudev-dev libdbus-1-dev libfontconfig1-dev \
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev \
             libvulkan1 libvulkan-dev mesa-vulkan-drivers libmpv2 ffmpeg \
-            xvfb xauth openbox wmctrl x11-utils imagemagick python3-pil
+            xvfb xauth openbox wmctrl x11-utils xdotool imagemagick python3-pil \
+            tesseract-ocr tesseract-ocr-eng desktop-file-utils iproute2 util-linux
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustc "+$RUST_VERSION" -vV
       - name: Locked GPUI tests and linked release executable
@@ -58,3 +60,38 @@ jobs:
         run: |
           xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
             dbus-run-session -- bash tools/verify-x11-local.sh target/release/nuvio-gpui
+      - name: Package the exact tested ELF and check Debian payload
+        run: |
+          out="$RUNNER_TEMP/nuvio-deb"
+          python3 tools/package-native/package.py linux --binary target/release/nuvio-gpui --output "$out"
+          mapfile -t debs < <(find "$out" -maxdepth 1 -name '*.deb' -type f)
+          test "${#debs[@]}" -eq 1
+          deb="${debs[0]}"
+          dpkg-deb --info "$deb"
+          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+          test "$(dpkg-deb -f "$deb" Package)" = nuvio-gpui
+          mkdir "$RUNNER_TEMP/deb-extracted"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/deb-extracted"
+          cmp target/release/nuvio-gpui "$RUNNER_TEMP/deb-extracted/usr/bin/nuvio-gpui"
+          (cd "$out" && sha256sum --check SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-amd64-development-deb-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/nuvio-deb/*.deb
+            ${{ runner.temp }}/nuvio-deb/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+      - name: Drive production local-profile settings flow from the extracted package
+        run: |
+          uid="$(id -u)"; gid="$(id -g)"
+          smoke="$(realpath ../../tools/desktop-smoke/verify-local-profile-x11.sh)"
+          binary="$RUNNER_TEMP/deb-extracted/usr/bin/nuvio-gpui"
+          sudo unshare --net -- /bin/bash -eu -o pipefail -c '
+            ip link set lo up
+            test "$(ip -o link show | wc -l)" -eq 1
+            exec setpriv --reuid "$1" --regid "$2" --clear-groups --no-new-privs \
+              env -i PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C.UTF-8 RUNNER_TEMP="$3" HOME="$3" \
+              xvfb-run -a -s "-screen 0 1600x1000x24 -nolisten tcp" \
+              dbus-run-session -- bash "$4" "$5"
+          ' -- "$uid" "$gid" "$RUNNER_TEMP" "$smoke" "$binary"
