@@ -22,6 +22,8 @@ pub(crate) struct DetailsState {
     /// The episode the play button opens and whether it resumes, follows or starts there.
     pub series_action: Option<SeriesPrimaryAction>,
     pub movie_resume: bool,
+    /// How its episodes are shuffled; `None` where that is not offered.
+    pub shuffle: Option<nuvio_trackers::shuffle::EpisodeShuffleSettings>,
     pub personal_rating: Option<CachedMovieRating>,
 }
 impl Data {
@@ -91,7 +93,11 @@ impl Data {
             .is_some_and(|value| value.eq_ignore_ascii_case("text"));
         let series = is_series_like(&m.kind, true)
             || m.videos.iter().any(|v| v.season.is_some() || v.episode.is_some());
-        let series_action = if series {
+        let shuffle = self.shuffle_settings(m);
+        let shuffled = shuffle.filter(|settings| settings.enabled);
+        let series_action = if let Some(settings) = shuffled {
+            self.shuffled_action(m, settings, &entries, &seen)
+        } else if series {
             series_primary_action(
                 m,
                 &entries,
@@ -139,6 +145,7 @@ impl Data {
             target,
             series_action,
             movie_resume,
+            shuffle,
             personal_rating: self.cached_personal_movie_rating(m, now()),
         })
     }

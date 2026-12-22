@@ -297,19 +297,19 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         }));
     if let Some(sheet) = super::detail_trailer::sheet(a, width, height, cx) {
         let backdrop = match &a.page {
-            Page::Details(m) => super::details::trailer_backdrop(m, a, height),
+            Page::Details(m) => super::details::backdrop(m, a, (width, height), window, cx),
             _ => div(),
         };
         return root.relative().child(backdrop).child(sheet);
     }
-    let person_page = matches!(&a.page, Page::People(p) if p.is_person());
+    let person_page = matches!(a.page, Page::People(_));
     let mut page = match &a.page {
         Page::Calendar(alerts) => super::calendar::render(*alerts, a, width, height, cx),
         Page::Party => super::party::render(a, cx),
         Page::LibraryExtras(s) => super::library::view(s, a, width, height, cx),
         Page::Starting => super::startup::screen(a, cx),
         Page::Auth => super::auth::render(a, width, height, cx),
-        Page::People(page) => super::people::render(page, a, width, window, cx),
+        Page::People(page) => super::people::render(page, a, (width, height), window, cx),
         Page::MetadataPreferences => super::people::preferences(a, cx),
         Page::Profiles(s) => super::profile_picker::render(s, a, window, cx),
         Page::EditProfile(d) => super::account_view::profile(d, a, cx),
@@ -425,7 +425,8 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                 ),
             }
         }
-        Page::Details(m) => super::details::screen(m, a, width, height, cx),
+        Page::Details(m) => super::details::screen(m, a, width, window, cx),
+        Page::Opening(opening) => super::details::open::screen(opening, a, height, cx),
         Page::Streams { meta, video, rows } => {
             super::streams::screen(meta, video, rows, a, width, height, cx)
         }
@@ -510,6 +511,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                 a.page,
                 Page::Catalog(_)
                     | Page::Details(_)
+                    | Page::Opening(_)
                     | Page::Streams { .. }
                     | Page::EditProfile(_)
                     | Page::ConfirmLogout
@@ -531,6 +533,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                 Page::Section(Section::Home | Section::Search | Section::Addons)
                     | Page::Catalog(_)
                     | Page::Details(_)
+                    | Page::Opening(_)
                     | Page::Streams { .. }
                     | Page::EditProfile(_)
                     | Page::ConfirmLogout
@@ -552,6 +555,13 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             .flatten(),
         |r, backdrop| r.relative().child(backdrop),
     );
+    let root = match &a.page {
+        Page::Details(m) => {
+            root.relative()
+                .child(super::details::backdrop(m, a, (width, height), window, cx))
+        }
+        _ => root,
+    };
     let scrolls = !settings
         && (!full_calendar || width <= height)
         && !full_editor
@@ -602,8 +612,12 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             | Page::LibraryExtras(super::library::Screen::Folder(_))
     );
     let player = cx.weak_entity();
-    let banner = matches!(a.page, Page::Section(Section::Home)) && super::home::shows_hero_slot(a);
-    let stretch = banner.then(|| a.home.stretch.clone());
+    let stretch = match &a.page {
+        Page::Section(Section::Home) if super::home::shows_hero_slot(a) => Some(&a.home.stretch),
+        Page::Details(_) => Some(&a.details_ui.stretch),
+        _ => None,
+    };
+    let stretch = stretch.cloned();
     let wheel = stretch.as_ref().map(|stretch| stretch.area(position));
     let drag = (scrolls && drags).then(|| {
         a.page_mover
@@ -626,10 +640,12 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             .child(scroller)
             .children(bar),
     );
-    let root = root.when(matches!(a.page, Page::Details(_) | Page::Streams { .. }), |r| {
-        r.relative()
-            .child(super::details::overlay(matches!(a.page, Page::Details(_)), cx))
-    });
+    let back = match &a.page {
+        Page::Details(_) | Page::Opening(_) => Some(super::home::padding(width)),
+        Page::Streams { .. } => Some(28.),
+        _ => None,
+    };
+    let root = root.children(back.map(|pad| super::details::overlay(pad, cx)));
     let root = root
         .when_some(main.filter(|_| side), |r, selected| {
             r.relative().child(super::shell::sidebar(a, selected, height, cx))
@@ -643,9 +659,10 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     let root = root
         .relative()
         .when_some(super::library::downloads_overlay(a, cx), |r, p| r.child(p));
-    let root = root.when_some(super::comments::overlay(a, cx), |r, sheet| {
+    let root = root.when_some(super::comments::overlay(a, height, cx), |r, sheet| {
         r.relative().child(sheet)
     });
+    let root = root.children(super::shuffle::overlay(a, height, window, cx));
     root.relative()
         .when_some(super::poster_preview::overlay(a, width, height, cx), |r, p| {
             r.child(p)

@@ -73,7 +73,6 @@ impl Player {
         let Page::Details(meta) = &a.page else { return };
         if a.data.is_none()
             || a.loading
-            || a.details_menu
             || a.zoom.is_some()
             || a.series_ui.season_menu.is_some()
             || a.comments.modal_open()

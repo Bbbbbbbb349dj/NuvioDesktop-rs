@@ -236,8 +236,8 @@ fn scope_with_season_sheet(a: &Desktop, keep_season_sheet: bool) -> Option<Strin
         || a.preview.is_shown()
         || !keep_season_sheet && a.zoom.is_some()
         || matches!(a.page, Page::Details(_))
-            && (a.details_menu
-                || (!keep_season_sheet && a.series_ui.season_menu.is_some())
+            && (!keep_season_sheet && a.series_ui.season_menu.is_some()
+                || a.shuffle.is_some()
                 || a.comments.modal_open())
         || a.stream_modal()
     {

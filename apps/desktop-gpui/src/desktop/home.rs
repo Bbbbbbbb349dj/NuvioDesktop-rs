@@ -14,7 +14,7 @@ mod hero;
 mod hero_meta;
 mod pager;
 mod progress;
-pub(super) use hero::{hero, persistent_background, shows_hero_slot};
+pub(super) use hero::{hero, persistent_background, round_button, shows_hero_slot};
 
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 pub(super) use hero::hero_background_color;

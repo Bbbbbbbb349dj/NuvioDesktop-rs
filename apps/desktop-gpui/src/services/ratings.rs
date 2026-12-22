@@ -75,7 +75,25 @@ pub(crate) struct BannerMeta {
     pub(crate) ratings: Vec<MetaExternalRating>,
 }
 
+/// The ratings of an open title. While they are on, they stand in for its IMDb rating.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TitleRatings {
+    pub(crate) active: bool,
+    pub(crate) ratings: Vec<MetaExternalRating>,
+}
+
 impl Data {
+    pub(crate) async fn title_ratings(&self, m: &MetaDetails) -> TitleRatings {
+        let settings = MdbListSettings::load(|key| self.preference(key).ok().flatten());
+        if !settings.is_active() {
+            return TitleRatings::default();
+        }
+        TitleRatings {
+            active: true,
+            ratings: ratings(&m.id, &m.kind, &m.id, m.imdb_id.as_deref(), &settings).await,
+        }
+    }
+
     pub(crate) fn banner_ratings(&self) -> super::Result<BannerRatings> {
         let screen = self.preference(nuvio_core::meta_screen::STORAGE_KEY)?;
         Ok(BannerRatings {

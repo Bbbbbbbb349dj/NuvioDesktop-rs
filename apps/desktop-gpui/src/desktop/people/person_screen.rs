@@ -347,7 +347,7 @@ fn biography(
             let title = if expanded {
                 crate::locale::tr(cx, "details_show_less", "Show Less")
             } else {
-                crate::locale::tr(cx, "details_show_more", "Show More ▾")
+                crate::locale::tr(cx, "details_show_more", "Show More").trim_end_matches(['\u{25be}', ' '])
             };
             e.child(trace(
                 div().child(
@@ -385,7 +385,8 @@ fn identity(
             display.clone()
         } else {
             let age_str = years.map_or_else(String::new, |y| {
-                crate::locale::tr(cx, "person_age", " (age %1$d)").replace("%1$d", &y.to_string())
+                let age = crate::locale::tr(cx, "person_age", "(age %1$d)");
+                format!(" {}", age.trim_start().replace("%1$d", &y.to_string()))
             });
             let mut value = crate::locale::tr(cx, "person_born", "Born %1$s%2$s")
                 .replace("%1$s", &display)

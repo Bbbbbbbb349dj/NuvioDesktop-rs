@@ -83,10 +83,16 @@ impl Player {
     }
 }
 
-pub(super) fn cards(m: &MetaDetails, a: &Desktop, width: f32, cx: &Context<Player>) -> Option<Div> {
-    if nuvio_core::library::is_server_item_id(Some(&m.id)) {
-        return None;
-    }
+/// Whether the title has a trailer this app can show or open.
+pub(super) fn any(m: &MetaDetails) -> bool {
+    !nuvio_core::library::is_server_item_id(Some(&m.id))
+        && m.trailers
+            .iter()
+            .any(|t| t.url.is_some() || services::home::public_trailer_url(std::slice::from_ref(t)).is_some())
+}
+
+pub(super) fn cards(m: &MetaDetails, a: &Desktop, width: f32, pad: f32, cx: &Context<Player>) -> Div {
+    let width = width - pad * 2.;
     let (card, gap, title) = if width >= 1200. {
         (280., 16., 16.)
     } else if width >= 1024. {
@@ -96,15 +102,13 @@ pub(super) fn cards(m: &MetaDetails, a: &Desktop, width: f32, cx: &Context<Playe
     } else {
         (200., 12., 12.)
     };
-    let mut rail = row().id("detail-trailers").overflow_x_scroll().gap(px(gap));
+    let mut rail = div().flex().gap(px(gap)).px(px(pad));
     let image_cache = a.data.as_ref().and_then(|d| d.images.as_ref());
-    let mut has = false;
     for (i, t) in m.trailers.iter().enumerate().take(32) {
         let browser = services::home::public_trailer_url(std::slice::from_ref(t)).is_some();
         if t.url.is_none() && !browser {
             continue;
         }
-        has = true;
         let trailer = t.clone();
         let mut thumb = div()
             .relative()
@@ -153,7 +157,15 @@ pub(super) fn cards(m: &MetaDetails, a: &Desktop, width: f32, cx: &Context<Playe
                 .on_click(cx.listener(move |v, _, _, cx| v.open_detail_trailer(trailer.clone(), cx))),
         );
     }
-    has.then(|| div().child(rail))
+    div().child(a.details_ui.rows.shelf(
+        "detail-trailers",
+        home_scroll::ShelfKey::Collection("title-trailers".into()),
+        rail,
+        &a.series_ui.page_scroll,
+        pad,
+        shell::colors(a).background_card.to_rgb_u32(),
+        cx.listener(|_, _, _, cx| cx.notify()),
+    ))
 }
 
 pub(super) fn sheet(a: &Desktop, width: f32, height: f32, cx: &Context<Player>) -> Option<Div> {

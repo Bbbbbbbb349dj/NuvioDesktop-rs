@@ -27,6 +27,7 @@ pub(crate) mod resume_launch;
 pub(crate) mod catalog_settings;
 pub(crate) mod saved_movie_watch;
 pub(crate) mod settings;
+pub(crate) mod shuffle;
 pub(crate) mod stream_policy;
 pub(crate) mod stream_search;
 pub(crate) mod sync;
@@ -293,6 +294,7 @@ pub struct Data {
     pub(crate) card_depth: poster::CardDepth,
     debrid: debrid::Debrid,
     searches: stream_search::Sessions,
+    shuffle: shuffle::Shuffles,
 }
 #[derive(Clone)]
 pub struct Catalog {
@@ -360,6 +362,7 @@ impl Data {
             client: AddonClient::new(HttpClient::new(NetConfig::default()).map_err(err)?),
             debrid: debrid::Debrid::new().map_err(err)?,
             searches: Default::default(),
+            shuffle: Default::default(),
         })
     }
     /// The same open profile with its saved preferences read again.
@@ -489,6 +492,14 @@ impl Data {
         Ok(Browse {
             rails: pages.into_iter().flatten().collect(),
             failed,
+        })
+    }
+    /// Whether an addon in use has details of titles like this one.
+    pub(crate) fn explains(&self, kind: &str, id: &str) -> bool {
+        self.addons().active_manifests().is_ok_and(|addons| {
+            addons
+                .iter()
+                .any(|addon| addon.supports_resource("meta", kind, id))
         })
     }
     pub async fn meta(&self, kind: &str, id: &str) -> Result<MetaDetails> {

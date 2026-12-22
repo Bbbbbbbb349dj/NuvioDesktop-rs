@@ -48,6 +48,19 @@ impl Data {
         Ok(self.preference(ENABLED)?.as_deref() != Some("false"))
     }
 
+    /// Whether the page of this title has comments to load.
+    pub(crate) fn offers_comments(&self, kind: &str, id: &str) -> bool {
+        matches!(
+            kind.to_ascii_lowercase().as_str(),
+            "movie" | "series" | "show" | "tv"
+        ) && target(id).is_some()
+            && configured_client().is_some()
+            && self.comments_enabled().unwrap_or(false)
+            && self
+                .saved_tracking_status()
+                .is_ok_and(|connected| connected.trakt)
+    }
+
     pub(crate) async fn trakt_comments(&self, kind: &str, id: &str, page: u32) -> Result<TraktCommentsPage> {
         self.load_trakt_comments(kind, id, page, configured_client())
             .await

@@ -92,6 +92,49 @@ pub(crate) fn plural(cx: &App, keys: [&str; 2], english: [&'static str; 2], coun
     text(cx, keys[form], english[form], &[Arg::Number(count)])
 }
 
+/// `formatRuntimeForDisplay`.
+pub(crate) fn runtime(cx: &App, raw: &str) -> Option<String> {
+    let Some(minutes) = nuvio_core::meta::parse_runtime_minutes(Some(raw)) else {
+        return Some(raw.to_owned());
+    };
+    let (hours, minutes) = (minutes / 60, minutes % 60);
+    Some(match (hours, minutes) {
+        (0, 0) => return None,
+        (0, m) => text(cx, "details_runtime_minutes_only", "%1$dm", &[Arg::Number(m)]),
+        (h, 0) => text(cx, "details_runtime_hours_only", "%1$dh", &[Arg::Number(h)]),
+        (h, m) => text(
+            cx,
+            "details_runtime_hours_minutes",
+            "%1$dh %2$dm",
+            &[Arg::Number(h), Arg::Number(m)],
+        ),
+    })
+}
+
+/// `localizedMediaStatusLabel`: whether a film or series is out, over or still to come.
+pub(crate) fn media_status(cx: &App, raw: &str, series: bool) -> String {
+    let kind = if series { "series" } else { "movie" };
+    let label =
+        status(raw).map(|(key, english)| crate::locale::tr(cx, &format!("{kind}_status_{key}"), english));
+    label.unwrap_or(raw).to_owned()
+}
+
+/// The end of the label's key, and the label in English.
+fn status(raw: &str) -> Option<(&'static str, &'static str)> {
+    Some(match raw.to_lowercase().as_str() {
+        "ended" => ("ended", "Ended"),
+        "continuing" | "returning series" => ("continuing", "Ongoing"),
+        "current" => ("current", "Current"),
+        "cancelled" | "canceled" => ("cancelled", "Cancelled"),
+        "released" => ("released", "Released"),
+        "planned" => ("planned", "Planned"),
+        "rumored" => ("rumored", "Rumored"),
+        "in production" => ("in_production", "In Production"),
+        "post production" => ("post_production", "Post Production"),
+        _ => return None,
+    })
+}
+
 const SHORT_MONTHS: [(&str, &str); 12] = [
     ("date_month_short_jan", "Jan"),
     ("date_month_short_feb", "Feb"),
