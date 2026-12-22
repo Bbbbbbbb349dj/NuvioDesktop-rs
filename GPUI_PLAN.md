@@ -2,6 +2,8 @@
 
 **Current dedicated-repository status:** [native acceptance dashboard](docs/gpui/CURRENT.md). Older M1–M17 entries below retain their original scope; newer source-only milestones are not evidence of a current packaged runtime.
 
+Person now uses actual native responsive profile/credit layouts. At two matched viewports versus fresh 0.1.44-beta captures, 40/40 measured artwork geometry edges were within 2 px, but only 33/60 measured text edges were. [Evidence, limitations and reproduction](docs/gpui/native-person.md).
+
 Source-built Windows package assembly now refuses a missing or stale, independently reviewed privacy receipt for the exact DLL set. Twenty-six packaging/helper tests passed; the diagnostic runtime remains non-distributable. [Evidence](docs/gpui/windows-runtime-privacy.md).
 
 Credential-field edits now clear stale auth errors without clearing pending-operation or confirmation status, and valid submissions release native input focus. Five isolated GPUI input/focus tests passed; the previous integrated fullscreen/auth journey is still unverified. [Details](docs/gpui/native-auth-input.md).

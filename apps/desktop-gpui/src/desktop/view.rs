@@ -443,13 +443,14 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         };
         return root.relative().child(backdrop).child(sheet);
     }
+    let person_page = matches!(&a.page, Page::People(p) if p.is_person());
     let mut page = match &a.page {
         Page::Calendar(alerts) => super::calendar::render(*alerts, a, width, height, cx),
         Page::Party => super::party::render(a, cx),
         Page::LibraryExtras(s) => super::library::view(s, a, width, height, cx),
         Page::Starting => super::startup::screen(a, cx),
         Page::Auth => super::auth::render(a, width, height, cx),
-        Page::People(page) => super::people::render(page, a, cx),
+        Page::People(page) => super::people::render(page, a, width, window, cx),
         Page::MetadataPreferences => super::people::preferences(a, cx),
         Page::Profiles(s) => super::profile_picker::render(s, a, window, cx),
         Page::EditProfile(d) => super::account_view::profile(d, a, cx),
@@ -616,6 +617,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     if a.data.is_some() {
         if !a.back.is_empty()
             && !expanded_saved
+            && !person_page
             && !settings
             && !downloads_own_header
             && !matches!(
@@ -637,6 +639,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             )
         }
         if !expanded_saved
+            && !person_page
             && !settings
             && !downloads_own_header
             && !matches!(
@@ -667,6 +670,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         && !loaded_home
         && !full_calendar
         && !full_editor
+        && !person_page
         && !matches!(a.page, Page::Starting | Page::Auth | Page::Catalog(_))
     {
         root = root.child(muted("Loading…").px_4())
@@ -694,6 +698,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     && (!full_calendar || width <= height)
                     && !full_editor
                     && !expanded_saved
+                    && !person_page
                     && !matches!(a.page, Page::Catalog(_)),
                 |e| e.overflow_y_scroll(),
             )

@@ -4,6 +4,9 @@ use super::{
     *,
 };
 use gpui::{Div, FontWeight, Role, div, px, rgb};
+use std::rc::Rc;
+mod credits;
+mod person_screen;
 use nuvio_metadata::tmdb::{
     TmdbSettingsPatch,
     metadata::{PersonDetail, TmdbEntityBrowseData, TmdbEntityKind, TmdbEntityMediaType, TmdbEntityRailType},
@@ -48,20 +51,51 @@ enum Status {
 pub(super) struct BrowsePage {
     query: Query,
     status: Status,
+    person: Option<Rc<person_screen::State>>,
+}
+impl BrowsePage {
+    pub(super) fn is_person(&self) -> bool {
+        matches!(self.query, Query::Person { .. })
+    }
 }
 
 impl Player {
     pub(super) fn open_people(&mut self, query: Query, cx: &mut Context<Self>) {
         self.start_people(query, true, cx)
     }
+    // BrowsePage is retained in the existing UI-only Arc back stack. Person's
+    // native scroll/focus handles are UI-thread objects, not worker-job data.
+    #[allow(clippy::arc_with_non_send_sync)]
     fn start_people(&mut self, query: Query, push: bool, cx: &mut Context<Self>) {
         let Some(data) = self.app().data.clone() else {
             return;
+        };
+        let person = if let Query::Person { id, .. } = &query {
+            let photo = match &self.app().page {
+                Page::Details(meta) => meta
+                    .cast
+                    .iter()
+                    .find(|p| p.tmdb_id == Some(*id))
+                    .and_then(|p| p.photo.clone()),
+                Page::People(old)
+                    if matches!(&old.query, Query::Person { id: old_id, .. } if old_id == id) =>
+                {
+                    old.person
+                        .as_ref()
+                        .filter(|state| state.owns(&data))
+                        .and_then(|state| state.initial_photo.clone())
+                }
+                _ => None,
+            };
+            Some(Rc::new(person_screen::State::new(&data, photo)))
+        } else {
+            None
         };
         self.app().navigate(
             Page::People(Arc::new(BrowsePage {
                 query: query.clone(),
                 status: Status::Loading,
+                person: person.clone(),
             })),
             push,
         );
@@ -69,6 +103,7 @@ impl Player {
             self.app().page = Page::People(Arc::new(BrowsePage {
                 query: query.clone(),
                 status: Status::Collection(items.clone()),
+                person: None,
             }));
             cx.notify();
             return;
@@ -92,14 +127,76 @@ impl Player {
                         .map(Status::Entity),
                     Query::Collection { items, .. } => Ok(Status::Collection(items.clone())),
                 };
-                Ok(result.unwrap_or_else(Status::Unavailable))
+                let status = result.unwrap_or_else(Status::Unavailable);
+                let projection = match &status {
+                    Status::Person(p) => Some(person_screen::project(p)),
+                    _ => None,
+                };
+                Ok((status, projection))
             },
             cx,
-            move |v, status, cx| {
-                v.app().page = Page::People(Arc::new(BrowsePage { query, status }));
+            move |v, (status, projection), cx| {
+                if person.as_ref().is_some_and(|state| {
+                    !v.app().data.as_ref().is_some_and(|data| state.owns(data))
+                }) {
+                    return;
+                }
+                if let Some((state, projection)) = person.as_ref().zip(projection) {
+                    *state.projection.borrow_mut() = projection;
+                }
+                v.app().page = Page::People(Arc::new(BrowsePage {
+                    query,
+                    status,
+                    person,
+                }));
                 cx.notify()
             },
         );
+    }
+
+    fn current_person(&mut self, state: &Rc<person_screen::State>) -> Option<Arc<BrowsePage>> {
+        let a = self.app();
+        let data = a.data.as_ref()?;
+        let Page::People(page) = &a.page else {
+            return None;
+        };
+        (page.person.as_ref().is_some_and(|p| Rc::ptr_eq(p, state)) && state.owns(data))
+            .then(|| page.clone())
+    }
+    fn open_person_credit(&mut self, state: &Rc<person_screen::State>, index: usize, cx: &mut Context<Self>) {
+        let Some(page) = self.current_person(state) else {
+            return;
+        };
+        let Status::Person(p) = &page.status else {
+            return;
+        };
+        let Some(item) = person_screen::credit(p, index) else {
+            return;
+        };
+        if !item.id.is_empty() && matches!(item.kind.as_str(), "movie" | "series") {
+            self.open_details(item.kind.clone(), item.id.clone(), cx);
+        }
+    }
+    fn toggle_person_bio(&mut self, state: &Rc<person_screen::State>, cx: &mut Context<Self>) {
+        if self.current_person(state).is_some() {
+            state.toggle();
+            cx.notify();
+        }
+    }
+    fn back_person(&mut self, state: &Rc<person_screen::State>, cx: &mut Context<Self>) {
+        if self.current_person(state).is_some() {
+            self.back_screen(cx);
+        }
+    }
+    fn retry_person(&mut self, state: &Rc<person_screen::State>, cx: &mut Context<Self>) {
+        if let Some(page) = self.current_person(state) {
+            self.start_people(page.query.clone(), false, cx);
+        }
+    }
+    fn person_settings(&mut self, state: &Rc<person_screen::State>, cx: &mut Context<Self>) {
+        if self.current_person(state).is_some() {
+            self.open_metadata_preferences(cx);
+        }
     }
 
     fn next_entity_page(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -311,7 +408,16 @@ fn rail_title(media: TmdbEntityMediaType, rail: TmdbEntityRailType) -> &'static 
         (TmdbEntityMediaType::Tv, TmdbEntityRailType::Recent) => "Recent series",
     }
 }
-pub(super) fn render(view: &BrowsePage, a: &Desktop, cx: &Context<Player>) -> Div {
+pub(super) fn render(
+    view: &BrowsePage,
+    a: &Desktop,
+    width: f32,
+    window: &mut Window,
+    cx: &Context<Player>,
+) -> Div {
+    if let Some(state) = &view.person {
+        return person_screen::render(view, state, a, width, window, cx);
+    }
     let mut page = col().w_full().gap(px(26.));
     match &view.status {
         Status::Loading => page
@@ -331,34 +437,8 @@ pub(super) fn render(view: &BrowsePage, a: &Desktop, cx: &Context<Player>) -> Di
                         })),
                 )
         }
-        Status::Person(p) => {
-            let mut labels = col().gap_1().child(heading(p.name.clone()));
-            for detail in [&p.known_for, &p.place_of_birth, &p.birthday, &p.deathday]
-                .into_iter()
-                .flatten()
-            {
-                labels = labels.child(muted(detail.clone()))
-            }
-            page = page.child(
-                row()
-                    .gap(px(30.))
-                    .child(artwork(a, p.profile_photo.as_deref(), 142.))
-                    .child(labels),
-            );
-            if let Some(bio) = &p.biography {
-                page = page.child(div().max_w(px(920.)).child(bio.clone()))
-            }
-            if !p.movie_credits.is_empty() {
-                page = page.child(shelf("Movies", &p.movie_credits, 0, a, cx))
-            }
-            if !p.tv_credits.is_empty() {
-                page = page.child(shelf("Series", &p.tv_credits, 1, a, cx))
-            }
-            if p.movie_credits.is_empty() && p.tv_credits.is_empty() {
-                page = page.child(muted("No credits listed."))
-            }
-            page
-        }
+        // The Person route is rendered above, using its own scroll/focus state.
+        Status::Person(_) => page.child(muted("Person view is unavailable. Reopen the person from Details.")),
         Status::Entity(data) => {
             let h = &data.header;
             let mut labels = col().gap_1().child(heading(h.name.clone()));
