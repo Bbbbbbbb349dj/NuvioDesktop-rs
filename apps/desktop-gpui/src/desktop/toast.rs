@@ -46,11 +46,11 @@ fn inline(a: &Desktop) -> bool {
 fn shows_progress(a: &Desktop) -> bool {
     match &a.page {
         Page::Starting | Page::Auth | Page::Catalog(_) | Page::Calendar(_) => true,
+        Page::Opening(_) | Page::People(_) => true,
         Page::Streams { .. } => {
             a.stream_fetch == streams::status::FetchState::Loading || a.stream_opening.is_some()
         }
-        Page::Section(Section::Search) => a.discovery.pending(&a.fields.search),
-        Page::People(page) => page.is_person(),
+        Page::Section(Section::Search) => true,
         page => library::editor_full_window(page),
     }
 }

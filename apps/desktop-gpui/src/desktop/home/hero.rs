@@ -4,12 +4,13 @@ use super::pager::{Layer, swipes, wrapped};
 use super::*;
 use crate::desktop::{
     art::Pan,
+    backdrop::{BANNER_SIDE, blurred, lag, side_shade, striped, stripes, ultrawide},
     hero_fade::HeroSlot,
-    hero_placeholder::{PlaceholderOptions, pending_kind, placeholder, shared_edge},
+    hero_placeholder::{PlaceholderOptions, pending_kind, placeholder},
     motion, shell, spatial,
 };
 use crate::locale::tr;
-use gpui::{AnyElement, Canvas, Stateful, canvas, relative};
+use gpui::{AnyElement, Stateful, canvas, relative};
 use nuvio_core::meta_screen::MetaScreenBackgroundMode as Mode;
 
 /// How far a page's picture and text move while it turns, out of the width.
@@ -17,16 +18,6 @@ const PICTURE_SHIFT: f32 = 0.055;
 const COPY_SHIFT: f32 = 0.18;
 const INK: u32 = 0xf5f7f8;
 const TEXT: f32 = 1.08;
-/// Where the Cinematic background starts to take the picture over, out of its height.
-const FEATHER: f32 = 0.58;
-const FEATHERS: u8 = 32;
-
-/// `ultrawideViewportProgress`: 0 at 16:9, 1 at 32:9.
-fn ultrawide(width: f32, height: f32) -> f32 {
-    const WIDE: f32 = 16. / 9.;
-    ((width / height.max(1.) - WIDE) / WIDE).clamp(0., 1.)
-}
-
 /// The banner's height, and the room left of its text and below it.
 pub(super) fn dimensions(width: f32, height: f32) -> (f32, f32, f32) {
     let u = ultrawide(width, height);
@@ -95,127 +86,16 @@ pub(in crate::desktop) fn persistent_background(a: &Desktop) -> Option<Div> {
     if mode == Mode::DominantColor {
         return Some(div().absolute().inset_0().bg(rgb(hero_background_color(a))));
     }
-    let mut layer = div().absolute().inset_0().bg(rgb(base_background(a)));
-    if let Some(cache) = a.data.as_ref().and_then(|d| d.images.as_ref()) {
-        let (at, _) = a.home.pager.position(Instant::now());
-        for (page, alpha) in [(at.floor(), 1.), (at.floor() + 1., at - at.floor())] {
+    let (at, _) = a.home.pager.position(Instant::now());
+    let pictures: Vec<_> = [(at.floor(), 1.), (at.floor() + 1., at - at.floor())]
+        .into_iter()
+        .filter(|(_, alpha)| *alpha > 0.)
+        .filter_map(|(page, alpha)| {
             let item = &a.home.slides[wrapped(page, a.home.slides.len())];
-            if let Some(url) = picture_of(item).filter(|_| alpha > 0.) {
-                let blurred = a.artwork.spoiler_panel(cache.clone(), url.clone(), 384, 0.);
-                let blurred = div().absolute().inset_0().child(blurred.size_full());
-                layer = layer.child(blurred.opacity(alpha));
-            }
-        }
-    }
-    let shade = |from: f32, to: f32| {
-        linear_gradient(
-            180.,
-            linear_color_stop(rgba((from * 255.) as u32), 0.),
-            linear_color_stop(rgba((to * 255.) as u32), 1.),
-        )
-    };
-    let upper = div().absolute().top_0().left_0().w_full().h(relative(0.55));
-    let lower = div().absolute().bottom_0().left_0().w_full().h(relative(0.45));
-    Some(
-        layer
-            .child(upper.bg(shade(0.34, 0.48)))
-            .child(lower.bg(shade(0.48, 0.64))),
-    )
-}
-
-/// One stripe of the picture, from `top` down, and how much of it shows.
-#[derive(Clone, Copy)]
-struct Stripe {
-    top: f32,
-    height: f32,
-    alpha: f32,
-}
-
-/// `featherArtworkMask`: in the Cinematic mode the picture fades into the page's backdrop towards its
-/// bottom. An element has one opacity, so the fade is made of stripes.
-fn stripes(height: f32, feathered: bool, scale: f32) -> Vec<Stripe> {
-    if !feathered {
-        return vec![Stripe {
-            top: 0.,
-            height,
-            alpha: 1.,
-        }];
-    }
-    let edge = |n: u8| {
-        let part = FEATHER + (1. - FEATHER) * f32::from(n) / f32::from(FEATHERS);
-        (height * part * scale).round() / scale
-    };
-    let upper = Stripe {
-        top: 0.,
-        height: edge(0),
-        alpha: 1.,
-    };
-    std::iter::once(upper)
-        .chain((0..FEATHERS).map(|n| {
-            let t = (f32::from(n) + 0.5) / f32::from(FEATHERS);
-            Stripe {
-                top: edge(n),
-                height: edge(n + 1) - edge(n),
-                alpha: 1. - t * t * t * (t * (t * 6. - 15.) + 10.),
-            }
-        }))
-        .collect()
-}
-
-/// A picture behind the banner in its stripes; `draw` gets how far a stripe is from the top.
-fn striped(stripes: &[Stripe], alpha: f32, draw: impl Fn(f32) -> Canvas<()>) -> Vec<Div> {
-    stripes
-        .iter()
-        .map(|stripe| {
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px(stripe.top))
-                .h(px(stripe.height))
-                .opacity(alpha * stripe.alpha)
-                .child(draw(stripe.top).size_full())
+            Some((picture_of(item)?, alpha))
         })
-        .collect()
-}
-
-/// The side the text is on, darkened by adjacent fills with two stops each.
-fn side_shade(stripes: Vec<Stripe>, width: f32, color: u32) -> Canvas<()> {
-    const STOPS: [(f32, f32); 7] = [
-        (0., 0.96),
-        (0.08, 0.90),
-        (0.16, 0.76),
-        (0.26, 0.54),
-        (0.36, 0.30),
-        (0.46, 0.12),
-        (0.54, 0.),
-    ];
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let scale = window.scale_factor();
-            let edge = |x| bounds.left() + px(shared_edge(bounds.origin.x, x, scale));
-            for stripe in &stripes {
-                let shade = |alpha: f32| rgba(color << 8 | (alpha * stripe.alpha * 255.).round() as u32);
-                let top = bounds.top() + px(stripe.top);
-                for pair in STOPS.windows(2) {
-                    let ((start, from), (end, to)) = (pair[0], pair[1]);
-                    let place = gpui::Bounds::from_corners(
-                        point(edge(width * start), top),
-                        point(edge(width * end), top + px(stripe.height)),
-                    );
-                    let fade = linear_gradient(
-                        90.,
-                        linear_color_stop(shade(from), 0.),
-                        linear_color_stop(shade(to), 1.),
-                    );
-                    window.paint_quad(gpui::fill(place, fade));
-                }
-            }
-        },
-    )
-    .absolute()
-    .inset_0()
+        .collect();
+    Some(blurred(a, base_background(a), &pictures))
 }
 
 /// Where the banner's parts are.
@@ -245,8 +125,8 @@ fn backdrop(
     let home = &a.home;
     let calm = 1. - ultrawide(stage.width, window.viewport_size().height.into());
     let offset = home.scrolled().min(stage.height);
-    // `heroBackdropScrollMotion`: the picture lags behind the page, grows a little and fades.
-    let growth = 1. + ((offset * 0.0001).min(0.3)) * calm;
+    // The picture lags behind the page, grows a little and fades.
+    let (behind, growth) = lag(offset, calm);
     let stretched = 1. + stage.stretch * calm / stage.backdrop.max(1.);
     let faded = if stage.backdrop > stage.height {
         (offset / stage.height).powi(2)
@@ -303,7 +183,7 @@ fn backdrop(
             };
             let pan = Pan {
                 x: -layer.offset * stage.width * PICTURE_SHIFT,
-                y: offset * 0.38 * calm,
+                y: behind,
                 zoom: growth * stretched,
                 from_top: stage.stretch > 0.01,
             };
@@ -346,7 +226,7 @@ fn backdrop(
     };
     let edge = || div().absolute().left_0().right_0();
     view.child(edge().top_0().h(px(160.)).bg(fall(0.82, 0.)))
-        .child(side_shade(stripes, full, color))
+        .child(side_shade(stripes, full, color, &BANNER_SIDE, 1.))
         .when(!cinematic, |view| {
             view.child(edge().bottom_0().h(px(300.)).bg(fall(0., 1.)))
                 .when(faded > 0., |view| {
@@ -503,7 +383,12 @@ fn dots(a: &Desktop, layers: &[Layer], pad: f32, cx: &Context<Player>) -> Option
     (count > 1).then(|| row.children((0..count).map(dot)))
 }
 
-fn round_button(id: &'static str, label: &'static str, icon: &'static str, a: &Desktop) -> Stateful<Div> {
+pub(in crate::desktop) fn round_button(
+    id: &'static str,
+    label: &'static str,
+    icon: &'static str,
+    a: &Desktop,
+) -> Stateful<Div> {
     let card = shell::colors(a).background_card.to_rgb_u32();
     div()
         .id(id)
@@ -656,18 +541,6 @@ mod tests {
         // Everything between the two shapes is in proportion, from 16:9 on.
         assert_eq!(dimensions(1920., 1080.), (640., 32., 40.));
         assert_eq!(dimensions(2880., 1080.), (860., 76., 116.));
-    }
-
-    #[test]
-    fn the_feathered_picture_has_no_gaps() {
-        let stripes = stripes(1_175., true, 1.5);
-        assert_eq!(stripes.len(), usize::from(FEATHERS) + 1);
-        for pair in stripes.windows(2) {
-            assert!((pair[0].top + pair[0].height - pair[1].top).abs() < 1e-2);
-            assert!(pair[0].alpha >= pair[1].alpha);
-        }
-        let last = stripes.last().unwrap();
-        assert!((last.top + last.height - 1_175.).abs() < 0.4 && last.alpha < 0.01);
     }
 
     #[test]

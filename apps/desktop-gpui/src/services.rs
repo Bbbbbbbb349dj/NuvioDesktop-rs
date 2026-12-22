@@ -26,7 +26,9 @@ pub(crate) mod ratings;
 pub(crate) mod resume_launch;
 pub(crate) mod catalog_settings;
 pub(crate) mod saved_movie_watch;
+pub(crate) mod search;
 pub(crate) mod settings;
+pub(crate) mod shuffle;
 pub(crate) mod stream_policy;
 pub(crate) mod stream_search;
 pub(crate) mod sync;
@@ -292,6 +294,7 @@ pub struct Data {
     debrid: debrid::Debrid,
     searches: stream_search::Sessions,
     tracking: Arc<tracking::Slot>,
+    shuffle: shuffle::Shuffles,
 }
 #[derive(Clone)]
 pub struct Catalog {
@@ -317,10 +320,8 @@ impl Rail {
         self.skip = page.skip;
     }
 }
-pub struct Browse {
-    pub rails: Vec<Rail>,
-    pub failed: usize,
-}
+/// `CATALOG_PAGE_SIZE`.
+const CATALOG_PAGE: usize = 100;
 impl Data {
     fn new(db: Arc<Database>, profile: i32, addon_profile: i32) -> Result<Self> {
         Ok(Self {
@@ -360,6 +361,7 @@ impl Data {
             debrid: debrid::Debrid::new().map_err(err)?,
             searches: Default::default(),
             tracking: Default::default(),
+            shuffle: Default::default(),
         })
     }
     /// The same open profile with its saved preferences read again.
@@ -452,7 +454,9 @@ impl Data {
             .fetch_catalog(&cat.manifest, &cat.entry, &req, None)
             .await
             .map_err(|_| "Catalog unavailable.")?;
-        let more = cat.entry.supports_extra("skip") && p.raw_item_count > 0;
+        // A full page has more behind it, whether or not the addon says so.
+        let pages = cat.entry.supports_extra("skip") || p.raw_item_count >= CATALOG_PAGE;
+        let more = pages && p.raw_item_count > 0;
         Ok(Rail {
             query: query.to_owned(),
             genre,
@@ -462,33 +466,20 @@ impl Data {
             more,
         })
     }
-    pub async fn browse(&self, query: &str) -> Result<Browse> {
-        let catalogs = self.catalogs()?;
-        let catalogs = if query.is_empty() {
-            self.home_catalogs(catalogs)?
-        } else {
-            catalogs
-        };
-        let catalogs = catalogs.into_iter().filter(|c| {
-            if query.is_empty() {
-                c.entry.shows_on_home()
-            } else {
-                c.entry.supports_extra("search")
-                    && !c
-                        .entry
-                        .extra
-                        .iter()
-                        .any(|e| e.is_required && e.name != "search" && e.name != "skip")
-            }
-        });
-        let pages: Vec<_> = stream::iter(catalogs.map(|c| self.page(c, query, None, 0)))
-            .buffered(4)
-            .collect()
-            .await;
-        let failed = pages.iter().filter(|p| p.is_err()).count();
-        Ok(Browse {
-            rails: pages.into_iter().flatten().collect(),
-            failed,
+    /// Every row Home has, at once.
+    #[cfg_attr(not(test), allow(dead_code, reason = "Home loads its rows one by one"))]
+    pub async fn browse(&self) -> Result<Vec<Rail>> {
+        let catalogs = self.home_catalogs(self.catalogs()?)?;
+        let shown = catalogs.into_iter().filter(|c| c.entry.shows_on_home());
+        let pages = stream::iter(shown.map(|c| self.page(c, "", None, 0))).buffered(4);
+        pages.collect::<Vec<_>>().await.into_iter().collect()
+    }
+    /// Whether an addon in use has details of titles like this one.
+    pub(crate) fn explains(&self, kind: &str, id: &str) -> bool {
+        self.addons().active_manifests().is_ok_and(|addons| {
+            addons
+                .iter()
+                .any(|addon| addon.supports_resource("meta", kind, id))
         })
     }
     pub async fn meta(&self, kind: &str, id: &str) -> Result<MetaDetails> {

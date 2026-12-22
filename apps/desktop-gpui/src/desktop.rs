@@ -11,6 +11,7 @@ mod auth_interaction;
 mod auth_semantics;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod auth_semantics_checks;
+mod backdrop;
 mod calendar;
 pub(crate) mod caption_sync;
 mod catalog;
@@ -55,6 +56,7 @@ pub(crate) mod playback_navigation;
 pub(crate) mod playback_subtitles;
 mod poster_actions;
 mod poster_card;
+mod poster_grid;
 mod player_drawers;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 use player_drawers::drawer_source;
@@ -70,6 +72,7 @@ mod scrollbar;
 mod series;
 mod settings;
 mod shell;
+mod shuffle;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod smoke;
 mod smooth_scroll;
@@ -82,13 +85,14 @@ mod streams;
 mod stretch;
 mod text_field;
 mod toast;
+mod tooltip;
 mod topbar;
 mod usenet;
 mod view;
 mod zoom_menu;
 use crate::{
     Player,
-    services::{self, Browse, Data, Host, Rail},
+    services::{self, Data, Host, Rail},
 };
 pub(crate) use account_sync::settle_accounts;
 use futures::FutureExt;
@@ -162,6 +166,7 @@ enum Page {
     Auth,
     Profiles(ProfileState),
     Section(Section),
+    Opening(Arc<details::open::Opening>),
     Details(Arc<MetaDetails>),
     Streams {
         meta: Arc<MetaDetails>,
@@ -332,6 +337,11 @@ pub struct Desktop {
     preview: poster_preview::Preview,
     hovers: poster_card::Hovers,
     covers: library::folder_card::Covers,
+    /// The open title's page, the button the pointer rests on, and the sheet that shuffles it.
+    details_ui: details::Ui,
+    titles: Vec<details::kept::Kept>,
+    tip: tooltip::Tip,
+    shuffle: Option<shuffle::Sheet>,
     /// The actions of the card that was lifted off its row.
     zoom: Option<zoom_menu::ZoomMenu>,
     /// What had the keyboard before they opened, once they have closed.
@@ -445,6 +455,10 @@ impl Desktop {
             preview: Default::default(),
             hovers: Default::default(),
             covers: Default::default(),
+            details_ui: Default::default(),
+            titles: Vec::new(),
+            tip: Default::default(),
+            shuffle: None,
             zoom: None,
             focus_return: None,
             hold: None,

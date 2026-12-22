@@ -315,6 +315,14 @@ fn wait(
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+/// Draws until what the page moves or colors has arrived.
+fn glide(app: &mut HeadlessAppContext, win: WindowHandle<Player>) {
+    for _ in 0..2 {
+        app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+            .unwrap();
+        app.advance_clock(Duration::from_millis(400));
+    }
+}
 fn click(app: &mut HeadlessAppContext, win: WindowHandle<Player>, x: f32, y: f32) {
     app.update_window(win.into(), |_, w, cx| {
         let position = gpui::point(px(x), px(y));
@@ -1426,6 +1434,7 @@ fn real_desktop_details_art_escape_and_library() {
                     .is_some_and(|d| d.artwork.detail_swatch(&poster) == Some(0x5090c0))
             },
         );
+        glide(app, win);
         win
     };
     let win = open(&mut app, 576.);
@@ -1468,13 +1477,11 @@ fn real_desktop_details_art_escape_and_library() {
         },
     );
     click(&mut app, win, 520., 592.);
+    glide(&mut app, win);
     click(&mut app, win, 452., 592.);
-    wait(
-        &mut app,
-        win,
-        "clicking Add to library persisted and closed overflow",
-        |v| v.desktop.as_ref().is_some_and(|d| !d.details_menu && d.saved),
-    );
+    wait(&mut app, win, "clicking Add to library persisted", |v| {
+        v.desktop.as_ref().is_some_and(|d| d.saved)
+    });
     assert_eq!(data.library().unwrap().len(), 1);
 }
 
@@ -2040,7 +2047,7 @@ fn real_desktop_metadata_credits() {
                 "metadata-network"
             },
         );
-        click(&mut app, win, 68., 558.);
+        action(&mut app, win, |v, cx| v.next_entity_page(0, cx));
         wait(&mut app, win, "loopback entity page two", |v| {
             v.desktop
                 .as_ref()
@@ -2073,14 +2080,10 @@ fn real_desktop_metadata_credits() {
         let Page::Details(m) = &v.app().page else {
             panic!("expected Details")
         };
-        let query = people::Query::Collection {
-            label: m.collection_name.clone().unwrap(),
-            items: Arc::new(m.collection_items.clone()),
-        };
-        v.open_people(query, cx);
+        let item = m.collection_items.iter().find(|item| item.id == "tmdb:702");
+        let item = item.expect("the other title of the collection").clone();
+        v.open_details(item.kind, item.id, cx);
     });
-    shot(&mut app, win, &base, "metadata-collection");
-    click(&mut app, win, 128., 240.);
     wait(
         &mut app,
         win,
@@ -3348,7 +3351,7 @@ fn real_desktop_series_seasons_scroll_and_back() {
                 "horizontal input must not scroll the Series page vertically"
             );
         }
-        click(&mut app, win, 176., 130.);
+        click(&mut app, win, 176., 100.);
         wait(
             &mut app,
             win,

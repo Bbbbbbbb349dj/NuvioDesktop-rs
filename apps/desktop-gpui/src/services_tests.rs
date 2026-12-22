@@ -81,9 +81,8 @@ async fn real_http_catalog_to_player_identity_to_sqlite_resume() {
     let url = format!("{base}/manifest.json");
     let manifest = d.client.fetch_manifest(&url, true).await.unwrap();
     d.addons().install_inspected(manifest, true).unwrap();
-    let b = d.browse("").await.unwrap();
-    assert_eq!(b.failed, 0);
-    let card = &b.rails[0].items[0];
+    let rows = d.browse().await.unwrap();
+    let card = &rows[0].items[0];
     let m = d.meta(&card.kind, &card.id).await.unwrap();
     assert_eq!(m.name, "Fixture movie");
     assert!(d.toggle_save(&m).unwrap());

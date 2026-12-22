@@ -37,7 +37,6 @@ impl Desktop {
         self.hovers = Default::default();
         self.page_mover = Default::default();
         self.discovery.clear_menu();
-        self.comments = Default::default();
         if !matches!(page, Page::Section(Section::Home)) {
             self.resume_launch.leave_home();
             if matches!(self.page, Page::Section(Section::Home)) {
@@ -74,12 +73,16 @@ impl Desktop {
         if let Page::LibraryExtras(library::Screen::SavedSection(section)) = &mut self.page {
             section.reset_actions();
         }
-        if push {
+        // A title that was still loading is not a page to come back to.
+        if push && !matches!(self.page, Page::Opening(_)) {
             if self.back.len() >= 16 {
                 self.back.remove(0);
             }
-            self.back.push(self.page.clone())
+            self.back.push(self.page.clone());
+            self.keep_title();
         }
+        self.forget_titles();
+        self.comments = Default::default();
         self.fields.focus = None;
         self.fields.marked = None;
         self.switcher.close();
@@ -87,6 +90,9 @@ impl Desktop {
             self.topbar_hovered = false;
         }
         self.details_menu = false;
+        self.details_ui = Default::default();
+        self.tip = Default::default();
+        self.shuffle = None;
         self.series_ui.season_menu = None;
         self.notice = None;
         self.panes.clear();
@@ -126,7 +132,10 @@ impl Player {
         // A tab keeps what it showed; only what changed since then is read again.
         match s {
             Section::Home => self.show_home(cx),
-            Section::Search => self.resume_search(cx),
+            Section::Search => {
+                a.discovery.open();
+                self.resume_search(cx)
+            }
             Section::Library => self.refresh_library(cx),
             Section::History => self.load_local_history(d, cx),
             Section::Addons => self.job(async move { d.addon_list() }, cx, |v, rows, _| {
@@ -187,14 +196,6 @@ impl Player {
         }
     }
 
-    pub(super) fn show_rails(&mut self, b: Browse) {
-        let a = self.app();
-        a.discovery.rails = b.rails.into_iter().map(Arc::new).collect();
-        if b.failed != 0 {
-            a.notice = Some(format!("{} catalog requests failed.", b.failed))
-        }
-    }
-
     pub(super) fn back_screen(&mut self, cx: &mut Context<Self>) {
         if self.dismiss_saved_section_actions(cx) {
             return;
@@ -209,16 +210,15 @@ impl Player {
             let home = matches!(p, Page::Section(Section::Home));
             let restored = match &p {
                 Page::Details(m) => {
-                    let same_stream_owner = matches!(&a.page, Page::Streams { meta, .. }
-                        if meta.kind == m.kind && meta.id == m.id);
-                    if !same_stream_owner {
+                    let kept = a.kept_title(m);
+                    if kept.is_none() {
                         a.season = series::initial_season(m, None);
                         a.series_ui = Default::default();
                         a.description_expanded = false;
+                        a.details = Default::default();
+                        a.saved = false;
                     }
-                    a.details = Default::default();
-                    a.saved = false;
-                    a.data.clone().map(|data| (data, m.clone()))
+                    a.data.clone().map(|data| (data, m.clone(), kept))
                 }
                 _ => None,
             };
@@ -249,7 +249,8 @@ impl Player {
                 self.refresh_saved_section(cx)
             } else if matches!(self.app().page, Page::Section(Section::Library)) {
                 self.refresh_library(cx)
-            } else if let Some((data, title)) = restored {
+            } else if let Some((data, title, kept)) = restored {
+                self.restore_title(kept, cx);
                 self.job(
                     async move {
                         let saved = data

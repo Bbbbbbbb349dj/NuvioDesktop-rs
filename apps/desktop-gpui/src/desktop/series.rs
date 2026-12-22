@@ -208,7 +208,8 @@ fn size(width: f32) -> Size {
 }
 
 fn art(a: &Desktop, url: Option<&str>, width: f32, height: f32, radius: f32, blur: bool) -> Div {
-    div().absolute().inset_0().bg(rgb(0x222222)).when_some(
+    let ground = div().absolute().inset_0().rounded(px(radius)).bg(rgb(0x222222));
+    ground.when_some(
         a.data.as_ref().and_then(|d| d.images.clone()).zip(url),
         |art, (cache, url)| {
             let frame = if blur {
@@ -221,7 +222,7 @@ fn art(a: &Desktop, url: Option<&str>, width: f32, height: f32, radius: f32, blu
     )
 }
 
-fn fade(height: f32) -> Div {
+fn fade(height: f32, radius: f32) -> Div {
     let mut gradient = div().absolute().inset_0();
     for (from, to, start, end) in [
         (0.42, 0.56, 0, 51),
@@ -240,7 +241,8 @@ fn fade(height: f32) -> Div {
                     180.,
                     linear_color_stop(rgba(start), 0.),
                     linear_color_stop(rgba(end), 1.),
-                )),
+                ))
+                .when(to >= 1., |piece| piece.rounded_b(px(radius))),
         );
     }
     gradient
@@ -381,7 +383,7 @@ fn card(
                 .h(px(s.h))
                 .overflow_hidden()
                 .child(image)
-                .when(!list, |el| el.child(fade(s.h))),
+                .when(!list, |el| el.child(fade(s.h, r))),
         )
         .child(copy);
     if list && (ep.season.is_some() || ep.episode.is_some()) {
@@ -524,7 +526,7 @@ fn card(
                     .line_clamp(2)
                     .child(name.clone());
                 let mut parts: Vec<_> = image.into_iter().collect();
-                parts.push(fade(height).into_any_element());
+                parts.push(fade(height, r * scale).into_any_element());
                 parts.push(caption.into_any_element());
                 parts
             };
@@ -660,7 +662,7 @@ pub(super) fn render(a: &Desktop, m: &Arc<MetaDetails>, width: f32, pad: f32, cx
                     .rounded(px(poster_r))
                     .overflow_hidden()
                     .child(art(a, season_image(m, n), poster_w, poster_h, poster_r, false))
-                    .child(fade(poster_h))
+                    .child(fade(poster_h, poster_r))
                     .child(
                         div()
                             .absolute()

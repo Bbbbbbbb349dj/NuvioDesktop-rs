@@ -24,6 +24,22 @@ pub(crate) fn resumed(catalog: &Catalog) -> Option<&str> {
     (catalog.entry.id == RESUME).then_some(catalog.entry.name.as_str())
 }
 
+fn blank(address: &str) -> AddonManifest {
+    AddonManifest {
+        id: "server".into(),
+        name: String::new(),
+        description: String::new(),
+        version: String::new(),
+        logo_url: None,
+        resources: Vec::new(),
+        types: Vec::new(),
+        id_prefixes: Vec::new(),
+        catalogs: Vec::new(),
+        behavior_hints: AddonBehaviorHints::default(),
+        transport_url: address.into(),
+    }
+}
+
 /// The catalog's key is `server:<connection>:<library>`, as the release saves it.
 fn catalog(server: &ServerConnection, id: &str, name: String, pages: bool) -> Catalog {
     let skip = AddonExtraProperty {
@@ -35,17 +51,8 @@ fn catalog(server: &ServerConnection, id: &str, name: String, pages: bool) -> Ca
     };
     Catalog {
         manifest: AddonManifest {
-            id: "server".into(),
             name: provider_name(&server.provider_id).into(),
-            description: String::new(),
-            version: String::new(),
-            logo_url: None,
-            resources: Vec::new(),
-            types: Vec::new(),
-            id_prefixes: Vec::new(),
-            catalogs: Vec::new(),
-            behavior_hints: AddonBehaviorHints::default(),
-            transport_url: format!("{SCHEME}{}", server.id),
+            ..blank(&format!("{SCHEME}{}", server.id))
         },
         entry: AddonCatalog {
             kind: server.id.clone(),
@@ -195,21 +202,13 @@ impl Data {
             && page
                 .total_count
                 .map_or(loaded >= PAGE, |total| next < total.max(0) as usize);
-        let manifests = if session.connection.use_catalog_metadata {
-            self.addons().active_manifests().map_err(err)?
-        } else {
-            Vec::new()
-        };
+        let manifests = self.manifests_for(&session)?;
         let items: Vec<_> = page
             .items
             .into_iter()
             .filter_map(|title| preview(title, &session, &manifests))
             .collect();
-        let own = items
-            .iter()
-            .map(|item| &item.id)
-            .filter(|id| ServerItemRef::is_server_id(Some(id)));
-        self.engines.servers.list(own.cloned());
+        self.list_server_titles(&items);
         Ok(Rail {
             query: String::new(),
             genre: None,
@@ -221,9 +220,75 @@ impl Data {
     }
 }
 
+impl Data {
+    /// The addons that may know the titles of this server, where the profile wants their details.
+    pub(super) fn manifests_for(&self, session: &ServerSession) -> Result<Vec<AddonManifest>> {
+        if !session.connection.use_catalog_metadata {
+            return Ok(Vec::new());
+        }
+        self.addons().active_manifests().map_err(err)
+    }
+
+    /// Titles that were shown can be opened.
+    pub(super) fn list_server_titles(&self, items: &[MetaPreview]) {
+        let own = items
+            .iter()
+            .map(|item| &item.id)
+            .filter(|id| ServerItemRef::is_server_id(Some(id)));
+        self.engines.servers.list(own.cloned());
+    }
+
+    /// `titleLibraries` as Discover lists them.
+    pub(crate) fn server_sources(&self) -> Result<Vec<crate::services::search::Source>> {
+        let servers = self.server_records()?;
+        let sources = self.server_catalogs()?.into_iter().filter_map(|row| {
+            let server = servers
+                .iter()
+                .find(|server| Some(server.id.as_str()) == connection(&row))?;
+            let library = server
+                .libraries
+                .iter()
+                .find(|library| library.id == row.entry.id)?;
+            let titles = matches!(library.kind, ServerMediaKind::Movie | ServerMediaKind::Series);
+            titles.then(|| crate::services::search::Source {
+                key: catalog_key(&row),
+                kind: library.kind.content_type().to_owned(),
+                provider: format!("{} · {}", row.manifest.name, text(&server.name, "")),
+                catalog: row,
+            })
+        });
+        Ok(sources.collect())
+    }
+}
+
+/// The row of what a server found.
+pub(crate) fn found(section: super::SearchSection, title: String) -> Rail {
+    let kind = section.kind.content_type();
+    let mut manifest = blank(SCHEME);
+    manifest.transport_url.push_str(&section.connection);
+    Rail {
+        query: String::new(),
+        genre: None,
+        skip: 0,
+        more: false,
+        items: section.items,
+        catalog: Catalog {
+            manifest,
+            entry: AddonCatalog {
+                kind: section.connection,
+                id: format!("search:{kind}"),
+                name: title,
+                extra: Vec::new(),
+                extra_required: Vec::new(),
+                show_in_home: None,
+            },
+        },
+    }
+}
+
 /// `catalogPreview`: a title as the server knows it or, where the profile wants that, by the id under
 /// which its addons know it.
-fn preview(
+pub(super) fn preview(
     title: nuvio_engines::servers::models::ServerTitle,
     session: &ServerSession,
     manifests: &[AddonManifest],

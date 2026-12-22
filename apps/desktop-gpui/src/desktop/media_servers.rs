@@ -155,15 +155,8 @@ impl Player {
                 Ok((meta, saved, detail))
             },
             cx,
-            |v, (meta, saved, detail), _| {
-                let a = v.app();
-                a.season = super::series::initial_season(&meta, detail.target.as_deref());
-                a.series_ui = Default::default();
-                a.series_ui.reveal_target.set(true);
-                a.details = detail;
-                a.saved = saved;
-                a.description_expanded = false;
-                a.navigate(Page::Details(Arc::new(meta)), true);
+            |v, (meta, saved, detail), cx| {
+                v.show_title(meta, saved, detail, true, cx);
             },
         )
     }

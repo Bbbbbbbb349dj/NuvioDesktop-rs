@@ -2,9 +2,9 @@
 //! catalog knows at once, and its details a moment later.
 use super::*;
 use crate::locale::tr;
-use crate::locale_format::{Arg, release_date, text};
+use crate::locale_format::{media_status, release_date, runtime};
 use gpui::App;
-use nuvio_core::meta::{MetaExternalRating, parse_runtime_minutes};
+use nuvio_core::meta::MetaExternalRating;
 use services::ratings::{BannerMeta, BannerRatings};
 use std::collections::HashMap;
 
@@ -98,42 +98,7 @@ fn given(value: Option<&String>) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-/// `formatRuntimeForDisplay`.
-fn runtime(raw: &str, cx: &App) -> Option<String> {
-    let Some(minutes) = parse_runtime_minutes(Some(raw)) else {
-        return Some(raw.to_owned());
-    };
-    let (hours, minutes) = (minutes / 60, minutes % 60);
-    Some(match (hours, minutes) {
-        (0, 0) => return None,
-        (0, m) => text(cx, "details_runtime_minutes_only", "%1$dm", &[Arg::Number(m)]),
-        (h, 0) => text(cx, "details_runtime_hours_only", "%1$dh", &[Arg::Number(h)]),
-        (h, m) => text(
-            cx,
-            "details_runtime_hours_minutes",
-            "%1$dh %2$dm",
-            &[Arg::Number(h), Arg::Number(m)],
-        ),
-    })
-}
-
-/// `localizedMediaStatusLabel`: the end of the label's key, and the label in English.
-fn status(raw: &str) -> Option<(&'static str, &'static str)> {
-    Some(match raw.to_lowercase().as_str() {
-        "ended" => ("ended", "Ended"),
-        "continuing" | "returning series" => ("continuing", "Ongoing"),
-        "current" => ("current", "Current"),
-        "cancelled" | "canceled" => ("cancelled", "Cancelled"),
-        "released" => ("released", "Released"),
-        "planned" => ("planned", "Planned"),
-        "rumored" => ("rumored", "Rumored"),
-        "in production" => ("in_production", "In Production"),
-        "post production" => ("post_production", "Post Production"),
-        _ => return None,
-    })
-}
-
-pub(super) fn capitalized(word: &str) -> String {
+pub(in crate::desktop) fn capitalized(word: &str) -> String {
     let mut rest = word.chars();
     let first = rest.next().into_iter().flat_map(char::to_uppercase);
     first.chain(rest).collect()
@@ -240,13 +205,11 @@ pub(super) fn lines(a: &Desktop, item: &MetaPreview, ink: u32, cx: &App) -> Div 
     let rated_first = facts.rated_first();
     let mut first = vec![word(kind)];
     first.extend(facts.genre.map(|genre| div().min_w_0().truncate().child(genre)));
-    first.extend(facts.runtime.and_then(|raw| runtime(&raw, cx)).map(word));
+    first.extend(facts.runtime.and_then(|raw| runtime(cx, &raw)).map(word));
     first.extend(facts.released.map(|raw| word(release_date(cx, &raw))));
-    let state = facts.status.map(|raw| {
-        let kind = if facts.series { "series" } else { "movie" };
-        let label = status(&raw).map(|(key, english)| tr(cx, &format!("{kind}_status_{key}"), english));
-        label.unwrap_or(&raw).to_uppercase()
-    });
+    let state = facts
+        .status
+        .map(|raw| media_status(cx, &raw, facts.series).to_uppercase());
     let badges: Vec<_> = facts.age_rating.into_iter().chain(state).collect();
     let mut second = Vec::new();
     if !badges.is_empty() {
@@ -328,7 +291,6 @@ mod tests {
         assert_eq!(known.released.as_deref(), Some("2026"));
         assert_eq!(known.language.as_deref(), Some("EN"));
         assert_eq!(known.imdb.as_deref(), Some("7.4"));
-        assert_eq!(status(known.status.as_deref().unwrap()).unwrap().1, "Ongoing");
         assert!(!known.rated_first());
         meta.ratings.push(MetaExternalRating {
             source: "trakt".into(),
