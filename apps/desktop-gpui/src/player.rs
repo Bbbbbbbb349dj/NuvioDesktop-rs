@@ -343,8 +343,10 @@ pub struct Output {
     pub subtitles: Option<Arc<SubtitlePanel>>,
     pub caption_result: Option<(u64, bool)>,
     pub frame: Option<Arc<RenderImage>>,
-    /// The video's shape once a `VideoSurface` shows it, which then has no `frame`.
+    /// The video's shape once libmpv fills the window with it. A `VideoSurface` has no `frame`.
     pub surface: Option<[i32; 2]>,
+    /// `frame` is as large as the window, and stays on the graphics card (`shared_video.rs`).
+    pub shared: bool,
     pub playback: Arc<PlayerPlaybackSnapshot>,
     pub error: Option<&'static str>,
     /// Why the source ended, when it is the source that failed.
@@ -368,6 +370,9 @@ pub struct Broken {
 impl Output {
     /// The video's shape once its first picture is there.
     pub fn picture(&self) -> Option<[i32; 2]> {
+        if self.shared && self.frame.is_none() {
+            return None;
+        }
         self.surface.or_else(|| {
             let size = self.frame.as_ref()?.size(0);
             Some([size.width.0, size.height.0])
@@ -811,6 +816,66 @@ fn note(log: &mut MpvErrorLog, event: &MpvEvent) {
     }
 }
 
+/// Draws until the video ends, and then says so. It is over earlier when GPUI cannot use the pictures.
+#[cfg(target_os = "linux")]
+fn show_shared(
+    mut stage: crate::shared_video::Stage,
+    size: &Mutex<Option<[i32; 2]>>,
+    pending: &mut signal::Receiver<()>,
+    wake: &signal::Sender<()>,
+    delivery: &Delivery,
+    output: &watch::Sender<Output>,
+    diagnostics: bool,
+) -> Result<bool> {
+    let started = Instant::now();
+    let mut metrics = diagnostics.then(crate::render_metrics::RenderMetrics::default);
+    while pending.blocking_recv().is_some() {
+        if stage.refused() {
+            return Ok(false);
+        }
+        let Some([width, height]) = *size.lock().unwrap() else {
+            break;
+        };
+        if width <= 0 || height <= 0 || !delivery.should_draw() {
+            stage.skip()?;
+            continue;
+        }
+        let tick = Instant::now();
+        match stage.draw([width, height]) {
+            Ok(Some(image)) => {
+                if let Some(stats) = &mut metrics {
+                    if stats.frames == 0 {
+                        let after = started.elapsed().as_millis();
+                        eprintln!("First shared picture {width}x{height} after {after} ms");
+                    }
+                    stats.record(0, tick.elapsed());
+                }
+                delivery.published(image.id);
+                output.send_modify(|state| state.frame = Some(image));
+            }
+            // All of them are on their way to the screen, and it has to be drawn all the same.
+            Ok(None) => {
+                thread::sleep(Duration::from_millis(3));
+                let _ = wake.try_send(());
+            }
+            Err(why) => {
+                log::warn!("video goes through the processor: {why}");
+                return Ok(false);
+            }
+        }
+    }
+    if let Some(stats) = metrics {
+        eprintln!(
+            "Shared pictures: frames={} draw-total-ms={} draw-max-us={} draw-buckets={:?}",
+            stats.frames,
+            stats.busy.as_millis(),
+            stats.slowest.as_micros(),
+            stats.buckets
+        );
+    }
+    Ok(true)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn play(
     mut cfg: PlayerInitConfig,
@@ -863,21 +928,34 @@ fn play(
     #[cfg(test)]
     profile.extra_options.push(("ao".into(), "null".into()));
     let without_hwdec = std::env::var("NUVIO_GPUI_HWDEC").as_deref() == Ok("no");
+    // Frames that go through the processor have to be there. mpv can select a copy-capable
+    // hardware decoder, with software fallback on unsupported hosts.
+    let copying_decoder = if cfg.decoder_priority == nuvio_core::DecoderPriority::Software || without_hwdec {
+        "no"
+    } else {
+        "auto-copy"
+    };
     #[cfg(windows)]
     if let Some(surface) = &surface {
         profile.unified_memory_gpu = surface.prepare();
         profile.shader_cache_dir = crate::services::shader_cache();
         profile.d3d11_available = true;
     }
-    if surface.is_none() {
-        // The portable renderer needs CPU-visible frames. mpv can select a
-        // copy-capable hardware decoder, with software fallback on unsupported hosts.
-        let hwdec = if cfg.decoder_priority == nuvio_core::DecoderPriority::Software || without_hwdec {
-            "no"
-        } else {
-            "auto-copy"
-        };
-        profile.extra_options.push(("hwdec".into(), hwdec.into()));
+    #[cfg(target_os = "linux")]
+    let on_card = surface.is_none() && crate::shared_video::wanted();
+    #[cfg(not(target_os = "linux"))]
+    let on_card = false;
+    if on_card {
+        profile.shader_cache_dir = crate::services::shader_cache();
+        // As the release has them on Linux.
+        profile
+            .extra_options
+            .push(("gpu-hwdec-interop".into(), "auto".into()));
+    }
+    if surface.is_none() && !on_card {
+        profile
+            .extra_options
+            .push(("hwdec".into(), copying_decoder.into()));
     } else if without_hwdec {
         profile.extra_options.push(("hwdec".into(), "no".into()));
     }
@@ -889,6 +967,8 @@ fn play(
     .map_err(|_| "Could not initialize libmpv.")?;
     let session = Arc::new(session);
     let windowed = surface.is_some();
+    // Whether the renderer's pictures stay on the graphics card.
+    let shared = AtomicBool::new(on_card);
 
     // mpv/render.h: creation, draws and destruction share one thread. Never
     // wait on a synchronous mpv client call from that thread.
@@ -898,10 +978,46 @@ fn play(
         let target = &size;
         let client = &*session;
         let callback = wake.clone();
+        let sharing = &shared;
         let draw = move || -> Result<()> {
+            #[allow(unused_mut)]
+            let mut refused = false;
+            #[cfg(target_os = "linux")]
+            if sharing.load(Ordering::Acquire) {
+                if let Ok(stage) = crate::shared_video::Stage::new(client, callback.clone()) {
+                    if ready.send(()).is_err() {
+                        return Ok(());
+                    }
+                    if show_shared(
+                        stage,
+                        target,
+                        &mut pending,
+                        &callback,
+                        &delivery,
+                        output,
+                        diagnostics,
+                    )? {
+                        return Ok(());
+                    }
+                    // GPUI cannot use them.
+                    sharing.store(false, Ordering::Release);
+                    delivery.forget();
+                    output.send_modify(|state| state.frame = None);
+                    refused = true;
+                } else {
+                    sharing.store(false, Ordering::Release);
+                }
+            }
+            let _ = sharing;
             let video = SoftwareRenderer::attach(client, callback)
                 .map_err(|_| "This libmpv build cannot render software video.")?;
-            if ready.send(()).is_err() {
+            if refused {
+                // libmpv let go of the video with the renderer it had, and needs another decoder.
+                #[cfg(target_os = "linux")]
+                for command in [["set", "hwdec", copying_decoder].as_slice(), &["cycle", "video"]] {
+                    client.command_async(command);
+                }
+            } else if ready.send(()).is_err() {
                 return Ok(());
             }
             let mut first = true;
@@ -974,6 +1090,9 @@ fn play(
             if !windowed {
                 attached.recv().map_err(|_| "Could not attach video.")?;
             }
+            if on_card && !shared.load(Ordering::Acquire) {
+                session.set_string("hwdec", copying_decoder);
+            }
             if let Some(prefs) = track_preferences.as_ref()
                 && !prefs.audio_targets.is_empty()
             {
@@ -1018,6 +1137,7 @@ fn play(
             let mut base_speed = None;
             let mut active_hold = 0;
             let mut resize_mode = None;
+            let mut was_on_card = false;
             let mut log = MpvErrorLog::default();
             loop {
                 // Bound a drain so sustained input cannot starve the decoder event loop.
@@ -1188,7 +1308,7 @@ fn play(
                         }
                         refresh = true;
                         let (w, h) = session.video_size();
-                        if windowed && w > 0 && h > 0 {
+                        if (windowed || shared.load(Ordering::Acquire)) && w > 0 && h > 0 {
                             display_size = [w, h];
                             output.send_if_modified(|out| out.surface.replace([w, h]).is_none());
                         }
@@ -1222,8 +1342,21 @@ fn play(
                 // A resize must wake the render thread even while paused. Never
                 // hold a viewport or extent lock while asking libmpv to draw.
                 let target = *viewport.borrow_and_update();
-                if windowed {
-                    // Its window has the size; only how the picture fills it is libmpv's.
+                let on_card = shared.load(Ordering::Acquire);
+                if was_on_card != on_card {
+                    was_on_card = on_card;
+                    if !on_card {
+                        // From here on GPUI fits the frames into the window.
+                        resize_mode = None;
+                        session.set_resize_mode(nuvio_core::ResizeMode::Fit);
+                    }
+                    output.send_modify(|out| {
+                        out.shared = on_card;
+                        out.surface = out.surface.filter(|_| on_card);
+                    });
+                }
+                if windowed || on_card {
+                    // libmpv fills the window. How it does that is its part, too.
                     if let Some(mode) = target.map(|target| target.mode())
                         && resize_mode.replace(mode) != Some(mode)
                     {
@@ -1232,6 +1365,8 @@ fn play(
                 }
                 let extent = if windowed {
                     None
+                } else if on_card && let Some(target) = target.filter(|_| display_size[0] > 0) {
+                    Some(target.pixels())
                 } else if visible_captions {
                     frame_extent_with_captions(display_size, target)
                 } else {

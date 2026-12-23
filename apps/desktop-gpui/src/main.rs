@@ -23,6 +23,8 @@ mod pointer;
 mod presentation;
 mod render_metrics;
 mod services;
+#[cfg(target_os = "linux")]
+mod shared_video;
 mod shortcuts;
 mod ui_scale;
 mod video_surface;

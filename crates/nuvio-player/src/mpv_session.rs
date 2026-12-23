@@ -491,6 +491,58 @@ impl SoftwareRenderer {
     }
 }
 
+/// Thread-bound libmpv OpenGL surface, for a host that draws into textures of its own. Draw and drop
+/// it with the same context current.
+#[cfg(target_os = "linux")]
+pub struct OpenGlRenderer {
+    context: crate::mpv_ffi::render::Context,
+    // libmpv keeps the pointer it was given.
+    _device: Box<crate::mpv_ffi::DrmParams>,
+}
+
+/// How libmpv finds an OpenGL function by its name.
+#[cfg(target_os = "linux")]
+pub type OpenGlResolver =
+    unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char) -> *mut std::ffi::c_void;
+
+#[cfg(target_os = "linux")]
+impl OpenGlRenderer {
+    /// Attach to a prepared session. `render_node` is the graphics card that the context is on, for
+    /// hardware decoding.
+    ///
+    /// # Safety
+    ///
+    /// An OpenGL context is current on this thread for every call, the drop included. `resolve` gives
+    /// its functions, and `render_node` stays open for as long as the renderer.
+    pub unsafe fn attach(
+        session: &MpvSession,
+        wake: tokio::sync::mpsc::Sender<()>,
+        resolve: OpenGlResolver,
+        render_node: std::os::fd::BorrowedFd<'_>,
+    ) -> Result<Self, PlayerError> {
+        use crate::mpv_ffi::{DrmParams, RenderDisplay, render::Context};
+        use std::os::fd::AsRawFd;
+        let mut device = Box::new(DrmParams::render_node(render_node.as_raw_fd()));
+        let pointer = std::ptr::NonNull::from(&mut *device).cast();
+        let display = Some((RenderDisplay::Drm, pointer));
+        let context = Context::opengl(session.render_handle()?, wake, resolve, display)?;
+        Ok(Self {
+            context,
+            _device: device,
+        })
+    }
+
+    /// Acknowledge a redraw without drawing.
+    pub fn skip(&self) -> Result<(), PlayerError> {
+        self.context.skip()
+    }
+
+    /// Draw into a framebuffer whose first row is the picture's.
+    pub fn draw(&self, framebuffer: i32, size: [i32; 2], internal_format: i32) -> Result<(), PlayerError> {
+        self.context.draw_gl_as(framebuffer, size, internal_format, false)
+    }
+}
+
 /// One libmpv playback session.
 pub struct MpvSession {
     // The Linux render context must keep its mpv_handle alive even if the host times out
@@ -830,7 +882,7 @@ impl MpvSession {
     }
 
     /// Async mpv command (macOS speed-change audio flush, player_bridge.mm:2243).
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn command_async(&self, args: &[&str]) {
         self.with(|handle| {
             let _ = handle.command_async(0, args);

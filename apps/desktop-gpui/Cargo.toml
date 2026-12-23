@@ -75,6 +75,8 @@ windows = { version = "0.62", features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
+gpui_renderer_wgpu = "=0.3.0"
+libloading = "0.8"
 
 [profile.dev]
 debug = 0
@@ -83,6 +85,9 @@ debug = 0
 # `vendor/gpui_renderer_d3d11/README.md`.
 [patch.crates-io]
 gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
+# On Linux it takes the picture that libmpv drew on the graphics card:
+# `vendor/gpui_renderer_wgpu/README.md`.
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 
 [build-dependencies]
 serde_json = "1"

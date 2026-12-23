@@ -133,6 +133,7 @@ pub const MPV_RENDER_PARAM_DEPTH: c_int = 5;
 pub const MPV_RENDER_PARAM_X11_DISPLAY: c_int = 8;
 /// `render.h`: the `struct wl_display*` (data is the pointer itself), same rules as X11.
 pub const MPV_RENDER_PARAM_WL_DISPLAY: c_int = 9;
+pub const MPV_RENDER_PARAM_DRM_DISPLAY_V2: c_int = 16;
 
 /// The windowing system of the GDK display a Linux GL render context draws on (RLX-03).
 /// libmpv needs that display for direct hardware-decoding interop (VA-API, VDPAU); without it
@@ -141,6 +142,31 @@ pub const MPV_RENDER_PARAM_WL_DISPLAY: c_int = 9;
 pub enum RenderDisplay {
     X11,
     Wayland,
+    /// No windowing system: the pointer is a [`DrmParams`].
+    Drm,
+}
+
+/// `mpv_opengl_drm_params_v2`, with only the render node for hardware decoding.
+#[repr(C)]
+#[derive(Debug)]
+pub struct DrmParams {
+    fd: c_int,
+    crtc_id: c_int,
+    connector_id: c_int,
+    atomic_request: *mut *mut c_void,
+    render_fd: c_int,
+}
+
+impl DrmParams {
+    pub const fn render_node(render_fd: c_int) -> Self {
+        Self {
+            fd: -1,
+            crtc_id: 0,
+            connector_id: 0,
+            atomic_request: ptr::null_mut(),
+            render_fd,
+        }
+    }
 }
 
 impl RenderDisplay {
@@ -159,6 +185,7 @@ impl RenderDisplay {
         match self {
             Self::X11 => MPV_RENDER_PARAM_X11_DISPLAY,
             Self::Wayland => MPV_RENDER_PARAM_WL_DISPLAY,
+            Self::Drm => MPV_RENDER_PARAM_DRM_DISPLAY_V2,
         }
     }
 }
@@ -970,17 +997,17 @@ pub(crate) mod render {
         }
     }
 
-    #[cfg(all(feature = "native-host", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(crate) type GetProc = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void;
 
-    #[cfg(all(feature = "native-host", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     #[repr(C)]
     struct GlInit {
         get_proc_address: GetProc,
         get_proc_address_ctx: *mut c_void,
     }
 
-    #[cfg(all(feature = "native-host", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     #[repr(C)]
     struct GlFbo {
         fbo: c_int,
@@ -1023,7 +1050,7 @@ pub(crate) mod render {
         /// `display` is the native X11 `Display*` or Wayland `wl_display*` of the GDK display the
         /// GL context belongs to (RLX-03); the caller keeps it alive until this context is dropped
         /// (`render.h`: valid for the lifetime of the render context).
-        #[cfg(all(feature = "native-host", target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         pub(crate) fn opengl(
             handle: Arc<MpvHandle>,
             wake: Sender<()>,
@@ -1093,16 +1120,29 @@ pub(crate) mod render {
 
         #[cfg(all(feature = "native-host", target_os = "linux"))]
         pub(crate) fn draw_gl(&self, fbo: i32, width: i32, height: i32) -> Result<(), PlayerError> {
+            self.draw_gl_as(fbo, [width, height], 0, true)
+        }
+
+        /// `flipped` is for a target whose first row is at the bottom, as that of a window.
+        /// `internal_format` is that of the target's texture, or 0.
+        #[cfg(target_os = "linux")]
+        pub(crate) fn draw_gl_as(
+            &self,
+            fbo: i32,
+            [width, height]: [i32; 2],
+            internal_format: i32,
+            flipped: bool,
+        ) -> Result<(), PlayerError> {
             let mut target = GlFbo {
                 fbo,
                 width,
                 height,
-                internal_format: 0,
+                internal_format,
             };
             self.draw(&mut [
-                Param::value(3, &mut target), // OPENGL_FBO
-                Param::value(4, &mut 1_i32),  // FLIP_Y
-                Param::value(12, &mut 0_i32), // BLOCK_FOR_TARGET_TIME
+                Param::value(3, &mut target),             // OPENGL_FBO
+                Param::value(4, &mut i32::from(flipped)), // FLIP_Y
+                Param::value(12, &mut 0_i32),             // BLOCK_FOR_TARGET_TIME
                 Param::END,
             ])
         }
@@ -1255,8 +1295,10 @@ mod tests {
         assert_eq!(MPV_RENDER_PARAM_DEPTH, 5);
         assert_eq!(MPV_RENDER_PARAM_X11_DISPLAY, 8);
         assert_eq!(MPV_RENDER_PARAM_WL_DISPLAY, 9);
+        assert_eq!(MPV_RENDER_PARAM_DRM_DISPLAY_V2, 16);
         assert_eq!(std::mem::size_of::<MpvRenderParam>(), 16);
         assert_eq!(std::mem::size_of::<MpvOpenGlInitParams>(), 16);
         assert_eq!(std::mem::size_of::<MpvOpenGlFbo>(), 16);
+        assert_eq!(std::mem::size_of::<DrmParams>(), 32);
     }
 }

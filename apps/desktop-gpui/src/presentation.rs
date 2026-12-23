@@ -1,5 +1,5 @@
-//! Geometry of the picture. A `VideoSurface` takes the window's size as it is; the rest is about
-//! frames that go through the CPU. GPUI lays out in logical pixels; libmpv uploads
+//! Geometry of the picture. A `VideoSurface` takes the window's size as it is, and so does a picture
+//! that stays on the graphics card (`shared_video.rs`); the rest is about frames that go through the CPU. GPUI lays out in logical pixels; libmpv uploads
 //! in physical pixels. An active picture-in-picture window is its own viewport.
 //! Fit/Cover remain GPUI composition policies, so the frame retains its display
 //! aspect ratio rather than burning black bars or cropping the decoded pixels.
@@ -12,6 +12,8 @@ const MAX_PIXELS: f64 = 4096.0 * 2160.0;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Viewport {
     physical: [u32; 2],
+    /// The pixels of the window itself, which a scale such as 1.25 does not always fill.
+    pixels: [i32; 2],
     mode: ResizeMode,
 }
 
@@ -21,7 +23,16 @@ impl Viewport {
             return None;
         }
         let physical = logical.map(|v| (f64::from(v) * f64::from(scale)).ceil().max(1.0) as u32);
-        Some(Self { physical, mode })
+        let pixels = logical.map(|v| (f64::from(v) * f64::from(scale)).round().max(1.0) as i32);
+        Some(Self {
+            physical,
+            pixels,
+            mode,
+        })
+    }
+
+    pub(crate) fn pixels(&self) -> [i32; 2] {
+        self.pixels
     }
 
     pub(crate) fn mode(&self) -> ResizeMode {

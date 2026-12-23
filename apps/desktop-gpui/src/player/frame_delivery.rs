@@ -62,6 +62,12 @@ impl Delivery {
         self.prepared.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// The pictures so far are of no use, so nobody will take the last one.
+    #[cfg(target_os = "linux")]
+    pub(super) fn forget(&self) {
+        *self.state.lock().unwrap() = State::default();
+    }
+
     fn consumed(&self, id: ImageId) {
         if !matches!(self.policy, Policy::Bounded) {
             return;
