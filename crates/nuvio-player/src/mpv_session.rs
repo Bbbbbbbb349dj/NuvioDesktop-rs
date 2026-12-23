@@ -227,6 +227,24 @@ fn loadfile_args_for_version(
     args
 }
 
+/// The same with sound from another address (`NativeMpvSurfacePlayer.loadCommand`). Its length in
+/// bytes comes before it, so that nothing in it is taken for the next option.
+fn with_sound(mut args: Vec<String>, audio_url: &str, has_index: bool) -> Vec<String> {
+    let sound = format!("audio-files-append=%{}%{audio_url}", audio_url.len());
+    if args.len() > 2 {
+        let options = args.last_mut().expect("the options come last");
+        options.push(',');
+        options.push_str(&sound);
+        return args;
+    }
+    args.push("replace".into());
+    if has_index {
+        args.push("-1".into());
+    }
+    args.push(sound);
+    args
+}
+
 // Ubuntu 24.04 still ships mpv 0.37. The playlist insertion index moved the per-file
 // options argument one place to the right in 0.38, independently of the libmpv ABI.
 #[cfg(target_os = "linux")]
@@ -251,19 +269,24 @@ fn load_file(
     source: &str,
     start: Option<f64>,
     start_fraction: Option<f32>,
+    audio_url: Option<&str>,
 ) -> Result<(), PlayerError> {
     #[cfg(target_os = "linux")]
     let has_index = {
-        let resumes = start.is_some_and(|value| value > 0.0)
-            || start_fraction.is_some_and(|fraction| fraction > 0.0 && fraction < 1.0);
-        !resumes
+        let options = start.is_some_and(|value| value > 0.0)
+            || start_fraction.is_some_and(|fraction| fraction > 0.0 && fraction < 1.0)
+            || audio_url.is_some();
+        !options
             || handle
                 .get_string("mpv-version")
                 .is_none_or(|s| loadfile_has_index(&s))
     };
     #[cfg(not(target_os = "linux"))]
     let has_index = true;
-    let args = loadfile_args_for_version(source, start, start_fraction, has_index);
+    let mut args = loadfile_args_for_version(source, start, start_fraction, has_index);
+    if let Some(audio_url) = audio_url {
+        args = with_sound(args, audio_url, has_index);
+    }
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     handle.check("mpv loadfile", handle.command(&arg_refs))
 }
@@ -750,7 +773,15 @@ impl MpvSession {
                         message: handle.api().error_text(MPV_ERROR_LOADING_FAILED),
                     });
                 }
-                load_file(handle, &cfg.source_url, cfg.start_seconds(), cfg.start_fraction())?;
+                let trusted = |url: &&str| is_allowed_player_source_in(url, &self.trusted_unc_roots);
+                let sound = cfg.audio_url.as_deref().filter(trusted);
+                load_file(
+                    handle,
+                    &cfg.source_url,
+                    cfg.start_seconds(),
+                    cfg.start_fraction(),
+                    sound,
+                )?;
             }
             let _ = handle.set_property_flag("pause", !cfg.play_when_ready);
             Ok(())
@@ -1208,7 +1239,7 @@ impl MpvSession {
         }
         *lock(&self.played) = PlayedPosition::starting_at(start_ms.max(0));
         let start = (start_ms > 0).then(|| start_ms as f64 / 1000.0);
-        if let Some(Err(error)) = self.with(|handle| load_file(handle, url, start, start_fraction)) {
+        if let Some(Err(error)) = self.with(|handle| load_file(handle, url, start, start_fraction, None)) {
             log::warn!("{error}");
         }
     }
@@ -1389,6 +1420,23 @@ mod tests {
             controls_page_url: "http://127.0.0.1:1/controls.html".into(),
             ..PlayerInitConfig::default()
         }
+    }
+
+    #[test]
+    fn sound_from_another_address_is_an_option_of_the_file() {
+        let sound = "https://a.invalid/s?x=1,2;3";
+        let option = "audio-files-append=%27%https://a.invalid/s?x=1,2;3";
+        let load = |start, has_index| {
+            let args = loadfile_args_for_version("v.mp4", start, None, has_index);
+            with_sound(args, sound, has_index)
+        };
+        assert_eq!(load(None, true), ["loadfile", "v.mp4", "replace", "-1", option]);
+        assert_eq!(load(None, false), ["loadfile", "v.mp4", "replace", option]);
+        let both = format!("start=2.000,{option}");
+        assert_eq!(
+            load(Some(2.), true),
+            ["loadfile", "v.mp4", "replace", "-1", both.as_str()]
+        );
     }
 
     #[test]

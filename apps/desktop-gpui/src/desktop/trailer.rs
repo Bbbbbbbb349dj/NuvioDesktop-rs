@@ -362,13 +362,14 @@ impl Player {
     }
 
     fn start_trailer(&mut self, epoch: u64, clip: Clip, start: i64, cx: &mut Context<Self>) {
-        let source = match &clip {
-            Clip::File(file) => file.path().to_str().map(str::to_owned),
-            Clip::Address(address) => Some(address.clone()),
+        let (source, audio_url) = match &clip {
+            Clip::File(file) => (file.path().to_str().map(str::to_owned), None),
+            Clip::Address(address) => (Some(address.video_url.clone()), address.audio_url.clone()),
         };
         let player = source.and_then(|source_url| {
             open_config(PlayerInitConfig {
                 source_url,
+                audio_url,
                 play_when_ready: false,
                 initial_position_ms: start,
                 decoder_priority: match clip {

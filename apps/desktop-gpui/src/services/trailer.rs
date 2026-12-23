@@ -9,7 +9,7 @@ use nuvio_core::{
     media_source::is_allowed_player_source,
     meta::{MetaDetails, MetaPreview, MetaTrailer},
 };
-use nuvio_metadata::trailer::TrailerPlaybackResolver;
+use nuvio_metadata::trailer::{TrailerPlaybackResolver, TrailerPlaybackSource};
 use nuvio_net::target_guard::LocalTargetGuard;
 use std::{
     collections::HashMap,
@@ -30,16 +30,17 @@ const KEPT: Duration = Duration::from_secs(30 * 60);
 /// What the player opens.
 pub(crate) enum Clip {
     File(NamedTempFile),
-    Address(String),
+    Address(TrailerPlaybackSource),
 }
 
 struct Lookups {
     resolver: Option<TrailerPlaybackResolver>,
-    kept: Mutex<HashMap<String, (Instant, String)>>,
+    kept: Mutex<HashMap<String, (Instant, TrailerPlaybackSource)>>,
 }
 
-/// One address with the picture and the sound of a video, as the player takes no second one.
-async fn look_up(page: &str) -> Option<String> {
+/// The picture of a video and its sound, as the release asks for them. The one address with both lists
+/// every size there is, and the player opens each of them before it shows anything: 8 s instead of 0.3.
+async fn look_up(page: &str) -> Option<TrailerPlaybackSource> {
     static LOOKUPS: OnceLock<Lookups> = OnceLock::new();
     let lookups = LOOKUPS.get_or_init(|| Lookups {
         resolver: TrailerPlaybackResolver::new().ok(),
@@ -54,7 +55,7 @@ async fn look_up(page: &str) -> Option<String> {
         }
     }
     let resolver = lookups.resolver.as_ref()?;
-    let address = resolver.resolve_single_url_from_youtube_url(page).await?;
+    let address = resolver.resolve_from_youtube_url(page).await?;
     kept().insert(page.to_owned(), (Instant::now(), address.clone()));
     Some(address)
 }
@@ -141,7 +142,12 @@ impl Data {
         let open = matches!(address.scheme(), "https" | "http")
             && is_allowed_player_source(url)
             && guard.check_url(&address).is_ok();
-        open.then(|| Clip::Address(url.clone()))
+        open.then(|| {
+            Clip::Address(TrailerPlaybackSource {
+                video_url: url.clone(),
+                audio_url: None,
+            })
+        })
     }
 
     /// Only addresses already granted by the account's enabled add-ons can reach private LAN hosts.

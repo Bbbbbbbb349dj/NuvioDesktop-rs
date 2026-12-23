@@ -250,6 +250,8 @@ impl Default for SubtitleAppearance {
 #[serde(rename_all = "camelCase", default)]
 pub struct PlayerInitConfig {
     pub source_url: String,
+    /// The sound of a source that comes apart from its picture, as trailers do.
+    pub audio_url: Option<String>,
     /// The source is loaded later with `load_source` (a P2P torrent waiting on its local route),
     /// so `source_url` may be empty.
     pub deferred_source: bool,
@@ -277,6 +279,7 @@ impl Default for PlayerInitConfig {
     fn default() -> Self {
         Self {
             source_url: String::new(),
+            audio_url: None,
             deferred_source: false,
             header_lines: Vec::new(),
             lavf_options: None,
