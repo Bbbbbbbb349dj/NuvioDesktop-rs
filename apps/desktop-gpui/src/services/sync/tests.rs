@@ -1,5 +1,7 @@
 //! Every test talks to a small server on this computer, which plays the account and an addon. No
 //! real account is involved.
+mod audit;
+
 use super::*;
 use nuvio_core::library::LibraryItem;
 use nuvio_storage::Database;
@@ -50,6 +52,10 @@ impl List {
 struct Account {
     calls: Vec<(String, Value)>,
     broken: HashSet<&'static str>,
+    /// What a request answers instead, as it is and with a status that says all is well.
+    odd: BTreeMap<&'static str, &'static str>,
+    /// A request that is done and never answered.
+    cut: HashSet<&'static str>,
     settings: Option<Value>,
     keys: Vec<Value>,
     home: Option<Value>,
@@ -145,12 +151,12 @@ impl Account {
             "sync_delete_watched_items" => {
                 for row in rows("p_keys") {
                     let key = text(&row, EPISODE);
-                    let row = self
-                        .watched
-                        .rows
-                        .get(&key)
-                        .cloned()
-                        .expect("a mark the account has");
+                    let Some(row) = self.watched.rows.get(&key).cloned() else {
+                        // Asked again, because the first answer was lost.
+                        let gone = |event: &Value| event["operation"] == "delete" && text(event, EPISODE) == key;
+                        assert!(self.watched.log.iter().any(gone), "a mark the account has");
+                        continue;
+                    };
                     self.watched.change("delete", key, row);
                 }
             }
@@ -189,10 +195,25 @@ fn serve(mut stream: TcpStream, account: &Mutex<Account>) -> std::io::Result<()>
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
+    let asked = path.strip_prefix("/rest/v1/rpc/");
+    let asked = asked.unwrap_or_else(|| path.trim_start_matches("/rest/v1/").split('?').next().unwrap());
+    let odd = account.lock().unwrap().odd.get(asked).copied();
+    if let Some(body) = odd {
+        account.lock().unwrap().calls.push((asked.to_owned(), Value::Null));
+        return write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    }
     let answer = match path.strip_prefix("/rest/v1/rpc/") {
         Some(name) => {
             let params = serde_json::from_slice(&body).unwrap();
-            account.lock().unwrap().answer(name, &params)
+            let answer = account.lock().unwrap().answer(name, &params);
+            if account.lock().unwrap().cut.contains(name) {
+                return Ok(());
+            }
+            answer
         }
         None => match path.strip_prefix("/meta/movie/") {
             Some(name) => {
