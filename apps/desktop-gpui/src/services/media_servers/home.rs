@@ -50,10 +50,10 @@ fn catalog(server: &ServerConnection, id: &str, name: String, pages: bool) -> Ca
         default_value: None,
     };
     Catalog {
-        manifest: AddonManifest {
+        manifest: Arc::new(AddonManifest {
             name: provider_name(&server.provider_id).into(),
             ..blank(&format!("{SCHEME}{}", server.id))
-        },
+        }),
         entry: AddonCatalog {
             kind: server.id.clone(),
             id: id.into(),
@@ -140,7 +140,7 @@ impl Data {
                     None => row.entry.name,
                 },
                 media_type: None,
-                addon_name: row.manifest.name,
+                addon_name: row.manifest.name.clone(),
                 addon_group: Some(group + own),
                 collection_folders: None,
                 pinned: false,
@@ -274,7 +274,7 @@ pub(crate) fn found(section: super::SearchSection, title: String) -> Rail {
         more: false,
         items: section.items,
         catalog: Catalog {
-            manifest,
+            manifest: manifest.into(),
             entry: AddonCatalog {
                 kind: section.connection,
                 id: format!("search:{kind}"),

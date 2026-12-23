@@ -3,7 +3,7 @@
 //! Home, Catalog, Search and Library show hundreds of posters; downloading them per view would
 //! both saturate the connection and keep the WebView's memory high, so every image is fetched once
 //! through [`HttpClient`] and kept in `<cache>/images` under a hash of its URL. The cache is an LRU
-//! by last use (a hit rewrites the file, which updates its mtime) with a byte budget; when it is
+//! by last use (a hit updates the file's mtime) with a byte budget; when it is
 //! exceeded the oldest entries are removed down to 90 % of the budget.
 //!
 //! It lives in `nuvio-net` because it is an HTTP response cache, not user data: deleting it is
@@ -54,6 +54,8 @@ struct ImageActivity {
     in_flight_requests: AtomicUsize,
     in_flight_bytes: AtomicU64,
     peak_in_flight_bytes: AtomicU64,
+    /// Written to the folder since it was last looked through.
+    added_bytes: AtomicU64,
 }
 
 struct ImageActivityGuard<'a> {
@@ -171,8 +173,7 @@ impl ImageCache {
         let mime_path = self.dir.join(format!("{key}.mime"));
         if let Ok(bytes) = std::fs::read(&image_path) {
             if !bytes.is_empty() {
-                // Touch the file so the LRU knows this entry is in use.
-                let _ = std::fs::write(&image_path, &bytes);
+                touch(&image_path);
                 let content_type = std::fs::read_to_string(&mime_path).ok();
                 return Ok(CachedImage {
                     bytes,
@@ -192,7 +193,7 @@ impl ImageCache {
         if let Some(content_type) = &content_type {
             let _ = std::fs::write(&mime_path, content_type);
         }
-        self.evict_to_budget();
+        self.stored(bytes.len() as u64);
         Ok(CachedImage {
             bytes,
             content_type,
@@ -215,7 +216,7 @@ impl ImageCache {
         let mime_path = self.dir.join(format!("{variant_key}.mime"));
         if let Ok(bytes) = std::fs::read(&image_path) {
             if !bytes.is_empty() {
-                let _ = std::fs::write(&image_path, &bytes);
+                touch(&image_path);
                 let content_type = std::fs::read_to_string(&mime_path)
                     .ok()
                     .or_else(|| source.content_type.clone());
@@ -245,12 +246,22 @@ impl ImageCache {
         guard.set_bytes(bytes.len() as u64);
         let _ = std::fs::write(&image_path, &bytes);
         let _ = std::fs::write(&mime_path, mime);
-        self.evict_to_budget();
+        self.stored(bytes.len() as u64);
         Ok(CachedImage {
             bytes,
             content_type: Some(mime.to_string()),
             from_cache: false,
         })
+    }
+
+    /// Counts what was added. Looking for what to remove reads the whole folder, so that waits until
+    /// a hundredth of the budget was added since the last time.
+    fn stored(&self, bytes: u64) {
+        let added = &self.activity.added_bytes;
+        if added.fetch_add(bytes, Ordering::Relaxed) + bytes > self.max_bytes / 100 {
+            added.store(0, Ordering::Relaxed);
+            self.evict_to_budget();
+        }
     }
 
     /// Removes the oldest files until the cache fits the budget (down to 90 % of it).
@@ -325,6 +336,12 @@ impl ImageCache {
             ("image.disk", disk_files, disk_bytes as usize),
         ]
     }
+}
+
+/// Tells the LRU that this entry is in use, without writing its bytes again.
+fn touch(path: &Path) {
+    let file = std::fs::File::options().write(true).open(path);
+    let _ = file.and_then(|file| file.set_modified(SystemTime::now()));
 }
 
 /// Downscales an encoded image so its long edge is at most `max_edge`, preserving aspect ratio

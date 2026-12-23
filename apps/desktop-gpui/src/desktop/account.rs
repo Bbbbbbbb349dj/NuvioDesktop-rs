@@ -61,7 +61,7 @@ impl Player {
         self.app().home = Default::default();
         self.app().discovery = Default::default();
         self.reset_party();
-        self.app().home_collections.clear();
+        self.app().home_collections = Arc::default();
         self.app().details = Default::default();
         self.app().artwork.clear(cx);
         let target = if !auto {
@@ -99,7 +99,7 @@ impl Player {
         self.app().home = Default::default();
         self.app().discovery = Default::default();
         self.reset_party();
-        self.app().home_collections.clear();
+        self.app().home_collections = Arc::default();
         self.app().details = Default::default();
         self.app().artwork.clear(cx);
         let last = self.app().last_send();

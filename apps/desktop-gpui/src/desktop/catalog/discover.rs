@@ -478,7 +478,10 @@ mod tests {
             key: format!("a:{kind}:{id}"),
             kind: kind.into(),
             provider: "Addon".into(),
-            catalog: Catalog { manifest, entry },
+            catalog: Catalog {
+                manifest: manifest.into(),
+                entry,
+            },
         }
     }
 

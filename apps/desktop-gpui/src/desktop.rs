@@ -51,6 +51,7 @@ mod media_servers;
 mod member_badge;
 mod motion;
 mod navigation;
+mod near;
 mod network;
 mod next_episode;
 mod own_posters;
@@ -375,7 +376,8 @@ pub struct Desktop {
     details: services::details::DetailsState,
     series_ui: series::Ui,
     description_expanded: bool,
-    home_collections: Vec<nuvio_core::collections::Collection>,
+    /// Shared with every card drawn of them, which can be hundreds with thousands of sources.
+    home_collections: Arc<Vec<nuvio_core::collections::Collection>>,
     discovery: catalog::Discovery,
     dropdown: dropdown::Menu,
     home: home::Home,
@@ -489,7 +491,7 @@ impl Desktop {
             details: Default::default(),
             series_ui: Default::default(),
             description_expanded: false,
-            home_collections: vec![],
+            home_collections: Arc::default(),
             poster_width_options: false,
             stream_filter: None,
             page_scroll: gpui::ScrollHandle::new(),
@@ -574,7 +576,7 @@ impl Desktop {
     /// The tabs of the next profile start empty.
     fn forget_tabs(&mut self) {
         self.home = Default::default();
-        self.home_collections.clear();
+        self.home_collections = Arc::default();
         self.rails.clear();
         self.library_display = Default::default();
         self.library_manager = None;

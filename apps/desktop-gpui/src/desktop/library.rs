@@ -121,22 +121,25 @@ pub(super) fn screen_header(
 }
 
 /// `HomeCollectionRowSection`: its title leads nowhere, only its folders open.
+/// The row of one of the collections on Home.
 pub(super) fn home_collection_row(
-    c: &Collection,
+    list: &Arc<Vec<Collection>>,
     i: usize,
-    pad: f32,
+    (width, pad): (f32, f32),
     a: &Desktop,
     cx: &Context<Player>,
-) -> Div {
+) -> Option<Div> {
+    let c = list.get(i)?;
     let title = Some(c.title.trim()).filter(|title| !title.is_empty());
     let leads = None::<fn(&mut Player, &mut Context<Player>)>;
-    col()
+    let row = col()
         .gap(px(10.))
         .pb(px(12.))
         .children(title.map(|title| {
             super::poster_shelf::header(("collection-head", i), title.to_owned(), pad, leads, a, cx)
         }))
-        .child(folder_card::cards(c, i + 1, pad, a, cx))
+        .child(folder_card::cards(list, i, (width, pad), a, cx));
+    Some(row)
 }
 
 impl Player {

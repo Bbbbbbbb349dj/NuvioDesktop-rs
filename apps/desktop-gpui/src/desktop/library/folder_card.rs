@@ -1,5 +1,5 @@
 //! The folders of a collection as cards (`HomeCollectionRowSection.kt`, `CollectionFolderCard`).
-use super::super::{art::Plays, motion, poster_card, shell, spatial, view::home_shelf};
+use super::super::{art::Plays, motion, near, poster_card, shell, spatial, view::home_shelf};
 use super::*;
 use gpui::{ElementId, SharedString};
 
@@ -20,45 +20,62 @@ fn layers(folder: &CollectionFolder) -> (Option<&str>, Option<(&str, bool)>) {
 /// `collectionFolderCardSize`: as wide as the shelf's posters, or as its wide cards.
 fn size(shape: &str, poster: i32, landscape: bool) -> (f32, f32) {
     let base = (poster as f32 * 1.4).round();
-    let shape = shape.to_ascii_lowercase();
-    match shape.as_str() {
-        _ if landscape => (base * 180. / 110., 1.77),
-        "landscape" | "wide" => (base * 180. / 110., 1.77),
-        "square" => (base, 1.),
-        _ => (base, 0.675),
+    let is = |name: &str| shape.eq_ignore_ascii_case(name);
+    if landscape || is("landscape") || is("wide") {
+        (base * 180. / 110., 1.77)
+    } else if is("square") {
+        (base, 1.)
+    } else {
+        (base, 0.675)
     }
 }
 
-pub(super) fn cards(c: &Collection, key: usize, pad: f32, a: &Desktop, cx: &Context<Player>) -> Div {
-    let mut cards = div().flex().items_start().gap(px(GAP)).px(px(pad));
-    for (i, folder) in c.folders.iter().enumerate() {
-        let card = card(c, folder, (key, i), a, cx);
-        cards = cards.child(card);
-    }
-    let cards = home_shelf(
-        ("collection-shelf", key),
-        super::super::home_scroll::ShelfKey::Collection(c.id.clone()),
-        cards,
-        pad,
-        a,
-        cx,
-    );
-    div().child(cards)
-}
-
-fn card(
-    c: &Collection,
-    folder: &CollectionFolder,
-    place: (usize, usize),
-    a: &Desktop,
-    cx: &Context<Player>,
-) -> gpui::Stateful<Div> {
+/// The size of a folder's card, and its width over its height.
+fn shape(folder: &CollectionFolder, a: &Desktop) -> (f32, f32) {
     let style = a.data.as_ref().map(|d| &d.poster);
-    let (width, ratio) = size(
+    size(
         &folder.tile_shape,
         style.map_or(126, |style| style.width_dp),
         style.is_some_and(|style| style.catalog_landscape_mode_enabled),
-    );
+    )
+}
+
+/// The folders of a collection, of which only the ones near the window are drawn.
+pub(super) fn cards(
+    list: &Arc<Vec<Collection>>,
+    n: usize,
+    (width, pad): (f32, f32),
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Div {
+    let c = &list[n];
+    let key = super::super::home_scroll::ShelfKey::Collection(c.id.clone());
+    let offset = -f32::from(a.home.shelf_scroll.handle(key.clone()).offset().x);
+    let widths = c.folders.iter().map(|folder| shape(folder, a).0);
+    let near = near::cards(offset, width, (pad, GAP), widths);
+    let mut cards = div()
+        .flex()
+        .items_start()
+        .gap(px(GAP))
+        .pl(px(pad + near.before))
+        .pr(px(pad + near.after));
+    for i in near.cards {
+        cards = cards.child(card(list, (n, i), a, cx));
+    }
+    div().child(home_shelf(("collection-shelf", n + 1), key, cards, pad, a, cx))
+}
+
+fn card(
+    list: &Arc<Vec<Collection>>,
+    (n, i): (usize, usize),
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> gpui::Stateful<Div> {
+    let c = &list[n];
+    let folder = &c.folders[i];
+    let place = (n + 1, i);
+    let style = a.data.as_ref().map(|d| &d.poster);
+    let (width, ratio) = shape(folder, a);
     let height = width / ratio;
     let radius = style.map_or(12., |style| style.corner_radius_dp.clamp(0, 32) as f32);
     let palette = shell::colors(a);
@@ -111,9 +128,10 @@ fn card(
             a.spatial
                 .ring(key.clone(), radius, palette.focus_ring.to_rgb_u32()),
         );
-    let (collection, target) = (c.clone(), folder.clone());
-    let open =
-        move |v: &mut Player, cx: &mut Context<Player>| v.open_collection_folder(&collection, &target, cx);
+    let shown = list.clone();
+    let open = move |v: &mut Player, cx: &mut Context<Player>| {
+        v.open_collection_folder(&shown[n], &shown[n].folders[i], cx)
+    };
     let clicked = open.clone();
     let card = div()
         .id((

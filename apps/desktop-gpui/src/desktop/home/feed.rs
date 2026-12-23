@@ -115,7 +115,7 @@ impl Player {
         if spec.collection_error {
             a.notice = Some("Could not load your saved collections.".into());
         }
-        a.home_collections = spec.collections;
+        a.home_collections = Arc::new(spec.collections);
         let home = &mut a.home;
         home.setup_failed = false;
         home.has_catalog_sources = spec.has_catalog_sources;

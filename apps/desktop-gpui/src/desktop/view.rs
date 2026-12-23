@@ -241,6 +241,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         state.topbar.cancel_hidden_press();
     }
     let a: &Desktop = state;
+    a.artwork.begin();
     a.spatial.begin(a, window, cx);
     let mut root = div()
         .id("nuvio-desktop")
@@ -310,7 +311,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                         );
                         p = col()
                             .when(hero.is_none() && sidebar, |p| p.pt(px(10.)))
-                            .gap(px(18.))
+                            .gap(px(super::near::ROWS_GAP))
                             .when_some(hero, |p, hero| p.child(hero))
                     }
 
@@ -324,29 +325,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     if is_home && let Some(empty) = super::home::empty_card(a, pad, cx) {
                         p = p.child(empty);
                     }
-                    for shelf in &a.home.shelves {
-                        match *shelf {
-                            super::home_index::Shelf::Rail(i) => {
-                                if let Some(rail) = a.rails.get(i) {
-                                    let title = super::home::row_title(rail, &a.home.settings, cx);
-                                    let room = super::poster_shelf::Room {
-                                        width: content_width,
-                                        pad,
-                                        scrolls: &a.home.shelf_scroll,
-                                        page: &a.home.scroll,
-                                    };
-                                    p = p.child(super::poster_shelf::rail(rail, i, title, room, a, cx));
-                                }
-                            }
-                            super::home_index::Shelf::Collection(i) => {
-                                if let Some(collection) = a.home_collections.get(i) {
-                                    p = p.child(super::library::home_collection_row(
-                                        collection, i, pad, a, cx,
-                                    ));
-                                }
-                            }
-                        }
-                    }
+                    p = p.children(super::home::rows(a, content_width, pad, cx));
                     if a.home.feed.loading {
                         for _ in 0..if initial { 3 } else { 1 } {
                             p = p.child(super::home::skeleton_row(a, content_width, pad, cx));

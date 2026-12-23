@@ -17,13 +17,21 @@ use std::{
 
 mod moving;
 
-const MAX_ITEMS: usize = 160;
-/// Room for a page of posters next to three pictures as wide as the window: the featured title's and
-/// its neighbors', which have to be there when it moves on.
-const MAX_RGBA: usize = 72 * 1024 * 1024;
+/// How much stays of what is out of sight. What is on screen always does: a page with more pictures
+/// than this would otherwise load them again and again.
+const MAX_ITEMS: usize = 320;
+/// Room for a few pages of posters next to three pictures as wide as the window: the featured title's
+/// and its neighbors', which have to be there when it moves on.
+const MAX_RGBA: usize = 96 * 1024 * 1024;
+/// How many pictures are on their way at a time, which is mostly waiting for servers.
+const PENDING: usize = 16;
+/// How many are decoded at a time, which takes a processor core and the whole picture's memory.
+static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 type Key = (String, u32, bool);
 struct Entry {
     key: Key,
+    /// The last frame it was drawn in.
+    frame: u64,
     image: Option<Arc<RenderImage>>,
     bytes: usize,
     dominant_rgb: Option<u32>,
@@ -35,6 +43,7 @@ struct State {
     ready: VecDeque<Entry>,
     pending: HashSet<Key>,
     bytes: usize,
+    frame: u64,
     players: Vec<(Key, moving::Player)>,
     /// When the next frame of one of them is due.
     alarm: Option<Instant>,
@@ -94,7 +103,26 @@ fn contain_left(frame: Bounds<Pixels>, picture: Size<DevicePixels>) -> Bounds<Pi
     placed.origin.x = frame.origin.x;
     placed
 }
+impl State {
+    /// Makes room for a picture, but not of one that is on screen: the least used goes first.
+    fn make_room(&mut self, bytes: usize) -> Vec<Arc<RenderImage>> {
+        let mut gone = Vec::new();
+        while self.ready.len() >= MAX_ITEMS || self.bytes + bytes > MAX_RGBA {
+            let unseen = |old: &mut Entry| old.frame + 1 < self.frame;
+            let Some(old) = self.ready.pop_front_if(unseen) else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+            gone.extend(old.image);
+        }
+        gone
+    }
+}
 impl Artwork {
+    /// A frame begins, which draws all that is on screen again.
+    pub(super) fn begin(&self) {
+        self.0.borrow_mut().frame += 1;
+    }
     /// The same pictures, of which the ones that can move do.
     pub(super) fn playing(&self, plays: Plays) -> Self {
         Self(self.0.clone(), plays)
@@ -264,12 +292,13 @@ impl Artwork {
     fn lookup(&self, key: Key, cache: &ImageCache, cx: &mut App) -> Option<Arc<RenderImage>> {
         let mut state = self.0.borrow_mut();
         if let Some(i) = state.ready.iter().position(|e| e.key == key) {
-            let entry = state.ready.remove(i)?;
+            let mut entry = state.ready.remove(i)?;
+            entry.frame = state.frame;
             let image = entry.image.clone();
             state.ready.push_back(entry);
             return image;
         }
-        if state.pending.len() >= 4 || !state.pending.insert(key.clone()) {
+        if state.pending.len() >= PENDING || !state.pending.insert(key.clone()) {
             return None;
         }
         let cache = cache.clone();
@@ -277,6 +306,7 @@ impl Artwork {
         let jobkey = key.clone();
         let job = rt().spawn(async move {
             let file = cache.get(&jobkey.0).await.ok()?;
+            let _turn = DECODERS.acquire().await.ok()?;
             tokio::task::spawn_blocking(move || decode(file.bytes, jobkey.1, jobkey.2))
                 .await
                 .ok()
@@ -293,16 +323,14 @@ impl Artwork {
                 let bytes = decoded.as_ref().map_or(0, |d| d.bytes);
                 let dominant_rgb = decoded.as_ref().and_then(|d| d.dominant_rgb);
                 let moving = decoded.as_ref().and_then(|d| d.moving.clone());
-                while s.ready.len() >= MAX_ITEMS || s.bytes + bytes > MAX_RGBA {
-                    let Some(old) = s.ready.pop_front() else { break };
-                    s.bytes = s.bytes.saturating_sub(old.bytes);
-                    if let Some(i) = old.image {
-                        cx.drop_image(i, None)
-                    }
+                for old in s.make_room(bytes) {
+                    cx.drop_image(old, None);
                 }
                 s.bytes += bytes;
+                let frame = s.frame;
                 s.ready.push_back(Entry {
                     key,
+                    frame,
                     image: decoded.map(|d| d.image),
                     bytes,
                     dominant_rgb,
@@ -548,6 +576,34 @@ mod tests {
         let line = |b: Bounds<Pixels>| (270. - f32::from(b.top())) / f32::from(b.size.height);
         let pushed = |b: Bounds<Pixels>| (310. - f32::from(b.top())) / f32::from(b.size.height);
         assert!((line(placed) - pushed(moved)).abs() < 1e-4);
+    }
+    #[test]
+    fn what_is_on_screen_is_not_loaded_again_and_again() {
+        let mut state = State {
+            frame: 10,
+            ..State::default()
+        };
+        let add = |state: &mut State, n: usize, frame| {
+            state.make_room(1024);
+            state.bytes += 1024;
+            state.ready.push_back(Entry {
+                key: (n.to_string(), 384, false),
+                frame,
+                image: None,
+                bytes: 1024,
+                dominant_rgb: None,
+                moving: None,
+            });
+        };
+        for n in 0..MAX_ITEMS + 50 {
+            add(&mut state, n, 10);
+        }
+        assert_eq!(state.ready.len(), MAX_ITEMS + 50);
+        // Another page takes their place.
+        state.frame = 12;
+        add(&mut state, 9_999, 12);
+        assert_eq!(state.ready.len(), MAX_ITEMS);
+        assert_eq!(state.bytes, MAX_ITEMS * 1024);
     }
     #[test]
     fn episode_spoiler_decode_blurs_without_mutating_the_original() {

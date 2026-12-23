@@ -489,6 +489,23 @@ impl Face {
     }
 }
 
+/// The width and height of a card on a page of this width.
+pub(super) fn size(a: &Desktop, page: f32) -> (f32, f32) {
+    let rows = &a.home.continue_rows;
+    let poster = poster_width(a);
+    match rows.prefs.style {
+        SectionStyle::Card => {
+            let width = poster * (180. / 110.) * 1.2;
+            (width, width / 1.77)
+        }
+        SectionStyle::Wide => Layout::new(page).wide,
+        SectionStyle::Poster => (poster, (poster / 0.675).round()),
+    }
+}
+fn poster_width(a: &Desktop) -> f32 {
+    (a.home.continue_rows.poster.width_dp.clamp(64, 320) as f32 * 1.4).round()
+}
+
 pub(super) fn card(
     a: &Desktop,
     item: &Item,
@@ -501,15 +518,8 @@ pub(super) fn card(
     let style = &a.home.continue_rows.poster;
     let palette = shell::colors(a);
     let layout = Layout::new(page_width);
-    let poster = (style.width_dp.clamp(64, 320) as f32 * 1.4).round();
-    let (width, height) = match prefs.style {
-        SectionStyle::Card => {
-            let width = poster * (180. / 110.) * 1.2;
-            (width, width / 1.77)
-        }
-        SectionStyle::Wide => layout.wide,
-        SectionStyle::Poster => (poster, (poster / 0.675).round()),
-    };
+    let poster = poster_width(a);
+    let (width, height) = size(a, page_width);
     let radius = style.corner_radius_dp.clamp(0, 40) as f32;
     let date = text::card_date(item, cx);
     let own = a.data.as_ref().and_then(|data| data.own_posters.watching(item));
@@ -560,8 +570,8 @@ pub(super) fn card(
 
     let key = format!("continue:{group}:{}", item.video_id);
     let (grown, growing) = a.hovers.share(&key, cx);
-    let size = 1. + GROWTH * grown;
-    let (more_w, more_h) = (width * (size - 1.) / 2., height * (size - 1.) / 2.);
+    let scale = 1. + GROWTH * grown;
+    let (more_w, more_h) = (width * (scale - 1.) / 2., height * (scale - 1.) / 2.);
     let lifted = a.zoom.as_ref().is_some_and(|menu| menu.lifts(&key));
     let bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Default::default();
     let tile = div()
@@ -574,7 +584,7 @@ pub(super) fn card(
         .overflow_hidden()
         .bg(rgb(face.surface))
         .when(lifted, |tile| tile.opacity(0.))
-        .children(face.draw(width * size, height * size))
+        .children(face.draw(width * scale, height * scale))
         .child(
             a.spatial
                 .ring(key.clone(), radius, palette.focus_ring.to_rgb_u32()),

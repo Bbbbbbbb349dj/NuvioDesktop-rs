@@ -215,8 +215,8 @@ impl Player {
     /// What was saved is what Home and the list of the collections show from now on.
     pub(super) fn show_collections(&mut self, list: Vec<Collection>, cx: &mut Context<Self>) {
         let a = self.app();
-        a.home_collections = list.clone();
         let list = Arc::new(list);
+        a.home_collections = list.clone();
         refresh_return_routes(&mut a.back, &list);
         if let Page::LibraryExtras(Screen::Editor(Editor::List(known))) = &mut a.page {
             *known = list;

@@ -333,14 +333,15 @@ pub struct Data {
 }
 #[derive(Clone)]
 pub struct Catalog {
-    pub manifest: AddonManifest,
+    /// Shared by the catalogs of an addon, which can have dozens.
+    pub manifest: Arc<AddonManifest>,
     pub entry: AddonCatalog,
 }
 impl Catalog {
     /// A catalog that no addon has, for titles the app lists itself.
     pub(crate) fn named(source: &str, provider: &str, id: &str, name: String) -> Self {
         Self {
-            manifest: AddonManifest {
+            manifest: Arc::new(AddonManifest {
                 id: source.into(),
                 name: provider.into(),
                 description: String::new(),
@@ -352,7 +353,7 @@ impl Catalog {
                 catalogs: Vec::new(),
                 behavior_hints: Default::default(),
                 transport_url: source.into(),
-            },
+            }),
             entry: AddonCatalog {
                 kind: String::new(),
                 id: id.into(),
@@ -489,10 +490,12 @@ impl Data {
             .active_manifests()
             .map_err(err)?
             .into_iter()
-            .flat_map(|m| {
-                m.catalogs.clone().into_iter().map(move |e| Catalog {
-                    manifest: m.clone(),
-                    entry: e,
+            .flat_map(|manifest| {
+                let manifest = Arc::new(manifest);
+                let entries = manifest.catalogs.clone().into_iter();
+                entries.map(move |entry| Catalog {
+                    manifest: manifest.clone(),
+                    entry,
                 })
             })
             .collect())

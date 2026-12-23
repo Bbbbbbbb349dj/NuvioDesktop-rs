@@ -56,20 +56,25 @@ pub(super) fn shelf(a: &Desktop, width: f32, pad: f32, cx: &Context<Player>) -> 
         if items.is_empty() {
             continue;
         }
-        let mut list = div()
-            .flex()
-            .min_w_0()
-            .items_start()
-            .px(px(pad))
-            .gap(px(card::Layout::new(width).gap));
-        for (i, item) in items.iter().take(64).enumerate() {
-            list = list.child(card::card(a, item, i, group, width, cx));
-        }
         let kind = if group == 0 {
             super::home_scroll::ShelfKey::ContinueWatching
         } else {
             super::home_scroll::ShelfKey::Upcoming
         };
+        let gap = card::Layout::new(width).gap;
+        let offset = -f32::from(a.home.shelf_scroll.handle(kind.clone()).offset().x);
+        let widths = std::iter::repeat_n(card::size(a, width).0, items.len().min(64));
+        let near = super::near::cards(offset, width, (pad, gap), widths);
+        let mut list = div()
+            .flex()
+            .min_w_0()
+            .items_start()
+            .pl(px(pad + near.before))
+            .pr(px(pad + near.after))
+            .gap(px(gap));
+        for i in near.cards {
+            list = list.child(card::card(a, &items[i], i, group, width, cx));
+        }
         let list = super::view::home_shelf(("continue-shelf", group), kind, list, pad, a, cx);
         section = section.child(
             div()

@@ -40,6 +40,7 @@ pub(super) struct Home {
     in_front: std::cell::Cell<bool>,
     tall: std::cell::Cell<f32>,
     pub(super) scroll: gpui::ScrollHandle,
+    pub(super) rows: super::near::Rows,
     /// Where the page was last drawn, and when it moved there.
     moved: std::cell::Cell<(f32, Option<Instant>)>,
     pub(super) stretch: super::stretch::Stretch,
@@ -224,6 +225,39 @@ pub(super) fn padding(width: f32) -> f32 {
         16.
     }
 }
+/// The catalogs and collections in the profile's order, of which only those near the window are drawn.
+pub(super) fn rows(a: &Desktop, width: f32, pad: f32, cx: &Context<Player>) -> Vec<Div> {
+    let style = a.data.as_ref().map(|d| &d.poster);
+    let look = style.map_or((0, false, false), |style| {
+        (
+            style.width_dp,
+            style.catalog_landscape_mode_enabled,
+            style.hide_labels_enabled,
+        )
+    });
+    let mut walk = a.home.rows.walk(&a.home.scroll, look);
+    let room = super::poster_shelf::Room {
+        width,
+        pad,
+        scrolls: &a.home.shelf_scroll,
+        page: &a.home.scroll,
+    };
+    let collections = &a.home_collections;
+    let row = |shelf: &super::home_index::Shelf| match *shelf {
+        super::home_index::Shelf::Rail(i) => {
+            let rail = a.rails.get(i)?;
+            walk.row((Arc::as_ptr(rail) as usize, usize::MAX), || {
+                let title = row_title(rail, &a.home.settings, cx);
+                Some(super::poster_shelf::rail(rail, i, title, room, a, cx))
+            })
+        }
+        super::home_index::Shelf::Collection(i) => walk.row((Arc::as_ptr(collections) as usize, i), || {
+            super::library::home_collection_row(collections, i, (width, pad), a, cx)
+        }),
+    };
+    a.home.shelves.iter().filter_map(row).collect()
+}
+
 /// `HomeSkeletonRow`: a title block and enough posters to overflow the row.
 pub(super) fn skeleton_row(a: &Desktop, width: f32, pad: f32, cx: &Context<Player>) -> Div {
     let since = &a.home.skeleton_since;

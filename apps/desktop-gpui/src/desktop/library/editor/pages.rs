@@ -15,7 +15,7 @@ fn gap(space: f32) -> Div {
 }
 
 /// `CollectionManagementScreen`.
-pub(super) fn list(list: &[Collection], a: &Desktop, cx: &Context<Player>) -> Div {
+pub(super) fn list(list: &Arc<Vec<Collection>>, a: &Desktop, cx: &Context<Player>) -> Div {
     let folders: usize = list.iter().map(|collection| collection.folders.len()).sum();
     let count = [Arg::Number(list.len() as i32), Arg::Number(folders as i32)];
     let count = text(
@@ -60,8 +60,8 @@ pub(super) fn list(list: &[Collection], a: &Desktop, cx: &Context<Player>) -> Di
         if collection.pin_to_top {
             about = format!("{about} · {}", say(cx, "collections_pinned"));
         }
-        let (edited, deleted) = (collection.id.clone(), collection.clone());
-        let ids: Vec<String> = list.iter().map(|collection| collection.id.clone()).collect();
+        let edited = collection.id.clone();
+        let (deleted, moved) = (list.clone(), list.clone());
         let row = card(a)
             .p(px(18.))
             .gap(px(10.))
@@ -77,10 +77,10 @@ pub(super) fn list(list: &[Collection], a: &Desktop, cx: &Context<Player>) -> Di
                 a,
                 cx,
                 move |v, cx| v.open_collection(Some(edited.clone()), cx),
-                move |v, cx| v.confirm_delete_collection(deleted.clone(), cx),
+                move |v, cx| v.confirm_delete_collection(deleted[n].clone(), cx),
             ));
         drop_target(row, "collections", n, a, cx, move |v, from, to, cx| {
-            v.change_collections(CollectionChange::Move(ids[from].clone(), to), cx)
+            v.change_collections(CollectionChange::Move(moved[from].id.clone(), to), cx)
         })
     });
     page.child(own).children(cards)
@@ -335,7 +335,10 @@ fn shape_name(shape: &str, cx: &gpui::App) -> String {
 }
 
 fn folder_card(n: usize, folder: &CollectionFolder, a: &Desktop, cx: &Context<Player>) -> Div {
-    let sources = folder.resolved_sources().len() as i32;
+    let sources = match folder.sources.len() {
+        0 => folder.catalog_sources.len(),
+        own => own,
+    } as i32;
     let shape = shape_name(&folder.tile_shape, cx);
     let about = text(
         cx,
