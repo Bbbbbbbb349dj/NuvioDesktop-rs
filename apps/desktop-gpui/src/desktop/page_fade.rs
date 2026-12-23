@@ -7,8 +7,6 @@ use std::time::{Duration, Instant};
 /// Compose Navigation's own, and what the release gives the list of streams.
 const PAGES: Duration = Duration::from_millis(700);
 const STREAMS: Duration = Duration::from_millis(160);
-/// How long after a press the page may still change because of it.
-const PRESS: Duration = Duration::from_secs(1);
 
 /// What makes a page another one. What is on it may change without that.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,7 +65,6 @@ impl Place {
 pub(crate) struct PageFade {
     place: Option<Place>,
     fade: Option<Fade>,
-    pressed: Option<Instant>,
 }
 
 struct Fade {
@@ -82,16 +79,9 @@ impl PageFade {
         *self = Self::default();
     }
 
-    /// The mouse went down, which may be on the way to another page.
-    pub(super) fn press(&mut self) {
-        self.pressed = Some(Instant::now());
-    }
-
     /// Called for every frame, with the page that is on it and the colour of the window.
     pub(super) fn draw(&mut self, page: &Page, ground: u32, window: &Window, still: bool) {
-        // With the keys any frame can be the last one of its page.
-        let near = window.last_input_was_keyboard() || self.pressed.is_some_and(|at| at.elapsed() < PRESS);
-        keep(near && !still);
+        keep(!still);
         let place = Place::of(page);
         let old = self.place.replace(place.clone());
         let begins = old.and_then(|old| old.length(&place)).filter(|_| !still);
@@ -133,10 +123,11 @@ fn lay(take: bool, shown: f32, ground: u32) {
 #[cfg(not(any(windows, target_os = "linux")))]
 fn lay(_: bool, _: f32, _: u32) {}
 
-/// Windows can be asked for the picture on screen. On Linux it has to be kept in time.
-fn keep(_near: bool) {
+/// Windows can be asked for the picture on screen. On Linux it has to be kept in time, and any frame
+/// can be the last one of its page: a key, or a press on what covers the page, changes it at once.
+fn keep(_fades: bool) {
     #[cfg(target_os = "linux")]
-    gpui_renderer_wgpu::last_frame::keep_frame(_near);
+    gpui_renderer_wgpu::last_frame::keep_frame(_fades);
 }
 
 #[cfg(test)]

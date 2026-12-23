@@ -262,12 +262,6 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .tab_group()
         .tab_stop(false)
         .track_focus(&v.focus)
-        .when(cfg!(target_os = "linux"), |root| {
-            root.capture_any_mouse_down(cx.listener(|v, _, _, cx| {
-                v.app().page_fade.press();
-                cx.notify();
-            }))
-        })
         .on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, window, cx| {
             if v.switcher_key(event, cx) {
                 cx.stop_propagation();
