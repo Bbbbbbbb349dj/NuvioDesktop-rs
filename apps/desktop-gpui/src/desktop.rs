@@ -9,6 +9,7 @@ mod auth_interaction;
 mod auth_semantics;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod auth_semantics_checks;
+mod auth_server;
 mod backdrop;
 mod calendar;
 pub(crate) mod caption_sync;
@@ -611,10 +612,11 @@ impl Player {
                 };
                 let active = local.is_none() && h.restore().await?;
                 let p = if active { Some(h.profiles().await?) } else { None };
-                Ok((h, p, local))
+                let lost = local.is_none() && !active && h.lost_session().await;
+                Ok((h, p, local, lost))
             },
             cx,
-            |v, (h, p, local), cx| {
+            |v, (h, p, local, lost), cx| {
                 let a = v.app();
                 a.host = Some(h);
                 if let Some((data, identity)) = local {
@@ -628,7 +630,8 @@ impl Player {
                 if let Some(s) = p {
                     v.profile_gate(s, cx)
                 } else {
-                    a.navigate(Page::Auth, false)
+                    a.navigate(Page::Auth, false);
+                    a.notice = lost.then(account::signed_out);
                 }
                 cx.notify()
             },
@@ -636,7 +639,9 @@ impl Player {
     }
     /// Enter in a field of the open form.
     fn submit_form(&mut self, cx: &mut Context<Self>) {
-        if self.app().library_manager.is_some() {
+        if self.app().auth_ui.server.is_some() {
+            self.check_server(cx);
+        } else if self.app().library_manager.is_some() {
             self.submit_list_manager(cx);
         }
     }
@@ -677,7 +682,7 @@ impl Player {
         cx.notify();
     }
     fn cloud(&mut self) -> Option<Arc<Accounts>> {
-        if let Some(Host::Cloud(x)) = &self.app().host {
+        if let Some(Host::Cloud(x, _)) = &self.app().host {
             Some(x.clone())
         } else {
             None
@@ -691,9 +696,7 @@ impl Player {
         }
         let email = a.fields.email.trim().to_owned();
         let signup = a.signup;
-        if !guest && (email.is_empty() || a.fields.password.len() < 6) {
-            a.notice = Some("Enter your email and a password of at least six characters.".into());
-            cx.notify();
+        if !guest && (email.is_empty() || a.fields.password.encode_utf16().count() < 6) {
             return;
         }
         let password = std::mem::take(&mut a.fields.password);
@@ -706,19 +709,19 @@ impl Player {
                     account
                         .sign_in_anonymously()
                         .await
-                        .map_err(|_| "Guest sign-in failed.")?;
+                        .map_err(|_| auth::refused(None, false))?;
                     false
                 } else if signup {
                     account
                         .sign_up(&email, &password)
                         .await
-                        .map_err(|_| "Could not create account.")?
+                        .map_err(|error| auth::refused(Some(error), true))?
                         .is_none()
                 } else {
                     account
                         .sign_in(&email, &password)
                         .await
-                        .map_err(|_| "Sign-in failed.")?;
+                        .map_err(|error| auth::refused(Some(error), false))?;
                     false
                 };
                 if confirm {
@@ -865,6 +868,10 @@ impl Player {
             return;
         }
         if key == "escape" && self.close_setting_dialog(window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if key == "escape" && self.close_server_choice(window, cx) {
             cx.stop_propagation();
             return;
         }

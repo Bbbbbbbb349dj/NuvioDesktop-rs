@@ -13,7 +13,7 @@ fn opens(route: &'static str, title: &str, about: &str, cx: &gpui::App) -> Row {
 
 /// The rows of a category, on the first page.
 pub(super) fn category(category: Category, a: &Desktop, cx: &Context<Player>) -> Div {
-    let cloud = matches!(a.host, Some(Host::Cloud(_)));
+    let cloud = matches!(a.host, Some(Host::Cloud(..)));
     let rows = match category {
         Category::You => {
             let account = opens(

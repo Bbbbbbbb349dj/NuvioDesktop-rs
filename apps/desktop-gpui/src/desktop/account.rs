@@ -1,6 +1,10 @@
 //! Opening and leaving the account's profiles. A locked one opens with its PIN only
 //! (`Accounts::verify_pin`).
 use super::*;
+pub(super) fn signed_out() -> String {
+    nuvio_core::ui_text::marker("auth_notice_signed_out")
+}
+
 impl Player {
     pub(super) fn profile_pin_digit(&mut self, digit: char, cx: &mut Context<Self>) {
         let a = self.app();
@@ -84,8 +88,11 @@ impl Player {
         }
         cx.notify()
     }
-    pub(super) fn signout(&mut self, cx: &mut Context<Self>) {
-        let Some(account) = self.cloud() else { return };
+    /// Closes everything of the account that is open, and says when its last changes are sent.
+    fn leave_session(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<impl Future<Output = ()> + Send + 'static + use<>> {
         self.stop(cx);
         let host = self.app().host.clone();
         self.app().download_queue = Default::default();
@@ -100,25 +107,52 @@ impl Player {
         // handles on sign-out, even if sending the remote logout subsequently fails.
         self.desktop = Some(Desktop::new());
         self.app().host = host;
+        last
+    }
+    pub(super) fn signout(&mut self, cx: &mut Context<Self>) {
+        let Some(Host::Cloud(account, servers)) = self.app().host.clone() else {
+            return;
+        };
+        let last = self.leave_session(cx);
         self.job(
             async move {
                 if let Some(last) = last {
                     last.await;
                 }
-                let sent = account.sign_out().await.is_ok();
+                // Signed out here even when the service does not answer.
+                let _ = account.sign_out().await;
                 if account.current_user().await.is_some() {
                     return Err("Could not sign out. Retry startup.".into());
                 }
-                Ok(sent)
+                services::backend::clean_up(&account, &servers).await;
+                Ok(())
             },
             cx,
-            |v, sent, cx| {
+            |v, (), cx| {
+                v.app().navigate(Page::Auth, false);
+                cx.notify()
+            },
+        )
+    }
+
+    /// `resetAfterLostSession`: the account service does not accept the session anymore.
+    pub(super) fn session_lost(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.app().host.clone() else {
+            return;
+        };
+        let last = self.leave_session(cx);
+        self.job(
+            async move {
+                if let Some(last) = last {
+                    last.await;
+                }
+                Ok(host.lost_session().await)
+            },
+            cx,
+            |v, lost, cx| {
                 let a = v.app();
                 a.navigate(Page::Auth, false);
-                if !sent {
-                    a.notice =
-                        Some("Signed out on this device. The remote service did not confirm logout.".into())
-                }
+                a.notice = lost.then(signed_out);
                 cx.notify()
             },
         )

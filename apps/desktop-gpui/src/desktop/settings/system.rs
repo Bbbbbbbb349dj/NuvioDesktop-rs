@@ -3,7 +3,7 @@ use super::controls::{Dialog, Row, group, plain_card, say, section, titled, word
 use super::*;
 
 pub(super) fn account(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    let cloud = matches!(a.host, Some(Host::Cloud(_)));
+    let cloud = matches!(a.host, Some(Host::Cloud(..)));
     let user = a.native_settings.account_user();
     if cloud && user.is_none() {
         // Read in a moment.
@@ -113,13 +113,23 @@ fn primary(
 impl Player {
     /// The question before the account is left.
     pub(in crate::desktop) fn ask_sign_out(&mut self, cx: &mut Context<Self>) {
-        self.ask_setting(sign_out, cx);
+        let data = self.app().data.as_ref();
+        let downloads = data.is_some_and(|data| data.any_downloads());
+        self.ask_setting(move |_, cx| sign_out(downloads, cx), cx);
     }
 }
-fn sign_out(_: &Desktop, cx: &Context<Player>) -> Dialog {
+fn sign_out(downloads: bool, cx: &Context<Player>) -> Dialog {
+    let detail = || {
+        let warning = say(cx, "settings_account_downloads_deleted_warning");
+        let warning = words(14., 20.)
+            .text_color(rgb(dialog::TEXT_SECONDARY))
+            .child(warning);
+        warning.into_any_element()
+    };
     Dialog {
         title: say(cx, "settings_account_sign_out_confirm_title").into(),
         message: say(cx, "settings_account_sign_out_confirm_message").into(),
+        extra: downloads.then(detail),
         buttons: vec![
             dialog::Button::plain(say(cx, "action_cancel"), |v, window, cx| {
                 v.close_setting_dialog(window, cx);

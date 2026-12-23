@@ -35,7 +35,7 @@ pub(crate) fn settle_accounts() {
 
 impl Desktop {
     /// Ends the sync of this profile once the writes that are finishing are stored and sent.
-    pub(super) fn last_send(&mut self) -> Option<impl Future<Output = ()> + Send + 'static> {
+    pub(super) fn last_send(&mut self) -> Option<impl Future<Output = ()> + Send + 'static + use<>> {
         let writes = join_all(self.finishing.clone()).map(|_| ());
         Some(self.sync.take()?.finish(writes, LAST_SEND))
     }
@@ -56,6 +56,7 @@ impl Player {
         let Some(data) = a.data.clone() else { return };
         // Every opening of a profile has a handle of its own.
         let opening = Arc::downgrade(&data.db);
+        let account = accounts.clone();
         let (sync, work, mut pulled) = Sync::new(accounts, data);
         a.sync = Some(sync);
         rt().spawn(work);
@@ -71,6 +72,11 @@ impl Player {
                 {
                     return;
                 }
+            }
+            // It ended with the profile, or because the account is gone.
+            let lost = rt().spawn(async move { account.signed_out_notice().await });
+            if lost.await.unwrap_or(false) {
+                let _ = this.update(cx, |v, cx| v.session_lost(cx));
             }
         })
         .detach();

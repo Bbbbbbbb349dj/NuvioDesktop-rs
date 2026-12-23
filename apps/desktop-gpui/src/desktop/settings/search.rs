@@ -459,7 +459,7 @@ fn found(query: &str, entries: impl Iterator<Item = Entry>) -> Vec<Entry> {
 }
 
 pub(super) fn results(query: &str, a: &Desktop, cx: &Context<super::Player>) -> Div {
-    let account = matches!(a.host, Some(Host::Cloud(_)));
+    let account = matches!(a.host, Some(Host::Cloud(..)));
     let usenet = a
         .data
         .as_ref()

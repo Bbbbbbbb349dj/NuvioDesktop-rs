@@ -280,7 +280,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         Page::Party => super::party::render(a, window, cx),
         Page::LibraryExtras(s) => super::library::view(s, a, width, window, cx),
         Page::Starting => super::startup::screen(a, cx),
-        Page::Auth => super::auth::render(a, width, height, cx),
+        Page::Auth => super::auth::render(a, width, height, cx).children(super::auth_server::button(a, cx)),
         Page::People(page) => super::people::render(page, a, (width, height), window, cx),
         Page::Profiles(s) => super::profile_picker::render(s, a, window, cx),
         Page::EditProfile(d) => super::profile_editor::view(d, a, width, window, cx),
@@ -586,6 +586,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         )));
     root.relative()
         .children(super::poster_preview::overlay(a, (width, height), window, cx))
+        .children(modal(super::auth_server::overlay(a, window, cx)))
         .children(modal(super::streams::overlay(a, window, cx)))
         .children(modal(super::settings::trackers::overlay(a, window, cx)))
         .children(modal(super::settings::controls::overlay(a, window, cx)))

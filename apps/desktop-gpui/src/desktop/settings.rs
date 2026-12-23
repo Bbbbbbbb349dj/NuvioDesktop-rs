@@ -606,7 +606,7 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
                 async move {
                     // Without an account no profile is remembered, and the rest is still there.
                     let account = match host {
-                        Some(Host::Cloud(accounts)) => remembered_profile(&accounts).await.ok(),
+                        Some(Host::Cloud(accounts, _)) => remembered_profile(&accounts).await.ok(),
                         _ => None,
                     };
                     Ok((account, super::discord::allowed(&data)?))
@@ -621,7 +621,7 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
         }
         "Account" => {
             a.native_settings.account = None;
-            if let Some(Host::Cloud(accounts)) = host {
+            if let Some(Host::Cloud(accounts, _)) = host {
                 view.job(
                     async move { remembered_profile(&accounts).await },
                     cx,

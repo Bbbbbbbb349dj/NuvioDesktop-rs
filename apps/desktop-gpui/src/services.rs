@@ -1,6 +1,7 @@
 //! Native application adapter. Stores are the same SQLite databases as the Tauri client.
 //! No Tauri or renderer types; production never uses a test fixture or the Compose data folder.
 pub(crate) mod addon_config;
+pub(crate) mod backend;
 pub(crate) mod badge_packs;
 pub(crate) mod calendar;
 pub(crate) mod catalog_settings;
@@ -105,7 +106,7 @@ pub(crate) fn shader_cache() -> Option<String> {
 #[derive(Clone)]
 pub enum Host {
     Local(Arc<Database>),
-    Cloud(Arc<Accounts>),
+    Cloud(Arc<Accounts>, Arc<backend::Servers>),
 }
 impl Host {
     pub fn open() -> Result<Self> {
@@ -117,6 +118,7 @@ impl Host {
             option_env!("SUPABASE_URL").unwrap_or(""),
             option_env!("SUPABASE_ANON_KEY").unwrap_or(""),
             protection,
+            cache,
         )
     }
     #[cfg(all(test, feature = "offscreen-fixtures"))]
@@ -131,7 +133,7 @@ impl Host {
             })
         })
         .map_err(err)?;
-        Self::configured_with_protection(root, url, key, protection)
+        Self::configured_with_protection(root, url, key, protection, None)
     }
 
     fn configured_with_protection(
@@ -139,6 +141,7 @@ impl Host {
         url: &str,
         key: &str,
         protection: nuvio_storage::secrets::SecretProtection,
+        cache: Option<std::path::PathBuf>,
     ) -> Result<Self> {
         wait_for_previous(root);
         match (url.is_empty(), key.is_empty()) {
@@ -151,18 +154,11 @@ impl Host {
                     .map_err(err)?;
                 let prefs = Database::open_with_protection(&root.join("server.db"), protection.clone())
                     .map_err(err)?;
-                let selected = if nuvio_core::app_feature_policy::DESKTOP.custom_server_connections_enabled {
-                    prefs
-                        .get_setting("custom_server")
-                        .map_err(err)?
-                        .and_then(|v| serde_json::from_str::<Server>(&v).ok())
-                } else {
-                    None
-                };
-                let server = selected.as_ref().unwrap_or(&official);
+                let servers = backend::Servers::open(official, prefs, root, cache)?;
+                let (server, custom) = servers.selected();
                 let mut accounts = server.open_with_protection(root, protection).map_err(err)?;
-                accounts.configure_device_link(server.supports_link(), selected.is_some());
-                Ok(Self::Cloud(Arc::new(accounts)))
+                accounts.configure_device_link(server.supports_link(), custom);
+                Ok(Self::Cloud(Arc::new(accounts), Arc::new(servers)))
             }
             _ => Err("The account service configuration is incomplete.".into()),
         }
@@ -170,7 +166,7 @@ impl Host {
     pub async fn restore(&self) -> Result<bool> {
         match self {
             Self::Local(_) => Ok(true),
-            Self::Cloud(a) => {
+            Self::Cloud(a, _) => {
                 a.refresh_if_due().await.map_err(err)?;
                 Ok(a.current_user().await.is_some())
             }
@@ -179,14 +175,14 @@ impl Host {
     pub async fn profiles(&self) -> Result<ProfileState> {
         match self {
             Self::Local(_) => Ok(ProfileState::default()),
-            Self::Cloud(a) => a.pull_profiles().await.map_err(err),
+            Self::Cloud(a, _) => a.pull_profiles().await.map_err(err),
         }
     }
     pub async fn select(&self, index: i32, pin: &str) -> Result<Data> {
         let (db, addon, plugin_profile) = match self {
             Self::Local(db) if index == 1 => (db.clone(), 1, 1),
             Self::Local(_) => return Err("Invalid local profile.".into()),
-            Self::Cloud(a) => {
+            Self::Cloud(a, _) => {
                 let state = a.profile_state().await.map_err(err)?;
                 let profile = state
                     .profiles
@@ -225,7 +221,7 @@ impl Host {
         };
         let cache = dirs::cache_dir().ok_or("Cannot locate the application cache.")?;
         let mut dir = app_dir(&cache, HostOs::current()).join("images");
-        if matches!(self, Self::Cloud(_)) {
+        if matches!(self, Self::Cloud(..)) {
             let id = db
                 .get_or_init_setting("account.cache_id", |old| {
                     old.and_then(|id| uuid::Uuid::parse_str(id).ok())

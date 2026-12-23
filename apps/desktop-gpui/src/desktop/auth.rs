@@ -14,6 +14,7 @@ pub(super) struct Ui {
     serial: u64,
     link: Link,
     worker: Option<tokio::task::AbortHandle>,
+    pub(super) server: Option<auth_server::Choice>,
 }
 #[derive(Default)]
 enum Link {
@@ -30,6 +31,9 @@ enum Link {
     },
 }
 impl Ui {
+    pub(super) fn is_completing(&self) -> bool {
+        matches!(self.link, Link::Completing)
+    }
     pub(super) fn cancel_link(&mut self) {
         use std::sync::atomic::{AtomicU64, Ordering};
         // A fresh Desktop after logout must not reuse a pending auth task's identifier.
@@ -120,6 +124,15 @@ impl Player {
         })
         .detach();
         cx.notify();
+    }
+}
+
+/// `submit_failure`: what the account service says, or a general text.
+pub(super) fn refused(error: Option<nuvio_sync::AuthError>, signup: bool) -> String {
+    match error {
+        Some(nuvio_sync::AuthError::RejectedDetail(_, why)) if !why.trim().is_empty() => why,
+        _ if signup => nuvio_core::ui_text::marker("auth_sign_up_failed"),
+        _ => nuvio_core::ui_text::marker("auth_sign_in_failed"),
     }
 }
 
@@ -426,6 +439,14 @@ mod responsive_layout_tests {
     }
 }
 
+/// Where the account service is, when it is not the official one.
+fn own_server(a: &Desktop) -> Option<String> {
+    match &a.host {
+        Some(Host::Cloud(_, servers)) => servers.custom(),
+        _ => None,
+    }
+}
+
 pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>) -> Div {
     let large = width >= 900.;
     let scale = if large {
@@ -466,6 +487,16 @@ pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>)
     let mut form = box_column()
         .w_full()
         .child(super::auth_semantics::heading(heading, title))
+        .children(own_server(a).map(|address| {
+            line(
+                address,
+                14. * dialog::SCALE,
+                20. * dialog::SCALE,
+                FontWeight::NORMAL,
+                TEXT,
+            )
+            .mt(px(8.))
+        }))
         .child(gap(if large { 8. } else { 6. }))
         .child(line(
             subtitle,
@@ -496,7 +527,7 @@ pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>)
         ));
     if let Some(notice) = &a.notice {
         form = form.child(gap(12.)).child(line(
-            notice.clone(),
+            crate::locale_format::message(cx, notice),
             13. * scale,
             18. * scale,
             FontWeight::NORMAL,
@@ -618,11 +649,18 @@ pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>)
             box_row()
                 .gap(px(16.))
                 .child(div().flex_1().h(px(1.)).bg(rgba(0xffffff1a)))
-                .child(line("or", 12. * scale, 17. * scale, FontWeight::NORMAL, MUTED))
+                .child(line(
+                    crate::locale::tr(cx, "compose_auth_or_separator", "or").trim(),
+                    12. * scale,
+                    17. * scale,
+                    FontWeight::NORMAL,
+                    MUTED,
+                ))
                 .child(div().flex_1().h(px(1.)).bg(rgba(0xffffff1a))),
         )
         .child(gap(if large { 26. * scale } else { 24. }));
-    if !signup && matches!(&a.host,Some(Host::Cloud(accounts)) if accounts.supports_configured_device_link())
+    if !signup
+        && matches!(&a.host,Some(Host::Cloud(accounts, _)) if accounts.supports_configured_device_link())
     {
         form = form
             .child(link_control(a, scale, if large { 56. * scale } else { 54. }, cx))
@@ -1001,10 +1039,8 @@ mod device_link_fixture {
             let scratch = tempfile::tempdir().unwrap();
             app.update_window(win.into(), |root, _, cx| {
                 root.downcast::<Player>().ok().unwrap().update(cx, |player, cx| {
-                    let mut accounts =
-                        nuvio_sync::Accounts::open(scratch.path(), &base, "isolated-fixture-key").unwrap();
-                    accounts.configure_device_link(true, false);
-                    player.app().host = Some(Host::Cloud(Arc::new(accounts)));
+                    let host = Host::configured(scratch.path(), &base, "isolated-fixture-key").unwrap();
+                    player.app().host = Some(host);
                     player.start_auth_link(cx);
                 })
             })

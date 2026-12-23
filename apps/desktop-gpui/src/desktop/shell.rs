@@ -150,7 +150,7 @@ pub(super) fn sidebar(a: &Desktop, selected: Section, height: f32, cx: &Context<
     } else {
         a.profile_name.clone()
     };
-    let account = matches!(&a.host, Some(Host::Cloud(_))) || !a.switcher.profiles.is_empty();
+    let account = matches!(&a.host, Some(Host::Cloud(..))) || !a.switcher.profiles.is_empty();
     let profile = div()
         .id("sidebar-profile")
         .absolute()
