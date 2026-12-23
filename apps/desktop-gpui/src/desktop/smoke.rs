@@ -3312,12 +3312,6 @@ fn real_desktop_series_seasons_scroll_and_back() {
             assert_eq!(frame.dimensions(), (720, 576));
             frame.save(base.join("series-season-two-native.png")).unwrap();
         }
-        click(&mut app, win, if width == 720. { 390. } else { 460. }, 240.);
-        assert!(
-            action(&mut app, win, |v, _| matches!(v.app().page, Page::Details(_))
-                && !v.app().loading),
-            "upcoming episode must not open Streams"
-        );
         app.update_window(win.into(), |root, w, cx| {
             let focus = root.downcast::<Player>().ok().unwrap().read(cx).focus.clone();
             focus.focus(w, cx);
@@ -3366,6 +3360,11 @@ fn real_desktop_series_seasons_scroll_and_back() {
                     && matches!(&a.page, Page::Details(m) if m.id == "tt0000042")
             },
         );
+        // One that has not aired says so, and opens like the others.
+        click(&mut app, win, if width == 720. { 390. } else { 460. }, 240.);
+        wait(&mut app, win, "upcoming episode opened Streams", |v| {
+            matches!(&v.desktop.as_ref().unwrap().page, Page::Streams { video, .. } if video == "tt0000042:2:2")
+        });
     }
 }
 
