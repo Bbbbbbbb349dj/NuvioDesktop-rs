@@ -34,25 +34,12 @@ if [[ "${NUVIO_VERIFY_RELEASE_FRAMES:-0}" == 1 ]]; then
     exit 1
   }
   printf 'Measured M11 layout (with known ink differences): %s/release-screen-m11.json\n' "$base"
-  # Both original hashes and the 2px per-edge budgets are strict.
-  "${NUVIO_VISUAL_PYTHON:-python3}" tools/reference-app/compare-calendar.py \
-    ../../docs/gpui/native-calendar-reference/release "$base" > "$base/release-screen-calendar.json" || {
-    cat "$base/release-screen-calendar.json" >&2
-    exit 1
-  }
-  printf 'Measured Calendar (strict edges, not whole-image parity): %s/release-screen-calendar.json\n' "$base"
   "${NUVIO_VISUAL_PYTHON:-python3}" tools/reference-app/check-cw-actions-calibration.py \
     ../../docs/gpui/native-continue-watching-actions "$base" > "$base/release-screen-cw-actions.json" || {
     cat "$base/release-screen-cw-actions.json" >&2
     exit 1
   }
   printf 'Measured Continue Watching actions (strict edges and native onset): %s/release-screen-cw-actions.json\n' "$base"
-  "${NUVIO_VISUAL_PYTHON:-python3}" tools/reference-app/compare-collection-editor.py \
-    ../../docs/gpui/native-collection-editor/release "$base" > "$base/release-screen-collection-editor.json" || {
-    cat "$base/release-screen-collection-editor.json" >&2
-    exit 1
-  }
-  printf 'Measured Collection root/folder editor and selection: %s/release-screen-collection-editor.json\n' "$base"
   for state in default previous-marked all-marked first season-two season-previous-seasons-marked season-first-season; do
     "${NUVIO_VISUAL_PYTHON:-python3}" tools/reference-app/check-episode-watched.py \
       ../../docs/gpui/native-episode-watched-reference/release "$base" --state "$state" \

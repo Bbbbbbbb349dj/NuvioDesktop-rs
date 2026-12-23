@@ -1,6 +1,9 @@
 //! Posters in rows on a page that scrolls (`PosterGrid`). Only the rows near the window are drawn;
 //! the others leave the room they took when they were.
-use super::{poster_card::Look, *};
+use super::{
+    poster_card::{self, Look},
+    *,
+};
 use gpui::{Div, ScrollHandle, canvas, div, prelude::*, px, relative};
 use nuvio_core::meta::PosterShape;
 use std::{
@@ -20,6 +23,33 @@ const UNKNOWN: f32 = 1_200.;
 pub(super) fn columns(width: f32, poster: f32) -> usize {
     let room = (width - 32.).max(0.);
     3.max(((room + GAP) / (poster + GAP)) as usize)
+}
+
+/// `posterGridColumnCountForViewport`: as many as the window's width and shape ask for.
+pub(super) fn viewport_columns(width: f32, height: f32, poster: f32) -> usize {
+    let by_width = |width: f32| match width {
+        w if w >= 1400. => 7,
+        w if w >= 1200. => 6,
+        w if w >= 1000. => 5,
+        w if w >= 840. => 4,
+        _ => 3,
+    };
+    let own = by_width(width);
+    let wide = ((width / height.max(1.) - 16. / 9.) / (32. / 9. - 16. / 9.)).clamp(0., 1.);
+    if wide <= 0. {
+        return own;
+    }
+    let reference = width.min(height * 16. / 9.);
+    let part = edge(reference, by_width(reference));
+    let target = part + (poster - part) * wide;
+    let room = (width - 32.).max(0.);
+    own.max(((room + GAP) / (target + GAP)).round() as usize)
+}
+
+/// How wide each of these columns is on a page of this width.
+pub(super) fn edge(width: f32, columns: usize) -> f32 {
+    let room = (width - 32.).max(0.);
+    (room - GAP * (columns - 1) as f32) / columns as f32
 }
 
 /// `posterGridAspectRatio`.
@@ -55,6 +85,14 @@ pub(super) struct Grid<'a> {
     pub(super) page: &'a ScrollHandle,
 }
 
+/// A grid of titles on a page of this width.
+pub(super) struct Place<'a> {
+    pub(super) id: &'static str,
+    pub(super) columns: usize,
+    pub(super) width: f32,
+    pub(super) page: &'a ScrollHandle,
+}
+
 /// The rows to draw when the window shows `view` of a grid whose rows have these heights, and the
 /// room that the ones before and after them take.
 fn near(heights: &[f32], view: Range<f32>) -> (Range<usize>, f32, f32) {
@@ -82,6 +120,34 @@ fn near(heights: &[f32], view: Range<f32>) -> (Range<usize>, f32, f32) {
 }
 
 impl Rows {
+    /// Draws the titles as cards. `list` is the library's list a title is shown in.
+    pub(super) fn titles(
+        self: &Rc<Self>,
+        place: Place<'_>,
+        items: &[MetaPreview],
+        list: impl Fn(&MetaPreview) -> Option<Arc<str>>,
+        a: &Desktop,
+        cx: &Context<Player>,
+    ) -> (Div, usize) {
+        let edge = edge(place.width, place.columns);
+        let labels = !a.data.as_ref().is_some_and(|d| d.poster.hide_labels_enabled);
+        let words = if labels { 8. + 21.6 + 8. + 21.6 } else { 0. };
+        let grid = Grid {
+            id: place.id,
+            count: items.len(),
+            columns: place.columns,
+            width: place.width,
+            estimate: look(edge, PosterShape::Poster).height + words,
+            page: place.page,
+        };
+        let cell = |n: usize| {
+            let item = &items[n];
+            let look = look(edge, item.poster_shape);
+            poster_card::listed(("grid-card", n), item, look, list(item), a, cx).into_any_element()
+        };
+        self.draw(grid, cell, cx)
+    }
+
     /// Draws the grid and says how many of its rows are below the window.
     pub(super) fn draw(
         self: &Rc<Self>,
@@ -197,6 +263,13 @@ mod tests {
         assert_eq!(columns(1_400., 176.), 7);
         assert_eq!(columns(400., 176.), 3);
         assert_eq!(columns(3_000., 90.), 29);
+    }
+
+    #[test]
+    fn a_very_wide_window_has_more_columns() {
+        assert_eq!(viewport_columns(1_280., 720., 176.), 6);
+        assert_eq!(viewport_columns(700., 900., 176.), 3);
+        assert_eq!(viewport_columns(3_440., 1_440., 176.), 11);
     }
 
     #[test]

@@ -25,16 +25,11 @@ const TABS: [(Section, &str); 4] = [
 ];
 pub(super) fn main_tab(p: &Page) -> Option<Section> {
     match p {
-        Page::Calendar(alerts) => Some(if *alerts {
-            Section::Settings
-        } else {
-            Section::Library
-        }),
+        Page::Calendar => Some(Section::Library),
         // These cover the window, with their own way back.
         Page::LibraryExtras(_) => None,
         Page::Setting(_) => Some(Section::Settings),
         Page::Section(s) => Some(match s {
-            Section::History => Section::Library,
             Section::Addons => Section::Settings,
             s => *s,
         }),
@@ -335,6 +330,9 @@ pub(super) fn page_header(title: Option<String>, a: &Desktop, pad: f32, cx: &Con
                 .flex_1()
                 .min_w_0()
                 .truncate()
+                // Letters reach below their line.
+                .pb(px(8.))
+                .mb(px(-8.))
                 .text_size(px(41.04))
                 .line_height(px(45.36))
                 .font_weight(FontWeight::BOLD)

@@ -11,6 +11,7 @@ use nuvio_net::HttpClient;
 use nuvio_storage::Database;
 use nuvio_trackers::{
     WatchProgressEntry, WatchProgressPlaybackSession, WatchedState,
+    shuffle::{EpisodeShuffle, EpisodeShuffleProfile, EpisodeShuffleSettings},
     tracking::{LibrarySourceMode, TrackingSettings, WatchProgressSource},
     tracking_media::{TrackingMediaReference, TrackingScrobbleAction, TrackingScrobbleEvent},
     watched::WatchedItem,
@@ -22,6 +23,11 @@ use std::sync::{
 
 pub use crate::api::REMOVAL_CONFIRMATION_REQUIRED;
 pub use nuvio_trackers::mdblist::library::MdbListLibraryListOption;
+
+/// Where Trakt answers, and what this app is called there. Its public lists need no sign-in.
+pub fn trakt_api() -> (String, String) {
+    (crate::trakt::base_url(), crate::trakt::credentials().client_id)
+}
 
 /// The runtime the tracking services work on. Call it once, before opening a profile.
 pub fn use_runtime(runtime: tokio::runtime::Handle) {
@@ -93,6 +99,8 @@ impl Profile {
     /// Goes on with a sign-in that was waiting for its code when the app closed, and reads the
     /// service that keeps this profile's progress (`WatchProgressSourceCoordinator.ensureStarted`).
     pub async fn start(&self) {
+        // The schedules in memory are known by the profile's number, which another account has too.
+        crate::calendar::clear_runtime();
         self.start_background();
         crate::trakt::on_profile_changed(&self.app, &self.api);
         crate::simkl::simkl_auth_state(self.app(), self.api());
@@ -104,6 +112,7 @@ impl Profile {
         let started = crate::async_runtime::kept(|| {
             crate::trakt_progress::start_poller(&self.app);
             crate::library_status::start(&self.app);
+            crate::calendar::start_release_alert_refresh(&self.app);
         });
         let mut background = self.background.lock().unwrap_or_else(PoisonError::into_inner);
         for task in std::mem::replace(&mut *background, started) {
@@ -232,6 +241,22 @@ impl Profile {
         }
     }
 
+    /// Which series of the profile are shuffled.
+    pub fn shuffles(&self) -> EpisodeShuffleProfile {
+        crate::shuffle::load_profile(&self.api)
+    }
+    /// Whether series offer to be shuffled.
+    pub fn offer_shuffles(&self, available: bool) {
+        crate::shuffle::shuffle_set_available(self.api(), available);
+    }
+    /// Saves how a series is shuffled, and lets go of what was picked for it.
+    pub fn save_shuffle(&self, title: &str, settings: EpisodeShuffleSettings) -> bool {
+        crate::shuffle::shuffle_save(self.api(), title.to_owned(), settings, None)
+    }
+    /// The episodes picked while the app runs, for Continue Watching and the titles' pages alike.
+    pub fn with_shuffled<T>(&self, use_it: impl FnOnce(&mut EpisodeShuffle) -> T) -> T {
+        crate::shuffle::with_shuffle(use_it)
+    }
     /// Marks a card of Continue Watching as watched.
     pub async fn mark_card_watched(&self, title: &str, video: &str) -> Result<(), String> {
         let (title, video) = (title.to_owned(), video.to_owned());

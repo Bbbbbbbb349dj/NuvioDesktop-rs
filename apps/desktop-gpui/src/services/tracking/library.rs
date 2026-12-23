@@ -1,25 +1,57 @@
 //! Changes of the library in use, and of the lists a title is in.
 use crate::services::{Data, Result};
-use nuvio_core::library::LibraryItem;
+use nuvio_core::library::{LibraryItem, TrackingListStatus};
 use nuvio_gpui_tracking::REMOVAL_CONFIRMATION_REQUIRED;
 pub(crate) use nuvio_gpui_tracking::{
     Lists,
     library_membership::{LibraryListTab, MembershipResolution},
 };
-use nuvio_trackers::tracking::LibrarySourceMode;
+pub(crate) use nuvio_trackers::tracking::LibrarySourceMode;
 
 #[derive(Clone)]
 pub(crate) enum Change {
     Save(Box<LibraryItem>),
     Remove(Box<LibraryItem>),
     SetLists(Box<LibraryItem>, Lists),
+    /// Takes the title out of the list it is shown in, or out of Nuvio's own library.
+    Leave(Box<LibraryItem>, String),
 }
 impl Change {
     pub(crate) fn item(&self) -> &LibraryItem {
         match self {
-            Self::Save(item) | Self::Remove(item) | Self::SetLists(item, _) => item,
+            Self::Save(item) | Self::Remove(item) | Self::SetLists(item, _) | Self::Leave(item, _) => item,
         }
     }
+}
+
+/// The library in use as its page shows it.
+#[derive(Clone, Default)]
+pub(crate) struct Shelves {
+    pub(crate) source: LibrarySourceMode,
+    /// The lists that have titles: Nuvio's statuses, or those of the service.
+    pub(crate) lists: Vec<List>,
+    pub(crate) loaded: bool,
+    pub(crate) loading: bool,
+    pub(crate) error: Option<String>,
+}
+#[derive(Clone)]
+pub(crate) struct List {
+    pub(crate) key: String,
+    /// The name the service gave it.
+    pub(crate) title: String,
+    pub(crate) items: Vec<LibraryItem>,
+}
+
+/// `localLibraryStatusSections`: a title without a status is planned.
+fn by_status(mut items: Vec<LibraryItem>) -> Vec<List> {
+    items.sort_by_key(|item| std::cmp::Reverse(item.saved_at_epoch_ms));
+    let status = |item: &LibraryItem| item.status.unwrap_or(TrackingListStatus::PlanToWatch);
+    let lists = TrackingListStatus::ALL.into_iter().map(|one| List {
+        key: format!("local:status:{}", one.wire_value()),
+        title: String::new(),
+        items: items.iter().filter(|item| status(item) == one).cloned().collect(),
+    });
+    lists.filter(|list| !list.items.is_empty()).collect()
 }
 
 /// What a service did with a change besides following it.
@@ -76,13 +108,46 @@ impl Data {
             Change::SetLists(item, lists) => {
                 changed.rewrites = tracking.set_lists(&item, &lists, confirmed).await?;
             }
+            Change::Leave(item, _) if self.keeps_library() => {
+                tracking.unsave(&item.kind, &item.id, confirmed).await?
+            }
+            Change::Leave(item, list) => tracking.leave_list(&item, &list, confirmed).await?,
         }
         self.show_saved_posters();
         changed.saved = Some(tracking.is_saved(&kind, &id)?).filter(|after| *after != before);
         Ok(changed)
     }
 
+    /// The library in use, one list after the other. A service that is still being asked says so.
+    pub(crate) fn shelves(&self) -> Result<Shelves> {
+        let shelves = match self.tracking().remote_library() {
+            Some(library) => Shelves {
+                source: library.source,
+                lists: library
+                    .sections
+                    .into_iter()
+                    .map(|list| List {
+                        key: list.key,
+                        title: list.title,
+                        items: list.items,
+                    })
+                    .collect(),
+                loaded: library.loaded,
+                loading: library.loading,
+                error: library.error,
+            },
+            None => Shelves {
+                lists: by_status(self.db.load_library(self.profile).map_err(|e| e.to_string())?),
+                loaded: true,
+                ..Shelves::default()
+            },
+        };
+        self.show_saved_posters();
+        Ok(shelves)
+    }
+
     /// The titles of the library in use.
+    #[cfg(test)]
     pub(crate) fn library(&self) -> Result<Vec<LibraryItem>> {
         let items = match self.tracking().remote_library() {
             Some(library) => library.items,
@@ -101,5 +166,39 @@ impl Data {
         self.poster_membership.read().is_ok_and(|membership| {
             membership.contains(&format!("{}|{}", kind.to_lowercase(), id.to_lowercase()))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_own_library_is_listed_by_status_with_the_newest_first() {
+        let item = |id: &str, saved_at_epoch_ms, status| LibraryItem {
+            id: id.into(),
+            saved_at_epoch_ms,
+            status,
+            ..LibraryItem::default()
+        };
+        let lists = by_status(vec![
+            item("old", 1, None),
+            item("seen", 2, Some(TrackingListStatus::Completed)),
+            item("new", 3, Some(TrackingListStatus::PlanToWatch)),
+        ]);
+        let shown: Vec<_> = lists
+            .iter()
+            .map(|list| {
+                let ids: Vec<_> = list.items.iter().map(|item| item.id.as_str()).collect();
+                (list.key.as_str(), ids)
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("local:status:plantowatch", vec!["new", "old"]),
+                ("local:status:completed", vec!["seen"]),
+            ]
+        );
     }
 }

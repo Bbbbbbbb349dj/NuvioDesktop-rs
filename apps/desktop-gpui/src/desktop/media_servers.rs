@@ -628,20 +628,21 @@ pub(in crate::desktop) mod tests {
             })
             .unwrap();
             wait(&mut app, win, "saved original file", |v| {
-                v.app()
-                    .data
-                    .as_ref()
-                    .and_then(|d| d.download_rows().ok())
-                    .is_some_and(|rows| {
-                        rows.iter()
-                            .any(|d| d.status == nuvio_core::downloads::DownloadStatus::Completed)
-                    })
+                let mut items = v.app().download_queue.items.iter();
+                items.any(|item| item.status == nuvio_core::downloads::DownloadStatus::Completed)
             });
             assert!(act(&mut app, win, |v, _| v.commands.is_none()));
             act(&mut app, win, |v, cx| v.open_downloads(cx));
             wait(&mut app, win, "Downloads lists the original file", |v| {
-                matches!(&v.app().page, Page::LibraryExtras(crate::desktop::library::Screen::Downloads(rows, _))
-                    if rows.iter().any(|r| r.title == "Native server fixture"))
+                let a = v.app();
+                matches!(
+                    a.page,
+                    Page::LibraryExtras(crate::desktop::library::Screen::Downloads(None))
+                ) && a
+                    .download_queue
+                    .items
+                    .iter()
+                    .any(|item| item.title == "Native server fixture")
             });
             app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
                 .unwrap();

@@ -45,13 +45,13 @@ fn inline(a: &Desktop) -> bool {
 /// Whether the page itself shows what `loading` stands for.
 fn shows_progress(a: &Desktop) -> bool {
     match &a.page {
-        Page::Starting | Page::Auth | Page::Catalog(_) | Page::Calendar(_) => true,
+        Page::Starting | Page::Auth | Page::Catalog(_) | Page::Calendar => true,
         Page::Opening(_) | Page::People(_) => true,
         Page::Streams { .. } => {
             a.stream_fetch == streams::status::FetchState::Loading || a.stream_opening.is_some()
         }
-        Page::Section(Section::Search) => true,
-        page => library::editor_full_window(page),
+        Page::Section(Section::Search) | Page::EditProfile(_) => true,
+        page => library::own_page(page),
     }
 }
 

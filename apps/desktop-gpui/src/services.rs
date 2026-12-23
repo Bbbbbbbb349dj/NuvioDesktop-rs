@@ -3,11 +3,13 @@
 pub(crate) mod addon_config;
 pub(crate) mod badge_packs;
 pub(crate) mod calendar;
+pub(crate) mod catalog_settings;
 pub(crate) mod cloud_library;
 pub(crate) mod comments;
 pub(crate) mod continue_watching;
 pub(crate) mod debrid;
 pub(crate) mod details;
+pub(crate) mod downloads;
 pub(crate) mod engine;
 pub(crate) mod external_player;
 pub(crate) mod home;
@@ -22,10 +24,9 @@ pub(crate) mod people;
 pub(crate) mod plugin_inventory;
 mod plugins;
 pub(crate) mod poster;
+pub(crate) mod profiles;
 pub(crate) mod ratings;
 pub(crate) mod resume_launch;
-pub(crate) mod catalog_settings;
-pub(crate) mod saved_movie_watch;
 pub(crate) mod search;
 pub(crate) mod setting_values;
 pub(crate) mod settings;
@@ -296,12 +297,40 @@ pub struct Data {
     debrid: debrid::Debrid,
     searches: stream_search::Sessions,
     tracking: Arc<tracking::Slot>,
-    shuffle: shuffle::Shuffles,
+    title_visit: shuffle::Visit,
 }
 #[derive(Clone)]
 pub struct Catalog {
     pub manifest: AddonManifest,
     pub entry: AddonCatalog,
+}
+impl Catalog {
+    /// A catalog that no addon has, for titles the app lists itself.
+    pub(crate) fn named(source: &str, provider: &str, id: &str, name: String) -> Self {
+        Self {
+            manifest: AddonManifest {
+                id: source.into(),
+                name: provider.into(),
+                description: String::new(),
+                version: String::new(),
+                logo_url: None,
+                resources: Vec::new(),
+                types: Vec::new(),
+                id_prefixes: Vec::new(),
+                catalogs: Vec::new(),
+                behavior_hints: Default::default(),
+                transport_url: source.into(),
+            },
+            entry: AddonCatalog {
+                kind: String::new(),
+                id: id.into(),
+                name,
+                extra: Vec::new(),
+                extra_required: Vec::new(),
+                show_in_home: None,
+            },
+        }
+    }
 }
 #[derive(Clone)]
 pub struct Rail {
@@ -368,7 +397,7 @@ impl Data {
             debrid: debrid::Debrid::new().map_err(err)?,
             searches: Default::default(),
             tracking: Default::default(),
-            shuffle: Default::default(),
+            title_visit: Default::default(),
         })
     }
     /// The same open profile with its saved preferences read again.

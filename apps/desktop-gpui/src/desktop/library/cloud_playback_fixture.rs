@@ -205,25 +205,19 @@ fn real_desktop_explicit_cloud_file_playback() {
         v.app().library_display.cloud_view.fixture_origin = Some(endpoint);
     });
     wait(&mut app, win, |v| {
-        v.app().library_display.cloud_view.availability == Some(Availability::Connected)
-    });
-    click(&mut app, win, "load");
-    wait(&mut app, win, |v| {
         v.app().library_display.cloud_view.inventory.is_some()
     });
     assert_eq!(fixture.count.load(Ordering::Acquire), 3);
     action(&mut app, win, |v, cx| {
         let a = v.app();
         a.fields.cloud_library_search = "Playback proof".into();
-        a.library_display.cloud_view.provider = Some(0);
+        a.library_display.cloud_view.provider = Some("TorBox");
         a.library_display.cloud_view.kind = Some(Kind::Torrent);
         cx.notify();
     });
-    click(&mut app, win, "playback-proof-result");
     let ticket = action(&mut app, win, |v, _| {
         let a = v.app();
         let cloud = &a.library_display.cloud_view;
-        assert_eq!(cloud.selected, Some((0, 0)));
         let item = &cloud.inventory.as_ref().unwrap().providers[0].items[0];
         assert!(item.playback_ticket(1).is_none());
         item.playback_ticket(0).unwrap()
@@ -233,13 +227,13 @@ fn real_desktop_explicit_cloud_file_playback() {
     assert_eq!(reads.load(Ordering::Acquire), 0);
     for failure in [1, 2] {
         mode.store(failure, Ordering::Release);
-        click(&mut app, win, "play");
+        click(&mut app, win, "playback-proof-result");
         wait(&mut app, win, |v| !v.app().loading && v.app().notice.is_some());
         assert_eq!(resolutions.load(Ordering::Acquire), failure);
         assert_eq!(reads.load(Ordering::Acquire), 0);
     }
     mode.store(0, Ordering::Release);
-    click(&mut app, win, "play");
+    click(&mut app, win, "playback-proof-result");
     wait(&mut app, win, |v| {
         v.commands.is_some() && v.output.frame.is_some() && v.output.playback.position_ms > 250
     });
@@ -254,8 +248,7 @@ fn real_desktop_explicit_cloud_file_playback() {
     action(&mut app, win, |v, _| {
         let a = v.app();
         let cloud = &a.library_display.cloud_view;
-        assert_eq!(cloud.selected, Some((0, 0)));
-        assert_eq!(cloud.provider, Some(0));
+        assert_eq!(cloud.provider, Some("TorBox"));
         assert_eq!(cloud.kind, Some(Kind::Torrent));
         assert_eq!(a.fields.cloud_library_search, "Playback proof");
     });

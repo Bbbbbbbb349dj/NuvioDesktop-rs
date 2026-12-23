@@ -163,6 +163,17 @@ impl Data {
         Some(catalog(&server, &id, name.into(), true))
     }
 
+    /// `libraries`: a catalog for each library the profile chose, whether its server answers or not.
+    pub(crate) fn server_libraries(&self) -> Result<Vec<Catalog>> {
+        let mut rows = self.server_catalogs()?;
+        rows.retain(|row| row.entry.id != RESUME);
+        Ok(rows)
+    }
+    pub(crate) fn has_servers(&self) -> bool {
+        self.server_records()
+            .is_ok_and(|servers| servers.iter().any(|server| server.enabled))
+    }
+
     /// `catalogPage`.
     pub(crate) async fn server_page(&self, catalog: Catalog, skip: u32) -> Result<Rail> {
         let id = connection(&catalog).unwrap_or_default().to_owned();

@@ -229,7 +229,7 @@ pub(super) fn draw_scope(a: &Desktop) -> Option<String> {
 }
 
 fn scope_with_season_sheet(a: &Desktop, keep_season_sheet: bool) -> Option<String> {
-    if a.discovery.menu_open()
+    if a.dropdown.open()
         || a.selected_profile.is_some()
         || a.fields.focus.is_some()
         || a.fields.marked.is_some()

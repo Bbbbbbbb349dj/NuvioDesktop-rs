@@ -87,22 +87,16 @@ pub(super) fn cards(c: &Collection, key: usize, pad: f32, a: &Desktop, cx: &Cont
     let mut cards = div().flex().items_start().gap(px(GAP)).px(px(pad));
     for (i, folder) in c.folders.iter().enumerate() {
         let card = card(c, folder, (key, i), a, cx);
-        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-        let card = tmdb_fixture_probe(card, &format!("folder-{i}"));
         cards = cards.child(card);
     }
-    let cards = if matches!(a.page, Page::Section(Section::Home)) {
-        home_shelf(
-            ("collection-shelf", key),
-            super::super::home_scroll::ShelfKey::Collection(c.id.clone()),
-            cards,
-            pad,
-            a,
-            cx,
-        )
-    } else {
-        cards.id(("collection-shelf", key)).overflow_x_scroll()
-    };
+    let cards = home_shelf(
+        ("collection-shelf", key),
+        super::super::home_scroll::ShelfKey::Collection(c.id.clone()),
+        cards,
+        pad,
+        a,
+        cx,
+    );
     div().child(cards)
 }
 
@@ -193,9 +187,8 @@ fn card(
                 .ring(key.clone(), radius, palette.focus_ring.to_rgb_u32()),
         );
     let (collection, target) = (c.clone(), folder.clone());
-    let open = move |v: &mut Player, cx: &mut Context<Player>| {
-        v.open_collection_folder(collection.clone(), target.clone(), cx)
-    };
+    let open =
+        move |v: &mut Player, cx: &mut Context<Player>| v.open_collection_folder(&collection, &target, cx);
     let clicked = open.clone();
     let card = div()
         .id((

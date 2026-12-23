@@ -156,16 +156,46 @@ fn address(raw: &str) -> Result<String> {
     }
     Ok(base)
 }
+/// What the app says about a failure, in English and as `ServerMessages.kt` names it.
+const FAILURES: [(ServerFailure, &str, &str); 5] = [
+    (
+        ServerFailure::AuthRequired,
+        "The server requires a new sign-in.",
+        "servers_failure_auth",
+    ),
+    (
+        ServerFailure::Forbidden,
+        "This server account does not allow that operation.",
+        "servers_error_forbidden",
+    ),
+    (
+        ServerFailure::NotFound,
+        "The requested server source does not exist.",
+        "servers_failure_not_found",
+    ),
+    (
+        ServerFailure::Unreachable,
+        "Could not reach the configured server. Check its address.",
+        "servers_failure_unreachable",
+    ),
+    (
+        ServerFailure::Unsupported,
+        "This server version or playback mode is not supported.",
+        "servers_failure_unsupported",
+    ),
+];
 fn safe_error(error: ServerError) -> String {
-    match error.failure() {
-        ServerFailure::AuthRequired => "The server requires a new sign-in.",
-        ServerFailure::Forbidden => "This server account does not allow that operation.",
-        ServerFailure::NotFound => "The requested server source does not exist.",
-        ServerFailure::Unreachable => "Could not reach the configured server. Check its address.",
-        ServerFailure::Unsupported => "This server version or playback mode is not supported.",
-        _ => "The server could not complete the request.",
-    }
-    .into()
+    let known = FAILURES.iter().find(|(failure, ..)| *failure == error.failure());
+    known
+        .map_or("The server could not complete the request.", |(_, words, _)| {
+            words
+        })
+        .into()
+}
+/// The key of the text that says the same as this error of a server.
+pub(crate) fn failure_key(error: &str) -> &'static str {
+    let known = FAILURES.iter().find(|(_, words, _)| *words == error);
+    known.map_or("servers_error_failed", |(.., key)| key)
 }
 fn provider_name(id: &str) -> &'static str {
     match id {
@@ -1118,6 +1148,8 @@ pub(crate) mod tests {
     #[tokio::test]
     #[ignore = "run tools/verify-desktop.sh to create a disposable generated clip and load libmpv"]
     async fn real_desktop_media_server_original_download_offline() {
+        use crate::services::downloads::Downloads;
+        use nuvio_core::downloads::{DownloadItem, DownloadStatus};
         #[cfg(target_os = "linux")]
         nuvio_player::mpv_ffi::init_linux_locale();
         let base =
@@ -1148,31 +1180,29 @@ pub(crate) mod tests {
             .unwrap();
         let (sources, _) = data.streams(&Arc::new(meta.clone()), &meta.id).await.unwrap();
         let row = &sources[0];
-        assert!(other.prepare_download(&meta, &meta.id, row).await.is_err());
-        assert!(
-            data.prepare_download(&meta, "another-reference", row)
-                .await
-                .is_err()
-        );
+        let downloads = Downloads::open(data.clone(), root.clone());
+        let others = Downloads::open(other.clone(), root.clone());
+        assert!(others.add(&meta, &meta.id, row).await.is_err());
+        assert!(downloads.add(&meta, "another-reference", row).await.is_err());
         let mut protected = row.clone();
         protected.behavior_hints.clear_keys = Some("fixture".into());
-        assert!(data.prepare_download(&meta, &meta.id, &protected).await.is_err());
+        assert!(downloads.add(&meta, &meta.id, &protected).await.is_err());
 
-        let source = data.prepare_download(&meta, &meta.id, row).await.unwrap();
-        let id = source.id().to_owned();
+        let mut news = downloads.news();
         assert_eq!(fixture.download_hits.load(Ordering::Acquire), 0);
-        let (tx, _) = tokio::sync::watch::channel(None);
-        data.clone()
-            .transfer(source, root.clone(), tx, Default::default())
-            .await
-            .unwrap();
+        downloads.add(&meta, &meta.id, row).await.unwrap();
+        let finished = |item: &DownloadItem| item.status == DownloadStatus::Completed;
+        while !downloads.items().unwrap().iter().any(finished) {
+            news.changed().await.unwrap();
+        }
+        let id = downloads.items().unwrap()[0].id.clone();
         assert!(fixture.download_hits.load(Ordering::Acquire) > 0);
         assert_eq!(
             fixture.media_hits.load(Ordering::Acquire),
             0,
             "Original file, not streaming endpoint"
         );
-        assert!(other.download_rows().unwrap().is_empty());
+        assert!(others.items().unwrap().is_empty());
         assert!(other.downloaded_playback(&id, &root).is_err());
         let record = db
             .get_setting(&nuvio_storage::profile_setting_key("downloads", data.profile))
@@ -1196,7 +1226,7 @@ pub(crate) mod tests {
         })
         .await
         .unwrap();
-        assert!(data.prepare_download(&meta, &meta.id, row).await.is_err());
+        assert!(downloads.add(&meta, &meta.id, row).await.is_err());
         // Remove the server fixture outright; the next playback must succeed with local bytes only.
         drop(fixture);
         let (local, session) = data.downloaded_playback(&id, &root).unwrap();

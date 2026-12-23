@@ -264,14 +264,14 @@ impl Data {
         let sources: Vec<_> = collections
             .iter()
             .flat_map(|collection| &collection.folders)
-            .flat_map(super::library::folder_sources)
+            .flat_map(|folder| folder.resolved_sources())
             .take(COLLECTION_SOURCE_LIMIT)
             .collect();
         let results = stream::iter(sources.into_iter().map(|source| {
             let (d, settings) = (&self, &settings);
             async move {
                 let mut rows = d
-                    .collection_page(vec![source])
+                    .catalog_source(&source, 0)
                     .await
                     .map(|p| p.items)
                     .unwrap_or_default();

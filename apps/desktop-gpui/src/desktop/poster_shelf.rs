@@ -34,6 +34,11 @@ fn preview_limit(width: f32, pad: f32, card: f32) -> usize {
     18.max(visible as usize)
 }
 
+/// `canOpenHomeCatalog`.
+pub(super) fn leads_on(titles: usize, more: bool, room: Room<'_>, a: &Desktop) -> bool {
+    more || titles > preview_limit(room.width, room.pad, look(a).width)
+}
+
 /// Which cards stand near the window, for a row scrolled by `offset`.
 fn window(offset: f32, width: f32, pad: f32, card: f32, count: usize) -> std::ops::Range<usize> {
     let stride = card + GAP;
@@ -48,6 +53,19 @@ pub(super) fn header(
     title: String,
     pad: f32,
     open: Option<impl Fn(&mut Player, &mut Context<Player>) + Clone + 'static>,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
+    head(id, title, pad, open, true, a, cx)
+}
+
+/// `leads` is whether the title leads there as well as the arrow.
+fn head(
+    id: impl Into<gpui::ElementId>,
+    title: String,
+    pad: f32,
+    open: Option<impl Fn(&mut Player, &mut Context<Player>) + Clone + 'static>,
+    leads: bool,
     a: &Desktop,
     cx: &Context<Player>,
 ) -> Stateful<Div> {
@@ -74,7 +92,7 @@ pub(super) fn header(
     };
     let ring = |s: gpui::StyleRefinement| s.border_2().border_color(rgb(0xf5f7f8));
     let from_title = open.clone();
-    head.child(
+    let label = if leads {
         label
             .role(Role::Button)
             .aria_label(title.clone())
@@ -82,9 +100,11 @@ pub(super) fn header(
             .cursor_pointer()
             .rounded(px(8.))
             .focus_visible(ring)
-            .on_click(cx.listener(move |v, _, _, cx| from_title(v, cx))),
-    )
-    .child(
+            .on_click(cx.listener(move |v, _, _, cx| from_title(v, cx)))
+    } else {
+        label
+    };
+    head.child(label).child(
         div()
             .id("shelf-all")
             .role(Role::Button)
@@ -130,14 +150,17 @@ pub(super) fn rail(
     a: &Desktop,
     cx: &Context<Player>,
 ) -> Div {
-    let look = look(a);
-    let leads_on = rail.skip as usize > preview_limit(room.width, room.pad, look.width) || rail.more;
+    let leads_on = leads_on(rail.skip as usize, rail.more, room, a);
     let all = rail.clone();
     let open = leads_on.then_some(move |v: &mut Player, cx: &mut Context<Player>| {
         v.open_catalog(all.clone(), cx);
     });
     let head = header(("shelf-head", index), title, room.pad, open, a, cx);
-    shelf(rail, index, head, services::home::ROW_ITEMS, room, a, cx)
+    let shelf = Shelf {
+        items: &rail.items[..rail.items.len().min(services::home::ROW_ITEMS)],
+        ..of(rail, index)
+    };
+    row(shelf, head, room, a, cx)
 }
 
 /// A row with everything a search found, which leads nowhere else.
@@ -151,25 +174,54 @@ pub(super) fn found(
 ) -> Div {
     let open = None::<fn(&mut Player, &mut Context<Player>)>;
     let head = header(("shelf-head", index), title, room.pad, open, a, cx);
-    shelf(rail, index, head, usize::MAX, room, a, cx)
+    row(of(rail, index), head, room, a, cx)
 }
 
-fn shelf(
-    rail: &Arc<Rail>,
-    index: usize,
-    head: Stateful<Div>,
-    most: usize,
+/// A row that only its arrow leads on from, without room under it.
+pub(super) fn listed(
+    shelf: Shelf<'_>,
+    title: String,
+    all: Option<impl Fn(&mut Player, &mut Context<Player>) + Clone + 'static>,
     room: Room<'_>,
     a: &Desktop,
     cx: &Context<Player>,
 ) -> Div {
+    let head = head(("shelf-head", shelf.index), title, room.pad, all, false, a, cx);
+    row(shelf, head, room, a, cx).pb(px(0.))
+}
+
+/// The titles of a row.
+pub(super) struct Shelf<'a> {
+    /// Remembers how far the row was scrolled.
+    pub(super) key: ShelfKey,
+    pub(super) index: usize,
+    pub(super) items: &'a [MetaPreview],
+    /// The list of the library this is.
+    pub(super) list: Option<Arc<str>>,
+}
+/// The row of a catalog.
+pub(super) fn of(rail: &Rail, index: usize) -> Shelf<'_> {
+    Shelf {
+        key: ShelfKey::Catalog {
+            provider: rail.catalog.manifest.id.clone(),
+            kind: rail.catalog.entry.kind.clone(),
+            id: rail.catalog.entry.id.clone(),
+        },
+        index,
+        items: &rail.items,
+        list: None,
+    }
+}
+
+fn row(shelf: Shelf<'_>, head: Stateful<Div>, room: Room<'_>, a: &Desktop, cx: &Context<Player>) -> Div {
     let look = look(a);
-    let key = ShelfKey::Catalog {
-        provider: rail.catalog.manifest.id.clone(),
-        kind: rail.catalog.entry.kind.clone(),
-        id: rail.catalog.entry.id.clone(),
-    };
-    let count = rail.items.len().min(most);
+    let Shelf {
+        key,
+        index,
+        items,
+        list,
+    } = shelf;
+    let count = items.len();
     let offset = -f32::from(room.scrolls.handle(key.clone()).offset().x);
     let near = window(offset, room.width, room.pad, look.width, count);
     let stride = look.width + GAP;
@@ -181,11 +233,12 @@ fn shelf(
         .gap(px(GAP))
         .pl(px(room.pad + lead))
         .pr(px(room.pad + trail));
-    for (i, item) in rail.items[near.clone()].iter().enumerate() {
-        posters = posters.child(poster_card::card(
+    for (i, item) in items[near.clone()].iter().enumerate() {
+        posters = posters.child(poster_card::listed(
             (gpui::SharedString::from(format!("shelf-{index}")), near.start + i),
             item,
             look,
+            list.clone(),
             a,
             cx,
         ));

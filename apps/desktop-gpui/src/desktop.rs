@@ -25,6 +25,7 @@ mod details;
 mod dialog;
 mod discord;
 mod drag_scroll;
+mod dropdown;
 mod edit;
 mod external_player;
 mod fling;
@@ -47,27 +48,29 @@ mod media_servers;
 mod motion;
 mod navigation;
 mod next_episode;
+mod parts;
 mod party;
 pub(crate) use party::PlaybackDock;
 pub(crate) use playback_navigation::Prompts;
 mod people;
 pub(crate) mod playback_navigation;
 pub(crate) mod playback_subtitles;
+mod player_drawers;
 mod poster_actions;
 mod poster_card;
 mod poster_grid;
-mod player_drawers;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 use player_drawers::drawer_source;
 mod player_badges;
 mod player_overlays;
 mod poster_preview;
 mod poster_shelf;
-mod resume_launch;
+mod profile_editor;
 mod profile_picker;
 mod profile_switcher;
 mod rating_sheet;
 mod ratings;
+mod resume_launch;
 mod scrollbar;
 mod series;
 mod settings;
@@ -82,6 +85,7 @@ mod spatial;
 mod startup;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod startup_fixture;
+mod state_card;
 mod streams;
 mod stretch;
 mod submit_segment;
@@ -131,7 +135,6 @@ enum Section {
     Home,
     Search,
     Library,
-    History,
     Addons,
     Settings,
 }
@@ -141,7 +144,6 @@ impl Section {
             Self::Home => "Home",
             Self::Search => "Search",
             Self::Library => "Library",
-            Self::History => "History",
             Self::Addons => "Addons",
             Self::Settings => "Settings",
         }
@@ -153,7 +155,6 @@ impl Section {
             Self::Library => "compose_nav_library",
             Self::Settings => "compose_nav_settings",
             Self::Addons => "addon_title",
-            Self::History => return self.label(),
         };
         crate::locale::tr(cx, key, self.label())
     }
@@ -162,7 +163,7 @@ impl Section {
 enum Page {
     People(Arc<people::BrowsePage>),
     MetadataPreferences,
-    Calendar(bool),
+    Calendar,
     Starting,
     Party,
     LibraryExtras(library::Screen),
@@ -179,7 +180,6 @@ enum Page {
     Catalog(Arc<Rail>),
     Setting(String),
     EditProfile(nuvio_sync::ProfileDraft),
-    ConfirmDelete(i32),
     TrackingConsent(Arc<nuvio_core::addons::AddonManifest>, bool),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,6 +195,8 @@ enum Field {
     HomeDisplayName,
     CloudLibrarySearch,
     PluginRepository,
+    /// A place in the form that is open: what stands there is up to the form.
+    Form(u8),
     ThemeColor,
     PartyCode,
     PartyMessage,
@@ -210,6 +212,8 @@ enum Field {
     ProfileAvatar,
     MetadataKey,
 }
+/// How many fields a form can have.
+const FORM: usize = 29;
 #[derive(Default)]
 struct Fields {
     auth_edit_epoch: auth_interaction::EditEpoch,
@@ -224,6 +228,7 @@ struct Fields {
     home_display_name: String,
     cloud_library_search: String,
     plugin_repository: String,
+    form: [String; FORM],
     party_code: String,
     party_message: String,
     playback_party_message: String,
@@ -252,11 +257,6 @@ impl Fields {
         }
     }
 
-    fn clear_cloud_library_search(&mut self) {
-        self.cloud_library_search.clear();
-        self.blur_cloud_library_search();
-    }
-
     fn get(&self, f: Field) -> &str {
         match f {
             Field::UsenetValue | Field::UsenetSecret => &self.usenet_value,
@@ -278,6 +278,7 @@ impl Fields {
             Field::HomeDisplayName => &self.home_display_name,
             Field::CloudLibrarySearch => &self.cloud_library_search,
             Field::PluginRepository => &self.plugin_repository,
+            Field::Form(place) => &self.form[place as usize],
             Field::PartyMessage => &self.party_message,
             Field::PlaybackPartyMessage => &self.playback_party_message,
             Field::SegmentStart => &self.segment_start,
@@ -305,6 +306,7 @@ impl Fields {
             Field::HomeDisplayName => &mut self.home_display_name,
             Field::CloudLibrarySearch => &mut self.cloud_library_search,
             Field::PluginRepository => &mut self.plugin_repository,
+            Field::Form(place) => &mut self.form[place as usize],
             Field::PartyMessage => &mut self.party_message,
             Field::PlaybackPartyMessage => &mut self.playback_party_message,
             Field::SegmentStart => &mut self.segment_start,
@@ -344,6 +346,7 @@ pub struct Desktop {
     description_expanded: bool,
     home_collections: Vec<nuvio_core::collections::Collection>,
     discovery: catalog::Discovery,
+    dropdown: dropdown::Menu,
     home: home::Home,
     resume_launch: resume_launch::State,
     resume_normal_exit: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -398,10 +401,14 @@ pub struct Desktop {
     auth_ui: auth::Ui,
     selected_profile: Option<i32>,
     rails: Vec<Arc<Rail>>,
-    lib: Vec<LibraryItem>,
     library_display: library::saved::Display,
-    collection_draft: Option<library::editor::DraftSession>,
-    history: library::history::History,
+    library_manager: Option<library::manage::Manager>,
+    collection_draft: Option<library::editor::Session>,
+    profile_form: profile_editor::Form,
+    /// What the profiles of the account can look like.
+    looks: services::profiles::Looks,
+    /// The collection that is about to be deleted, once that is confirmed.
+    collection_delete: Option<(nuvio_core::collections::Collection, gpui::FocusHandle)>,
     addons: Vec<ManagedAddon>,
     addon_remove: Option<addons::Removal>,
     pub(crate) library_events: services::library_events::Session,
@@ -452,6 +459,7 @@ impl Desktop {
             profile_hover: None,
             download_queue: Default::default(),
             discovery: Default::default(),
+            dropdown: Default::default(),
             details: Default::default(),
             series_ui: Default::default(),
             description_expanded: false,
@@ -514,10 +522,12 @@ impl Desktop {
             auth_ui: Default::default(),
             selected_profile: None,
             rails: vec![],
-            lib: vec![],
             library_display: Default::default(),
+            library_manager: None,
             collection_draft: None,
-            history: Default::default(),
+            profile_form: Default::default(),
+            looks: Default::default(),
+            collection_delete: None,
             addons: vec![],
             addon_remove: None,
             library_events: Default::default(),
@@ -539,8 +549,8 @@ impl Desktop {
         self.home = Default::default();
         self.home_collections.clear();
         self.rails.clear();
-        self.lib.clear();
         self.library_display = Default::default();
+        self.library_manager = None;
         self.library_scroll = gpui::ScrollHandle::new();
         self.searches.clear();
         self.discovery = Default::default();
@@ -600,6 +610,12 @@ impl Player {
                 cx.notify()
             },
         );
+    }
+    /// Enter in a field of the open form.
+    fn submit_form(&mut self, cx: &mut Context<Self>) {
+        if self.app().library_manager.is_some() {
+            self.submit_list_manager(cx);
+        }
     }
     fn app(&mut self) -> &mut Desktop {
         self.desktop.as_mut().expect("desktop route")
@@ -739,12 +755,8 @@ impl Player {
                 a.fields = Fields::default();
                 a.selected_profile = None;
                 a.back.clear();
-                if a.manage_profiles {
-                    a.manage_profiles = false;
-                    v.profile_editor(false, cx)
-                } else {
-                    v.profile_ready(cx)
-                }
+                a.manage_profiles = false;
+                v.profile_ready(cx)
             },
         );
     }
@@ -839,9 +851,11 @@ impl Player {
                 v.app().artwork.clear(cx);
                 let mut clean = Desktop::new();
                 clean.host = h;
+                clean.looks = std::mem::take(&mut v.app().looks);
                 clean.auto_profile = false;
                 clean.navigate(Page::Profiles(s), false);
                 v.desktop = Some(clean);
+                v.read_looks(cx);
             });
             return;
         }
@@ -861,6 +875,10 @@ impl Player {
 
     fn desktop_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
+        if matches!(self.app().page, Page::EditProfile(_)) && self.profile_form_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if key == "escape" && self.app().native_settings.home_display_editor.is_some() {
             self.cancel_home_display_name(cx);
             cx.stop_propagation();
@@ -872,6 +890,14 @@ impl Player {
             return;
         }
         if key == "escape" && self.close_rating(window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if key == "escape" && self.close_list_manager(window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if key == "escape" && self.close_collection_delete(window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -896,16 +922,7 @@ impl Player {
             cx.stop_propagation();
             return;
         }
-        if key == "escape" {
-            let a = self.app();
-            if matches!(a.page, Page::Section(Section::History)) && a.history.dismiss(a.loading) {
-                self.focus.focus(window, cx);
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-        }
-        if key == "escape" && self.dismiss_discover_menu(window, cx) {
+        if key == "escape" && self.dismiss_dropdown(window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -937,7 +954,7 @@ impl Player {
         }
         if key == "escape"
             && matches!(a.page, Page::Section(Section::Library))
-            && a.library_display.close_menu()
+            && a.library_display.close_files()
         {
             cx.stop_propagation();
             cx.notify();
@@ -1049,7 +1066,6 @@ impl Player {
                 "enter" => match f {
                     Field::Search => self.search(cx),
                     Field::CloudLibrarySearch => {} // Filtering is local and already applied.
-                    Field::Name if self.editing_collection_text() => self.save_collection_text(cx),
                     Field::Name | Field::ProfileAvatar => self.save_profile(cx),
                     Field::MetadataKey => self.save_metadata_key(cx),
                     Field::ThemeColor => self.save_theme_color(cx),
@@ -1065,6 +1081,7 @@ impl Player {
                     Field::HomeDisplayName => self.save_home_display_name(cx),
                     Field::Addon => self.install(cx),
                     Field::PluginRepository => self.review_plugin_catalog_url(cx),
+                    Field::Form(_) => self.submit_form(cx),
                     Field::Email => self.app().fields.focus_on(Field::Password),
                     Field::Password => self.login(false, cx),
                     Field::Pin => {

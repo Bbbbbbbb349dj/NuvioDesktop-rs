@@ -51,10 +51,6 @@ impl Player {
         let (Some(d), Page::Streams { meta, video, rows }) = (a.data.clone(), &a.page) else {
             return;
         };
-        // A restarted download chose its own results; its list stays as it was opened.
-        if a.download_queue.restarts(meta) {
-            return;
-        }
         let (m, video) = (meta.clone(), video.clone());
         if rows.is_empty() {
             a.stream_fetch = streams::status::FetchState::Loading;

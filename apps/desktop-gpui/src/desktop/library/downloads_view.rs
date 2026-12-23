@@ -1,918 +1,942 @@
-use super::*;
-use gpui::{FontWeight, Stateful, rgba};
-use std::collections::{BTreeMap, BTreeSet};
+//! `DownloadsScreen`: what is downloading, the films and the series that are there, the page of a
+//! series, and what can be done with one of them.
+use super::sheet;
+use crate::{
+    desktop::{
+        dialog,
+        parts::{icon, press, words},
+        scrollbar, shell, *,
+    },
+    locale::tr,
+    locale_format::{Arg, plural, text},
+};
+use gpui::{
+    AnyElement, Div, FontWeight, PathBuilder, SharedString, Stateful, canvas, div, linear_color_stop,
+    linear_gradient, point, prelude::*, px, rgb, rgba,
+};
+use nuvio_core::downloads::{DownloadItem, DownloadStatus, sorted_for_series_downloads};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-fn icon(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<gpui::SharedString>,
-    symbol: &'static str,
+const DANGER: u32 = 0xe36a8a;
+const MOVE: Duration = Duration::from_millis(1_200);
+
+fn joined(parts: impl IntoIterator<Item = Option<String>>) -> String {
+    let parts = parts.into_iter().flatten();
+    let parts: Vec<String> = parts.filter(|part| !part.is_empty()).collect();
+    parts.join(" • ")
+}
+fn size(bytes: i64, cx: &gpui::App) -> String {
+    super::cloud::size(bytes.max(0) as u64, cx)
+}
+fn together<'a>(items: impl IntoIterator<Item = &'a DownloadItem>, cx: &gpui::App) -> String {
+    size(items.into_iter().map(DownloadItem::size_on_disk_bytes).sum(), cx)
+}
+fn episodes(count: usize, cx: &gpui::App) -> String {
+    let keys = ["downloads_episodes.one", "downloads_episodes.other"];
+    plural(cx, keys, ["%1$d episode", "%1$d episodes"], count as i32)
+}
+fn time_left(left_ms: i64, cx: &gpui::App) -> String {
+    let left = (left_ms / 60_000).max(1) as i32;
+    if left >= 60 {
+        let parts = [Arg::Number(left / 60), Arg::Number(left % 60)];
+        return text(
+            cx,
+            "home_continue_watching_hours_minutes_left",
+            "%1$dh %2$dm left",
+            &parts,
+        );
+    }
+    let left = [Arg::Number(left)];
+    text(cx, "home_continue_watching_minutes_left", "%1$dm left", &left)
+}
+
+/// `downloadEpisodeCode`.
+fn code(item: &DownloadItem, cx: &gpui::App) -> Option<String> {
+    let numbers = [item.season_number?, item.episode_number?].map(Arg::Number);
+    Some(text(
+        cx,
+        "compose_player_episode_code_full",
+        "S%1$d E%2$d",
+        &numbers,
+    ))
+}
+fn episode_name(item: &DownloadItem) -> Option<String> {
+    let name = item.episode_title.as_deref()?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+/// `downloadEpisodeLabel`.
+fn episode_label(item: &DownloadItem, cx: &gpui::App) -> Option<String> {
+    Some(joined([Some(code(item, cx)?), episode_name(item)]))
+}
+/// `downloadEpisodeDisplayTitle`.
+fn episode_title(item: &DownloadItem, cx: &gpui::App) -> String {
+    let number = item.episode_number.map(|number| {
+        let number = [Arg::Number(number)];
+        text(cx, "compose_player_episode_code_episode_only", "E%1$d", &number)
+    });
+    Some(joined([number, episode_name(item)]))
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| item.title.clone())
+}
+
+/// `downloadActiveStatusText`.
+fn active_status(item: &DownloadItem, speed: Option<i64>, cx: &gpui::App) -> String {
+    let total = item.total_bytes.filter(|total| *total > 0);
+    let done = size(item.downloaded_bytes, cx);
+    let done = match total {
+        Some(total) => format!("{done} / {}", size(total, cx)),
+        None => done,
+    };
+    let words = [Arg::Text(&done)];
+    match item.status {
+        DownloadStatus::Paused => return text(cx, "downloads_status_paused", "Paused • %1$s", &words),
+        DownloadStatus::Failed => {
+            let why = item.error_message.clone().filter(|why| !why.trim().is_empty());
+            return why.unwrap_or_else(|| tr(cx, "downloads_status_failed", "Failed").into());
+        }
+        _ => {}
+    }
+    let share = format!("{}%", (item.progress_fraction() * 100.) as i32);
+    let Some(speed) = speed else {
+        return match total {
+            Some(_) => joined([Some(share), Some(done)]),
+            None => text(cx, "downloads_status_downloading", "Downloading • %1$s", &words),
+        };
+    };
+    let pace = size(speed, cx);
+    let pace = text(cx, "downloads_speed", "%1$s/s", &[Arg::Text(&pace)]);
+    let Some(total) = total else {
+        return joined([Some(done), Some(pace)]);
+    };
+    let left = (total - item.downloaded_bytes).max(0).saturating_mul(1_000) / speed;
+    joined([Some(share), Some(pace), Some(time_left(left, cx))])
+}
+
+/// `downloadWatchStatusText`.
+fn watch_status(item: &DownloadItem, a: &Desktop, cx: &gpui::App) -> Option<String> {
+    let seen = a.download_queue.seen(item);
+    if seen.watched {
+        return Some(tr(cx, "episodes_cd_watched", "Watched").into());
+    }
+    if seen.left_ms > 0 {
+        return Some(time_left(seen.left_ms, cx));
+    }
+    let share = format!("{}%", (seen.progress * 100.) as i32);
+    let share = [Arg::Text(&share)];
+    (seen.progress > 0.).then(|| text(cx, "home_continue_watching_watched", "%1$s watched", &share))
+}
+
+/// What is there: a film, or the episodes of a series.
+enum Entry<'a> {
+    Film(&'a DownloadItem),
+    Series {
+        episodes: Vec<DownloadItem>,
+        downloading: usize,
+    },
+}
+impl Entry<'_> {
+    fn added(&self) -> i64 {
+        match self {
+            Self::Film(item) => item.created_at_epoch_ms,
+            Self::Series { episodes, .. } => {
+                let added = episodes.iter().map(|item| item.created_at_epoch_ms);
+                added.max().unwrap_or_default()
+            }
+        }
+    }
+}
+
+/// `downloadedEntries`, the newest first.
+fn entries(items: &[DownloadItem]) -> Vec<Entry<'_>> {
+    let mut series: HashMap<&str, (Vec<DownloadItem>, usize)> = HashMap::new();
+    let mut entries = Vec::new();
+    for item in items {
+        let done = item.status == DownloadStatus::Completed;
+        if item.is_episode() {
+            let (episodes, downloading) = series.entry(&item.parent_meta_id).or_default();
+            if done {
+                episodes.push(item.clone());
+            } else {
+                *downloading += 1;
+            }
+        } else if done {
+            entries.push(Entry::Film(item));
+        }
+    }
+    for (mut episodes, downloading) in series.into_values().filter(|(episodes, _)| !episodes.is_empty()) {
+        sorted_for_series_downloads(&mut episodes);
+        entries.push(Entry::Series {
+            episodes,
+            downloading,
+        });
+    }
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.added()));
+    entries
+}
+
+fn small(text: impl Into<SharedString>, color: u32) -> Div {
+    let line = words(13., 18.).truncate().text_color(rgb(color));
+    line.child(text.into())
+}
+fn name(text: impl Into<SharedString>) -> Div {
+    words(16., 20.)
+        .truncate()
+        // Letters reach below their line.
+        .pb(px(4.))
+        .mb(px(-4.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(dialog::TEXT))
+        .child(text.into())
+}
+
+/// The page draws with the theme's colours and the posters' corners.
+struct View<'a, 'c> {
+    a: &'a Desktop,
+    cx: &'a Context<'c, Player>,
+    radius: f32,
+}
+impl View<'_, '_> {
+    fn picture(&self, url: Option<String>, width: f32, height: f32, without: AnyElement) -> Div {
+        let frame = div()
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h(px(height))
+            .overflow_hidden()
+            .rounded(px(self.radius))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(shell::colors(self.a).background_card.to_rgb_u32()));
+        let images = self.a.data.as_ref().and_then(|data| data.images.clone());
+        match images.zip(url) {
+            Some((images, url)) => {
+                let picture = self.a.artwork.panel(images, url, 192, self.radius);
+                frame.child(picture.size_full())
+            }
+            None => frame.child(without),
+        }
+    }
+    /// `DownloadPoster`.
+    fn poster(&self, item: &DownloadItem) -> Div {
+        let title = words(16., 20.)
+            .px(px(4.))
+            .text_center()
+            .line_clamp(3)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(dialog::MUTED))
+            .child(item.title.clone());
+        self.picture(item.poster_artwork(), 48., 72., title.into_any_element())
+    }
+    /// `DownloadThumbnail`.
+    fn thumbnail(&self, item: &DownloadItem, progress: f32) -> Div {
+        let without = icon("material:movie", 20., dialog::MUTED).into_any_element();
+        let accent = shell::colors(self.a).secondary.to_rgb_u32();
+        let picture = self.picture(item.landscape_artwork(), 96., 54., without);
+        picture.when(progress > 0., |picture| {
+            let done = div().h_full().rounded_full().bg(rgb(accent));
+            let bar = div()
+                .absolute()
+                .left(px(4.))
+                .right(px(4.))
+                .bottom(px(4.))
+                .h(px(3.))
+                .overflow_hidden()
+                .rounded_full()
+                .bg(rgba(0xffffff4d));
+            picture.child(bar.child(done.w(gpui::relative(progress.min(1.)))))
+        })
+    }
+
+    fn button(
+        &self,
+        id: String,
+        label: String,
+        content: impl IntoElement,
+        run: impl Fn(&mut Player, &mut Context<Player>) + Clone + 'static,
+    ) -> Stateful<Div> {
+        press(SharedString::from(id), label, self.cx, run)
+            .flex_none()
+            .size(px(48.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .hover(|button| button.bg(rgba(0xf5f7f814)))
+            // What the row does is not meant too.
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(content)
+    }
+    fn more(&self, item: &DownloadItem) -> Stateful<Div> {
+        let label = tr(self.cx, "details_actions_menu_label", "More actions");
+        let id = item.id.clone();
+        self.button(
+            format!("download-more-{id}"),
+            format!("{label}: {}", item.title),
+            icon("material:moreVert", 24., 0xb9bec6),
+            move |v, cx| v.open_download_actions(&id, cx),
+        )
+    }
+
+    fn row(
+        &self,
+        id: String,
+        label: String,
+        picture: Div,
+        lines: Div,
+        end: impl IntoElement,
+        run: impl Fn(&mut Player, &mut Context<Player>) + Clone + 'static,
+    ) -> Stateful<Div> {
+        press(SharedString::from(id), label, self.cx, run)
+            .flex_none()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            // The ring is around the row, which has no room of its own.
+            .m(px(-2.))
+            .rounded(px(self.radius + 2.))
+            .child(picture)
+            .child(lines.flex_1().min_w_0().flex().flex_col().gap(px(2.)))
+            .child(end)
+    }
+    /// A row about one download, whose actions a right click opens too.
+    fn item_row(
+        &self,
+        item: &DownloadItem,
+        picture: Div,
+        lines: Div,
+        end: impl IntoElement,
+        run: impl Fn(&mut Player, &mut Context<Player>) + Clone + 'static,
+    ) -> Stateful<Div> {
+        let id = item.id.clone();
+        let label = joined([Some(item.title.clone()), episode_label(item, self.cx)]);
+        self.row(format!("download-{id}"), label, picture, lines, end, run)
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                self.cx
+                    .listener(move |v, _, _, cx| v.open_download_actions(&id, cx)),
+            )
+    }
+
+    /// `ActiveDownloadRow`.
+    fn active(&self, item: &DownloadItem, of_series: bool) -> Stateful<Div> {
+        let cx = self.cx;
+        let failed = item.status == DownloadStatus::Failed;
+        let status = active_status(item, self.a.download_queue.speed(item), cx);
+        let (title, label) = if of_series {
+            (episode_title(item, cx), None)
+        } else {
+            (item.title.clone(), episode_label(item, cx))
+        };
+        let lines = div()
+            .child(name(title))
+            .children(label.map(|label| small(label, 0xb9bec6)))
+            .child(small(status, if failed { DANGER } else { dialog::MUTED }));
+        let (glyph, label) = turn(item.status, cx);
+        let content = if failed {
+            icon(glyph, 24., DANGER).into_any_element()
+        } else {
+            let inside = icon(glyph, 16., dialog::TEXT);
+            self.ring(item).child(inside).into_any_element()
+        };
+        let (turned, opened) = (item.id.clone(), item.id.clone());
+        let end = self.button(
+            format!("download-turn-{}", item.id),
+            format!("{label}: {}", item.title),
+            content,
+            move |v, cx| v.toggle_download(&turned, cx),
+        );
+        self.item_row(item, self.thumbnail(item, 0.), lines, end, move |v, cx| {
+            v.open_download_actions(&opened, cx)
+        })
+    }
+
+    /// How far a download is, around the icon that stops or starts it.
+    fn ring(&self, item: &DownloadItem) -> Div {
+        let downloading = item.status == DownloadStatus::Downloading;
+        let share = item.has_known_size().then(|| item.progress_fraction());
+        let colors = shell::colors(self.a);
+        let stops: Vec<u32> = colors.accent_gradient.iter().map(|c| c.to_rgb_u32()).collect();
+        let accent = colors.secondary.to_rgb_u32();
+        let ends = match (stops.first(), stops.last()) {
+            (Some(first), Some(last)) if downloading => (*first, *last),
+            _ if downloading => (accent, accent),
+            _ => (dialog::MUTED, dialog::MUTED),
+        };
+        let still = self.cx.reduce_motion();
+        let turns = downloading && share.is_none();
+        let circle = canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let (from, sweep) = match share {
+                    Some(share) => (0., share),
+                    None if !turns => (0., 0.),
+                    None if still => (0., 0.25),
+                    None => {
+                        window.request_animation_frame();
+                        let whole = MOVE.as_millis() as i64;
+                        ((services::now() % whole) as f32 / whole as f32, 0.25)
+                    }
+                };
+                let radius = f32::from(bounds.size.width) / 2. - 1.;
+                let at = |turn: f32| {
+                    let (y, x) = ((turn - 0.25) * std::f32::consts::TAU).sin_cos();
+                    bounds.center() + point(px(radius * x), px(radius * y))
+                };
+                let mut paint = |from: f32, sweep: f32, (first, last): (u32, u32)| {
+                    // Half a turn at a time, because an arc does not end where it began.
+                    let mut path = PathBuilder::stroke(px(2.));
+                    path.move_to(at(from));
+                    for part in [0.5, 1.] {
+                        let to = at(from + sweep * part);
+                        path.arc_to(point(px(radius), px(radius)), px(0.), false, true, to);
+                    }
+                    if let Ok(path) = path.build() {
+                        let (first, last) = (
+                            linear_color_stop(rgb(first), 0.),
+                            linear_color_stop(rgb(last), 1.),
+                        );
+                        window.paint_path(path, linear_gradient(180., first, last));
+                    }
+                };
+                paint(0., 1., (0x3a4040, 0x3a4040));
+                if sweep > 0. {
+                    paint(from, sweep, ends);
+                }
+            },
+        );
+        div()
+            .relative()
+            .size(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(circle.absolute().inset_0())
+    }
+
+    fn entry(&self, entry: &Entry<'_>) -> Stateful<Div> {
+        let (a, cx) = (self.a, self.cx);
+        match entry {
+            Entry::Film(item) => {
+                let about = joined([
+                    Some(tr(cx, "media_movie", "Movie").to_owned()),
+                    Some(size(item.size_on_disk_bytes(), cx)),
+                ]);
+                let lines = div()
+                    .child(name(item.title.clone()))
+                    .child(small(about, 0xb9bec6))
+                    .children(watch_status(item, a, cx).map(|status| small(status, dialog::MUTED)));
+                let id = item.id.clone();
+                self.item_row(item, self.poster(item), lines, self.more(item), move |v, cx| {
+                    v.play_download(id.clone(), cx)
+                })
+            }
+            Entry::Series {
+                episodes: parts,
+                downloading,
+            } => {
+                let cover = &parts[0];
+                let about = joined([
+                    Some(tr(cx, "media_series", "Series").to_owned()),
+                    Some(episodes(parts.len(), cx)),
+                    Some(together(parts, cx)),
+                ]);
+                let more = (*downloading > 0).then(|| {
+                    let count = [Arg::Number(*downloading as i32)];
+                    text(cx, "downloads_downloading_count", "%1$d downloading", &count)
+                });
+                let lines = div()
+                    .child(name(cover.title.clone()))
+                    .child(small(about, 0xb9bec6))
+                    .children(more.map(|more| small(more, dialog::MUTED)));
+                let arrow = icon("material:keyboardArrowRight", 24., dialog::MUTED);
+                let arrow = div().flex_none().px(px(12.)).child(arrow);
+                let id = cover.parent_meta_id.clone();
+                let key = format!("download-series-{id}");
+                let label = cover.title.clone();
+                self.row(key, label, self.poster(cover), lines, arrow, move |v, cx| {
+                    v.show_downloads(Some(id.clone()), cx)
+                })
+            }
+        }
+    }
+
+    fn episode(&self, item: &DownloadItem) -> Stateful<Div> {
+        let (a, cx) = (self.a, self.cx);
+        if item.status != DownloadStatus::Completed {
+            return self.active(item, true);
+        }
+        let about = joined([
+            Some(size(item.size_on_disk_bytes(), cx)),
+            watch_status(item, a, cx),
+        ]);
+        let lines = div()
+            .child(name(episode_title(item, cx)))
+            .child(small(about, 0xb9bec6));
+        let picture = self.thumbnail(item, a.download_queue.seen(item).progress);
+        let id = item.id.clone();
+        self.item_row(item, picture, lines, self.more(item), move |v, cx| {
+            v.play_download(id.clone(), cx)
+        })
+    }
+
+    fn section(&self, label: String, end: Option<AnyElement>) -> Div {
+        let label = words(12., 14.)
+            .font_weight(FontWeight::BOLD)
+            .text_color(rgb(dialog::MUTED))
+            .child(label);
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pt(px(8.))
+            .child(label)
+            .children(end)
+    }
+    fn summary(&self, about: String) -> Div {
+        let line = words(14., 20.).flex_none().text_color(rgb(0xb9bec6));
+        line.child(about)
+    }
+
+    fn all(&self, list: Div) -> Div {
+        let (items, cx) = (&self.a.download_queue.items, self.cx);
+        if items.is_empty() {
+            let message = "Long-press a stream and choose Download file to watch it offline.";
+            let message = tr(cx, "downloads_empty_message", message);
+            return list.child(self.empty(Some(message)));
+        }
+        let titles: HashSet<&str> = items.iter().map(|item| item.parent_meta_id.as_str()).collect();
+        let keys = ["downloads_titles.one", "downloads_titles.other"];
+        let titles = plural(cx, keys, ["%1$d title", "%1$d titles"], titles.len() as i32);
+        let summary = joined([Some(titles), Some(together(items, cx))]);
+        let mut list = list.child(self.summary(summary));
+        let active: Vec<&DownloadItem> = items
+            .iter()
+            .filter(|item| item.status != DownloadStatus::Completed)
+            .collect();
+        if !active.is_empty() {
+            let has = |status| active.iter().any(|item| item.status == status);
+            let every = match active.len() {
+                0 | 1 => None,
+                _ if has(DownloadStatus::Downloading) => Some(tr(cx, "downloads_pause_all", "Pause all")),
+                _ if has(DownloadStatus::Paused) => Some(tr(cx, "downloads_resume_all", "Resume all")),
+                _ => None,
+            };
+            let every = every.map(|every| {
+                let accent = shell::colors(self.a).secondary.to_rgb_u32();
+                press("downloads-all", every, cx, Player::toggle_all_downloads)
+                    .rounded(px(6.))
+                    .text_size(px(17.28))
+                    .line_height(px(21.6))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(accent))
+                    .child(every)
+                    .into_any_element()
+            });
+            let label = tr(cx, "downloads_section_active", "Active");
+            list = list.child(self.section(label.into(), every));
+            list = list.children(active.into_iter().map(|item| self.active(item, false)));
+        }
+        let there = entries(items);
+        if !there.is_empty() {
+            let label = tr(cx, "downloads_section_downloaded", "Downloaded");
+            list = list.child(self.section(label.into(), None));
+            list = list.children(there.iter().map(|entry| self.entry(entry)));
+        }
+        list
+    }
+
+    fn series(&self, list: Div, id: &str) -> Div {
+        let (a, cx) = (self.a, self.cx);
+        let items = of_series(a, id);
+        if items.is_empty() {
+            return list.child(self.empty(None));
+        }
+        let watched = items.iter().filter(|item| a.download_queue.seen(item).watched);
+        let watched = watched.count() as i32;
+        let watched = (watched > 0).then(|| {
+            let watched = [Arg::Number(watched)];
+            text(cx, "downloads_watched_count", "%1$d watched", &watched)
+        });
+        let summary = [
+            Some(episodes(items.len(), cx)),
+            Some(together(&items, cx)),
+            watched,
+        ];
+        let mut list = list.child(self.summary(joined(summary)));
+        let mut seasons: BTreeMap<i32, Vec<&DownloadItem>> = BTreeMap::new();
+        for item in &items {
+            let season = item.season_number.unwrap_or_default();
+            seasons.entry(season).or_default().push(item);
+        }
+        for (season, items) in seasons {
+            let label = match season {
+                0 => tr(cx, "episodes_specials", "Specials").to_owned(),
+                _ => text(cx, "episodes_season", "Season %1$d", &[Arg::Number(season)]),
+            };
+            let about = joined([
+                Some(episodes(items.len(), cx)),
+                Some(together(items.iter().copied(), cx)),
+            ]);
+            let about = small(about, dialog::MUTED).into_any_element();
+            list = list.child(self.section(label, Some(about)));
+            list = list.children(items.into_iter().map(|item| self.episode(item)));
+        }
+        list
+    }
+
+    /// `DownloadsEmptyState`.
+    fn empty(&self, message: Option<&'static str>) -> Div {
+        let title = tr(self.cx, "downloads_empty_title", "No downloads yet");
+        let circle = div()
+            .size(px(64.))
+            .mb(px(8.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(shell::colors(self.a).background_card.to_rgb_u32()))
+            .child(icon("material:download", 32., dialog::MUTED));
+        let message = message.map(|message| {
+            let line = words(14., 20.).text_center().text_color(rgb(dialog::MUTED));
+            line.child(message)
+        });
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .px(px(24.))
+            .py(px(64.))
+            .child(circle)
+            .child(name(title))
+            .children(message)
+    }
+}
+
+/// The downloads of a series, episode after episode.
+fn of_series(a: &Desktop, id: &str) -> Vec<DownloadItem> {
+    let items = a.download_queue.items.iter();
+    let own = items.filter(|item| item.is_episode() && item.parent_meta_id == id);
+    let mut own: Vec<DownloadItem> = own.cloned().collect();
+    sorted_for_series_downloads(&mut own);
+    own
+}
+
+/// The icon and the name of what the button of a download that is not there yet does.
+fn turn(status: DownloadStatus, cx: &gpui::App) -> (&'static str, &'static str) {
+    match status {
+        DownloadStatus::Downloading => ("material:pause", tr(cx, "compose_action_pause", "Pause")),
+        DownloadStatus::Failed => ("material:refresh", tr(cx, "action_retry", "Retry")),
+        _ => ("material:download", tr(cx, "action_resume", "Resume")),
+    }
+}
+
+pub(super) fn view(series: Option<&str>, a: &Desktop, window: &gpui::Window, cx: &Context<Player>) -> Div {
+    let radius = a.data.as_ref().map_or(12, |data| data.poster.corner_radius_dp);
+    let radius = radius.clamp(0, 32) as f32;
+    let page = View { a, cx, radius };
+    let list = div()
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .px(px(16.))
+        .pt(px(4.))
+        .pb(px(18.));
+    let (title, list) = match series {
+        None => {
+            let title = tr(cx, "compose_settings_root_downloads_title", "Downloads");
+            let shown = if a.download_queue.loaded {
+                page.all(list)
+            } else {
+                list
+            };
+            (title.to_owned(), shown)
+        }
+        Some(id) => {
+            let title = of_series(a, id).first().map(|item| item.title.clone());
+            let without = || tr(cx, "downloads_show_downloads", "Show Downloads").into();
+            (title.unwrap_or_else(without), page.series(list, id))
+        }
+    };
+    let folder = tr(cx, "downloads_open_directory", "Open downloads folder");
+    let folder = page.button(
+        "downloads-folder".into(),
+        folder.into(),
+        icon("material:folder", 24., dialog::TEXT),
+        Player::open_download_folder,
+    );
+    let scroll = &a.page_scroll;
+    let list = div()
+        .id("downloads-page")
+        .size_full()
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .child(list);
+    let bar = scrollbar::vertical("downloads-bar", scroll, scrollbar::Tone::themed(a));
+    let body = div().relative().flex_1().min_h_0().w_full();
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(super::screen_header(title, Some(folder), a, window, cx))
+        .child(body.child(list).child(bar))
+}
+
+/// `DownloadActionSheet`, or the question before a download is deleted.
+pub(in crate::desktop) fn overlay(
+    a: &Desktop,
+    height: f32,
+    window: &gpui::Window,
     cx: &Context<Player>,
-    handler: impl Fn(&mut Player, &mut gpui::Window, &mut Context<Player>) + 'static,
-) -> Stateful<Div> {
-    let control = div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .tab_index(0)
-        .cursor_pointer()
-        .size(px(48.))
+) -> Option<Stateful<Div>> {
+    let queue = &a.download_queue;
+    if let Some((id, focus)) = &queue.deleting {
+        return Some(question(queue.item(id)?, focus, a, window, cx));
+    }
+    let (id, focus) = queue.actions.as_ref()?;
+    let item = queue.item(id)?;
+    let seen = queue.seen(item);
+    let page = View {
+        a,
+        cx,
+        radius: a
+            .data
+            .as_ref()
+            .map_or(12, |data| data.poster.corner_radius_dp)
+            .clamp(0, 32) as f32,
+    };
+    let bytes = item.size_on_disk_bytes();
+    let about = joined([
+        (bytes > 0).then(|| size(bytes, cx)),
+        Some(item.provider_name.trim().to_owned()),
+    ]);
+    let title = words(18., 24.)
+        .line_clamp(2)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(dialog::TEXT))
+        .child(item.title.clone());
+    let label = episode_label(item, cx).map(|label| {
+        let line = words(14., 20.).truncate().text_color(rgb(0xb9bec6));
+        line.child(label)
+    });
+    let copy = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(title)
+        .children(label)
+        .child(small(about, dialog::MUTED));
+    let head = div()
         .flex_none()
         .flex()
         .items_center()
-        .justify_center()
-        .text_color(rgb(0xf7f7f8))
-        .hover(|s| s.bg(rgb(0x2a2a2b)).rounded_full())
-        .focus(|s| s.border_1().border_color(rgb(0xf5f5f5)).rounded_full())
-        .child(super::saved::action_glyph(symbol))
-        .on_click(cx.listener(move |v, _, w, cx| {
-            cx.stop_propagation();
-            handler(v, w, cx)
-        }));
-    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-    let control = if symbol == "overflow" {
-        control.relative().child(
-            gpui::canvas(|_, _, _| (), |b, _, _, _| TEST_ACTION.set(Some(b)))
-                .absolute()
-                .inset_0(),
-        )
-    } else {
-        control
-    };
-    control
-}
-
-pub(super) fn view(
-    all: &[DownloadRow],
-    limit: usize,
-    series: Option<(&str, &str)>,
-    active: bool,
-    a: &Desktop,
-    cx: &Context<Player>,
-) -> Div {
-    let rows = all
-        .iter()
-        .filter(|d| series.is_none_or(|(parent, _)| d.parent_kind == "series" && d.parent_id == parent))
-        .collect::<Vec<_>>();
-    let mut surface = col().gap_0().px(px(16.)).pt(px(10.)).pb(px(18.));
-    let header = row()
-        .h(px(48.))
-        .justify_between()
-        .child(
-            row()
-                .gap(px(8.))
-                .child(
-                    icon("downloads-back", "Back", "back", cx, |v, _, cx| v.back_screen(cx)).tab_stop(active),
-                )
-                .child(
-                    div()
-                        .text_size(px(if series.is_some() { 38.5 } else { 39. }))
-                        .when(series.is_some(), |x| x.relative().top(px(-1.)))
-                        .line_height(px(48.))
-                        .font_weight(FontWeight::BOLD)
-                        .child(
-                            series
-                                .map(|(_, title)| title.to_owned())
-                                .unwrap_or_else(|| "Downloads".into()),
-                        ),
-                ),
-        )
-        .when(series.is_none(), |header| {
-            header.child(
-                row()
-                    .gap(px(2.))
-                    .child(
-                        icon("downloads-full-screen", "Fullscreen", "⛶", cx, |_, w, _| {
-                            w.toggle_fullscreen()
-                        })
-                        .tab_stop(active),
-                    )
-                    .child(
-                        icon(
-                            "downloads-directory",
-                            "Open downloads folder",
-                            "folder",
-                            cx,
-                            |v, _, cx| v.open_download_folder(cx),
-                        )
-                        .tab_stop(active),
-                    ),
-            )
-        });
-    surface = surface.child(header);
-    if rows.is_empty() {
-        if !a.loading {
-            surface = surface.child(
-                col()
-                    .items_center()
-                    .mt(px(120.))
-                    .child(heading("No downloads yet"))
-                    .child(muted("Downloaded movies and episodes appear here.")),
-            );
-        }
-        return surface;
-    }
-    let total = rows
-        .iter()
-        .fold(0_i64, |sum, i| sum.saturating_add(i.downloaded.max(0)));
-    let titles = rows.iter().map(|d| title_key(d)).collect::<BTreeSet<_>>().len();
-    surface = surface.child(
-        div()
-            .mt(px(12.))
-            .h(px(20.))
-            .text_size(px(14.))
-            .line_height(px(20.))
-            .text_color(rgb(0xb9bec6))
-            .child(summary(
-                if series.is_some() { rows.len() } else { titles },
-                total,
-                if series.is_some() { "episode" } else { "title" },
-            )),
-    );
-    let mut rendered = 0;
-    let cutoff = if series.is_some() { rows.len() } else { titles };
-    if series.is_some() {
-        for (season, entries) in seasons(&rows) {
-            if rendered >= limit {
-                break;
-            }
-            let bytes = entries
-                .iter()
-                .fold(0_i64, |sum, d| sum.saturating_add(d.downloaded.max(0)));
-            surface = surface.child(section_header(
-                season
-                    .map(|n| {
-                        if n == 0 {
-                            "Specials".into()
-                        } else {
-                            format!("Season {n}")
-                        }
-                    })
-                    .unwrap_or_else(|| "Other episodes".into()),
-                Some(summary(entries.len(), bytes, "episode")),
-            ));
-            for (i, d) in entries.into_iter().take(limit - rendered).enumerate() {
-                surface = surface.child(download_row(d, true, active, a, cx).mt(px(if i == 0 {
-                    13.
-                } else {
-                    12.
-                })));
-                rendered += 1;
-            }
-        }
-    } else {
-        for (done, entries) in [false, true].map(|done| (done, groups(&rows, done))) {
-            if entries.is_empty() || rendered >= limit {
-                continue;
-            }
-            surface = surface.child(section_header(
-                if done {
-                    "Downloaded".into()
-                } else {
-                    "Active".into()
-                },
-                None,
-            ));
-            for entries in entries.into_iter().take(limit - rendered) {
-                let d = entries[0];
-                if is_series(d) {
-                    let bytes = entries
-                        .iter()
-                        .fold(0_i64, |sum, d| sum.saturating_add(d.downloaded.max(0)));
-                    surface =
-                        surface.child(series_row(d, entries.len(), bytes, done, active, a, cx).mt(px(12.)));
-                } else {
-                    surface = surface.child(download_row(d, false, active, a, cx).mt(px(12.)));
-                }
-                rendered += 1;
-            }
-        }
-    }
-    if cutoff > limit && active {
-        surface = surface.child(
-            button("download-more", "Show more", cx, |v, cx| {
-                if let Page::LibraryExtras(
-                    Screen::Downloads(_, limit) | Screen::DownloadSeries(_, _, _, limit),
-                ) = &mut v.app().page
-                {
-                    *limit = limit.saturating_add(40);
-                }
-                cx.notify()
-            })
-            .mt(px(12.)),
-        );
-    }
-    surface
-}
-
-fn summary(n: usize, bytes: i64, kind: &str) -> String {
-    format!(
-        "{n} {kind}{} • {}",
-        if n == 1 { "" } else { "s" },
-        format_size(bytes)
-    )
-}
-
-fn is_series(d: &DownloadRow) -> bool {
-    d.parent_kind == "series" && !d.parent_id.is_empty()
-}
-
-fn title_key(d: &DownloadRow) -> (bool, &str) {
-    (is_series(d), if is_series(d) { &d.parent_id } else { &d.id })
-}
-
-/// Preserve repository ordering for titles; an active episode moves its parent into Active.
-fn groups<'a>(rows: &[&'a DownloadRow], completed: bool) -> Vec<Vec<&'a DownloadRow>> {
-    let mut positions = BTreeMap::new();
-    let mut ordered: Vec<Vec<&DownloadRow>> = Vec::new();
-    for &d in rows {
-        let i = *positions.entry(title_key(d)).or_insert_with(|| {
-            ordered.push(Vec::new());
-            ordered.len() - 1
-        });
-        ordered[i].push(d);
-    }
-    ordered
-        .into_iter()
-        .filter(|entries| entries.iter().all(|d| d.status == DownloadStatus::Completed) == completed)
-        .collect()
-}
-
-fn seasons<'a>(rows: &[&'a DownloadRow]) -> Vec<(Option<i32>, Vec<&'a DownloadRow>)> {
-    let mut ordered = BTreeMap::<_, Vec<_>>::new();
-    for &d in rows {
-        ordered
-            .entry((d.season_number.is_none(), d.season_number))
-            .or_default()
-            .push(d);
-    }
-    ordered
-        .into_iter()
-        .map(|((_, season), mut entries)| {
-            entries.sort_by_cached_key(|d| {
-                (
-                    d.episode_number.is_none(),
-                    d.episode_number,
-                    d.episode.as_deref().unwrap_or("").trim().to_lowercase(),
-                    d.title.to_lowercase(),
-                    &d.id,
-                )
-            });
-            (season, entries)
-        })
-        .collect()
-}
-
-fn section_header(caption: String, meta: Option<String>) -> Div {
-    let y = if meta.is_some() { 4. } else { 2. };
-    row()
-        .justify_between()
-        .mt(px(17.))
-        .h(px(20.))
-        .line_height(px(20.))
-        .text_size(px(13.))
-        .relative()
-        .top(px(y))
-        .text_color(rgb(0x9ca0a6))
-        .child(
-            div()
-                .text_size(px(14.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(caption),
-        )
-        .when_some(meta, |r, m| r.child(m))
-}
-
-fn series_row(
-    d: &DownloadRow,
-    count: usize,
-    bytes: i64,
-    completed: bool,
-    active: bool,
-    a: &Desktop,
-    cx: &Context<Player>,
-) -> Stateful<Div> {
-    let id = d.parent_id.clone();
-    let name = d.title.clone();
-    row()
-        .id(gpui::SharedString::from(format!("downloaded-series:{}", id)))
-        .role(Role::Button)
-        .aria_label(format!("Open downloads for {name}"))
-        .tab_index(0)
-        .tab_stop(active)
-        .cursor_pointer()
-        .w_full()
-        .h(px(72.))
-        .gap(px(12.))
-        .rounded(px(12.))
-        .child(art(d, false, a))
-        .child(
-            col()
-                .gap_0()
-                .relative()
-                .top(px(3.))
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(17.))
-                        .line_height(px(20.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate()
-                        .child(name.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .line_height(px(18.))
-                        .text_color(rgb(0xb9bec6))
-                        .child(format!(
-                            "{} • {}",
-                            if completed { "Series" } else { "Series · Active" },
-                            summary(count, bytes, "episode")
-                        )),
-                ),
-        )
-        .child(
-            div()
-                .size(px(48.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(rgb(0x9ca0a6))
-                .child(super::saved::action_glyph("chevron")),
-        )
-        .focus(|s| s.border_1().border_color(rgb(0xf5f5f5)))
-        .on_click(cx.listener(move |v, _, _, cx| {
-            let a = v.app();
-            if let Page::LibraryExtras(Screen::Downloads(rows, _)) = &a.page {
-                let rows = rows.clone();
-                a.navigate(
-                    Page::LibraryExtras(Screen::DownloadSeries(rows, id.clone(), name.clone(), 40)),
-                    true,
-                );
-                cx.notify();
-            }
-        }))
-}
-
-fn download_row(
-    d: &DownloadRow,
-    episode: bool,
-    active: bool,
-    a: &Desktop,
-    cx: &Context<Player>,
-) -> Stateful<Div> {
-    let completed = d.status == DownloadStatus::Completed;
-    let title = if episode {
-        episode_title(d)
-    } else {
-        d.title.clone()
-    };
-    let owned = a.download_queue.owns(&d.id);
-    let running = owned && a.download_queue.running();
-    let status = match d.status {
-        DownloadStatus::Completed => {
-            if d.parent_kind == "series" {
-                "Series"
-            } else {
-                "Movie"
-            }
-        }
-        DownloadStatus::Downloading if running => "Downloading",
-        DownloadStatus::Downloading | DownloadStatus::Paused => "Paused",
-        DownloadStatus::Failed => "Failed",
-    };
-    let written = format_size(d.downloaded);
-    let bytes = if completed {
-        written
-    } else if let Some(total) = d.total.filter(|&n| n > 0) {
-        format!("{written} / {}", format_size(total))
-    } else {
-        written
-    };
-    let mut copy = col()
-        .gap_0()
-        .when(!episode, |x| x.relative().top(px(3.)))
-        .min_w_0()
-        .flex_1()
-        .child(
-            div()
-                .truncate()
-                .text_size(px(if episode { 17.1 } else { 17. }))
-                .line_height(px(20.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title.clone()),
-        )
-        .child(
-            div()
-                .text_size(px(13.))
-                .line_height(px(18.))
-                .text_color(rgb(0xb9bec6))
-                .child(if episode && completed {
-                    bytes
-                } else {
-                    format!("{status} • {bytes}")
-                }),
-        );
-    if !completed && let Some(n) = d.total.filter(|&n| n > 0) {
-        let portion = (d.downloaded as f32 / n as f32).clamp(0., 1.);
-        copy = copy.child(
-            div()
-                .mt(px(5.))
-                .w(px(180.))
-                .h(px(3.))
-                .rounded_full()
-                .bg(rgb(0x383838))
-                .child(
-                    div()
-                        .size_full()
-                        .w(px(portion * 180.))
-                        .rounded_full()
-                        .bg(rgb(0xf0f0f0)),
-                ),
-        );
-    }
-    let more = d.clone();
-    let context = d.clone();
-    let play = d.id.clone();
-    let mut line = row()
-        .id(gpui::SharedString::from(format!("downloaded-item:{}", d.id)))
-        .w_full()
-        .h(px(if episode { 54. } else { 72. }))
-        .gap(px(12.))
-        .rounded(px(12.))
-        .child(art(d, episode, a))
-        .child(copy)
-        .on_mouse_down(
-            gpui::MouseButton::Right,
-            cx.listener(move |v, _, w, cx| v.open_download_actions(context.clone(), w, cx)),
-        );
-    if completed {
-        line = line
-            .role(Role::Button)
-            .aria_label(format!("Play {title}"))
-            .tab_index(0)
-            .tab_stop(active)
-            .cursor_pointer()
-            .focus(|s| s.border_1().border_color(rgb(0xf5f5f5)))
-            .on_click(cx.listener(move |v, _, _, cx| v.play_download(play.clone(), cx)));
-    } else if owned && active {
-        let id = d.id.clone();
-        line = line.child(button(
-            gpui::SharedString::from(format!("transfer-toggle:{}", d.id)),
-            if running {
-                "Pause"
-            } else if d.status == DownloadStatus::Failed {
-                "Retry"
-            } else {
-                "Resume"
-            },
-            cx,
-            move |v, cx| v.toggle_download(&id, cx),
-        ));
-    }
-    line.child(
-        icon(
-            gpui::SharedString::from(format!("download-actions:{}", d.id)),
-            format!("Actions for {title}"),
-            "overflow",
-            cx,
-            move |v, w, cx| v.open_download_actions(more.clone(), w, cx),
-        )
-        .tab_stop(active)
-        .text_color(rgb(0xb9bec6)),
-    )
-}
-
-fn episode_title(d: &DownloadRow) -> String {
-    match (
-        d.episode_number,
-        d.episode.as_deref().filter(|s| !s.trim().is_empty()),
-    ) {
-        (Some(n), Some(title)) => format!("E{n} • {title}"),
-        (Some(n), None) => format!("Episode {n}"),
-        (None, Some(title)) => title.to_owned(),
-        (None, None) => "Episode".into(),
-    }
-}
-
-fn art(d: &DownloadRow, episode: bool, a: &Desktop) -> Div {
-    let (width, height) = if episode { (96., 54.) } else { (48., 72.) };
-    let mut poster = div()
-        .w(px(width))
-        .h(px(height))
-        .flex_none()
-        .rounded(px(12.))
-        .overflow_hidden()
-        .bg(rgb(if episode { 0x222222 } else { 0x1b1b1c }));
-    let url = if episode {
-        d.thumbnail.as_ref()
-    } else {
-        d.poster.as_ref()
-    };
-    if let Some((cache, url)) = a.data.as_ref().and_then(|d| d.images.clone()).zip(url) {
-        return poster.child(a.artwork.panel(cache, url.clone(), 192, 12.).size_full());
-    }
-    let mut fallback = col()
-        .size_full()
-        .items_center()
-        .gap_0()
-        .pt(px(2.))
-        .text_size(px(16.))
-        .line_height(px(22.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(0x9ca0a6));
-    if episode {
-        fallback = fallback
-            .justify_center()
-            .child(super::saved::action_glyph("clapper"));
-    } else {
-        let letters = d.title.chars().take(6).collect::<Vec<_>>();
-        if is_series(d) {
-            for (i, bound) in [(0, 1), (1, 3), (3, 4)] {
-                let mut part = letters.iter().skip(i).take(bound - i).collect::<String>();
-                if i == 3 && letters.len() > 4 {
-                    part.push('…')
-                }
-                if !part.is_empty() {
-                    fallback = fallback.child(part)
-                }
-            }
-        } else {
-            for glyph in letters.into_iter().take(2) {
-                fallback = fallback.child(glyph.to_string())
-            }
-        }
-    }
-    poster = poster.child(fallback);
-    poster
-}
-
-fn sheet_button(
-    id: &'static str,
-    text: &'static str,
-    glyph: &'static str,
-    cx: &Context<Player>,
-    handler: impl Fn(&mut Player, &mut gpui::Window, &mut Context<Player>) + 'static,
-) -> Stateful<Div> {
-    let control = row()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(text)
-        .tab_index(0)
-        .cursor_pointer()
-        .h(px(56.))
         .gap(px(14.))
-        .rounded(px(10.))
-        .hover(|s| s.bg(rgb(0x242424)))
-        .focus(|s| s.border_1().border_color(rgb(0xb9bec6)))
-        .child(
-            div()
-                .size(px(36.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(12.))
-                .bg(rgb(0x3c3c3c))
-                .child(if glyph == "×" {
-                    div().child(glyph)
-                } else {
-                    div().child(super::saved::action_glyph(glyph))
-                }),
-        )
-        .child(div().text_size(px(16.)).child(text))
-        .on_click(cx.listener(move |v, _, w, cx| handler(v, w, cx)));
-    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-    let control = if matches!(
-        id,
-        "download-delete-button" | "download-delete-confirm" | "download-start-over"
-    ) {
-        control.relative().child(
-            gpui::canvas(
-                |_, _, _| (),
-                move |b, _, _, _| match id {
-                    "download-delete-button" => TEST_DELETE.set(Some(b)),
-                    "download-delete-confirm" => TEST_CONFIRM.set(Some(b)),
-                    _ => TEST_RETRY.set(Some(b)),
-                },
-            )
-            .absolute()
-            .inset_0(),
-        )
-    } else {
-        control
-    };
-    control
-}
-
-pub(super) fn can_delete(a: &Desktop, row: &DownloadRow) -> bool {
-    crate::services::library::delete::SUPPORTED
-        && (row.status == DownloadStatus::Completed
-            || matches!(row.status, DownloadStatus::Paused | DownloadStatus::Failed)
-                && !(a.download_queue.owns(&row.id) && a.download_queue.running()))
-}
-
-fn actions(d: &DownloadRow, a: &Desktop, cx: &Context<Player>) -> Div {
-    let title = if is_series(d) {
-        episode_title(d)
-    } else {
-        d.title.clone()
-    };
-    let details = match (d.provider.trim().is_empty(), d.downloaded > 0) {
-        (true, _) => format_size(d.downloaded),
-        (false, true) => format!("{} • {}", format_size(d.downloaded), d.provider),
-        (false, false) => d.provider.clone(),
-    };
-    let mut view = col()
-        .gap_0()
-        .child(
-            row()
-                .h(px(98.))
-                .gap(px(14.))
-                .relative()
-                .top(px(-5.))
-                .child(art(d, false, a))
-                .child(
-                    col()
-                        .gap_0()
-                        .child(
-                            div()
-                                .text_size(px(19.25))
-                                .line_height(px(26.))
-                                .font_weight(FontWeight::BOLD)
-                                .truncate()
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .line_height(px(18.))
-                                .text_color(rgb(0x9ca0a6))
-                                .truncate()
-                                .child(details),
-                        ),
-                ),
-        )
-        .child(div().h(px(1.)).bg(rgb(0x202020)));
-    let id = d.id.clone();
-    if d.status == DownloadStatus::Completed {
-        view = view.child(sheet_button(
-            "download-action-play",
-            "Play",
-            "play",
-            cx,
-            move |v, w, cx| {
-                if v.dismiss_download_modal(w, cx) {
-                    v.play_download(id.clone(), cx)
-                }
-            },
-        ));
-    } else if a.download_queue.owns(&d.id) {
-        let label = if a.download_queue.running() {
-            "Pause"
-        } else if d.status == DownloadStatus::Failed {
-            "Retry"
+        .px(px(16.))
+        .pt(px(2.))
+        .pb(px(14.))
+        .child(page.poster(item))
+        .child(copy);
+    let id = item.id.clone();
+    let first = if item.status == DownloadStatus::Completed {
+        let label = if seen.progress > 0. {
+            tr(cx, "action_resume", "Resume")
         } else {
-            "Resume"
+            tr(cx, "action_play", "Play")
         };
-        view = view.child(sheet_button(
-            "download-action-toggle",
-            label,
-            if label == "Pause" { "pause" } else { "play" },
-            cx,
-            move |v, w, cx| {
-                if v.dismiss_download_modal(w, cx) {
-                    v.toggle_download(&id, cx)
-                }
-            },
-        ));
+        action("play", "material:play", label, a, cx, move |v, cx| {
+            v.close_download_actions(cx);
+            v.play_download(id.clone(), cx);
+        })
     } else {
-        if matches!(d.status, DownloadStatus::Paused | DownloadStatus::Failed)
-            && !d.parent_id.is_empty()
-            && !nuvio_core::library::is_server_item_id(Some(&d.parent_id))
-            && !a.download_queue.running()
-        {
-            view = view.child(sheet_button(
-                "download-start-over",
-                "Choose source to start over",
-                "play",
-                cx,
-                move |v, w, cx| {
-                    if v.dismiss_download_modal(w, cx) {
-                        v.choose_fresh_download_source(id.clone(), cx)
-                    }
-                },
-            ));
-        }
-        view = view.child(
-            muted("A newly selected source starts at zero; it does not append to your old partial.").py_2(),
-        );
-    }
-    if !d.parent_kind.is_empty() && !d.parent_id.is_empty() {
-        let (kind, id) = (d.parent_kind.clone(), d.parent_id.clone());
-        view = view.child(sheet_button(
-            "download-action-details",
-            "Go to details",
-            "info",
-            cx,
-            move |v, w, cx| {
-                if v.dismiss_download_modal(w, cx) {
-                    v.open_details(kind.clone(), id.clone(), cx)
-                }
-            },
-        ));
-    }
-    if can_delete(a, d) {
-        let selected = d.clone();
-        view = view.child(sheet_button(
-            "download-delete-button",
-            "Delete",
-            "trash",
-            cx,
-            move |v, w, cx| v.open_download_confirmation(selected.clone(), w, cx),
-        ));
-    }
-    if d.status != DownloadStatus::Completed && !a.download_queue.owns(&d.id) && d.parent_id.is_empty() {
-        view = view.child(sheet_button(
-            "download-dismiss",
-            "Cancel",
-            "×",
-            cx,
-            |v, w, cx| {
-                v.dismiss_download_modal(w, cx);
-            },
-        ));
-    }
-    view
-}
-
-pub(in crate::desktop) fn downloads_overlay(a: &Desktop, cx: &Context<Player>) -> Option<Stateful<Div>> {
-    let (content, confirm, focus) = match &a.page {
-        Page::LibraryExtras(Screen::DownloadActions(item, f)) => (actions(item, a, cx), false, &f.sheet),
-        Page::LibraryExtras(Screen::DeleteDownload(d, f)) => {
-            let id = d.id.clone();
-            (col().gap(px(12.)).p_2()
-                .child(heading(format!("Delete {}?", if is_series(d){episode_title(d)}else{d.title.clone()})))
-                .child(if d.status == DownloadStatus::Completed {
-                    "This permanently removes the completed video from the managed Downloads folder on this device. It doesn’t remove the title from your library."
-                } else {
-                    "This removes the interrupted transfer and its managed incomplete file from this device. It doesn’t remove the title from your library."
-                })
-                .child(row().justify_end()
-                    .child(sheet_button("download-delete-cancel","Cancel","×",cx,|v,w,cx|{v.dismiss_download_modal(w,cx);}))
-                    .child(sheet_button("download-delete-confirm","Delete download","trash",cx,move|v,_,cx|v.confirm_download_delete(id.clone(),cx)))),true,&f.sheet)
-        }
-        _ => return None,
+        let (glyph, label) = turn(item.status, cx);
+        action("turn", glyph, label, a, cx, move |v, cx| {
+            v.close_download_actions(cx);
+            v.toggle_download(&id, cx);
+        })
     };
-    let panel = col()
-        .id("download-modal-panel")
-        .role(Role::Dialog)
-        .tab_group()
-        .tab_stop(false)
+    let (kind, parent) = (item.parent_meta_type.clone(), item.parent_meta_id.clone());
+    let label = tr(cx, "cw_action_go_to_details", "Go to details");
+    let details = action("details", "material:info", label, a, cx, move |v, cx| {
+        v.close_download_actions(cx);
+        v.open_details(kind.clone(), parent.clone(), cx);
+    });
+    let id = item.id.clone();
+    let label = tr(cx, "action_delete", "Delete");
+    let delete = action("delete", "material:deleteOutline", label, a, cx, move |v, cx| {
+        v.ask_to_delete_download(&id, cx)
+    });
+    let line = div().flex_none().h(px(1.)).mx(px(16.)).bg(rgba(0xffffff1a));
+    let content = div()
+        .flex()
+        .flex_col()
+        .pb(px(16.))
         .track_focus(focus)
-        .aria_label(if confirm {
-            "Confirm download deletion"
-        } else {
-            "Download actions"
-        })
-        .w_full()
-        .max_w(px(if confirm { 500. } else { 620. }))
-        .px(px(15.))
-        .pb(px(15.))
-        .pt(px(9.))
-        .rounded(px(28.))
-        .border_1()
-        .border_color(rgb(0x383838))
-        .bg(rgb(0x191919))
-        .gap_0()
-        .occlude()
-        .when(!confirm, |p| {
-            p.child(
-                div()
-                    .mx_auto()
-                    .w(px(36.))
-                    .h(px(4.))
-                    .mb(px(10.))
-                    .rounded_full()
-                    .bg(rgb(0x383d3d)),
-            )
-        })
-        .child(content);
-    Some(
-        div()
-            .id("download-modal")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .child(
-                div()
-                    .id("download-modal-scrim")
-                    .absolute()
-                    .inset_0()
-                    .bg(rgba(0x0000008f))
-                    .on_click(cx.listener(|v, _, w, cx| {
-                        v.dismiss_download_modal(w, cx);
-                    })),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(10.))
-                    .right(px(10.))
-                    .flex()
-                    .justify_center()
-                    .when(confirm, |s| s.top_0().bottom_0().items_center())
-                    .when(!confirm, |s| s.bottom(px(10.)))
-                    .child(panel),
-            ),
-    )
+        .tab_group()
+        .child(head)
+        .child(line)
+        .child(first)
+        .child(details)
+        .child(delete);
+    let close = Player::close_download_actions;
+    let label = item.title.clone();
+    Some(sheet::sheet(
+        "download-actions",
+        label,
+        height,
+        close,
+        content,
+        a,
+        cx,
+    ))
 }
 
-impl Player {
-    fn open_download_actions(&mut self, d: DownloadRow, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        if !matches!(
-            self.app().page,
-            Page::LibraryExtras(Screen::Downloads(..) | Screen::DownloadSeries(..))
-        ) {
-            return;
-        }
-        let focus = DownloadModalFocus::open(window, cx);
-        self.app()
-            .navigate(Page::LibraryExtras(Screen::DownloadActions(d, focus)), true);
-        cx.notify();
-    }
-    fn open_download_folder(&mut self, cx: &mut Context<Self>) {
-        let dir = crate::services::app_data_root().map(|root| root.join("downloads"));
-        self.job(
-            async move {
-                let folder = dir?;
-                if !std::fs::symlink_metadata(&folder).is_ok_and(|m| m.file_type().is_dir()) {
-                    return Err("The managed Downloads folder is not available yet.".into());
-                }
-                Ok(folder)
-            },
+/// `NuvioBottomSheetActionRow`.
+fn action(
+    id: &'static str,
+    glyph: &'static str,
+    label: &'static str,
+    a: &Desktop,
+    cx: &Context<Player>,
+    run: impl Fn(&mut Player, &mut Context<Player>) + Clone + 'static,
+) -> Stateful<Div> {
+    let accent = shell::colors(a).secondary.to_rgb_u32();
+    let glyph = div()
+        .flex_none()
+        .size(px(36.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(12.))
+        .bg(rgba(accent << 8 | 0x26))
+        .child(icon(glyph, 24., accent));
+    press(id, label, cx, run)
+        .flex_none()
+        .mx(px(8.))
+        .min_h(px(56.))
+        .px(px(6.))
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .rounded(px(12.))
+        .hover(|row| row.bg(rgba(0xf5f7f814)))
+        .child(glyph)
+        .child(
+            words(16., 24.)
+                .truncate()
+                .text_color(rgb(dialog::TEXT))
+                .child(label),
+        )
+}
+
+fn question(
+    item: &DownloadItem,
+    focus: &gpui::FocusHandle,
+    a: &Desktop,
+    window: &gpui::Window,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
+    let called = match code(item, cx) {
+        Some(code) => format!("{} {code}", item.title),
+        None => item.title.clone(),
+    };
+    let title = text(
+        cx,
+        "downloads_delete_title",
+        "Delete %1$s?",
+        &[Arg::Text(&called)],
+    );
+    let bytes = item.size_on_disk_bytes();
+    let message = if bytes > 0 {
+        let bytes = size(bytes, cx);
+        let words = [Arg::Text(&bytes)];
+        text(
             cx,
-            |_, folder, cx| cx.open_with_system(&folder),
-        );
-    }
+            "downloads_delete_message",
+            "This frees %1$s on this device.",
+            &words,
+        )
+    } else {
+        let message = "Are you sure you want to delete it?";
+        tr(cx, "action_delete_confirm_message", message).into()
+    };
+    let close = |v: &mut Player, window: &mut gpui::Window, cx: &mut Context<Player>| {
+        v.dismiss_download_modal(window, cx);
+    };
+    let id = item.id.clone();
+    let delete = move |v: &mut Player, window: &mut gpui::Window, cx: &mut Context<Player>| {
+        v.dismiss_download_modal(window, cx);
+        v.delete_download(id.clone(), cx);
+    };
+    let panel = dialog::Panel {
+        id: "download-delete",
+        title: title.into(),
+        text: Some(message.into_any_element()),
+        body: None,
+        buttons: vec![
+            dialog::Button::plain(tr(cx, "action_cancel", "Cancel"), close),
+            dialog::Button::danger(tr(cx, "action_delete", "Delete"), delete),
+        ],
+    };
+    dialog::panel(panel, focus, close, a, window, cx)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn entry(
-        id: &str,
-        parent_kind: &str,
-        season: Option<i32>,
-        ep: Option<i32>,
-        status: DownloadStatus,
-    ) -> DownloadRow {
-        DownloadRow {
+
+    fn item(id: &str, parent: &str, episode: Option<(i32, i32)>, done: bool, at: i64) -> DownloadItem {
+        DownloadItem {
             id: id.into(),
-            title: "Fixture".into(),
-            episode: ep.map(|n| format!("Episode {n}")),
-            season_number: season,
-            episode_number: ep,
-            parent_kind: parent_kind.into(),
-            parent_id: "parent".into(),
-            status,
-            downloaded: 4,
-            total: Some(4),
-            provider: String::new(),
-            thumbnail: None,
-            poster: None,
+            parent_meta_id: parent.into(),
+            season_number: episode.map(|(season, _)| season),
+            episode_number: episode.map(|(_, number)| number),
+            created_at_epoch_ms: at,
+            status: if done {
+                DownloadStatus::Completed
+            } else {
+                DownloadStatus::Paused
+            },
+            ..Default::default()
         }
     }
 
     #[test]
-    fn groups_series_by_parent_and_episode_not_title_or_movie_id() {
-        let late = entry("s2e1", "series", Some(2), Some(1), DownloadStatus::Completed);
-        let s1e2 = entry("s1e2", "series", Some(1), Some(2), DownloadStatus::Paused);
-        let s1e1 = entry("s1e1", "series", Some(1), Some(1), DownloadStatus::Completed);
-        let other = entry("unknown", "series", None, None, DownloadStatus::Completed);
-        let movie = entry("parent", "movie", None, None, DownloadStatus::Completed);
-        let rows = [&late, &s1e2, &s1e1, &movie, &other];
-        let pending = groups(&rows, false);
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].len(), 4);
-        assert_eq!(groups(&rows, true)[0][0].id, "parent");
-        let grouped = seasons(&pending[0]);
-        assert_eq!(
-            grouped.iter().map(|(season, _)| *season).collect::<Vec<_>>(),
-            [Some(1), Some(2), None]
-        );
-        assert_eq!(
-            grouped[0].1.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
-            ["s1e1", "s1e2"]
-        );
-        assert_eq!(episode_title(&s1e2), "E2 • Episode 2");
+    fn films_and_series_stand_by_when_they_were_added() {
+        let items = [
+            item("s2e1", "show", Some((2, 1)), true, 5),
+            item("film", "film", None, true, 4),
+            item("s1e2", "show", Some((1, 2)), true, 1),
+            item("s1e1", "show", Some((1, 1)), false, 9),
+            item("waiting", "other", Some((1, 1)), false, 9),
+            item("coming", "coming", None, false, 9),
+        ];
+        let entries = entries(&items);
+        assert_eq!(entries.len(), 2);
+        let Entry::Series {
+            episodes,
+            downloading,
+        } = &entries[0]
+        else {
+            panic!("the series was added last");
+        };
+        let ids: Vec<&str> = episodes.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!((ids, *downloading), (vec!["s1e2", "s2e1"], 1));
+        assert!(matches!(entries[1], Entry::Film(film) if film.id == "film"));
     }
-}
 
-#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-thread_local! {
-    pub(super) static TEST_RETRY: std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>> = const { std::cell::Cell::new(None) };
-    pub(super) static TEST_ACTION: std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>> = const { std::cell::Cell::new(None) };
-    pub(super) static TEST_DELETE: std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>> = const { std::cell::Cell::new(None) };
-    pub(super) static TEST_CONFIRM: std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>> = const { std::cell::Cell::new(None) };
+    #[test]
+    fn a_line_leaves_out_what_is_not_known() {
+        let line = joined([
+            Some("S1 E2".into()),
+            None,
+            Some(String::new()),
+            Some("Name".into()),
+        ]);
+        assert_eq!(line, "S1 E2 • Name");
+    }
 }

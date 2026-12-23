@@ -237,6 +237,18 @@ pub(super) fn card(
     a: &Desktop,
     cx: &Context<Player>,
 ) -> Stateful<Div> {
+    listed(id, m, look, None, a, cx)
+}
+
+/// The card of a title in a list of the library, which it can be taken out of.
+pub(super) fn listed(
+    id: impl Into<ElementId>,
+    m: &MetaPreview,
+    look: Look,
+    list: Option<Arc<str>>,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
     let id: ElementId = id.into();
     let key = format!("card:{id:?}:{}:{}", m.kind, m.id);
     let style = a.data.as_ref().map(|d| &d.poster);
@@ -250,7 +262,7 @@ pub(super) fn card(
         style.is_some_and(|p| p.always_show_landscape_clearlogo),
     );
     let watched = a.data.as_ref().is_some_and(|d| d.poster_watched(&m.kind, &m.id));
-    let saved = !matches!(a.page, Page::Section(Section::Library))
+    let saved = list.is_none()
         && a.data.as_ref().is_some_and(|d| {
             d.poster.show_library_badge && d.poster_in_library(&m.kind, &m.id)
         });
@@ -397,6 +409,7 @@ pub(super) fn card(
             let over = over.clone();
             v.open_poster_actions(
                 item.clone(),
+                list.clone(),
                 zoom_menu::Source {
                     key: source.clone(),
                     bounds,

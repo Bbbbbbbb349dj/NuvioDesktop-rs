@@ -733,7 +733,6 @@ fn real_desktop_routes() {
     });
     for (section, name) in [
         (Section::Library, "library"),
-        (Section::History, "history"),
         (Section::Search, "search"),
         (Section::Addons, "addons"),
         (Section::Settings, "settings"),
@@ -3646,21 +3645,16 @@ fn real_desktop_explicit_tmdb_folder() {
     let c = data.collections().unwrap().remove(0);
     let expected = c.folders[0].resolved_sources();
     assert!(expected.first().is_some_and(|s| s.tmdb_id == Some(43)));
-    let sources = || expected.iter().cloned().map(|s| (s, 0)).collect::<Vec<_>>();
-    // The automatic Home helper never gets authority even when this profile enabled TMDB.
-    assert!(
-        rt().block_on(data.collection_page(sources()))
-            .unwrap()
-            .items
-            .is_empty()
-    );
+    // Home never asks TMDB on its own, even when this profile enabled it.
+    assert!(rt().block_on(data.catalog_source(&expected[0], 0)).is_err());
     let mut other = data.clone();
     other.profile = 2;
     assert!(
-        rt().block_on(other.collection_folder_page("c", "f", &expected, sources()))
+        rt().block_on(other.folder_source("c", "f", &expected, &expected[0], 0))
             .is_err()
     );
     assert!(requests.lock().unwrap().is_empty());
+    // The lists need the key only.
     data.change_metadata_preferences(patch(false)).unwrap();
 
     let mut app = HeadlessAppContext::with_platform(
@@ -3687,7 +3681,7 @@ fn real_desktop_explicit_tmdb_folder() {
         let d = v.app().data.as_mut().unwrap();
         d.metadata = client;
         d.images = None;
-        v.open_collections(cx);
+        cx.notify();
     });
     let click_named = |app: &mut HeadlessAppContext, label: &str| {
         let p = app
@@ -3698,27 +3692,25 @@ fn real_desktop_explicit_tmdb_folder() {
             .unwrap();
         click(app, win, f32::from(p.x), f32::from(p.y));
     };
-    wait(&mut app, win, "saved collection route", |v| {
-        v.desktop.as_ref().is_some_and(
-            |a| matches!(&a.page, Page::LibraryExtras(library::Screen::Collections(rows)) if rows.len() == 1),
-        )
-    });
-    click_named(&mut app, "collection-0");
-    click_named(&mut app, "folder-0");
-    let ready = |v: &Player, count, setup| {
-        v.desktop.as_ref().is_some_and(|a| {
-        !a.loading && matches!(&a.page, Page::LibraryExtras(library::Screen::Folder(folder))
-            if folder.tmdb_fixture_page().is_some_and(|p| p.items.len() == count && p.tmdb_setup_required == setup))
-    })
+    let collection = data.collections().unwrap().remove(0);
+    let open = |app: &mut HeadlessAppContext| {
+        let (collection, folder) = (collection.clone(), collection.folders[0].clone());
+        action(app, win, move |v, cx| {
+            v.open_collection_folder(&collection, &folder, cx)
+        });
     };
-    wait(&mut app, win, "TMDB disabled", |v| ready(v, 0, true));
-    assert!(requests.lock().unwrap().is_empty());
-    data.change_metadata_preferences(patch(true)).unwrap();
-    action(&mut app, win, |v, cx| v.back_screen(cx));
-    click_named(&mut app, "folder-0");
-    wait(&mut app, win, "first typed list page", |v| ready(v, 1, false));
-    click_named(&mut app, "more");
-    wait(&mut app, win, "second typed list page", |v| ready(v, 2, false));
+    open(&mut app);
+    let ready = |v: &Player, count| {
+        v.desktop.as_ref().is_some_and(|a| {
+            matches!(&a.page, Page::LibraryExtras(library::Screen::Folder(folder))
+                if folder.fixture().1 == [("Verified list", count, false)])
+        })
+    };
+    // The window has room for more, so the second page follows the first one.
+    wait(&mut app, win, "the list", |v| ready(v, 1) || ready(v, 2));
+    app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+        .unwrap();
+    wait(&mut app, win, "both pages of the list", |v| ready(v, 2));
     assert_eq!(
         *requests.lock().unwrap(),
         vec![
@@ -3744,7 +3736,5 @@ fn real_desktop_explicit_tmdb_folder() {
             .is_some_and(|a| matches!(&a.page, Page::Details(m) if m.name == "Second Folder Movie"))
     });
     action(&mut app, win, |v, cx| v.back_screen(cx));
-    wait(&mut app, win, "Back retains loaded folder", |v| {
-        ready(v, 2, false)
-    });
+    wait(&mut app, win, "Back retains loaded folder", |v| ready(v, 2));
 }

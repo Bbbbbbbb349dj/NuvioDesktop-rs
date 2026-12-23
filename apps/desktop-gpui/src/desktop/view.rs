@@ -202,11 +202,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     v.sync_home_preview(window, cx);
     super::controller::sync(v, window, cx);
     if !window.is_window_active() {
-        v.cancel_saved_card_press(cx);
-    }
-    v.apply_saved_section_focus(window, cx);
-    if v.saved_section_menu_open() {
-        v.app().preview.clear();
+        v.app().hold = None;
     }
     v.apply_auth_blur(window, cx);
     super::toast::sync(v, cx);
@@ -253,19 +249,6 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .tab_group()
         .tab_stop(false)
         .track_focus(&v.focus)
-        .when(matches!(&a.page, Page::LibraryExtras(super::library::Screen::SavedSection(_))), |r| {
-            use super::library::saved::SavedInput;
-            r.on_mouse_move(cx.listener(|v, e: &gpui::MouseMoveEvent, _, cx| {
-                v.move_saved_card_press(e.position, cx);
-            }))
-            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|v, _, _, cx| {
-                v.saved_card_up(None, SavedInput::Primary, cx);
-            }))
-            .on_mouse_up(gpui::MouseButton::Right, cx.listener(|v, _, _, cx| {
-                v.saved_card_up(None, SavedInput::Secondary, cx);
-            }))
-            .on_scroll(cx.listener(|v, _, _, cx| v.cancel_saved_card_press(cx)))
-        })
         .on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, window, cx| {
             if v.addon_removal_key(event, window, cx) {
                 return;
@@ -287,9 +270,6 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             if v.resume_launch_escape(event, cx) {
                 return;
             }
-            if v.saved_section_action_key(event, cx) || v.saved_section_key(None, event, cx) {
-                return;
-            }
             let size = window.viewport_size();
             if !v.catalog_key(event, size.width.into(), cx) {
                 v.desktop_key(event, window, cx);
@@ -297,16 +277,15 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         }));
     let person_page = matches!(a.page, Page::People(_));
     let mut page = match &a.page {
-        Page::Calendar(alerts) => super::calendar::render(*alerts, a, width, height, cx),
+        Page::Calendar => super::calendar::render(a, (width, height), window, cx),
         Page::Party => super::party::render(a, cx),
-        Page::LibraryExtras(s) => super::library::view(s, a, width, height, cx),
+        Page::LibraryExtras(s) => super::library::view(s, a, width, window, cx),
         Page::Starting => super::startup::screen(a, cx),
         Page::Auth => super::auth::render(a, width, height, cx),
         Page::People(page) => super::people::render(page, a, (width, height), window, cx),
         Page::MetadataPreferences => super::people::preferences(a, cx),
         Page::Profiles(s) => super::profile_picker::render(s, a, window, cx),
-        Page::EditProfile(d) => super::account_view::profile(d, a, cx),
-        Page::ConfirmDelete(i) => super::account_view::confirm_delete(*i, cx),
+        Page::EditProfile(d) => super::profile_editor::view(d, a, width, window, cx),
         Page::TrackingConsent(m, checked) => super::account_view::consent(m, *checked, cx),
         Page::Section(s) => {
             let mut p = col().child(heading(s.caption(cx)));
@@ -394,9 +373,8 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                         } else {
                             0.
                         };
-                    super::library::saved::render(a, width - rail - 32., narrow, cx)
+                    super::library::saved::render(a, width - rail, height, window, cx)
                 }
-                Section::History => super::library::history::render(a, cx),
                 Section::Addons => {
                     let content = super::addons::render_content(a, cx, inline_addons);
                     if inline_addons {
@@ -433,19 +411,14 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         }
         Page::Setting(name) => col().child(heading(super::settings::page_caption(name, cx).to_owned())),
     };
-    let full_calendar = matches!(a.page, Page::Calendar(false));
-    let full_editor = super::library::editor_full_window(&a.page);
-    let downloads_own_header = super::library::downloads_own_header(&a.page) || full_calendar || full_editor;
+    let full_calendar = matches!(a.page, Page::Calendar);
+    let own_page = super::library::own_page(&a.page) || matches!(a.page, Page::EditProfile(_));
+    let own_header = full_calendar || own_page;
     let main = a
         .data
         .as_ref()
         .and_then(|_| super::shell::main_tab(&a.page))
-        .filter(|_| {
-            !full_calendar
-                && !full_editor
-                && !standalone_addons
-                && !super::library::downloads_full_window(&a.page)
-        });
+        .filter(|_| !full_calendar && !own_page && !standalone_addons);
     let side =
         main.is_some() && a.appearance.layout == nuvio_core::settings::DesktopNavigationLayout::Sidebar;
     let settings = super::settings::is_settings_page(&a.page);
@@ -463,20 +436,17 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     {
         root = root.child(div().h(px(super::topbar::CHROME)).flex_none());
     }
-    let expanded_saved = matches!(a.page, Page::LibraryExtras(super::library::Screen::SavedSection(_)));
     if a.data.is_some() {
         if !a.back.is_empty()
-            && !expanded_saved
             && !person_page
             && !settings
-            && !downloads_own_header
+            && !own_header
             && !matches!(
                 a.page,
                 Page::Catalog(_)
                     | Page::Details(_)
                     | Page::Opening(_)
                     | Page::Streams { .. }
-                    | Page::EditProfile(_)
             )
         {
             let title = super::library::page_title(&a.page, cx);
@@ -486,18 +456,16 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     .when(side, |header| header.ml(px(super::shell::reserved(a)))),
             )
         }
-        if !expanded_saved
-            && !person_page
+        if !person_page
             && !settings
-            && !downloads_own_header
+            && !own_header
             && !matches!(
                 a.page,
-                Page::Section(Section::Home | Section::Search | Section::Addons)
+                Page::Section(Section::Home | Section::Search | Section::Library | Section::Addons)
                     | Page::Catalog(_)
                     | Page::Details(_)
                     | Page::Opening(_)
                     | Page::Streams { .. }
-                    | Page::EditProfile(_)
             )
         {
             page = if super::library::page_title(&a.page, cx).is_some() {
@@ -524,24 +492,19 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         _ => root,
     };
     let scrolls = !settings
-        && (!full_calendar || width <= height)
-        && !full_editor
-        && !expanded_saved
+        && !full_calendar
+        && !own_page
         && !person_page
-        && !matches!(a.page, Page::Catalog(_) | Page::Section(Section::Search));
+        && !matches!(
+            a.page,
+            Page::Catalog(_) | Page::Section(Section::Search | Section::Library)
+        );
     let position = match &a.page {
         Page::Section(Section::Home) => &a.home.scroll,
-        Page::Section(Section::Library) => &a.library_scroll,
         Page::Details(_) => &a.series_ui.page_scroll,
-        Page::LibraryExtras(super::library::Screen::Folder(folder)) => &folder.scroll,
         _ => &a.page_scroll,
     };
-    let locked = matches!(
-        a.page,
-        Page::Section(Section::Home)
-            | Page::Details(_)
-            | Page::LibraryExtras(super::library::Screen::Folder(_))
-    );
+    let locked = matches!(a.page, Page::Section(Section::Home) | Page::Details(_));
     let scroller = div()
         .id("page-scroll")
         .size_full()
@@ -565,12 +528,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         let tone = tone.unwrap_or_else(|| super::scrollbar::Tone::themed(a));
         super::scrollbar::vertical("page-scrollbar", position, tone)
     });
-    let drags = matches!(
-        a.page,
-        Page::Section(Section::Home | Section::Library)
-            | Page::Details(_)
-            | Page::LibraryExtras(super::library::Screen::Folder(_))
-    );
+    let drags = matches!(a.page, Page::Section(Section::Home) | Page::Details(_));
     let player = cx.weak_entity();
     let stretch = match &a.page {
         Page::Section(Section::Home) if super::home::shows_hero_slot(a) => Some(&a.home.stretch),
@@ -616,9 +574,10 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     let root = root.when_some(super::series::season_actions::menu(a, cx), |r, menu| {
         r.relative().child(menu)
     });
-    let root = root
-        .relative()
-        .when_some(super::library::downloads_overlay(a, cx), |r, p| r.child(p));
+    let root = root.relative().when_some(
+        super::library::downloads_overlay(a, height, window, cx),
+        |r, p| r.child(p),
+    );
     let root = root.when_some(super::comments::overlay(a, height, cx), |r, sheet| {
         r.relative().child(sheet)
     });
@@ -638,7 +597,10 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             r.child(prompt)
         })
         .children(super::zoom_menu::overlay(a, window, cx))
-        .when_some(super::library::saved::expanded_actions_overlay(a, width, height, cx), |r, sheet| r.child(sheet))
+        .children(super::library::manage::overlay(a, height, cx))
+        .children(super::library::editor::overlay(a, height, cx))
+        .children(super::library::editor::delete_dialog(a, window, cx))
+        .children(super::profile_editor::overlay(a, window, cx))
         .children(super::profile_switcher::popup(a, width, height, cx))
         .children(super::toast::busy(a))
         .children(super::toast::overlay(a))

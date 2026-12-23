@@ -114,11 +114,6 @@ fn real_desktop_cloud_library_searches_loaded_file_names_and_progress() {
         v.app().library_display.cloud_view.fixture_origin = Some(fixture.origin.clone());
     });
     wait(&mut app, win, |v| {
-        v.app().library_display.cloud_view.availability == Some(Availability::Connected)
-    });
-    assert_eq!(fixture.count.load(Ordering::Acquire), 0);
-    click(&mut app, win, "load");
-    wait(&mut app, win, |v| {
         v.app().library_display.cloud_view.inventory.is_some()
     });
     let count = fixture.count.load(Ordering::Acquire);
@@ -135,7 +130,7 @@ fn real_desktop_cloud_library_searches_loaded_file_names_and_progress() {
             .items;
         assert_eq!(rows.len(), 36);
         let row = rows.iter().find(|row| row.name == "Z collection").unwrap();
-        assert_eq!(status_line(row).as_deref(), Some("downloading · 41%"));
+        assert_eq!(status_parts(row, |_| "?".into()), ["Downloading", "41%"]);
         assert!(!query_key(&row.name).contains("rare"));
         assert!(matches_item(row, "rare"));
     });
@@ -174,8 +169,7 @@ fn real_desktop_cloud_library_searches_loaded_file_names_and_progress() {
     action(&mut app, win, |v, cx| v.section(Section::Home, cx));
     action(&mut app, win, |v, _| {
         let a = v.app();
-        assert!(a.fields.cloud_library_search.is_empty());
-        assert!(a.library_display.cloud_view.inventory.is_none());
+        assert!(a.library_display.cloud_view.inventory.is_some());
         assert!(v.commands.is_none());
     });
     assert_eq!(fixture.count.load(Ordering::Acquire), count);

@@ -22,6 +22,8 @@ pub(crate) enum Event {
     Ratings,
     /// What another player waits for before it opens a stream.
     Step(Option<&'static str>),
+    /// The dates of the calendar are being read, or some are there. The flag says that it is done.
+    Calendar(bool),
 }
 
 type Listener = Arc<Mutex<Option<UnboundedSender<Event>>>>;
@@ -93,6 +95,7 @@ fn event(name: &str, payload: &serde_json::Value) -> Option<Event> {
                 .and_then(|step| STEPS.into_iter().find(|known| *known == step));
             return Some(Event::Step(step));
         }
+        "calendar-changed" => return Some(Event::Calendar(!flag("isRefreshing"))),
         _ => return None,
     };
     (changed != none).then_some(Event::Changed(changed))
