@@ -1,5 +1,6 @@
 mod backend;
 mod cloud;
+mod copies;
 pub mod membership;
 pub mod provider_credentials;
 pub mod settings_blob;
@@ -102,6 +103,8 @@ pub struct Accounts {
     /// The refresh token of a stored session that was ended at startup because this server
     /// cannot restore it (`lifecycle::Loaded::Stale`), dropped by the first `refresh_if_due`.
     stale_credential: std::sync::Mutex<Option<Arc<dyn Vault>>>,
+    /// Where what the account had at first is kept, in a build for a test.
+    copies: Option<std::path::PathBuf>,
     _lock: Option<Arc<std::fs::File>>,
 }
 
@@ -156,6 +159,11 @@ impl Accounts {
     /// that started before a sign-out never reaches the next account.
     pub async fn as_user<T>(&self, user: &User, work: impl Future<Output = T>) -> T {
         REQUEST_USER.scope(user.id.clone(), work).await
+    }
+
+    /// Keeps the first answers of the account in this folder (`copies.rs`).
+    pub fn keep_copies_in(&mut self, folder: std::path::PathBuf) {
+        self.copies = Some(folder);
     }
 
     pub fn open(root: &std::path::Path, endpoint: &str, api_key: &str) -> Result<Self, AuthError> {
@@ -233,6 +241,7 @@ impl Accounts {
                     .as_ref()
                     .map(|endpoint| Arc::new(Keyring(endpoint.clone())) as Arc<dyn Vault>),
             ),
+            copies: None,
             _lock: None,
         };
         if stale.is_some() {

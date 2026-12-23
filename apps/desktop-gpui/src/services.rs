@@ -159,6 +159,9 @@ impl Host {
                 let (server, custom) = servers.selected();
                 let mut accounts = server.open_with_protection(root, protection).map_err(err)?;
                 accounts.configure_device_link(server.supports_link(), custom);
+                if option_env!("NUVIO_KEEP_ACCOUNT_COPY").is_some() {
+                    accounts.keep_copies_in(root.join("account-copy"));
+                }
                 Ok(Self::Cloud(Arc::new(accounts), Arc::new(servers)))
             }
             _ => Err("The account service configuration is incomplete.".into()),

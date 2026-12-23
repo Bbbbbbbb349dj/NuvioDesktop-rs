@@ -667,6 +667,7 @@ impl Accounts {
             }
             token.clone()
         };
+        let asked = body;
         let mut response = self
             .client
             .send_authenticated(
@@ -675,7 +676,7 @@ impl Accounts {
                 &format!("/rest/v1/{path}"),
                 &self.api_key,
                 &token,
-                body.as_ref(),
+                asked.as_ref(),
             )
             .await?;
         let status = response.status().as_u16();
@@ -695,6 +696,10 @@ impl Accounts {
             response.text().await.map_err(|_| AuthError::Transport)?
         };
         if (200..300).contains(&status) {
+            if let Some(folder) = &self.copies {
+                // Without the copy nothing is read, and what is not read is never sent either.
+                super::copies::keep(folder, path, asked.as_ref(), &body).map_err(|_| AuthError::Storage)?;
+            }
             return if body.trim().is_empty() {
                 Ok(Value::Null)
             } else {
