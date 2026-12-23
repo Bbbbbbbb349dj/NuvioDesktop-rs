@@ -4,7 +4,7 @@
 //! Whatever can be reached says so while it is drawn, with [`Reach`] or [`target`]; so do the rows
 //! and pages that scroll, and a dialog, which keeps the focus to what is drawn after it. An arrow
 //! then picks from what the last frame showed, scrolls to it and gives it GPUI's own focus.
-use super::{scrollbar::Target, *};
+use super::{drag_scroll::Mover, scrollbar::Target, *};
 use gpui::{
     App, Axis, Bounds, Div, ElementId, FocusHandle, MouseDownEvent, MouseMoveEvent, Pixels, ScrollEvent,
     ScrollHandle, Stateful, canvas, point, px, rgb,
@@ -189,7 +189,7 @@ struct State {
     /// The page itself, which takes the keys while nothing on it has the focus.
     root: Option<FocusHandle>,
     held: HashMap<Key, (FocusHandle, u64)>,
-    steered: HashMap<ElementId, (ScrollHandle, u64)>,
+    steered: HashMap<ElementId, (ScrollHandle, Mover, u64)>,
     repeated: HashMap<ElementId, u32>,
     stops: Vec<Stop>,
     areas: Vec<Area>,
@@ -636,7 +636,7 @@ impl Spatial {
         state.held.retain(|_, (_, seen)| epoch.wrapping_sub(*seen) <= 2);
         state
             .steered
-            .retain(|_, (_, seen)| epoch.wrapping_sub(*seen) <= 2);
+            .retain(|_, (_, _, seen)| epoch.wrapping_sub(*seen) <= 2);
         state.repeated.clear();
         state.stops.clear();
         state.areas.clear();

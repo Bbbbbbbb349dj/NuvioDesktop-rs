@@ -455,6 +455,7 @@ pub(super) fn opens(
                 origin: event.position,
             });
             let held = held.clone();
+            let drags = super::drag_scroll::drags();
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(HOLD).await;
                 let _ = this.update(cx, |v, cx| {
@@ -463,7 +464,7 @@ pub(super) fn opens(
                         .as_ref()
                         .and_then(|a| a.hold.as_ref())
                         .is_some_and(|hold| Rc::ptr_eq(&hold.token, &token));
-                    if holding {
+                    if holding && drags == super::drag_scroll::drags() {
                         held(v, cx);
                     }
                 });

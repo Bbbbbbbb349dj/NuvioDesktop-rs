@@ -78,8 +78,11 @@ pub(in crate::desktop) trait Reach: Sized {
         self.reach_as(name, focus, Place::Page, cx)
     }
     fn reach_as(self, name: String, focus: &FocusHandle, place: Place, cx: &App) -> Self;
-    /// This scrolls, to what the focus moves to as well. It keeps its place while it is drawn.
+    /// This scrolls, to what the focus moves to as well. It keeps its place while it is drawn. A row
+    /// follows a held pointer, too.
     fn steer(self, axis: Axis, cx: &App) -> Self;
+    /// The same for a row whose place is kept elsewhere.
+    fn drag_by(self, handle: &ScrollHandle, mover: &Mover) -> Self;
     fn steer_by(self, handle: &ScrollHandle, axis: Axis) -> Self;
 }
 impl Reach for Stateful<Div> {
@@ -110,14 +113,20 @@ impl Reach for Stateful<Div> {
         let (Some(spatial), Some(id)) = (current(cx), self.interactivity().element_id.clone()) else {
             return self;
         };
-        let handle = {
+        let (handle, mover) = {
             let mut state = spatial.0.borrow_mut();
             let epoch = state.epoch;
-            let (handle, seen) = state.steered.entry(id).or_default();
+            let (handle, mover, seen) = state.steered.entry(id).or_default();
             *seen = epoch;
-            handle.clone()
+            (handle.clone(), mover.clone())
         };
-        self.steer_by(&handle, axis)
+        match axis {
+            Axis::Horizontal => self.drag_by(&handle, &mover),
+            Axis::Vertical => self.steer_by(&handle, axis),
+        }
+    }
+    fn drag_by(self, handle: &ScrollHandle, mover: &Mover) -> Self {
+        self.track_scroll(handle).child(mover.inside(handle))
     }
     fn steer_by(self, handle: &ScrollHandle, axis: Axis) -> Self {
         self.track_scroll(handle).child(noted(handle.clone(), axis))

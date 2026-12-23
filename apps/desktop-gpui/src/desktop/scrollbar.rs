@@ -72,6 +72,13 @@ impl Target {
     pub(super) fn most(&self) -> f32 {
         self.extent().max.max(0.)
     }
+    /// Scrolls on by this much, or back.
+    pub(super) fn scroll_on(&self, by: f32) {
+        match self {
+            Self::Rows { list, .. } => list.scroll_by(gpui::px(by)),
+            Self::Area(..) => self.scroll_to(self.scrolled() + by),
+        }
+    }
     /// Called once the list was laid out in this frame.
     fn estimate(&self) {
         let Self::Rows { list, estimated } = self else {

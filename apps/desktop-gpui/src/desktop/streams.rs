@@ -984,15 +984,13 @@ pub(super) fn screen(
         .px(px(12.))
         .pt(px(12.))
         .pb(px(BELOW));
-        let bar = super::scrollbar::vertical(
-            "streams-scrollbar",
-            super::scrollbar::Target::Rows {
-                list: list_state.clone(),
-                estimated: viewport.estimated.clone(),
-            },
-            tone,
-        );
-        return scene.child(pane.child(framed(virtual_list, bar)));
+        let rows = super::scrollbar::Target::Rows {
+            list: list_state.clone(),
+            estimated: viewport.estimated.clone(),
+        };
+        let mover = a.page_mover.area_of_rows(rows.clone());
+        let bar = super::scrollbar::vertical("streams-scrollbar", rows, tone);
+        return scene.child(pane.child(framed(virtual_list, bar, mover)));
     }
     let scroll = a.panes.handle("streams");
     let mut list = col()
@@ -1056,7 +1054,8 @@ pub(super) fn screen(
         }
     }
     let bar = super::scrollbar::vertical("streams-scrollbar", &scroll, tone);
-    scene.child(pane.child(framed(list, bar)))
+    let mover = a.page_mover.area(&scroll, gpui::Axis::Vertical, |_, _| {});
+    scene.child(pane.child(framed(list, bar, mover)))
 }
 
 /// The stream the host of the party shares, over the others.
@@ -1172,12 +1171,17 @@ fn filter_chip(
 }
 
 /// The list with its scrollbar over its right edge.
-fn framed(list: impl IntoElement, bar: super::scrollbar::Scrollbar) -> Div {
+fn framed(
+    list: impl IntoElement,
+    bar: super::scrollbar::Scrollbar,
+    mover: gpui::Canvas<gpui::Hitbox>,
+) -> Div {
     div()
         .relative()
         .flex_1()
         .min_h_0()
         .w_full()
+        .child(mover)
         .child(list)
         .child(bar)
 }
@@ -1232,6 +1236,7 @@ fn active_scrapers(groups: &Grouping, a: &Desktop, cx: &gpui::App) -> Option<Div
                     .gap(px(4.))
                     .overflow_x_scroll()
                     .restrict_scroll_to_axis()
+                    .steer(gpui::Axis::Horizontal, cx)
                     .children(names.into_iter().enumerate().map(|(index, name)| {
                         div()
                             .flex_none()

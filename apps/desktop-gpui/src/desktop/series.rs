@@ -20,6 +20,7 @@ pub(super) struct Ui {
     pub(super) reveal_target: std::cell::Cell<bool>,
     pub(super) season_menu: Option<season_actions::Open>,
     lines: super::near::Lines,
+    mover: super::drag_scroll::Mover,
 }
 
 fn normalized(season: Option<i32>) -> i32 {
@@ -727,7 +728,7 @@ pub(super) fn render(a: &Desktop, m: &Arc<MetaDetails>, width: f32, pad: f32, cx
         .gap_0()
         .overflow_x_scroll()
         .restrict_scroll_to_axis()
-        .steer_by(&a.series_ui.rail, gpui::Axis::Horizontal)
+        .drag_by(&a.series_ui.rail, &a.series_ui.mover)
         .on_scroll(cx.listener(|_, _, _, cx| cx.notify()));
     if first > 0 {
         rail = rail.child(div().flex_none().w(px(first as f32 * stride)));

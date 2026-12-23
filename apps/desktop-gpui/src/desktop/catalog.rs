@@ -153,7 +153,15 @@ fn grid(a: &Desktop, rail: &Arc<Rail>, cells: Cells, cx: &Context<Player>) -> Op
     let bar = scrollbar::vertical("catalog-scrollbar", &state.scroll, scrollbar::Tone::themed(a));
     // The bar is at the window's edge, past the page's own padding.
     let bar = div().absolute().inset_0().right(px(-cells.pad)).child(bar);
-    Some(div().relative().size_full().child(list).child(bar))
+    let player = cx.weak_entity();
+    let page = state.scroll.0.borrow().base_handle.clone();
+    let mover = a.page_mover.area(&page, gpui::Axis::Vertical, move |_, cx| {
+        let _ = player.update(cx, |v, cx| {
+            v.app().preview.clear();
+            cx.notify();
+        });
+    });
+    Some(div().relative().size_full().child(mover).child(list).child(bar))
 }
 
 pub(in crate::desktop) fn header(title: String, subtitle: Option<String>, cx: &Context<Player>) -> Div {

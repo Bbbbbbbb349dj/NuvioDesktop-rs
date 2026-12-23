@@ -2,6 +2,7 @@
 //! arrows that turn a row's pages.
 use super::fling::{Estimator, Fling};
 use super::motion;
+use super::scrollbar::Target;
 use super::stretch::Stretch;
 use gpui::{
     AnyElement, App, Axis, Canvas, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -48,10 +49,42 @@ struct State {
     speed: Estimator,
     last: f32,
     began: Option<Instant>,
+    /// Where a list that measures its rows as they appear is, counted from its last press: it only
+    /// knows how far it moves.
+    counted: f32,
 }
 impl State {
     fn time(&self) -> f32 {
         self.began.map_or(0., |t| t.elapsed().as_secs_f32() * 1_000.)
+    }
+}
+
+thread_local! {
+    static DRAGS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+/// Changes when a press turns into a drag. Such a press is not a long one, too.
+pub(super) fn drags() -> u64 {
+    DRAGS.get()
+}
+
+/// What is moved: a scroll container along an axis, or a list that only draws what is on screen.
+#[derive(Clone)]
+enum Moved {
+    Whole(ScrollHandle, Axis),
+    Rows(Target),
+}
+impl Moved {
+    fn axis(&self) -> Axis {
+        match self {
+            Self::Whole(_, axis) => *axis,
+            Self::Rows(_) => Axis::Vertical,
+        }
+    }
+    fn view(&self) -> gpui::Bounds<Pixels> {
+        match self {
+            Self::Whole(handle, _) => handle.bounds(),
+            Self::Rows(list) => list.view(),
+        }
     }
 }
 
@@ -87,6 +120,25 @@ fn place(handle: &ScrollHandle, axis: Axis, offset: f32) -> bool {
 }
 
 impl Mover {
+    fn offset(&self, moved: &Moved) -> f32 {
+        match moved {
+            Moved::Whole(handle, axis) => along(*axis, handle.offset()),
+            Moved::Rows(_) => self.0.borrow().counted,
+        }
+    }
+    fn place(&self, moved: &Moved, offset: f32) -> bool {
+        match moved {
+            Moved::Whole(handle, axis) => place(handle, *axis, offset),
+            Moved::Rows(list) => {
+                let on = std::mem::replace(&mut self.0.borrow_mut().counted, offset) - offset;
+                let at = list.scrolled();
+                let to = (at + on).clamp(0., list.most().max(at));
+                list.scroll_on(to - at);
+                (to - at - on).abs() < 0.5
+            }
+        }
+    }
+
     /// Turns a page of the row, `forward` or back.
     fn turn(&self, handle: &ScrollHandle, forward: bool, pad: f32, cx: &App) {
         let width = (f32::from(handle.bounds().size.width) - pad * 2.).max(1.) * PAGE;
@@ -103,20 +155,20 @@ impl Mover {
         });
     }
 
-    fn roll(&self, handle: &ScrollHandle, axis: Axis, stretch: Option<&Stretch>) -> bool {
+    fn roll(&self, moved: &Moved, stretch: Option<&Stretch>) -> bool {
         let Some(rolling) = self.0.borrow().rolling else {
             return false;
         };
         let elapsed = rolling.since.elapsed();
-        let (moved, length) = match rolling.way {
+        let (far, length) = match rolling.way {
             Roll::Fling(fling) => (fling.at(elapsed), fling.length),
             Roll::Turn(by) => {
                 let t = elapsed.as_secs_f32() / PAGE_TURN.as_secs_f32();
                 (by * motion::standard(t), PAGE_TURN)
             }
         };
-        let offset = rolling.from + moved;
-        let room = place(handle, axis, offset);
+        let offset = rolling.from + far;
+        let room = self.place(moved, offset);
         if offset > 0.
             && let Some(stretch) = stretch
         {
@@ -147,27 +199,52 @@ impl Mover {
         stretch: Option<Stretch>,
         on_drag: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Canvas<Hitbox> {
-        let (roller, rolled, hit) = (self.clone(), handle.clone(), stretch.clone());
-        let (mover, handle) = (self.clone(), handle.clone());
+        self.listen(Moved::Whole(handle.clone(), axis), false, stretch, on_drag)
+            .inset_0()
+    }
+
+    /// The same for a list that only draws the rows on screen.
+    pub(super) fn area_of_rows(&self, list: Target) -> Canvas<Hitbox> {
+        self.listen(Moved::Rows(list), false, None, |_, _| {}).inset_0()
+    }
+
+    /// Listens over the row that it is in, as its first child.
+    pub(super) fn inside(&self, row: &ScrollHandle) -> Canvas<Hitbox> {
+        let row = Moved::Whole(row.clone(), Axis::Horizontal);
+        self.listen(row, true, None, |_, _| {}).size_0()
+    }
+
+    fn listen(
+        &self,
+        list: Moved,
+        inside: bool,
+        stretch: Option<Stretch>,
+        on_drag: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Canvas<Hitbox> {
+        let axis = list.axis();
+        let (roller, rolled, hit) = (self.clone(), list.clone(), stretch.clone());
+        let mover = self.clone();
         let on_drag = Rc::new(on_drag);
         canvas(
             move |bounds, window, _| {
-                if roller.roll(&rolled, axis, hit.as_ref()) {
+                if roller.roll(&rolled, hit.as_ref()) {
                     window.request_animation_frame();
                 }
-                window.insert_hitbox(bounds, HitboxBehavior::Normal)
+                let place = if inside { rolled.view() } else { bounds };
+                window.insert_hitbox(place, HitboxBehavior::Normal)
             },
             move |_, hitbox, window, cx| {
-                if axis == Axis::Horizontal {
-                    super::spatial::note_row(&handle, cx);
+                if let Moved::Whole(handle, Axis::Horizontal) = &list {
+                    super::spatial::note_row(handle, cx);
                 }
                 let view = window.current_view();
-                let (down, area, scrolled) = (mover.0.clone(), hitbox.clone(), handle.clone());
+                let (down, area, scrolled) = (mover.clone(), hitbox.clone(), list.clone());
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                     if !phase.bubble() || event.button != MouseButton::Left || !area.is_hovered(window) {
                         return;
                     }
-                    let mut state = down.borrow_mut();
+                    let offset = down.offset(&scrolled);
+                    let mut state = down.0.borrow_mut();
                     // A press stops a rolling list and holds it.
                     let caught = state.rolling.take().is_some();
                     state.began = Some(Instant::now());
@@ -175,19 +252,19 @@ impl Mover {
                     state.last = along(axis, event.position);
                     state.hold = Some(Hold {
                         start: event.position,
-                        offset: along(axis, scrolled.offset()),
+                        offset,
                         dragging: caught,
                     });
                     if caught {
                         cx.stop_propagation();
                     }
                 });
-                let (moved, scrolled, pulled) = (mover.0.clone(), handle.clone(), stretch.clone());
+                let (moved, scrolled, pulled) = (mover.clone(), list.clone(), stretch.clone());
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if !phase.capture() {
                         return;
                     }
-                    let mut state = moved.borrow_mut();
+                    let mut state = moved.0.borrow_mut();
                     let Some(mut hold) = state.hold else { return };
                     if event.pressed_button != Some(MouseButton::Left) {
                         state.hold = None;
@@ -215,6 +292,7 @@ impl Mover {
                         hold.offset -= SLOP.copysign(way);
                         state.hold = Some(hold);
                         drop(state);
+                        DRAGS.set(DRAGS.get().wrapping_add(1));
                         on_drag(window, cx);
                     } else {
                         drop(state);
@@ -231,27 +309,28 @@ impl Mover {
                             hold.offset -= over;
                         }
                         if hold.offset != before {
-                            moved.borrow_mut().hold = Some(hold);
+                            moved.0.borrow_mut().hold = Some(hold);
                         }
                     }
-                    place(&scrolled, axis, hold.offset + way);
+                    moved.place(&scrolled, hold.offset + way);
                     cx.notify(view);
                     cx.stop_propagation();
                 });
-                let released = mover.0.clone();
-                let (scrolled, let_go) = (handle.clone(), stretch.clone());
+                let released = mover.clone();
+                let (scrolled, let_go) = (list.clone(), stretch.clone());
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                     if !phase.capture() || event.button != MouseButton::Left {
                         return;
                     }
-                    let mut state = released.borrow_mut();
+                    let from = released.offset(&scrolled);
+                    let mut state = released.0.borrow_mut();
                     if !state.hold.take().is_some_and(|hold| hold.dragging) {
                         return;
                     }
                     let velocity = state.speed.velocity(state.time());
                     let sprung = let_go.as_ref().is_some_and(|stretch| stretch.release(velocity));
                     state.rolling = Fling::new(velocity).filter(|_| !sprung).map(|fling| Rolling {
-                        from: along(axis, scrolled.offset()),
+                        from,
                         since: Instant::now(),
                         way: Roll::Fling(fling),
                     });
@@ -268,7 +347,6 @@ impl Mover {
             },
         )
         .absolute()
-        .inset_0()
     }
 
     /// The round arrows of a row under the pointer, where it goes on (`ShelfRow.svelte`). The row's
