@@ -24,9 +24,7 @@ use crate::watched::{WatchedItem, watched_item_key};
 /// `TrackingProviderId.SIMKL.storageId`.
 pub const TRACKING_PROVIDER_ID: &str = "simkl";
 /// `WatchProgressSourceSimklPlayback`.
-pub const SOURCE_SIMKL_PLAYBACK: &str = "simkl_playback";
-/// `SIMKL_WATCHED_THRESHOLD_PERCENT`.
-pub const WATCHED_THRESHOLD_PERCENT: f64 = 80.0;
+pub use crate::progress::SOURCE_SIMKL_PLAYBACK;
 
 /// `SimklWatchedProjection`.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -907,7 +905,9 @@ impl SimklPlaybackSession {
         entry.last_position_ms = position_ms;
         entry.duration_ms = duration_ms;
         entry.last_updated_epoch_ms = updated_at;
-        entry.is_completed = progress >= WATCHED_THRESHOLD_PERCENT;
+        // A session is a position Simkl can resume, not a finished watch: a playback that did not reach
+        // its end is reported as a pause, whatever its percentage. A recorded watch arrives as history.
+        entry.is_completed = false;
         entry.progress_percent = Some(progress as f32);
         entry.source = SOURCE_SIMKL_PLAYBACK.to_string();
         entry.tracking_provider_id = Some(TRACKING_PROVIDER_ID.to_string());
@@ -1242,7 +1242,10 @@ mod tests {
         let progress = session.to_watch_progress_entry(&[], IMDB).unwrap();
         assert_eq!(progress.video_id, "tt10:2:1");
         assert_eq!(progress.duration_ms, 0);
-        assert!(progress.is_completed);
+        // A paused playback past the bar is still a position to resume; a recorded watch is history.
+        assert!(!progress.is_completed);
+        assert!(!progress.is_effectively_completed());
+        assert_eq!(progress.progress_percent, Some(83.5));
         assert_eq!(progress.progress_key.as_deref(), Some("simkl-playback:99"));
         assert_eq!(progress.source, SOURCE_SIMKL_PLAYBACK);
         let movie: SimklPlaybackSession = serde_json::from_value(json!({

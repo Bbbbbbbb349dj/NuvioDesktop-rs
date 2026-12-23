@@ -98,7 +98,7 @@ async fn a_series_watched_elsewhere_gets_its_next_episode() {
         progress: true,
         ..Default::default()
     };
-    assert_eq!(events.recv().await, Some(Event::Changed(progress)));
+    while events.recv().await.expect("the news of the progress") != Event::Changed(progress) {}
 
     // The one after has not aired: it has a row of its own, or none.
     watched_episode(&data, 2);
@@ -110,7 +110,12 @@ async fn a_series_watched_elsewhere_gets_its_next_episode() {
     .await;
     assert_eq!(upcoming.video_id, "tt1:1:3");
     data.set_continue_preference(Setting::Unaired(false)).unwrap();
-    assert!(data.continue_watching(false).unwrap().upcoming.is_empty());
+    // Its card stays until what follows the title is looked up again.
+    until("letting go of the upcoming episode", || {
+        let rows = data.continue_watching(false).unwrap();
+        rows.upcoming.is_empty().then_some(())
+    })
+    .await;
 }
 
 #[test]

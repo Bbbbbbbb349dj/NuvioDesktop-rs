@@ -4,10 +4,14 @@
 //! (`apps/desktop/src-tauri/binaries/`) or a sibling NuvioDesktop checkout (loaded read-only).
 //! On Linux the system loader can also resolve libmpv.so.2. If not installed, skip with a message.
 
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use nuvio_core::{PlayerEvent, PlayerInitConfig, ResizeMode};
+use nuvio_core::{PlayerEvent, PlayerInitConfig, PlayerPlaybackSnapshot, ResizeMode};
 use nuvio_player::mpv_ffi::{self, LIBMPV_PATH_ENV, MpvEvent};
 use nuvio_player::mpv_session::{MpvOptionsProfile, MpvSession};
 
@@ -51,12 +55,10 @@ fn load_api() -> Option<&'static mpv_ffi::MpvApi> {
     }
 }
 
-/// Writes a 3-second 8 kHz mono 16-bit PCM WAV of silence plus a one-cue SRT file.
-fn write_fixtures() -> (PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("nuvio-rs-libmpv-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+/// `seconds` of silence as an 8 kHz mono 16-bit PCM WAV.
+fn silence(seconds: u32) -> Vec<u8> {
     let sample_rate: u32 = 8_000;
-    let samples = sample_rate * 3;
+    let samples = sample_rate * seconds;
     let data_len = samples * 2;
     let mut wav = Vec::with_capacity(44 + data_len as usize);
     wav.extend_from_slice(b"RIFF");
@@ -72,8 +74,15 @@ fn write_fixtures() -> (PathBuf, PathBuf) {
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&data_len.to_le_bytes());
     wav.resize(44 + data_len as usize, 0);
+    wav
+}
+
+/// Writes a 3-second silent WAV plus a one-cue SRT file.
+fn write_fixtures() -> (PathBuf, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("nuvio-rs-libmpv-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
     let wav_path = dir.join("silence.wav");
-    std::fs::write(&wav_path, wav).unwrap();
+    std::fs::write(&wav_path, silence(3)).unwrap();
     let srt_path = dir.join("cue.srt");
     std::fs::write(
         &srt_path,
@@ -102,6 +111,234 @@ fn wait_for(session: &MpvSession, timeout: Duration, mut predicate: impl FnMut(&
     false
 }
 
+fn headless_profile() -> MpvOptionsProfile {
+    MpvOptionsProfile {
+        extra_options: vec![
+            ("vo".into(), "null".into()),
+            ("ao".into(), "null".into()),
+            ("hwdec".into(), "no".into()),
+        ],
+        ..MpvOptionsProfile::default()
+    }
+}
+
+/// 10 minutes of grey 64x64 video at 2 frames a second, as YUV4MPEG2.
+fn grey_video() -> Vec<u8> {
+    let mut video = b"YUV4MPEG2 W64 H64 F2:1 Ip A1:1 C420jpeg\n".to_vec();
+    for _ in 0..LINK_SECONDS * 2 {
+        video.extend_from_slice(b"FRAME\n");
+        video.resize(video.len() + 64 * 64 * 3 / 2, 128);
+    }
+    video
+}
+
+/// A link to 10 minutes of video that hands out a minute of each range at once and the rest slowly.
+/// Once `dead`, or past `alive_bytes`, it refuses new ranges as an expired link does; once `silent`, it
+/// takes them and sends nothing.
+struct ExpiringLink {
+    url: String,
+    dead: Arc<AtomicBool>,
+    silent: Arc<AtomicBool>,
+}
+
+const LINK_SECONDS: u32 = 600;
+const LINK_MS: i64 = LINK_SECONDS as i64 * 1_000;
+
+impl ExpiringLink {
+    fn open(alive_bytes: usize) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/video.y4m", listener.local_addr().unwrap());
+        let dead = Arc::new(AtomicBool::new(false));
+        let silent = Arc::new(AtomicBool::new(false));
+        let (is_dead, is_silent) = (Arc::clone(&dead), Arc::clone(&silent));
+        let body = Arc::new(grey_video());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let body = Arc::clone(&body);
+                let (is_dead, is_silent) = (Arc::clone(&is_dead), Arc::clone(&is_silent));
+                std::thread::spawn(move || serve(stream, &body, &is_dead, &is_silent, alive_bytes));
+            }
+        });
+        Self { url, dead, silent }
+    }
+
+    fn session(&self, api: &'static mpv_ffi::MpvApi, initial_position_ms: i64) -> MpvSession {
+        let cfg = PlayerInitConfig {
+            source_url: self.url.clone(),
+            controls_page_url: "http://127.0.0.1:1/controls.html".into(),
+            play_when_ready: true,
+            initial_position_ms,
+            ..PlayerInitConfig::default()
+        };
+        MpvSession::start(api, None, &cfg, &headless_profile()).expect("mpv session starts")
+    }
+}
+
+fn serve(
+    mut stream: TcpStream,
+    body: &[u8],
+    is_dead: &AtomicBool,
+    is_silent: &AtomicBool,
+    alive_bytes: usize,
+) {
+    const MINUTE: usize = 60 * 2 * 6_150;
+    let mut start = 0;
+    for line in BufReader::new(stream.try_clone().unwrap()).lines() {
+        let Ok(line) = line else { return };
+        if line.is_empty() {
+            break;
+        }
+        if let Some(range) = line.to_lowercase().strip_prefix("range: bytes=") {
+            start = range.split('-').next().unwrap().parse().unwrap_or(0);
+        }
+    }
+    if is_dead.load(Ordering::SeqCst) || start >= alive_bytes.min(body.len()) {
+        let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+    }
+    let head = format!(
+        "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\n\
+         Content-Length: {}\r\nContent-Range: bytes {start}-{}/{}\r\nConnection: close\r\n\r\n",
+        body.len() - start,
+        body.len() - 1,
+        body.len(),
+    );
+    if is_silent.load(Ordering::SeqCst) {
+        let _ = stream.write_all(head.as_bytes());
+        // Held open for longer than any test.
+        std::thread::sleep(Duration::from_secs(60));
+        return;
+    }
+    let end = (start + MINUTE).min(body.len());
+    // Then at twice the speed it plays, until mpv goes elsewhere. An expired link still ends what it
+    // had begun.
+    if stream.write_all(head.as_bytes()).is_err() || stream.write_all(&body[start..end]).is_err() {
+        return;
+    }
+    for chunk in body[end..].chunks(1_600) {
+        std::thread::sleep(Duration::from_millis(50));
+        if stream.write_all(chunk).is_err() {
+            return;
+        }
+    }
+}
+
+/// Polls the snapshot, as the shell does, until `predicate` holds.
+fn poll(
+    session: &MpvSession,
+    mut predicate: impl FnMut(&PlayerPlaybackSnapshot) -> bool,
+) -> PlayerPlaybackSnapshot {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        while session
+            .wait_event(0.0)
+            .is_some_and(|event| event != MpvEvent::None)
+        {}
+        let snapshot = session.snapshot();
+        if predicate(&snapshot) {
+            return snapshot;
+        }
+        assert!(Instant::now() < deadline, "timed out at {snapshot:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// REV-05: mpv reports the end of the file, at its duration, when a seek hits a link that expired.
+/// However often the user skips ahead, the playback got no further than it had played.
+#[test]
+fn seeks_onto_an_expired_link_reach_nothing() {
+    let Some(api) = load_api() else {
+        eprintln!("SKIPPED: libmpv not found");
+        return;
+    };
+    let link = ExpiringLink::open(usize::MAX);
+    let session = link.session(api, 0);
+    let playing = poll(&session, |snapshot| snapshot.position_ms > 500);
+    assert!(playing.has_played && !playing.ended);
+
+    link.dead.store(true, Ordering::SeqCst);
+    for target in [300_000, 510_000, 570_000] {
+        session.seek_to_ms(target);
+        // mpv takes the seek; an end from before it says nothing.
+        std::thread::sleep(Duration::from_millis(200));
+        let ended = poll(&session, |snapshot| snapshot.ended);
+        assert_eq!(ended.duration_ms, LINK_MS);
+        assert!(
+            session.position_ms() > LINK_MS - 1_000,
+            "mpv claims the end, not {}",
+            session.position_ms()
+        );
+        assert!((500..5_000).contains(&ended.position_ms), "{target}: {ended:?}");
+        assert!(ended.has_played);
+    }
+    // The last seconds can end before a position is read there.
+    session.seek_to_ms(LINK_MS - 2_000);
+    std::thread::sleep(Duration::from_millis(200));
+    let ended = poll(&session, |snapshot| snapshot.ended);
+    assert!(ended.position_ms > LINK_MS - 5_000, "{ended:?}");
+    assert!(session.terminate(Duration::from_secs(3)));
+}
+
+/// REV-05: a link that stops sending bytes leaves mpv at the target of the seek, with no end. Only a
+/// seek that shows a frame moves what was played, playing or paused.
+#[test]
+fn a_seek_counts_once_it_shows_a_frame() {
+    let Some(api) = load_api() else {
+        eprintln!("SKIPPED: libmpv not found");
+        return;
+    };
+    const NEAR_THE_END: i64 = LINK_MS * 947 / 1_000;
+    let link = ExpiringLink::open(usize::MAX);
+    let session = link.session(api, 0);
+    poll(&session, |snapshot| snapshot.position_ms > 500);
+
+    link.silent.store(true, Ordering::SeqCst);
+    session.seek_to_ms(NEAR_THE_END);
+    let sought = Instant::now();
+    while sought.elapsed() < Duration::from_secs(3) {
+        let waiting = poll(&session, |_| true);
+        assert!(!waiting.ended && waiting.reached_ms() < 5_000, "{waiting:?}");
+    }
+    let waiting = poll(&session, |_| true);
+    assert!((waiting.position_ms - NEAR_THE_END).abs() < 1_000, "{waiting:?}");
+    session.set_paused(true);
+    let paused = poll(&session, |snapshot| snapshot.paused);
+    assert!(paused.reached_ms() < 5_000, "{paused:?}");
+    assert!(session.terminate(Duration::from_secs(3)));
+
+    let session = ExpiringLink::open(usize::MAX).session(api, 0);
+    poll(&session, |snapshot| snapshot.position_ms > 500);
+    session.seek_to_ms(NEAR_THE_END);
+    assert!(session.snapshot().reached_ms() < 5_000, "not there yet");
+    let landed = poll(&session, |snapshot| snapshot.unlanded_seek_from_ms.is_none());
+    assert!(landed.reached_ms() >= NEAR_THE_END, "{landed:?}");
+    session.set_paused(true);
+    poll(&session, |snapshot| snapshot.paused);
+    session.seek_to_ms(300_000);
+    let landed = poll(&session, |snapshot| snapshot.unlanded_seek_from_ms.is_none());
+    assert!((299_000..=301_000).contains(&landed.reached_ms()), "{landed:?}");
+    assert!(session.terminate(Duration::from_secs(3)));
+}
+
+/// REV-05: a link that gives the header but not the place to resume at ends without playing.
+#[test]
+fn a_resume_on_an_expired_link_never_played() {
+    let Some(api) = load_api() else {
+        eprintln!("SKIPPED: libmpv not found");
+        return;
+    };
+    let session = ExpiringLink::open(1_000_000).session(api, 540_000);
+    let ended = poll(&session, |snapshot| snapshot.ended);
+    assert!(!ended.has_played, "{ended:?}");
+    assert!(
+        session.position_ms() > LINK_MS - 1_000,
+        "mpv claims the end, not {}",
+        session.position_ms()
+    );
+    assert_eq!(ended.position_ms, 540_000);
+    assert!(session.terminate(Duration::from_secs(3)));
+}
+
 #[test]
 fn headless_session_loads_plays_and_tears_down() {
     let Some(api) = load_api() else {
@@ -119,15 +356,7 @@ fn headless_session_loads_plays_and_tears_down() {
         initial_position_ms: 1_000,
         ..PlayerInitConfig::default()
     };
-    let profile = MpvOptionsProfile {
-        extra_options: vec![
-            ("vo".into(), "null".into()),
-            ("ao".into(), "null".into()),
-            ("hwdec".into(), "no".into()),
-        ],
-        ..MpvOptionsProfile::default()
-    };
-    let session = MpvSession::start(api, None, &cfg, &profile).expect("mpv session starts");
+    let session = MpvSession::start(api, None, &cfg, &headless_profile()).expect("mpv session starts");
     assert!(
         wait_for(&session, Duration::from_secs(10), |event| matches!(
             event,
@@ -173,6 +402,8 @@ fn headless_session_loads_plays_and_tears_down() {
     session.set_resize_mode(ResizeMode::Stretch);
     assert_eq!(session.string_or("keepaspect", ""), "no");
 
+    // Before the seek: what mpv prepares at 4x while paused is over between two polls.
+    session.set_speed(1.0);
     // The initial `start=1.000` restart may still be queued, so wait on the position itself.
     session.seek_to_ms(2_000);
     assert!(
@@ -183,12 +414,9 @@ fn headless_session_loads_plays_and_tears_down() {
     );
 
     session.set_paused(false);
-    assert!(
-        wait_for(&session, Duration::from_secs(10), |_| session.is_ended()),
-        "playback never reached EOF"
-    );
-    let ended = session.snapshot();
-    assert!(ended.ended);
+    let ended = poll(&session, |snapshot| snapshot.ended);
+    assert!(ended.has_played, "{ended:?}");
+    assert!((2_000..=3_100).contains(&ended.position_ms), "{ended:?}");
     assert!(!ended.is_playing());
 
     // A missing file surfaces as an end-file error event.

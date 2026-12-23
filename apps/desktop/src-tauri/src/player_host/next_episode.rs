@@ -141,11 +141,28 @@ struct CardPlayback {
     position_ms: i64,
     duration_ms: i64,
     loading: bool,
+    /// The content reached its end; a stream that broke has not (REV-01).
     ended: bool,
+    /// Without it the position is only where the episode would have started (REV-05).
+    has_played: bool,
     /// `initialSeekApplied`: until then the position is not the one the session starts at.
     initial_seek_applied: bool,
     /// `errorMessage != null`.
     error_shown: bool,
+}
+
+impl CardPlayback {
+    fn of(snapshot: &PlayerPlaybackSnapshot, initial_seek_applied: bool, error_shown: bool) -> Self {
+        Self {
+            position_ms: snapshot.reached_ms(),
+            duration_ms: snapshot.duration_ms,
+            loading: snapshot.loading,
+            ended: nuvio_trackers::completion::is_finished(snapshot, None),
+            has_played: snapshot.has_played,
+            initial_seek_applied,
+            error_shown,
+        }
+    }
 }
 
 /// What the card's effect asks the player to do.
@@ -162,6 +179,7 @@ impl State {
     /// holds, the position says nothing about the end of the episode, even if `ended` is set.
     fn threshold_open(&self, playback: &CardPlayback) -> bool {
         !playback.loading
+            && playback.has_played
             && playback.initial_seek_applied
             && !self.scrubbing
             && !playback.error_shown
@@ -638,14 +656,11 @@ impl PlayerHost {
         if self.session.load(Ordering::SeqCst) != session {
             return;
         }
-        let playback = CardPlayback {
-            position_ms: snapshot.position_ms,
-            duration_ms: snapshot.duration_ms,
-            loading: snapshot.loading,
-            ended: snapshot.ended,
-            initial_seek_applied: self.initial_seek_applied.load(Ordering::SeqCst),
-            error_shown: self.playback_error_shown(session),
-        };
+        let playback = CardPlayback::of(
+            snapshot,
+            self.initial_seek_applied.load(Ordering::SeqCst),
+            self.playback_error_shown(session),
+        );
         enum Action {
             None,
             AutoSkipTo(i64),
@@ -1023,6 +1038,7 @@ mod tests {
             duration_ms: DURATION_MS,
             loading: false,
             ended: false,
+            has_played: true,
             initial_seek_applied: true,
             error_shown: false,
         }
@@ -1037,6 +1053,52 @@ mod tests {
 
     fn card_shown(state: &State) -> bool {
         state.controls_fields(&HudTexts::default())["nextEpisodeVisible"] == Value::Bool(true)
+    }
+
+    /// REV-01: a stream that breaks at 35 % also "ends" for the engine, and starts nothing.
+    #[test]
+    fn a_broken_stream_brings_no_next_episode() {
+        let mut state = state(true);
+        let ended_at = |position_ms| {
+            let snapshot = PlayerPlaybackSnapshot {
+                position_ms,
+                duration_ms: DURATION_MS,
+                loading: false,
+                ended: true,
+                has_played: true,
+                ..PlayerPlaybackSnapshot::default()
+            };
+            CardPlayback::of(&snapshot, true, false)
+        };
+        for broken in [0, DURATION_MS * 35 / 100] {
+            assert_eq!(state.update_card(&ended_at(broken), 0), (CardStep::None, false));
+            assert!(!card_shown(&state));
+        }
+        assert_eq!(
+            state.update_card(&ended_at(DURATION_MS - 400), 0),
+            (CardStep::StartAutoPlay, true)
+        );
+    }
+
+    /// REV-05: neither does a seek near the end while it shows nothing.
+    #[test]
+    fn a_seek_brings_the_card_once_it_lands() {
+        let mut state = state(true);
+        let sought = |unlanded_seek_from_ms| {
+            let snapshot = PlayerPlaybackSnapshot {
+                position_ms: DURATION_MS - 1_000,
+                duration_ms: DURATION_MS,
+                loading: false,
+                has_played: true,
+                unlanded_seek_from_ms,
+                ..PlayerPlaybackSnapshot::default()
+            };
+            CardPlayback::of(&snapshot, true, false)
+        };
+        state.update_card(&sought(Some(15_000)), 0);
+        assert!(!card_shown(&state));
+        state.update_card(&sought(None), 0);
+        assert!(card_shown(&state));
     }
 
     // TST-36: a source that ends before its first frame reports the end of the episode; playing
@@ -1067,6 +1129,12 @@ mod tests {
         for blocked in [
             CardPlayback {
                 initial_seek_applied: false,
+                ..at_end()
+            },
+            // REV-05: a resume near the end whose source gave nothing.
+            CardPlayback {
+                has_played: false,
+                ended: false,
                 ..at_end()
             },
             CardPlayback {

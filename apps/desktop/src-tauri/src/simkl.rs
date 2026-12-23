@@ -7,10 +7,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use nuvio_trackers::mdblist::http::{system_now, tokio_sleep};
 use nuvio_trackers::simkl::api::system_jitter;
+use nuvio_trackers::simkl::rewatch::RewatchConsent;
+use nuvio_trackers::simkl::sync::RewatchSettings;
 use nuvio_trackers::simkl::sync::SimklApiSyncRemote;
 use nuvio_trackers::simkl::sync_repository::{
     SYNC_PAYLOAD_KEY, SimklRefreshOrigin, SimklSyncAccount, SimklSyncRepository, SimklSyncStorage,
 };
+use nuvio_trackers::simkl::tracker::{SimklTracker, SimklTrackerParts, SimklTrackerSettings};
 use nuvio_trackers::simkl::{
     SimklApiClient, SimklAuthPersistence, SimklAuthRepository, SimklAuthUiState, SimklConfig,
     SimklConnectStart, SimklCredentialSource, SimklNetworkEngine, SimklPinOutcome, SimklPinPlan,
@@ -23,6 +26,8 @@ use crate::api::ApiState;
 use crate::auth::{ActiveApi, Shell};
 
 pub const EVENT_SIMKL_AUTH: &str = "simkl-auth-changed";
+/// Whether the rewatch question is open.
+const EVENT_REWATCH_QUESTION: &str = "simkl-rewatch-question";
 
 type Engine = SimklNetworkEngine;
 
@@ -107,6 +112,13 @@ pub(crate) struct Bound {
     pub auth: Arc<SimklAuthRepository>,
     pub api: Arc<SimklApiClient<Engine>>,
     pub sync: Arc<SimklSync>,
+    pub tracker: Arc<SimklTracker<Engine>>,
+}
+
+impl Bound {
+    fn consent(&self) -> &Arc<RewatchConsent> {
+        self.tracker.consent()
+    }
 }
 
 pub struct SimklShell {
@@ -149,6 +161,8 @@ impl SimklShell {
                 self.stop_polling();
                 current.auth.select_profile(api.profile());
                 current.sync.on_profile_changed(api.profile());
+                // The answers belong to the profile that gave them.
+                current.consent().clear();
             }
             return current.clone();
         }
@@ -169,6 +183,15 @@ impl SimklShell {
             tokio_sleep(),
             system_jitter(),
         ));
+        let settings = {
+            let owner = owner.clone();
+            move || {
+                owner
+                    .upgrade()
+                    .map(|api| crate::tracking::load_settings(&api))
+                    .unwrap_or_default()
+            }
+        };
         let account = SimklSyncAccount {
             is_authenticated: {
                 let auth = Arc::clone(&auth);
@@ -187,12 +210,26 @@ impl SimklShell {
                 })
             },
             anime_id_preference: {
-                let owner = owner.clone();
+                let settings = settings.clone();
+                Arc::new(move || settings().simkl_anime_id_preference)
+            },
+            rewatch: {
+                let settings = settings.clone();
+                let auth = Arc::clone(&auth);
+                Arc::new(move || RewatchSettings {
+                    mode: settings().simkl_rewatch_mode,
+                    account_type: auth.account_type(),
+                })
+            },
+            ensure_plan_loaded: {
+                let auth = Arc::clone(&auth);
+                let client = Arc::clone(&client);
                 Arc::new(move || {
-                    owner
-                        .upgrade()
-                        .map(|api| crate::tracking::load_settings(&api).simkl_anime_id_preference)
-                        .unwrap_or_default()
+                    let auth = Arc::clone(&auth);
+                    let client = Arc::clone(&client);
+                    Box::pin(async move {
+                        auth.ensure_plan_loaded(&client).await;
+                    })
                 })
             },
         };
@@ -207,18 +244,42 @@ impl SimklShell {
         ));
         // `SimklAuthRepository.invalidateCredentials` clears the sync state; a profile switch
         // only reloads from disk (`SimklAuthRepository.kt:77-79, 581-591`).
+        let consent = Arc::<RewatchConsent>::default();
         let clear_sync = Arc::downgrade(&sync);
+        let clear_consent = Arc::clone(&consent);
         auth.set_invalidation_listener(Arc::new(move || {
+            clear_consent.clear();
             if let Some(sync) = clear_sync.upgrade() {
                 sync.clear_local_state();
             }
         }));
+        let tracker = SimklTracker::new(SimklTrackerParts {
+            api: Arc::clone(&client),
+            sync: Arc::clone(&sync),
+            auth: Arc::clone(&auth),
+            consent,
+            settings: Arc::new(move || {
+                let settings = settings();
+                SimklTrackerSettings {
+                    anime_id_preference: settings.simkl_anime_id_preference,
+                    rewatch_mode: settings.simkl_rewatch_mode,
+                    watched_threshold_percent: settings.simkl_watched_threshold_percent,
+                }
+            }),
+            now: system_now(),
+            sleep: tokio_sleep(),
+            spawn: Arc::new(|task| {
+                tauri::async_runtime::spawn(task);
+            }),
+        });
+        watch_rewatch_question(app, tracker.consent());
         watch_account(app, &auth, &sync);
         let next = Bound {
             owner,
             auth,
             api: client,
             sync,
+            tracker,
         };
         *bound = Some(next.clone());
         next
@@ -349,6 +410,19 @@ fn watch_account(app: &AppHandle, auth: &Arc<SimklAuthRepository>, sync: &Arc<Si
     });
 }
 
+/// Tells the main window when the question before a playback opens or closes
+/// (`RewatchPromptHost`). Ends with the account.
+fn watch_rewatch_question(app: &AppHandle, consent: &Arc<RewatchConsent>) {
+    let app = app.clone();
+    let mut question = consent.subscribe();
+    tauri::async_runtime::spawn(async move {
+        while question.changed().await.is_ok() {
+            let open = question.borrow_and_update().is_open();
+            let _ = app.emit(EVENT_REWATCH_QUESTION, open);
+        }
+    });
+}
+
 fn bound(app: &AppHandle, api: &Arc<ApiState>) -> Bound {
     app.state::<SimklShell>().bound(app, api)
 }
@@ -461,6 +535,7 @@ pub fn simkl_disconnect(app: AppHandle, state: ActiveApi) -> SimklCardState {
     let bound = shell.bound(&app, &state.shared());
     shell.stop_polling();
     bound.auth.disconnect();
+    bound.consent().clear();
     bound.sync.clear_local_state();
     card_state(&bound)
 }

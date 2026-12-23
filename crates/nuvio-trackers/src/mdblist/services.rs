@@ -379,10 +379,7 @@ mod tests {
     }
 
     fn item(media: TrackingMediaReference) -> TrackingHistoryItem {
-        TrackingHistoryItem {
-            media,
-            watched_at_epoch_ms: None,
-        }
+        TrackingHistoryItem::new(media, None)
     }
 
     async fn harness_with(playback: Vec<MdbListPlayback>) -> SyncHarness {

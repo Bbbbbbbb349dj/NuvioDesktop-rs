@@ -58,6 +58,8 @@ const KEYBOARD_VOLUME_STEP: f64 = 0.1;
 const PROGRESS_PERSIST_INTERVAL_MS: i64 = 60_000;
 /// `PlayerSeekProgressSyncDebounceMs`.
 const SEEK_PROGRESS_SYNC_DEBOUNCE: Duration = Duration::from_millis(700);
+/// How often a seek that shows no frame yet is looked at again.
+const SEEK_LANDING_POLL: Duration = Duration::from_millis(200);
 /// How often the progress monitor reads the playback state (the upstream effect is keyed on
 /// the position in whole seconds).
 const PROGRESS_POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -1061,7 +1063,7 @@ impl PlayerHost {
             let snap = player.snapshot();
             crate::servers_playback::on_playback_snapshot(
                 progress.last_source_url.as_deref(),
-                snap.position_ms,
+                snap.reached_ms(),
                 snap.is_playing(),
                 snap.loading,
                 true,
@@ -2736,7 +2738,7 @@ fn scrobble_progress_percent(snapshot: &nuvio_core::PlayerPlaybackSnapshot) -> f
     if snapshot.duration_ms <= 0 {
         return 0.0;
     }
-    ((snapshot.position_ms.max(0) as f64 / snapshot.duration_ms as f64) * 100.0).clamp(0.0, 100.0) as f32
+    ((snapshot.reached_ms().max(0) as f64 / snapshot.duration_ms as f64) * 100.0).clamp(0.0, 100.0) as f32
 }
 
 /// Sends what the player reports about `progress`, in order, to the trackers that take it. A media
@@ -2820,6 +2822,27 @@ fn emit_background_stop_scrobble(
     }
 }
 
+/// The stop of a playback, `at_end` when the engine reported the end of the file. A source that gave
+/// nothing was no viewing, however far in it would have resumed (REV-05); placeholder clips are
+/// skipped.
+fn playback_stop(
+    scrobbles: &mut PlayerScrobbles,
+    snapshot: &nuvio_core::PlayerPlaybackSnapshot,
+    at_end: bool,
+    content_end: Option<f64>,
+) -> Option<PlayerScrobble> {
+    if !snapshot.has_played || nuvio_trackers::progress::is_short_placeholder_duration(snapshot.duration_ms) {
+        return None;
+    }
+    let percent = scrobble_progress_percent(snapshot);
+    if at_end {
+        let is_at_end = nuvio_trackers::completion::is_at_end(snapshot.position_ms, snapshot.duration_ms);
+        scrobbles.ended(percent, is_at_end, content_end)
+    } else {
+        scrobbles.stop(percent, content_end)
+    }
+}
+
 /// `emitStopScrobbleForCurrentProgress`: the stop when the player closed.
 fn emit_stop_scrobble_for_current_progress(
     host: &PlayerHost,
@@ -2827,27 +2850,20 @@ fn emit_stop_scrobble_for_current_progress(
     progress: &WatchProgressPlaybackSession,
     snapshot: &nuvio_core::PlayerPlaybackSnapshot,
 ) {
-    if nuvio_trackers::progress::is_short_placeholder_duration(snapshot.duration_ms) {
-        return;
-    }
     let content_end = host.content_end_percent(snapshot.duration_ms);
-    let scrobble = lock(&host.scrobble).stop(scrobble_progress_percent(snapshot), content_end);
+    let scrobble = playback_stop(&mut lock(&host.scrobble), snapshot, false, content_end);
     send_scrobbles(app, progress, snapshot, scrobble.into_iter().collect());
 }
 
-/// `emitCompletionScrobbleStop(100)`: a playback that reached its natural end completes whatever
-/// position the engine reports for it.
+/// `emitCompletionScrobbleStop`: the engine reports the end of the file.
 fn emit_completion_scrobble_stop(
     host: &PlayerHost,
     app: &AppHandle,
     progress: &WatchProgressPlaybackSession,
     snapshot: &nuvio_core::PlayerPlaybackSnapshot,
 ) {
-    if nuvio_trackers::progress::is_short_placeholder_duration(snapshot.duration_ms) {
-        return;
-    }
     let content_end = host.content_end_percent(snapshot.duration_ms);
-    let scrobble = lock(&host.scrobble).completion_stop(100.0, content_end);
+    let scrobble = playback_stop(&mut lock(&host.scrobble), snapshot, true, content_end);
     send_scrobbles(app, progress, snapshot, scrobble.into_iter().collect());
 }
 
@@ -2870,7 +2886,7 @@ fn emit_addon_player_event(
             &event.content_type,
             &event.video_id,
             event.action,
-            snapshot.position_ms,
+            snapshot.reached_ms(),
             snapshot.duration_ms,
         );
     }
@@ -2982,7 +2998,7 @@ fn monitor_progress(app: AppHandle, session: u64, progress: WatchProgressPlaybac
         let snapshot = player.snapshot();
         crate::servers_playback::on_playback_snapshot(
             progress.last_source_url.as_deref(),
-            snapshot.position_ms,
+            snapshot.reached_ms(),
             snapshot.is_playing(),
             snapshot.loading,
             snapshot.ended,
@@ -3126,9 +3142,27 @@ fn publish_discord_player(
     );
 }
 
-/// `scheduleProgressSyncAfterSeek`: stores and pushes the position 700 ms after the last seek,
-/// resends the addon player state and runs the seek scrobble (stop awaited, then start or
-/// pending).
+/// The snapshot once the last seek shows a frame; `None` when `read` gives nothing more or the
+/// playback ended first. A dead link never shows one, and its target must not pass for watched (REV-05).
+fn wait_for_seek(
+    mut read: impl FnMut() -> Option<nuvio_core::PlayerPlaybackSnapshot>,
+) -> Option<nuvio_core::PlayerPlaybackSnapshot> {
+    loop {
+        let snapshot = read()?;
+        if snapshot.ended {
+            // The end stores where the playback got to.
+            return None;
+        }
+        if snapshot.unlanded_seek_from_ms.is_none() {
+            return Some(snapshot);
+        }
+        std::thread::sleep(SEEK_LANDING_POLL);
+    }
+}
+
+/// `scheduleProgressSyncAfterSeek`: stores and pushes the position 700 ms after the last seek, or once
+/// it shows a frame when that takes longer, resends the addon player state and runs the seek scrobble
+/// (stop awaited, then start or pending).
 pub(crate) fn schedule_progress_sync_after_seek(app: &AppHandle, host: &PlayerHost) {
     let session = host.session.load(Ordering::SeqCst);
     if progress_session(host, session).is_none() {
@@ -3148,14 +3182,17 @@ pub(crate) fn schedule_progress_sync_after_seek(app: &AppHandle, host: &PlayerHo
     std::thread::spawn(move || {
         std::thread::sleep(SEEK_PROGRESS_SYNC_DEBOUNCE);
         let host = app.state::<PlayerHost>();
-        if host.seek_generation.load(Ordering::SeqCst) != generation {
+        let latest = || {
+            let is_last_seek = host.seek_generation.load(Ordering::SeqCst) == generation;
+            progress_session(&host, session).filter(|_| is_last_seek)?;
+            host.current().map(|player| player.snapshot())
+        };
+        let Some(snapshot) = wait_for_seek(latest) else {
             return;
-        }
+        };
         let Some(progress) = progress_session(&host, session) else {
             return;
         };
-        let Some(player) = host.current() else { return };
-        let snapshot = player.snapshot();
         if nuvio_trackers::progress::is_short_placeholder_duration(snapshot.duration_ms) {
             return;
         }
@@ -3492,6 +3529,96 @@ fn party_media_source(
 mod tests {
     use super::*;
     use nuvio_core::MpvTrack;
+
+    /// REV-05: what follows a seek waits for its frame, however long the link takes, and never comes
+    /// for one that shows none.
+    #[test]
+    fn a_seek_is_stored_once_it_shows_a_frame() {
+        let sought = |unlanded_seek_from_ms, ended| nuvio_core::PlayerPlaybackSnapshot {
+            position_ms: 142_000,
+            duration_ms: 150_000,
+            ended,
+            has_played: true,
+            unlanded_seek_from_ms,
+            ..Default::default()
+        };
+        let (waiting, landed) = (sought(Some(10_400), false), sought(None, false));
+        let after = |reads: &[&nuvio_core::PlayerPlaybackSnapshot]| {
+            let mut reads = reads.iter();
+            wait_for_seek(|| reads.next().map(|snapshot| (*snapshot).clone()))
+        };
+        assert_eq!(after(&[&landed]), Some(landed.clone()));
+        assert_eq!(after(&[&waiting, &waiting, &landed]), Some(landed));
+        // Closed, or sent elsewhere, while it waits; or the link gives up.
+        assert_eq!(after(&[&waiting, &waiting]), None);
+        assert_eq!(after(&[&waiting, &sought(None, true)]), None);
+    }
+
+    /// REV-05: only what played counts. A seek onto a dead link stops where it left; a resume whose
+    /// source gave nothing sends no stop at all, at its end or when the player closes.
+    #[test]
+    fn a_stop_reports_what_was_played() {
+        const DURATION: i64 = 600_000;
+        let ended_at = |position_ms, has_played| nuvio_core::PlayerPlaybackSnapshot {
+            position_ms,
+            duration_ms: DURATION,
+            ended: true,
+            has_played,
+            ..Default::default()
+        };
+        let started = || {
+            let mut scrobbles = PlayerScrobbles::new(1);
+            scrobbles.start(20.0, true, 1).unwrap();
+            scrobbles
+        };
+        let percent = |scrobble: Option<PlayerScrobble>| scrobble.map(|scrobble| scrobble.progress_percent);
+
+        // Played to 2:00, then skipped ahead: the snapshot stays there (`reached_position_ms`).
+        let mut dead_link = started();
+        assert_eq!(
+            percent(playback_stop(
+                &mut dead_link,
+                &ended_at(120_000, true),
+                true,
+                None
+            )),
+            Some(20.0)
+        );
+        assert_eq!(
+            percent(playback_stop(
+                &mut dead_link,
+                &ended_at(120_000, true),
+                false,
+                None
+            )),
+            None,
+            "closing the player adds nothing"
+        );
+        // Closed while the seek still waits for the link: not where it wanted to go.
+        let waiting = nuvio_core::PlayerPlaybackSnapshot {
+            ended: false,
+            unlanded_seek_from_ms: Some(120_000),
+            ..ended_at(570_000, true)
+        };
+        assert_eq!(
+            percent(playback_stop(&mut started(), &waiting, false, None)),
+            Some(20.0)
+        );
+        let end = ended_at(DURATION, true);
+        assert_eq!(
+            percent(playback_stop(&mut started(), &end, true, None)),
+            Some(100.0)
+        );
+        for at_end in [true, false] {
+            for resumed_at in [300_000, 540_000, DURATION] {
+                let nothing = ended_at(resumed_at, false);
+                assert_eq!(
+                    playback_stop(&mut PlayerScrobbles::new(1), &nothing, at_end, None),
+                    None
+                );
+            }
+        }
+    }
 
     /// TST-13: `(activePauseDescription ?: activeStreamSubtitle).orEmpty()`.
     #[test]

@@ -223,7 +223,7 @@ fn long_date(code: &str, year: i32, month: i32, name: &str, day: i32) -> String 
         "ja" | "zh" | "zh-Hant" => format!("{year}年{month}月{day}日"),
         "es" | "pt" | "pt-BR" => format!("{day} de {} de {year}", small()),
         "de" => format!("{day}. {name} {year}"),
-        "cs" | "nb" | "sk" => format!("{day}. {} {year}", small()),
+        "cs" | "nb" | "sk" | "sl" => format!("{day}. {} {year}", small()),
         "hr" => format!("{day}. {} {year}.", small()),
         "hu" => format!("{year}. {} {day}.", small()),
         "bg" | "ru" => format!("{day} {} {year} г.", small()),

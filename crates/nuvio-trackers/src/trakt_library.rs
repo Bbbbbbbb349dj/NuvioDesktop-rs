@@ -119,10 +119,14 @@ pub struct TraktLibraryUiState {
     pub error_message: Option<String>,
 }
 
+/// `STORAGE_VERSION`: a payload of another version is read from Trakt again.
+const STORAGE_VERSION: i32 = 1;
+
 /// `StoredTraktLibraryPayload`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StoredTraktLibraryPayload {
+    pub version: i32,
     pub list_tabs: Vec<TraktListTab>,
     pub entries_by_list: IndexMap<String, Vec<LibraryItem>>,
 }
@@ -130,8 +134,24 @@ pub struct StoredTraktLibraryPayload {
 impl StoredTraktLibraryPayload {
     pub fn from_state(state: &TraktLibraryUiState) -> Self {
         Self {
+            version: STORAGE_VERSION,
             list_tabs: state.list_tabs.clone(),
             entries_by_list: state.entries_by_list.clone(),
+        }
+    }
+
+    /// `loadSnapshotFromDisk`: the stored library, `None` when it is unreadable or older.
+    pub fn decode(raw: &str) -> Option<Self> {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        match serde_json::from_str::<Self>(raw) {
+            Ok(payload) => (payload.version == STORAGE_VERSION).then_some(payload),
+            Err(error) => {
+                log::warn!("Failed to parse cached Trakt library payload: {error}");
+                None
+            }
         }
     }
 }
@@ -932,11 +952,30 @@ mod tests {
         let state = rebuild_ui_state(tabs, &entries);
         let raw = serde_json::to_string(&StoredTraktLibraryPayload::from_state(&state)).unwrap();
         assert!(raw.contains(r#""type":"WATCHLIST""#));
-        let decoded: StoredTraktLibraryPayload = serde_json::from_str(&raw).unwrap();
+        let decoded = StoredTraktLibraryPayload::decode(&raw).unwrap();
         assert_eq!(
             rebuild_ui_state(decoded.list_tabs, &decoded.entries_by_list),
             state
         );
+    }
+
+    /// `TraktLibraryPersistenceTest`: only a readable payload of this version is restored.
+    #[test]
+    fn stored_libraries_without_the_current_version_are_ignored() {
+        let payload = |version: &str| {
+            format!(
+                r#"{{{version}"listTabs":[{{"key":"trakt:watchlist","title":"Watchlist","type":"WATCHLIST"}},
+                {{"key":"trakt:list:7","title":"Favourites","type":"PERSONAL","traktListId":7}}],
+                "entriesByList":{{"trakt:watchlist":[{{"id":"tt1","type":"series","name":"Show","savedAtEpochMs":1}}]}}}}"#
+            )
+        };
+        let stored = StoredTraktLibraryPayload::decode(&payload(r#""version":1,"#)).unwrap();
+        let state = rebuild_ui_state(stored.list_tabs, &stored.entries_by_list);
+        assert_eq!(state.list_tabs.len(), 2);
+        assert!(state.contains("tt1", Some("series")));
+        for ignored in [payload(""), "{not json".to_owned(), String::new()] {
+            assert_eq!(StoredTraktLibraryPayload::decode(&ignored), None, "{ignored}");
+        }
     }
 
     #[test]

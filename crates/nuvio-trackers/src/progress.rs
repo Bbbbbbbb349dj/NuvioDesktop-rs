@@ -19,6 +19,8 @@ pub const SOURCE_TRAKT_HISTORY: &str = "trakt_history";
 pub const SOURCE_TRAKT_SHOW_PROGRESS: &str = "trakt_show_progress";
 /// `WatchProgressSourceMdbListPlayback`.
 pub const SOURCE_MDBLIST_PLAYBACK: &str = "mdblist_playback";
+/// `WatchProgressSourceSimklPlayback`.
+pub const SOURCE_SIMKL_PLAYBACK: &str = "simkl_playback";
 /// `DefaultContinueWatchingLimit` / `ContinueWatchingLimit`.
 pub const CONTINUE_WATCHING_LIMIT: usize = 20;
 
@@ -167,7 +169,10 @@ impl WatchProgressEntry {
     /// `isProviderPlaybackPosition`: a paused row of a provider that judges completion itself stays
     /// a resume point at any percentage; a recorded watch arrives as history.
     fn is_provider_playback_position(&self) -> bool {
-        self.source == SOURCE_MDBLIST_PLAYBACK
+        matches!(
+            self.source.as_str(),
+            SOURCE_MDBLIST_PLAYBACK | SOURCE_SIMKL_PLAYBACK
+        )
     }
 
     pub fn progress_fraction(&self) -> f32 {
@@ -780,6 +785,7 @@ pub fn resolve_episode_resume(progress: Option<&WatchProgressEntry>) -> StreamRe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::completion::reached_end;
 
     /// `isEpisodicType` (`EpisodicType.kt:3-13`), the gate of the series reconciliation after
     /// Continue Watching's "Mark as watched" (`WatchingActions.kt:195`).
@@ -997,6 +1003,11 @@ mod tests {
         assert!(entry(950_000, false, Some(94.0), None).is_completed);
         // Credits at 85 %: finished there, though the usual bar is at 90 %.
         assert!(entry(860_000, false, Some(85.0), Some(80.0)).is_completed);
+        // REV-01: a stream that breaks at 35 % keeps that position and stays unwatched.
+        let broken = entry(350_000, reached_end(350_000, 1_000_000, None), None, None);
+        assert!(!broken.is_completed && !broken.is_effectively_completed());
+        assert_eq!(broken.last_position_ms, 350_000);
+        assert!(entry(999_000, reached_end(999_000, 1_000_000, None), None, None).is_completed);
         // An ended playback is over whatever the threshold says.
         assert!(entry(920_000, true, None, Some(100.0)).is_completed);
     }

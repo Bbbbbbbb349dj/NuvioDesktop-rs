@@ -70,15 +70,6 @@ impl WatchProgressSource {
     pub fn owns_completed_history_projection(self) -> bool {
         matches!(self, Self::Trakt | Self::MdbList)
     }
-
-    /// The active progress provider's `providesCompleteMetadata` (`TrackingReads.kt:136`): only
-    /// Trakt (`TraktTrackingProgressProvider.kt:20`) projects display-ready metadata; Simkl and
-    /// MDBList keep the default `false` and their sparse rows are resolved into the
-    /// [`ProviderMetadataOverlay`](crate::continue_watching::ProviderMetadataOverlay). Nuvio Sync
-    /// has no provider (`activeProgressProvider()?.providesCompleteMetadata != true`).
-    pub fn provides_complete_metadata(self) -> bool {
-        matches!(self, Self::Trakt)
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -314,6 +305,8 @@ pub struct TrackingSettingsPatch {
     pub library_source_mode: Option<LibrarySourceMode>,
     pub more_like_this_source: Option<MoreLikeThisSource>,
     pub simkl_anime_id_preference: Option<SimklAnimeIdPreference>,
+    pub simkl_rewatch_mode: Option<SimklRewatchMode>,
+    pub simkl_watched_threshold_percent: Option<i32>,
     #[serde(rename = "mdbListWatchedThresholdPercent")]
     pub mdblist_watched_threshold_percent: Option<i32>,
     /// `Some(None)` clears the rating source.
@@ -346,6 +339,12 @@ impl TrackingSettingsPatch {
         }
         if let Some(preference) = self.simkl_anime_id_preference {
             next.simkl_anime_id_preference = preference;
+        }
+        if let Some(mode) = self.simkl_rewatch_mode {
+            next.simkl_rewatch_mode = mode;
+        }
+        if let Some(percent) = self.simkl_watched_threshold_percent {
+            next.simkl_watched_threshold_percent = coerce_watched_threshold_percent(percent);
         }
         if let Some(percent) = self.mdblist_watched_threshold_percent {
             next.mdblist_watched_threshold_percent = coerce_watched_threshold_percent(percent);
@@ -414,14 +413,6 @@ mod tests {
         assert!(WatchProgressSource::MdbList.owns_completed_history_projection());
         assert!(!WatchProgressSource::Simkl.owns_completed_history_projection());
         assert!(!WatchProgressSource::NuvioSync.owns_completed_history_projection());
-    }
-
-    #[test]
-    fn only_trakt_provides_complete_metadata() {
-        assert!(WatchProgressSource::Trakt.provides_complete_metadata());
-        assert!(!WatchProgressSource::MdbList.provides_complete_metadata());
-        assert!(!WatchProgressSource::Simkl.provides_complete_metadata());
-        assert!(!WatchProgressSource::NuvioSync.provides_complete_metadata());
     }
 
     #[test]

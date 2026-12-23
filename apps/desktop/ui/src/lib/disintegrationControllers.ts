@@ -12,11 +12,7 @@ export function librarySectionItemKey(
   return `${sectionType}|${item.type}|${item.id}`;
 }
 
-/** `continueWatchingItemKey`: parentMetaId + season/episode (-1 when missing). */
-export function continueWatchingItemKey(item: {
-  parentMetaId: string;
-  seasonNumber: number | null;
-  episodeNumber: number | null;
-}): string {
-  return `${item.parentMetaId}:${item.seasonNumber ?? -1}:${item.episodeNumber ?? -1}`;
+/** `continueWatchingItemKey`: one card per title, so its next episode takes the card over in place. */
+export function continueWatchingItemKey(item: { parentMetaId: string; videoId: string }): string {
+  return item.parentMetaId.trim() ? item.parentMetaId : item.videoId;
 }

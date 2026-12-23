@@ -88,14 +88,15 @@ test("prg06_completion_cascade_skips_owning_providers", () => {
 
 // PRG-08: for a profile that is no longer the active one, upstream only resolves the identity,
 // de-duplicates, stores and pushes (`WatchProgressRepository.kt:1375-1398`): no Next Up dismissal
-// clearing, optimistic provider row, publish, enrichment or watched cascade.
+// clearing, publish, enrichment or watched cascade. (No provider keeps an optimistic row since the
+// Trakt snapshot engine, upstream PR #2961.)
 test("prg08_other_profile_save_only_stores_and_pushes", () => {
   const record = recordPlayback();
   assert.match(record, /let other_profile = profile != api\.profile\(\);/);
   assert.match(record, /state\.apply_playback\(entry, sync_remote && !provider_source && !other_profile\)/);
   const early = record.indexOf("if other_profile {");
   assert.ok(early > 0, "no early return for another profile");
-  for (const effect of ["clear_dismissed(", "apply_optimistic_progress(", "notify(app, profile)", "spawn_metadata_resolution(", "on_progress_entry_updated("]) {
+  for (const effect of ["clear_dismissed(", "notify(app, profile)", "spawn_metadata_resolution(", "on_progress_entry_updated("]) {
     assert.ok(record.indexOf(effect) > early, `${effect} runs before the other-profile return`);
   }
   assert.match(record.slice(early), /^if other_profile \{\s*if sync_remote && let PlaybackUpsert::Stored\(stored\) = outcome \{\s*push\(/);

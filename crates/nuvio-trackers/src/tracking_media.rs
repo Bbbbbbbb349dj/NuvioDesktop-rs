@@ -47,6 +47,22 @@ impl TrackingScrobbleAction {
 pub struct TrackingHistoryItem {
     pub media: TrackingMediaReference,
     pub watched_at_epoch_ms: Option<i64>,
+    /// The session a repeat viewing joins, for a tracker that keeps rewatches in sessions.
+    pub rewatch_id: Option<i64>,
+    /// A repeat viewing: such a tracker records a plain add of something watched as nothing.
+    pub is_rewatch: bool,
+}
+
+impl TrackingHistoryItem {
+    /// A first watch.
+    pub fn new(media: TrackingMediaReference, watched_at_epoch_ms: Option<i64>) -> Self {
+        Self {
+            media,
+            watched_at_epoch_ms,
+            rewatch_id: None,
+            is_rewatch: false,
+        }
+    }
 }
 
 /// `TrackingScrobbleEvent`.
@@ -90,6 +106,8 @@ pub struct TrackingMutationResolution {
     pub list_status: Option<TrackingListStatus>,
     pub media_kind: Option<TrackingMediaKind>,
     pub provider_subtype: Option<String>,
+    /// What the account did with a write that asked for a repeat viewing.
+    pub rewatch_status: Option<String>,
 }
 
 /// `TrackingMutationResult`.
@@ -98,6 +116,8 @@ pub struct TrackingMutationResult {
     pub attempted_count: usize,
     pub not_found_count: usize,
     pub resolutions: Vec<TrackingMutationResolution>,
+    /// The episodes a history write really marked.
+    pub added_count: i32,
 }
 
 impl TrackingMutationResult {

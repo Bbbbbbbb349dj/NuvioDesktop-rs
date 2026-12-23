@@ -16,8 +16,10 @@ const SCROBBLERS: [TrackingProviderId; 3] = [
 /// such an event would write a viewing that never happened.
 fn accepts_sessionless_scrobbles(provider: TrackingProviderId) -> bool {
     match provider {
-        TrackingProviderId::MdbList => true,
-        TrackingProviderId::Trakt | TrackingProviderId::Simkl => false,
+        // Simkl's pause carries the completion threshold, so the account answers whether the playback
+        // was paused or finished.
+        TrackingProviderId::MdbList | TrackingProviderId::Simkl => true,
+        TrackingProviderId::Trakt => false,
     }
 }
 
@@ -77,6 +79,11 @@ pub(crate) fn scrobble(
     });
 }
 
+/// The receivers of a seek's stop and start: the `STOP_AND_RESTART` trackers among them.
+fn seek_receivers(event: &TrackingScrobbleEvent) -> impl Iterator<Item = TrackingProviderId> {
+    receivers(event).filter(|provider| restarts_after_seek(*provider))
+}
+
 /// `scrobbleSeek`: the `STOP_AND_RESTART` trackers side by side, waiting for all of them.
 pub(crate) async fn scrobble_seek(
     app: &AppHandle,
@@ -84,10 +91,7 @@ pub(crate) async fn scrobble_seek(
     action: TrackingScrobbleAction,
     event: &TrackingScrobbleEvent,
 ) {
-    let sends = SCROBBLERS
-        .into_iter()
-        .filter(|provider| restarts_after_seek(*provider))
-        .map(|provider| send(app, provider, profile_id, action, event));
+    let sends = seek_receivers(event).map(|provider| send(app, provider, profile_id, action, event));
     futures::future::join_all(sends).await;
 }
 
@@ -102,17 +106,20 @@ mod tests {
             build_tracking_media_reference("movie", "tt0111161", None, Some("Movie"), None, None, None, None);
         let mut event = TrackingScrobbleEvent::new(media, 90.0);
         assert_eq!(receivers(&event).collect::<Vec<_>>(), SCROBBLERS);
+        // Simkl has no seek scrobble.
+        assert_eq!(
+            seek_receivers(&event).collect::<Vec<_>>(),
+            [TrackingProviderId::Trakt, TrackingProviderId::MdbList]
+        );
         event.sessionless = true;
         assert_eq!(
             receivers(&event).collect::<Vec<_>>(),
+            [TrackingProviderId::Simkl, TrackingProviderId::MdbList]
+        );
+        // REV-04: a seek of a playback without a session either.
+        assert_eq!(
+            seek_receivers(&event).collect::<Vec<_>>(),
             [TrackingProviderId::MdbList]
         );
-    }
-
-    #[test]
-    fn simkl_has_no_seek_scrobble() {
-        assert!(restarts_after_seek(TrackingProviderId::Trakt));
-        assert!(restarts_after_seek(TrackingProviderId::MdbList));
-        assert!(!restarts_after_seek(TrackingProviderId::Simkl));
     }
 }

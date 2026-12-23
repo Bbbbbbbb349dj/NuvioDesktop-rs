@@ -183,7 +183,7 @@ fn calendar_target_sources(
             // `TraktTrackingProgressProvider.showIdSiblings` / `isHiddenFromProgress`.
             let trakt = app.state::<crate::trakt_progress::TraktProgress>();
             let view = trakt.view(app, api);
-            (trakt.show_id_siblings(profile), view.hidden)
+            (trakt.show_id_siblings(app, api), view.hidden)
         } else if crate::mdblist_tracking::is_active(api) {
             crate::mdblist_tracking::calendar_tracking_inputs(app, api)
         } else if crate::simkl_tracking::is_active(api) {

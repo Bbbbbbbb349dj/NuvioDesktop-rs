@@ -46,9 +46,10 @@ pub use error::{NuvioError, PlayerError};
 pub use home_catalog::{HERO_SOURCE_SELECTION_LIMIT, HomeCatalogPreference, HomeCatalogSettings};
 pub use library::LibraryItem;
 pub use meta::{MetaDetails, MetaPreview, MetaVideo, PosterShape};
+pub use player::reached_position_ms;
 pub use player::{
-    DecoderPriority, MpvTrack, PlayerEvent, PlayerInitConfig, PlayerPlaybackSnapshot, ResizeMode,
-    SubtitleAppearance, SubtitleStyle,
+    DecoderPriority, MpvTrack, PLAYBACK_END_TOLERANCE_MS, PlayerEvent, PlayerInitConfig,
+    PlayerPlaybackSnapshot, ResizeMode, SubtitleAppearance, SubtitleStyle,
 };
 pub use player_settings::PlayerSettings;
 pub use poster::{AnimatedArtworkMode, PosterCardStyle};

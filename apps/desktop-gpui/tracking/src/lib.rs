@@ -15,7 +15,9 @@ extern crate self as tauri;
 pub use {gio, glib};
 
 mod host;
-pub use host::{ActiveApi, AppHandle, Emitter, Event, Host, Listener, Manager, State, async_runtime};
+pub use host::{
+    ActiveApi, AppHandle, Emitter, Event, Host, Listener, Manager, Runtime, State, async_runtime,
+};
 mod library;
 pub use library::{LISTS_CHANGED, Library, Lists, Saved, Section};
 mod schedule;
@@ -32,7 +34,7 @@ pub(crate) use server::marks as servers_watched;
 pub use server::{SERVER_REQUEST_CANCELLED, ServerSource};
 mod title;
 pub use nuvio_gpui_tracking_macros::command;
-pub use title::{EpisodeScope, EpisodeWatched, TitleWatched};
+pub use title::{EpisodeRewatchOutcome, EpisodeScope, EpisodeWatched, RewatchAnswer, TitleWatched};
 mod profile;
 pub use profile::{
     ContinueWatching, MdbListLibraryListOption, Profile, REMOVAL_CONFIRMATION_REQUIRED, trakt_api,
@@ -78,6 +80,7 @@ fallback! {
     trakt_episode_mapping "../../../desktop/src-tauri/src/trakt_episode_mapping.rs",
     trakt_library "../../../desktop/src-tauri/src/trakt_library.rs",
     trakt_progress "../../../desktop/src-tauri/src/trakt_progress.rs",
+    trakt_sync "../../../desktop/src-tauri/src/trakt_sync.rs",
     trakt_watched "../../../desktop/src-tauri/src/trakt_watched.rs",
     usenet "../../../desktop/src-tauri/src/usenet.rs",
     usenet_platform "../../../desktop/src-tauri/src/usenet_platform.rs",
@@ -291,11 +294,29 @@ pub(crate) mod api {
 }
 
 pub(crate) mod cloud {
+    use crate::{Emitter, api::ApiState};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// The profile's Nuvio library has been read from the account, or will not be.
+    pub(crate) const EVENT_LIBRARY_PULLED: &str = "library-pulled";
+
     /// The native account sync finds changes by itself (`services/sync.rs`).
     #[derive(Default)]
-    pub(crate) struct CloudSync;
+    pub(crate) struct CloudSync(AtomicBool);
     impl CloudSync {
         pub(crate) fn changed(&self, _: &crate::AppHandle, _: crate::api::Change) {}
+        pub(crate) fn library_answered(&self, app: &crate::AppHandle) {
+            if !self.0.swap(true, Ordering::SeqCst) {
+                let _ = app.emit(EVENT_LIBRARY_PULLED, ());
+            }
+        }
+        /// The library of a service is never read into Nuvio's, so nothing is waited for then.
+        pub(crate) fn library_awaited(&self, api: &ApiState) -> bool {
+            !self.0.load(Ordering::SeqCst)
+                && !crate::trakt_library::is_active(api)
+                && !crate::mdblist_library::is_active(api)
+                && !crate::simkl_library::is_active(api)
+        }
     }
 }
 

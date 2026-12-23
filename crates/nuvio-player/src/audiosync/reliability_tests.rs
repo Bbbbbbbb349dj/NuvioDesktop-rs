@@ -31,6 +31,21 @@ fn dense_cues(random: &mut KotlinRandom, duration_ms: i64) -> Cues {
     cues
 }
 
+/// The same dialogue as a real file has it: 45 % of the lines missing, each moved by up to 120 ms.
+fn thinned(cues: &Cues, random: &mut KotlinRandom) -> Cues {
+    let kept: Cues = cues
+        .iter()
+        .filter(|_| random.next_float() >= 0.45)
+        .cloned()
+        .collect();
+    kept.into_iter()
+        .map(|(start, end, text)| {
+            let jitter = random.next_long_bound(241) - 120;
+            ((start + jitter).max(0), (end + jitter).max(1), text)
+        })
+        .collect()
+}
+
 fn all_segments(timeline: &SpeechTimeline) -> Vec<SpeechSegment> {
     timeline.segments(0, None, DEFAULT_JOIN_GAP_FRAMES, None)
 }
@@ -194,6 +209,72 @@ fn rate_of_another_family_scoring_alike_waits_unless_line_starts_settle_it() {
         &track,
         Some(&tied_alike)
     ));
+}
+
+/// Dense dialogue scores alike at offsets a few seconds apart; where the lines start settles it.
+/// Fix review REV-03: the line starts, not the coverage of the whole lines, are matched.
+#[test]
+fn line_starts_settle_an_ambiguous_offset() {
+    let spoken = dense_cues(&mut KotlinRandom::new(10_001), 6 * 60_000);
+    let shift = -2_000.0;
+    let audio = speech_for(&spoken, 1.0, shift, &mut KotlinRandom::new(20_001));
+    let heard = SpeechTimeline::new();
+    hear(&heard, &audio, 0, frames(180_000.0));
+    // The playhead in the middle: the local window covers everything heard, and one stretch of
+    // audio has no joint search, so only the whole-file checks can lock.
+    let file = thinned(&spoken, &mut KotlinRandom::new(30_001));
+    let mut tracker = AudioSyncTracker::new(SubtitleSpeechTrack::from_cues(&file));
+    let outcome = tracker.update(&heard, 120_000);
+    let Outcome::Locked(model, estimate) = outcome else {
+        panic!(
+            "line starts should settle it: {outcome:?} ({})",
+            tracker.waiting_reason
+        );
+    };
+    assert!(
+        estimate.separation < ACCEPT_SEPARATION,
+        "the overlap alone is ambiguous here: {estimate:?}"
+    );
+    assert!(
+        (single_segment(&model).shift_ms - shift).abs() < 400.0,
+        "{estimate:?}"
+    );
+
+    // Another film's dialogue stays unlocked.
+    let other = thinned(
+        &dense_cues(&mut KotlinRandom::new(40_001), 6 * 60_000),
+        &mut KotlinRandom::new(50_001),
+    );
+    let mut tracker = AudioSyncTracker::new(SubtitleSpeechTrack::from_cues(&other));
+    tracker.update(&heard, 120_000);
+    assert_eq!(tracker.model, None);
+}
+
+/// Another frame rate overlapping as well as the right one: the line starts tell them apart.
+#[test]
+fn line_starts_settle_a_tie_between_frame_rates() {
+    let spoken = dense_cues(&mut KotlinRandom::new(10_161), 6 * 60_000);
+    let audio = speech_for(&spoken, 1.0, 1_800.0, &mut KotlinRandom::new(20_161));
+    let track = SubtitleSpeechTrack::from_cues(&thinned(&spoken, &mut KotlinRandom::new(30_161)));
+    let segments = audio.segments(0, Some(frames(240_000.0)), DEFAULT_JOIN_GAP_FRAMES, None);
+    let known = known_frames(&segments);
+    let speech = prepare(&segments, 60_000.0);
+    let scales = SubtitleAudioAligner::CANDIDATE_SCALES;
+    let estimate = speech.estimate(&track, &scales, None, None).expect("estimate");
+    assert!(
+        estimate.scale == 1.0 && estimate.separation >= ACCEPT_SEPARATION,
+        "the offset is not in doubt here: {estimate:?}"
+    );
+    let rival = AudioSyncTracker::rival_rate(&speech, &track, &estimate, &scales).expect("rival");
+    let tied = Estimate {
+        peak: estimate.peak,
+        ..rival
+    };
+    assert!(
+        AudioSyncTracker::is_lockable(&estimate, &segments, known, &track, Some(&tied)),
+        "{:?}",
+        AudioSyncTracker::lock_blocker(&estimate, &segments, known, &track, Some(&tied))
+    );
 }
 
 #[test]

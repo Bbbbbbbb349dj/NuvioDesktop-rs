@@ -113,6 +113,7 @@ async fn real_http_catalog_to_player_identity_to_sqlite_resume() {
         &at(PlayerPlaybackSnapshot {
             position_ms: 90_000,
             duration_ms: 300_000,
+            has_played: true,
             ..Default::default()
         }),
     )
@@ -127,6 +128,7 @@ async fn real_http_catalog_to_player_identity_to_sqlite_resume() {
         position_ms: 300_000,
         duration_ms: 300_000,
         ended: true,
+        has_played: true,
         ..Default::default()
     };
     d.record(&s, &at(ended)).unwrap();

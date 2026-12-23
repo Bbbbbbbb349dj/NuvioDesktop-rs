@@ -592,6 +592,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .children(modal(super::rating_sheet::overlay(a, cx)))
         .children(modal(super::library_lists::overlay(a, window, cx)))
         .children(modal(super::party::overlay(a, window, cx)))
+        .children(modal(super::rewatch::overlay(a, window, cx)))
         .when_some(super::resume_launch::overlay(a, player_idle, width, height, cx), |r, prompt| {
             r.child(prompt)
         })

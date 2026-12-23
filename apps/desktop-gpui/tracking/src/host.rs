@@ -184,12 +184,27 @@ impl Shell {
 type States = Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>;
 type Listeners = Mutex<Vec<(String, Arc<dyn Fn(Event) + Send + Sync>)>>;
 
+/// What shows the fallback app. There is only one here.
+pub trait Runtime: Send + Sync + 'static {}
+pub struct Native;
+impl Runtime for Native {}
+
 /// One open profile's shared state. Opening another profile makes a new one.
-#[derive(Clone)]
-pub struct AppHandle {
+pub struct AppHandle<R: Runtime = Native> {
     states: Arc<States>,
     listeners: Arc<Listeners>,
     host: Arc<dyn Host>,
+    runtime: PhantomData<R>,
+}
+impl<R: Runtime> Clone for AppHandle<R> {
+    fn clone(&self) -> Self {
+        Self {
+            states: self.states.clone(),
+            listeners: self.listeners.clone(),
+            host: self.host.clone(),
+            runtime: PhantomData,
+        }
+    }
 }
 impl AppHandle {
     pub fn new(host: Arc<dyn Host>) -> Self {
@@ -197,8 +212,11 @@ impl AppHandle {
             states: Arc::default(),
             listeners: Arc::default(),
             host,
+            runtime: PhantomData,
         }
     }
+}
+impl<R: Runtime> AppHandle<R> {
     /// How this app names itself to the services it signs in to.
     pub(crate) fn package_info(&self) -> PackageInfo {
         PackageInfo {
@@ -227,7 +245,7 @@ pub struct Event;
 pub trait Listener {
     fn listen_any(&self, event: &str, listener: impl Fn(Event) + Send + Sync + 'static);
 }
-impl Listener for AppHandle {
+impl<R: Runtime> Listener for AppHandle<R> {
     fn listen_any(&self, event: &str, listener: impl Fn(Event) + Send + Sync + 'static) {
         let mut listeners = self.listeners.lock().unwrap_or_else(PoisonError::into_inner);
         listeners.push((event.to_owned(), Arc::new(listener)));
@@ -250,7 +268,7 @@ pub trait Manager {
         Some(self.state())
     }
 }
-impl Manager for AppHandle {
+impl<R: Runtime> Manager for AppHandle<R> {
     fn state<T: Default + Send + Sync + 'static>(&self) -> State<'_, T> {
         let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
         let state = states
@@ -264,7 +282,7 @@ impl Manager for AppHandle {
 pub trait Emitter {
     fn emit<T: Serialize + Clone>(&self, event: &str, payload: T) -> Result<(), serde_json::Error>;
 }
-impl Emitter for AppHandle {
+impl<R: Runtime> Emitter for AppHandle<R> {
     fn emit<T: Serialize + Clone>(&self, event: &str, payload: T) -> Result<(), serde_json::Error> {
         self.tell(event);
         self.host.event(event, serde_json::to_value(payload)?);

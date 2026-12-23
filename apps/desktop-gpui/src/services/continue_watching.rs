@@ -163,7 +163,11 @@ impl Data {
     pub(crate) async fn remove_continue_item(&self, item: &ContinueWatchingItem) -> Result<Rows> {
         let tracking = self.tracking();
         tracking
-            .remove_card(&item.parent_meta_id, item.is_next_up)
+            .remove_card(
+                &item.parent_meta_id,
+                item.is_next_up,
+                (item.next_up_seed_season_number, item.next_up_seed_episode_number),
+            )
             .await?;
         self.continue_watching(false)
     }

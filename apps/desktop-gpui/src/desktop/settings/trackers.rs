@@ -11,14 +11,16 @@ use nuvio_gpui_tracking::{
     MdbListLibraryListOption,
     mdblist::{self, MdbListAuthUiState, MdbListConnectionMode},
     simkl::{self, SimklCardState},
+    simkl_tracking,
     tracking::{self as sources, TrackingSettingsUiState},
-    trakt,
+    trakt, trakt_sync,
 };
 use nuvio_trackers::{
     simkl::auth::{SimklAuthError, SimklConnectionMode},
     tracking::{
         LibrarySourceMode as LibrarySource, MoreLikeThisSource as RelatedSource,
-        TrackingProviderId as Service, TrackingSettingsPatch as Patch, WatchProgressSource as ProgressSource,
+        SimklAnimeIdPreference as AnimeId, SimklRewatchMode as Rewatch, TrackingProviderId as Service,
+        TrackingSettingsPatch as Patch, WatchProgressSource as ProgressSource,
     },
     trakt::{TraktAuthUiState, TraktConnectionMode},
 };
@@ -47,6 +49,20 @@ const RELATED: [Choice<RelatedSource>; 3] = [
     (RelatedSource::Simkl, "trakt_more_like_this_source_simkl", "settings_tracking_simkl_recommendations_description"),
 ];
 
+#[rustfmt::skip]
+const ANIME_IDS: [Choice<AnimeId>; 4] = [
+    (AnimeId::Imdb, "settings_tracking_anime_id_imdb", "settings_tracking_anime_id_imdb_description"),
+    (AnimeId::Mal, "settings_tracking_anime_id_mal", "settings_tracking_anime_id_mal_description"),
+    (AnimeId::Kitsu, "settings_tracking_anime_id_kitsu", "settings_tracking_anime_id_kitsu_description"),
+    (AnimeId::Tvdb, "settings_tracking_anime_id_tvdb", "settings_tracking_anime_id_tvdb_description"),
+];
+#[rustfmt::skip]
+const REWATCHES: [Choice<Rewatch>; 3] = [
+    (Rewatch::Off, "settings_tracking_rewatch_off", "settings_tracking_rewatch_off_description"),
+    (Rewatch::SemiAutomatic, "settings_tracking_rewatch_semi_automatic", "settings_tracking_rewatch_semi_automatic_description"),
+    (Rewatch::Automatic, "settings_tracking_rewatch_automatic", "settings_tracking_rewatch_automatic_description"),
+];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Open {
     Library,
@@ -55,6 +71,10 @@ enum Open {
     Window,
     Ratings,
     Lists,
+    AnimeIds,
+    Rewatches,
+    /// The plan of the account does not record rewatches.
+    RewatchPlan,
     SimklInfo,
     Disconnect(Service),
 }
@@ -149,6 +169,36 @@ impl Player {
             changed.map(|_| None)
         };
         self.ask_tracker(change, cx);
+    }
+
+    /// Simkl keeps rewatches for some plans only, so the plan is read before they are turned on.
+    fn choose_rewatches(&mut self, mode: Rewatch, cx: &mut Context<Self>) {
+        let a = self.app();
+        a.native_settings.trackers.open = None;
+        let Some(data) = a.data.clone() else { return };
+        let allowed = rt().spawn(async move {
+            let t = data.tracking();
+            match mode {
+                Rewatch::Off => Ok(true),
+                _ => simkl_tracking::simkl_rewatch_mode_selectable(t.app(), t.api(), mode).await,
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(allowed)) = allowed.await else { return };
+            let _ = this.update(cx, |v, cx| {
+                if !allowed {
+                    v.open_tracker_dialog(Open::RewatchPlan, cx);
+                    return;
+                }
+                let patch = Patch {
+                    simkl_rewatch_mode: Some(mode),
+                    ..Default::default()
+                };
+                v.change_tracking(patch, cx);
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn open_tracker_dialog(&mut self, open: Open, cx: &mut Context<Self>) {
@@ -488,6 +538,12 @@ fn trakt_card(a: &Accounts, ui: &Ui, cx: &Context<Player>) -> Div {
             let title = fill(cx, "settings_trakt_connected_as", &[name]);
             let text = say(cx, "settings_trakt_save_actions_description");
             parts.push(identity(title, text).into_any_element());
+            let sync = asks(async |data: Data| {
+                let t = data.tracking();
+                trakt_sync::trakt_sync_now(t.app(), t.api()).await.map(|_| None)
+            });
+            let (key, idle) = ("settings_trakt_sync_now", !state.is_loading && !state.is_syncing);
+            parts.push(pill("trakt-sync", key, true, idle, sync, cx).into_any_element());
         }
         TraktConnectionMode::AwaitingApproval => {
             let page = state.pending_device_verification_url.clone();
@@ -523,11 +579,11 @@ fn trakt_card(a: &Accounts, ui: &Ui, cx: &Context<Player>) -> Div {
             parts.push(button.into_any_element());
         }
     }
-    for (text, error) in [(&state.status_message, false), (&state.error_message, true)] {
-        parts.extend(
-            text.as_ref()
-                .map(|text| strip(message(text, cx), error).into_any_element()),
-        );
+    let status = state.status_message.as_ref();
+    let status = status.filter(|_| state.mode != TraktConnectionMode::Connected);
+    let error = state.error_message.as_ref().or(state.sync_error_message.as_ref());
+    for (text, error) in [(status, false), (error, true)] {
+        parts.extend(text.map(|text| strip(message(text, cx), error).into_any_element()));
     }
     if state.mode == TraktConnectionMode::Connected {
         let disconnect = opens(Open::Disconnect(Service::Trakt));
@@ -918,25 +974,64 @@ pub(super) fn screen(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
             enabled: true,
             run: opens(Open::Lists),
         };
-        let threshold = threshold(used.mdblist_watched_threshold_percent, cx).into_any_element();
-        let rows = vec![preference(lists, a, cx), threshold];
+        let patch = |next| Patch {
+            mdblist_watched_threshold_percent: Some(next),
+            ..Default::default()
+        };
+        let threshold = threshold("mdblist", used.mdblist_watched_threshold_percent, patch, cx);
+        let rows = vec![preference(lists, a, cx), threshold.into_any_element()];
         p = p.child(group(say(cx, "settings_tracking_mdblist_section"), rows, a));
+    }
+    if accounts.simkl.auth.mode == SimklConnectionMode::Connected {
+        let choice = |id, title, about, value: &'static str, open| Preference {
+            id,
+            title: say(cx, title),
+            about: say(cx, about),
+            instead: None,
+            value: value.into(),
+            enabled: true,
+            run: opens(open),
+        };
+        let ids = choice(
+            "tracking-anime-ids",
+            "settings_tracking_anime_id_title",
+            "settings_tracking_anime_id_subtitle",
+            name_of(&ANIME_IDS, used.simkl_anime_id_preference, cx),
+            Open::AnimeIds,
+        );
+        let patch = |next| Patch {
+            simkl_watched_threshold_percent: Some(next),
+            ..Default::default()
+        };
+        let threshold = threshold("simkl", used.simkl_watched_threshold_percent, patch, cx);
+        let rewatches = choice(
+            "tracking-rewatches",
+            "settings_tracking_rewatch_title",
+            "settings_tracking_rewatch_subtitle",
+            name_of(&REWATCHES, used.simkl_rewatch_mode, cx),
+            Open::Rewatches,
+        );
+        let rows = vec![
+            preference(ids, a, cx),
+            threshold.into_any_element(),
+            preference(rewatches, a, cx),
+        ];
+        p = p.child(group(say(cx, "settings_tracking_anime_section"), rows, a));
     }
     p
 }
 
 /// `CompletionThresholdRow`: where an MDBList or Simkl playback counts as finished.
-fn threshold(percent: i32, cx: &Context<Player>) -> Div {
+fn threshold(
+    whose: &'static str,
+    percent: i32,
+    patch: impl Fn(i32) -> Patch + Copy + 'static,
+    cx: &Context<Player>,
+) -> Div {
     let step = |id: &'static str, sign: &'static str, next: i32| {
-        let change: Run = Box::new(move |v, cx| {
-            let patch = Patch {
-                mdblist_watched_threshold_percent: Some(next),
-                ..Default::default()
-            };
-            v.change_tracking(patch, cx)
-        });
+        let change: Run = Box::new(move |v, cx| v.change_tracking(patch(next), cx));
         div()
-            .id(id)
+            .id((whose, u64::from(id == "more")))
             .role(Role::Button)
             .aria_label(sign)
             .size(px(36.))
@@ -965,9 +1060,9 @@ fn threshold(percent: i32, cx: &Context<Player>) -> Div {
                 .child(title.font_weight(FontWeight::MEDIUM))
                 .child(text.text_color(rgb(dialog::TEXT_SECONDARY))),
         )
-        .child(step("threshold-less", "−", percent - 1))
+        .child(step("less", "−", percent - 1))
         .child(div().w(px(48.)).text_center().child(format!("{percent}%")))
-        .child(step("threshold-more", "+", percent + 1))
+        .child(step("more", "+", percent + 1))
 }
 
 struct Pick {
@@ -1110,6 +1205,10 @@ pub(in crate::desktop) fn overlay(
             let options = [
                 (None, "settings_tracking_ratings_off_description"),
                 (
+                    Some(Service::Trakt),
+                    "settings_tracking_ratings_trakt_description",
+                ),
+                (
                     Some(Service::Simkl),
                     "settings_tracking_ratings_simkl_description",
                 ),
@@ -1141,6 +1240,37 @@ pub(in crate::desktop) fn overlay(
             rows = lists.iter().map(pick).collect();
             buttons = vec![dialog::Button::plain(say(cx, "action_close"), close)];
             say(cx, "settings_mdblist_library_lists").to_owned()
+        }
+        Open::AnimeIds => {
+            texts.push(say(cx, "settings_tracking_anime_id_dialog_subtitle").into());
+            let patch = |value| Patch {
+                simkl_anime_id_preference: Some(value),
+                ..Default::default()
+            };
+            rows = choices(&ANIME_IDS, used.simkl_anime_id_preference, patch, cx);
+            say(cx, "settings_tracking_anime_id_dialog_title").to_owned()
+        }
+        Open::Rewatches => {
+            texts.push(say(cx, "settings_tracking_rewatch_dialog_subtitle").into());
+            let none = |_| Patch::default();
+            let choices = choices(&REWATCHES, used.simkl_rewatch_mode, none, cx).into_iter();
+            let picked = |(pick, (mode, ..)): (Pick, Choice<Rewatch>)| Pick {
+                run: Box::new(move |v, cx| v.choose_rewatches(mode, cx)),
+                ..pick
+            };
+            rows = choices.zip(REWATCHES).map(picked).collect();
+            say(cx, "settings_tracking_rewatch_dialog_title").to_owned()
+        }
+        Open::RewatchPlan => {
+            texts.push(say(cx, "settings_tracking_rewatch_pro_description").into());
+            let upgrade = |_: &mut Player, _: &mut Window, cx: &mut Context<Player>| {
+                cx.open_url("https://simkl.com/vip/")
+            };
+            buttons = vec![
+                dialog::Button::plain(say(cx, "settings_tracking_rewatch_pro_not_now"), close),
+                dialog::Button::accent(say(cx, "settings_tracking_rewatch_pro_upgrade"), upgrade),
+            ];
+            say(cx, "settings_tracking_rewatch_pro_title").to_owned()
         }
         Open::SimklInfo => {
             let key = "settings_simkl_sync_info_description";

@@ -217,8 +217,25 @@ impl PlayerScrobbles {
         )
     }
 
+    /// The engine reports the end of the file (`emitCompletionScrobbleStop(100)`). A stream that
+    /// breaks also "ends" for the engine, wherever it was (REV-01): away from the end the stop
+    /// carries the real percentage, and each tracker judges it by its own threshold. Upstream sends
+    /// 100 % for every reported end.
+    pub fn ended(
+        &mut self,
+        progress_percent: f32,
+        is_at_end: bool,
+        content_end_percent: Option<f64>,
+    ) -> Option<PlayerScrobble> {
+        if is_at_end {
+            self.completion_stop(100.0, content_end_percent)
+        } else {
+            self.stop(progress_percent, content_end_percent)
+        }
+    }
+
     /// `emitCompletionScrobbleStop`: the natural end (100 %), or a stop past the bar, once.
-    pub fn completion_stop(
+    fn completion_stop(
         &mut self,
         progress_percent: f32,
         content_end_percent: Option<f64>,
@@ -354,6 +371,31 @@ mod tests {
         // The end is reported once, however the player leaves.
         assert!(scrobbles.stop(100.0, None).is_none());
         assert!(scrobbles.completion_stop(100.0, None).is_none());
+    }
+
+    /// REV-01: the engine reports a stream that breaks at 35 % as ended too.
+    #[test]
+    fn an_end_away_from_the_end_is_a_stop_where_it_broke() {
+        let mut scrobbles = PlayerScrobbles::new(0);
+        scrobbles.start(10.0, true, 0).unwrap();
+        let broken = scrobbles.ended(35.0, false, Some(95.0)).unwrap();
+        assert_eq!(broken.action, TrackingScrobbleAction::Stop);
+        assert_eq!(broken.progress_percent, 35.0);
+        assert!(scrobbles.ended(35.0, false, None).is_none());
+        // Played again to the real end, wherever the engine stops counting.
+        scrobbles.start(35.0, true, 0).unwrap();
+        let end = scrobbles.ended(99.4, true, None).unwrap();
+        assert_eq!(end.progress_percent, 100.0);
+        assert!(scrobbles.stop(99.4, None).is_none());
+        // Past the bar each tracker judges the real percentage by its own threshold.
+        let mut late = PlayerScrobbles::new(0);
+        late.start(10.0, true, 0).unwrap();
+        assert_eq!(late.ended(85.0, false, None).unwrap().progress_percent, 85.0);
+        // Already reported as paused: nothing more to say.
+        let mut paused = PlayerScrobbles::new(0);
+        paused.start(10.0, true, 0).unwrap();
+        paused.pause(35.0, None).unwrap();
+        assert!(paused.ended(35.0, false, None).is_none());
     }
 
     #[test]

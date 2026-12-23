@@ -16,13 +16,18 @@ use nuvio_trackers::continue_watching::{
     ProviderMetadataOverlay, merge_home_items_with_cache, metadata_resolution_groups,
 };
 use nuvio_trackers::next_up::{
-    NextUpCache, Seed, has_usable_next_up_metadata, is_seed_source_loaded, next_up_watched_items,
-    retry_delay_ms, seeds,
+    NextUpCache, Seed, cards_awaiting_next_up, has_usable_next_up_metadata, is_seed_source_loaded,
+    next_up_watched_items, retry_delay_ms, seeds,
 };
 use nuvio_trackers::preferences::{self, ContinueWatchingPreferences};
 use nuvio_trackers::progress::{PlaybackCompletion, resolve_stream_resume_state};
+use nuvio_trackers::rewatch::{
+    OptimisticRewatchRuns, RewatchRunPosition, apply_rewatch_run_positions, is_dismissal_overridden,
+    is_rewatch_run_card, run_of,
+};
 use nuvio_trackers::state::{DELTA_PAGE_SIZE, entry_to_record};
 use nuvio_trackers::tracking::WatchProgressSource;
+use nuvio_trackers::trakt_episode_mapping::AddonEpisodeResolution;
 use nuvio_trackers::{
     ContinueWatchingItem, MetadataEnrichment, PlaybackUpsert, RemoteProgressWriteDeduplicator,
     StreamResumeState, WatchProgressEntry, WatchProgressPlaybackSession, WatchProgressState,
@@ -57,6 +62,8 @@ pub struct ProgressSync {
     remote_loaded: Mutex<HashSet<i32>>,
     /// `providerMetadataOverlay` and the profile and progress source it belongs to.
     overlay: Mutex<ActiveOverlay>,
+    /// `ContinueWatchingRewatchMarks`: the runs a mark of their card advanced here.
+    rewatch_marks: Mutex<OptimisticRewatchRuns>,
 }
 
 /// The [`ProviderMetadataOverlay`] of the profile and progress source last read
@@ -81,6 +88,7 @@ impl ProgressSync {
         *self.overlay.lock().expect("metadata overlay") = ActiveOverlay::default();
         // `cancelMetadataResolution(resetProviderHistory = true)`.
         self.retry.lock().expect("metadata retry").reset();
+        *self.rewatch_marks.lock().expect("rewatch marks") = OptimisticRewatchRuns::default();
     }
 
     /// The profile of the overlay last activated.
@@ -237,6 +245,24 @@ async fn registered(app: &AppHandle) -> Option<Arc<Accounts>> {
     Some(accounts)
 }
 
+/// The row of a snapshot. A stream that breaks also "ends" for the engine (REV-01), and a seek onto a
+/// dead link never gets there (REV-05): the row keeps what was played.
+fn playback_entry(
+    session: &WatchProgressPlaybackSession,
+    snapshot: &PlayerPlaybackSnapshot,
+    now: i64,
+    completion: PlaybackCompletion,
+) -> Option<WatchProgressEntry> {
+    let ended = nuvio_trackers::completion::is_finished(snapshot, completion.source_threshold_percent);
+    session.entry_with(
+        snapshot.reached_ms(),
+        snapshot.duration_ms,
+        ended,
+        now,
+        completion,
+    )
+}
+
 /// `upsertPlaybackProgress` / `flushPlaybackProgress`: stores the row the snapshot gives and,
 /// with `sync_remote`, pushes it (`pushScrobbleToServer`). Blocking; never call it on the
 /// player's UI thread.
@@ -247,22 +273,21 @@ pub fn record_playback(
     sync_remote: bool,
     content_end_percent: Option<f64>,
 ) {
+    // REV-05: a resume whose source gave nothing leaves its row as it was.
+    if !snapshot.has_played {
+        return;
+    }
     let Some(api) = app.state::<Shell>().active() else {
         return;
     };
     let now = now_ms();
     let source = crate::tracking::progress_source(&api);
+    let source_threshold_percent = source_completion_threshold(&api, source, content_end_percent);
     let completion = PlaybackCompletion {
         content_end_percent,
-        source_threshold_percent: source_completion_threshold(&api, source, content_end_percent),
+        source_threshold_percent,
     };
-    let Some(mut candidate) = session.entry_with(
-        snapshot.position_ms,
-        snapshot.duration_ms,
-        snapshot.ended,
-        now,
-        completion,
-    ) else {
+    let Some(mut candidate) = playback_entry(session, snapshot, now, completion) else {
         return;
     };
     // `progressProvider?.normalizeParentContentId`.
@@ -326,11 +351,6 @@ pub fn record_playback(
     if entry.clears_next_up_dismissals() {
         clear_dismissed(app, &api, profile, &entry.parent_meta_id);
     }
-    // `progressProvider?.applyOptimisticProgress(entry)`.
-    if crate::trakt_progress::is_active(&api) {
-        app.state::<crate::trakt_progress::TraktProgress>()
-            .apply_optimistic_progress(app, profile, &entry);
-    }
     notify(app, profile);
     if let PlaybackUpsert::Stored(entry) = &outcome
         && entry.needs_remote_metadata_enrichment()
@@ -365,7 +385,11 @@ fn source_completion_threshold(
             api,
             content_end_percent,
         )),
-        WatchProgressSource::Trakt | WatchProgressSource::Simkl | WatchProgressSource::NuvioSync => None,
+        WatchProgressSource::Simkl => Some(crate::simkl_tracking::completion_threshold(
+            api,
+            content_end_percent,
+        )),
+        WatchProgressSource::Trakt | WatchProgressSource::NuvioSync => None,
     }
 }
 
@@ -760,7 +784,7 @@ async fn refresh_provider_locked(app: &AppHandle, api: &ApiState, profile: i32, 
 /// active provider's progress. Returns `false` when Nuvio Sync is the source.
 pub(crate) async fn refresh_provider_source(app: &AppHandle, api: &Arc<ApiState>, force: bool) -> bool {
     if crate::trakt_progress::is_active(api) {
-        crate::trakt_progress::refresh_now(app, api).await;
+        crate::trakt_progress::refresh(app, api, force).await;
         return true;
     }
     let sync = app.state::<ProgressSync>();
@@ -786,12 +810,8 @@ pub async fn pull(
             .filter(|active| std::ptr::eq(active.as_ref(), api))
         {
             // `TraktTrackingProgressProvider.refresh(force)`: a forced refresh (the full pull,
-            // Clear Continue Watching cache) invalidates first (`TraktTrackingProgressProvider.kt:81-87`).
-            if force {
-                crate::trakt_progress::invalidate_and_refresh(app, &shared).await;
-            } else {
-                crate::trakt_progress::refresh_now(app, &shared).await;
-            }
+            // Clear Continue Watching cache) is `USER_INITIATED`, the others wait five minutes.
+            crate::trakt_progress::refresh(app, &shared, force).await;
         }
         return Ok(false);
     }
@@ -941,7 +961,7 @@ pub fn current_entries(app: &AppHandle, api: &Arc<ApiState>) -> Vec<WatchProgres
 
 /// `activateSource` (`WatchProgressRepository.kt:466-476`) and the overlay reset of
 /// `loadFromDisk` (`:379`), on the first read for another profile or progress source: the
-/// overlay starts empty and, without complete provider metadata, the new rows are resolved.
+/// overlay starts empty and the new rows are resolved.
 fn activate_source(app: &AppHandle, profile: i32, source: WatchProgressSource) {
     let sync = app.state::<ProgressSync>();
     let previous_profile = sync.active_overlay_profile();
@@ -959,16 +979,12 @@ fn activate_source(app: &AppHandle, profile: i32, source: WatchProgressSource) {
             retry.reset();
         }
     }
-    // `activeProgressProvider()?.onActivated()` (`:472`): for Trakt,
-    // `TraktProgressRepository.clearLocalState()` (`TraktTrackingProgressProvider.kt:79`), so rows of
-    // an earlier Trakt session are never shown or merged into the next refresh.
+    // `activeProgressProvider()?.onActivated()` (`:472`): for Trakt, the stored snapshot shows at
+    // once and a sync follows.
     if source == WatchProgressSource::Trakt {
-        app.state::<crate::trakt_progress::TraktProgress>()
-            .clear_local_state(app, profile);
+        crate::trakt_progress::on_activated(app);
     }
-    if !source.provides_complete_metadata() {
-        spawn_metadata_resolution(app, profile);
-    }
+    spawn_metadata_resolution(app, profile);
 }
 
 /// `providerMetadataOverlay.project`: a provider's rows with the metadata resolved for them.
@@ -984,14 +1000,11 @@ fn with_provider_metadata(
 }
 
 /// The provider's `changes` while it is the active source (`WatchProgressRepository.kt:285-297`):
-/// the views that read it update and, without complete provider metadata, its sparse rows are
-/// resolved.
+/// the views that read it update and its sparse rows are resolved.
 pub(crate) fn on_provider_changed(app: &AppHandle, api: &Arc<ApiState>) {
     let profile = api.profile();
     notify(app, profile);
-    if !crate::tracking::progress_source(api).provides_complete_metadata() {
-        spawn_metadata_resolution(app, profile);
-    }
+    spawn_metadata_resolution(app, profile);
 }
 
 /// `resolveRemoteMetadata` for the active profile, in the background.
@@ -1039,7 +1052,6 @@ async fn resolve_remote_metadata(app: &AppHandle, profile: i32) {
             .state::<Shell>()
             .active()
             .is_some_and(|active| Arc::ptr_eq(&active, &api))
-        && !crate::tracking::progress_source(&api).provides_complete_metadata()
     {
         spawn_metadata_resolution(app, api.profile());
     }
@@ -1054,8 +1066,7 @@ fn metadata_provider_fingerprint(api: &ApiState) -> Option<String> {
 
 /// `retryMetadataResolutionWhenAddonMetaProvidersReady` (`WatchProgressRepository.kt:996-1005`): an
 /// add-on change whose ready metadata providers the last resolution did not run with resolves the
-/// sparse rows again, once the Continue Watching rows were read (`hasLoaded`) and while the source
-/// lacks complete metadata.
+/// sparse rows again, once the Continue Watching rows were read (`hasLoaded`).
 pub(crate) fn on_addons_changed(app: &AppHandle) {
     let Some(api) = app.state::<Shell>().active() else {
         return;
@@ -1067,7 +1078,6 @@ pub(crate) fn on_addons_changed(app: &AppHandle) {
         .lock()
         .expect("enriched profiles")
         .contains(&profile)
-        || crate::tracking::progress_source(&api).provides_complete_metadata()
     {
         return;
     }
@@ -1456,6 +1466,10 @@ struct NextUpRow {
     /// before the seed sources are loaded.
     seeds_loaded: bool,
     snapshot: NextUpCache,
+    /// The titles whose next up has not resolved (`settledNextUpSeeds` has the others).
+    unsettled: HashSet<String>,
+    /// `ShownContinueWatchingItems`: the cards last shown.
+    shown: Vec<ContinueWatchingItem>,
 }
 
 /// `ContinueWatchingEnrichmentCache.clearAll`: drops a profile's stored enrichment caches (the
@@ -1520,6 +1534,41 @@ fn read_snapshot(api: &ApiState, scope: CacheScope) -> NextUpCache {
 }
 
 impl NextUpRow {
+    /// `allContinueWatchingItems`: the progress rows, the next-up cards, the cards that wait for
+    /// theirs and the premieres.
+    fn cards(
+        &mut self,
+        entries: &[WatchProgressEntry],
+        library_premieres: Vec<(i64, ContinueWatchingItem)>,
+        is_dismissed: impl Fn(&str) -> bool,
+        is_hidden: impl Fn(&str) -> bool,
+    ) -> Vec<ContinueWatchingItem> {
+        let in_progress = self.snapshot.in_progress_by_key();
+        let mut next_up = self.items.clone();
+        if !self.unsettled.is_empty() && !self.shown.is_empty() {
+            let placed: HashSet<String> = merge_home_items_with_cache(entries, &in_progress, &next_up)
+                .into_iter()
+                .map(|item| item.parent_meta_id)
+                .collect();
+            let pending: Vec<Seed> = self
+                .candidates
+                .iter()
+                .filter(|seed| self.unsettled.contains(&seed.id))
+                .cloned()
+                .collect();
+            next_up.extend(cards_awaiting_next_up(
+                &self.shown,
+                &placed,
+                &pending,
+                is_dismissed,
+                is_hidden,
+            ));
+        }
+        merge_library_premieres(&mut next_up, library_premieres);
+        self.shown = without_shown_premieres(merge_home_items_with_cache(entries, &in_progress, &next_up));
+        self.shown.clone()
+    }
+
     /// `saveContinueWatchingSnapshots`: the next-up cards and the visible progress rows.
     fn save(&mut self, api: &ApiState, entries: Option<&[WatchProgressEntry]>) {
         let next_up = self.snapshot.replace(&self.candidates, &self.items, now_ms());
@@ -1534,6 +1583,50 @@ impl NextUpRow {
             log::warn!("cannot save next-up cache: {error}");
         }
     }
+}
+
+/// The runs the row shows: the account's, with the ones a mark advanced here.
+fn row_runs(app: &AppHandle, api: &Arc<ApiState>, profile: i32) -> Vec<RewatchRunPosition> {
+    let account_runs = crate::simkl_tracking::rewatch_runs(app, api);
+    app.state::<ProgressSync>()
+        .rewatch_marks
+        .lock()
+        .expect("rewatch marks")
+        .row_runs(profile, &account_runs)
+}
+
+/// `ContinueWatchingRewatchMarks.recordMark`: the card of a run moves on at once; the account's run
+/// takes over when it reports the same episode or a later one, or after 30 s.
+pub(crate) fn record_rewatch_mark(
+    app: &AppHandle,
+    api: &Arc<ApiState>,
+    profile: i32,
+    item: &ContinueWatchingItem,
+) {
+    let account_runs = crate::simkl_tracking::rewatch_runs(app, api);
+    let Some(run) = app
+        .state::<ProgressSync>()
+        .rewatch_marks
+        .lock()
+        .expect("rewatch marks")
+        .record_mark(profile, item, &account_runs, now_ms())
+    else {
+        return;
+    };
+    let app = app.clone();
+    let api = Arc::clone(api);
+    tauri::async_runtime::spawn(async move {
+        crate::simkl_tracking::wait_for_run(&app, &api, &run).await;
+        let released = app
+            .state::<ProgressSync>()
+            .rewatch_marks
+            .lock()
+            .expect("rewatch marks")
+            .release(profile, &run);
+        if released {
+            notify(&app, profile);
+        }
+    });
 }
 
 struct HomeItemsData {
@@ -1575,6 +1668,9 @@ fn home_items(
         profile,
         source: crate::tracking::progress_source(api),
     };
+    // A series the user is watching again follows its run, whatever the progress source is.
+    let runs = row_runs(app, api, profile);
+    let with_runs = |seeds: Vec<Seed>| apply_rewatch_run_positions(seeds, &runs);
     let (entries, mut candidates, hidden) = if scope.source == WatchProgressSource::Trakt {
         activate_source(app, profile, scope.source);
         let view = app.state::<crate::trakt_progress::TraktProgress>().view(app, api);
@@ -1584,7 +1680,7 @@ fn home_items(
                 .into_iter()
                 .filter(|entry| {
                     !view.hidden.contains(&entry.parent_meta_id)
-                        && !progress.is_hidden(profile, &entry.parent_meta_id)
+                        && !progress.is_hidden(app, api, &entry.parent_meta_id)
                 })
                 .collect();
         let seed_entries: Vec<WatchProgressEntry> = visible
@@ -1595,7 +1691,7 @@ fn home_items(
             })
             .cloned()
             .collect();
-        let mut candidates = seeds(&seed_entries, &[], prefs.up_next_from_furthest_episode);
+        let mut candidates = with_runs(seeds(&seed_entries, &[], prefs.up_next_from_furthest_episode));
         if let Some(cutoff) = view.cutoff_epoch_ms {
             candidates.retain(|seed| seed.timestamp >= cutoff);
         }
@@ -1632,7 +1728,11 @@ fn home_items(
         let watched = next_up_watched_items(scope.source, crate::watched::load(api, profile).items(), |id| {
             view.hidden.contains(id) || crate::simkl_tracking::is_hidden_from_progress(app, api, id)
         });
-        let candidates = seeds(&seed_entries, &watched, prefs.up_next_from_furthest_episode);
+        let candidates = with_runs(seeds(
+            &seed_entries,
+            &watched,
+            prefs.up_next_from_furthest_episode,
+        ));
         (visible, candidates, view.hidden)
     } else if scope.source == WatchProgressSource::MdbList {
         // The default provider policies: no age window, completed seeds as
@@ -1654,14 +1754,14 @@ fn home_items(
             })
             .cloned()
             .collect();
-        let candidates = seeds(&seed_entries, &[], prefs.up_next_from_furthest_episode);
+        let candidates = with_runs(seeds(&seed_entries, &[], prefs.up_next_from_furthest_episode));
         (visible, candidates, view.hidden)
     } else {
         let entries = load(api, profile).entries();
         let watched = next_up_watched_items(scope.source, crate::watched::load(api, profile).items(), |_| {
             false
         });
-        let candidates = seeds(&entries, &watched, prefs.up_next_from_furthest_episode);
+        let candidates = with_runs(seeds(&entries, &watched, prefs.up_next_from_furthest_episode));
         (entries, candidates, HashSet::new())
     };
     // The cached in-progress cards only fill the metadata of live rows
@@ -1681,7 +1781,12 @@ fn home_items(
                     candidates,
                 };
             }
-            candidates.retain(|seed| !prefs.is_dismissed(&seed.id));
+            // `withoutLiveRewatchDismissals`: a run on screen outranks the dismissal of its title.
+            let leading = candidates.clone();
+            let is_dismissed =
+                |id: &str| prefs.is_dismissed(id) && !is_dismissal_overridden(&leading, &runs, id);
+            candidates.retain(|seed| !is_dismissed(&seed.id));
+            let is_waiting_hidden = |id: &str| hidden.contains(id);
             let owner = Arc::downgrade(api);
             let previous = cache
                 .as_mut()
@@ -1701,11 +1806,7 @@ fn home_items(
                         *timestamp = seed.update_alert(item, now);
                     }
                 }
-                let cached = row.snapshot.in_progress_by_key();
-                let mut next_up = row.items.clone();
-                merge_library_premieres(&mut next_up, library_premieres);
-                let result =
-                    without_shown_premieres(merge_home_items_with_cache(&entries, &cached, &next_up));
+                let result = row.cards(&entries, library_premieres, is_dismissed, is_waiting_hidden);
                 let seed_list = row.candidates.as_ref().clone();
                 if seeds_loaded {
                     row.save(api, Some(&entries));
@@ -1716,25 +1817,25 @@ fn home_items(
                     candidates: seed_list,
                 };
             }
-            let snapshot = cache
+            let (snapshot, shown) = cache
                 .take()
                 .filter(|row| row.scope == scope && row.owner.ptr_eq(&owner))
                 .map(|mut row| {
                     if row.seeds_loaded {
                         row.save(api, Some(&entries));
                     }
-                    row.snapshot
+                    (row.snapshot, row.shown)
                 })
-                .unwrap_or_else(|| read_snapshot(api, scope));
+                .unwrap_or_else(|| (read_snapshot(api, scope), Vec::new()));
             // `cachedNextUpItems` (`HomeScreen.kt:423-491`): until the seed sources load, the
             // cached cards whose title has no seed yet stay, unless hidden, dropped or dismissed.
             let items = snapshot.restore(&candidates, now_ms(), show_unaired, seeds_loaded, |id| {
-                prefs.is_dismissed(id)
+                is_dismissed(id)
                     || hidden.contains(id)
                     || match scope.source {
                         WatchProgressSource::Trakt => app
                             .state::<crate::trakt_progress::TraktProgress>()
-                            .is_hidden(profile, id),
+                            .is_hidden(app, api, id),
                         WatchProgressSource::Simkl => {
                             crate::simkl_tracking::is_hidden_from_progress(app, api, id)
                         }
@@ -1758,14 +1859,9 @@ fn home_items(
                 .collect();
             let candidates = Arc::new(candidates);
             let seed_list = candidates.as_ref().clone();
-            let mut next_up = items.clone();
-            merge_library_premieres(&mut next_up, library_premieres);
-            let result = without_shown_premieres(merge_home_items_with_cache(
-                &entries,
-                &snapshot.in_progress_by_key(),
-                &next_up,
-            ));
             let mut row = NextUpRow {
+                unsettled: pending.iter().map(|seed| seed.id.clone()).collect(),
+                shown,
                 owner,
                 scope,
                 candidates: candidates.clone(),
@@ -1775,6 +1871,7 @@ fn home_items(
                 seeds_loaded,
                 snapshot,
             };
+            let result = row.cards(&entries, library_premieres, is_dismissed, is_waiting_hidden);
             // `isHomeNextUpSeedSourceLoaded`: before the seed sources load, the cached cards show
             // but nothing resolves and the cache is not replaced (`HomeScreen.kt:670-680`).
             if seeds_loaded {
@@ -1898,6 +1995,8 @@ async fn resolve_next_up_batch(
         };
         let Some((seed, result)) = next else { break };
         let prepared = match &provider_entries {
+            // A run is in the catalogue's own numbering.
+            Some(_) if seed.is_rewatch_run => seed.clone(),
             Some(entries) if mdblist => {
                 crate::mdblist_tracking::prepare_next_up_seed(app, api, &seed, entries).await
             }
@@ -1933,7 +2032,7 @@ async fn resolve_next_up_batch(
         };
         let now = now_ms();
         let cached_fallback = row.snapshot.fallback_item(&seed, now, show_unaired);
-        let Ok(item) = prepared.resolve_candidate(
+        let Ok(mut item) = prepared.resolve_candidate(
             &meta,
             &nuvio_core::release_date::today_iso_date(),
             now,
@@ -1943,6 +2042,13 @@ async fn resolve_next_up_batch(
             transient.push(seed);
             continue;
         };
+        if let Some((_, item)) = &mut item {
+            seed.mark(item);
+        }
+        // A card that waited for this seed leaves when there is no next episode.
+        let leaves = row.unsettled.remove(&seed.id)
+            && item.is_none()
+            && row.shown.iter().any(|shown| shown.parent_meta_id == seed.id);
         let old = row
             .items
             .iter()
@@ -1964,7 +2070,7 @@ async fn resolve_next_up_batch(
         if ready && provider_entries.is_none() && meta.id == seed.id {
             crate::watched::reconcile_series(app, api, profile, &meta);
         }
-        dirty |= changed;
+        dirty |= changed || leaves;
     }
     if let Some(row) = sync
         .next_up
@@ -1982,10 +2088,10 @@ async fn resolve_next_up_batch(
 }
 
 /// `TraktTrackingProgressProvider.prepareNextUpProgressEntries`: the seed episode in the
-/// addon numbering (`resolveAddonEpisodeMapping`) when Trakt numbers it differently.
+/// addon numbering (`TraktAddonEpisodeCache.resolve`) when Trakt numbers it differently.
 async fn prepare_next_up_seed(
     app: &AppHandle,
-    api: &ApiState,
+    api: &Arc<ApiState>,
     seed: &Seed,
     entries: &[WatchProgressEntry],
 ) -> Seed {
@@ -1994,36 +2100,86 @@ async fn prepare_next_up_seed(
             && entry.season_number == Some(seed.season)
             && entry.episode_number == Some(seed.episode)
     });
-    let content_type = entry.map_or(seed.kind.as_str(), |entry| entry.content_type.as_str());
-    let mapping = app
-        .state::<crate::trakt_episode_mapping::TraktEpisodeMapping>()
-        .resolve_addon_episode_mapping(
-            api,
-            &seed.id,
-            content_type,
-            Some(seed.season),
-            Some(seed.episode),
-            entry.and_then(|entry| entry.episode_title.as_deref()),
-        )
-        .await;
+    let resolution = crate::trakt_sync::resolve_addon_episode(
+        app,
+        api,
+        &seed.id,
+        seed.season,
+        seed.episode,
+        entry.and_then(|entry| entry.episode_title.as_deref()),
+    )
+    .await;
     let mut prepared = seed.clone();
-    if let Some(mapping) = mapping {
+    if let AddonEpisodeResolution::Mapped(mapping) = resolution {
         prepared.season = mapping.season;
         prepared.episode = mapping.episode;
     }
     prepared
 }
 
-/// `removeProgress(contentId)`: the Continue Watching "Remove" action.
+/// The run whose own card this next-up card is, `None` for a canonical card.
+fn run_of_card(
+    app: &AppHandle,
+    api: &Arc<ApiState>,
+    content_id: &str,
+    seed_season: Option<i32>,
+    seed_episode: Option<i32>,
+) -> Option<RewatchRunPosition> {
+    let runs = row_runs(app, api, api.profile());
+    if !is_rewatch_run_card(&runs, content_id, seed_season, seed_episode) {
+        return None;
+    }
+    run_of(&crate::simkl_tracking::rewatch_runs(app, api), content_id).cloned()
+}
+
+/// `onContinueWatchingRemove` for the card of a run: its session closes, which takes the card out of
+/// the row on every device and keeps the watch history. Nothing is dismissed, so a later run of the
+/// title shows again; the dismissals saved for it go.
+async fn close_run_card(
+    app: &AppHandle,
+    api: &Arc<ApiState>,
+    run: &RewatchRunPosition,
+    content_id: &str,
+) -> Result<(), String> {
+    let profile = api.profile();
+    if !crate::simkl_tracking::close_run(app, api, run).await {
+        return Err("the rewatch session was not closed".into());
+    }
+    if api.profile() != profile {
+        return Ok(());
+    }
+    let ids: HashSet<&str> = run
+        .match_keys
+        .iter()
+        .map(String::as_str)
+        .chain([content_id])
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .collect();
+    for id in ids {
+        clear_dismissed(app, api, profile, id);
+    }
+    notify(app, profile);
+    Ok(())
+}
+
+/// `removeProgress(contentId)`: the Continue Watching "Remove" action. The seed of a next-up card
+/// tells the card of a rewatch run.
 #[tauri::command]
 pub async fn watch_progress_remove(
     app: AppHandle,
     api: crate::auth::ActiveApi,
     content_id: String,
     next_up: bool,
+    seed_season: Option<i32>,
+    seed_episode: Option<i32>,
 ) -> Result<(), String> {
     let profile = api.profile();
     if next_up {
+        let shared = api.shared();
+        if let Some(run) = run_of_card(&app, &shared, &content_id, seed_season, seed_episode) {
+            return close_run_card(&app, &shared, &run, &content_id).await;
+        }
         update_preferences(&app, &api, profile, |prefs| prefs.add_dismissed(&content_id))?;
         notify(&app, profile);
         return Ok(());
@@ -2076,7 +2232,8 @@ pub async fn watch_progress_remove(
         let shared = api.shared();
         let entries: Vec<WatchProgressEntry> = app
             .state::<crate::trakt_progress::TraktProgress>()
-            .snapshot_entries(&shared)
+            .view(&app, &shared)
+            .entries
             .into_iter()
             .filter(|entry| entry.parent_meta_id == content_id.trim())
             .collect();
@@ -2171,12 +2328,88 @@ mod tests {
         assert_eq!(sync.project_overlay(1, simkl, vec![row])[0].title, "tt1");
     }
 
+    /// REV-05: a seek onto a link that sends nothing is no watch, and the row keeps what was played. A
+    /// seek that shows its frame is.
+    #[test]
+    fn a_row_takes_a_seek_only_once_it_lands() {
+        let session = WatchProgressPlaybackSession {
+            profile_id: 1,
+            content_type: "series".into(),
+            parent_meta_id: "show".into(),
+            parent_meta_type: "series".into(),
+            video_id: "show:1:1".into(),
+            season_number: Some(1),
+            episode_number: Some(1),
+            ..WatchProgressPlaybackSession::default()
+        };
+        let row = |unlanded_seek_from_ms| {
+            let snapshot = PlayerPlaybackSnapshot {
+                position_ms: 142_000,
+                duration_ms: 150_000,
+                has_played: true,
+                unlanded_seek_from_ms,
+                ..PlayerPlaybackSnapshot::default()
+            };
+            let entry = playback_entry(&session, &snapshot, 1, PlaybackCompletion::default()).unwrap();
+            (entry.last_position_ms, entry.is_completed)
+        };
+        assert_eq!(row(Some(10_400)), (10_400, false));
+        assert!(row(None).1);
+    }
+
+    /// The card of a title stays while the next up of its new seed resolves, and leaves when it turns
+    /// out to have none.
+    #[test]
+    fn a_shown_card_waits_until_its_new_seed_settles() {
+        let watched = |episode: i32| {
+            let mut item = nuvio_trackers::WatchedItem::new("show", "series", "Show", Some(1), Some(episode));
+            item.marked_at_epoch_ms = i64::from(episode);
+            seeds(&[], &[item], true)
+        };
+        let card = {
+            let mut entry = WatchProgressEntry::new("series", "show", "series", "show:1:3", "Show");
+            entry.season_number = Some(1);
+            entry.episode_number = Some(3);
+            let mut item = entry.to_continue_watching_item();
+            watched(2)[0].mark(&mut item);
+            item
+        };
+        let mut row = NextUpRow {
+            unsettled: HashSet::from(["show".to_owned()]),
+            shown: vec![card.clone()],
+            owner: Weak::new(),
+            scope: CacheScope {
+                profile: 1,
+                source: WatchProgressSource::Simkl,
+            },
+            candidates: Arc::new(watched(3)),
+            items: Vec::new(),
+            online: true,
+            show_unaired: false,
+            seeds_loaded: true,
+            snapshot: NextUpCache::default(),
+        };
+        assert_eq!(
+            row.cards(&[], Vec::new(), |_| false, |_| false),
+            vec![card.clone()]
+        );
+        // Dismissed or hidden, it does not.
+        assert!(row.cards(&[], Vec::new(), |_| true, |_| false).is_empty());
+        row.shown = vec![card.clone()];
+        assert!(row.cards(&[], Vec::new(), |_| false, |_| true).is_empty());
+        row.shown = vec![card];
+        row.unsettled.clear();
+        assert!(row.cards(&[], Vec::new(), |_| false, |_| false).is_empty());
+    }
+
     #[test]
     fn cached_next_up_with_premieres_does_not_deadlock() {
         let sync = Arc::new(ProgressSync::default());
         {
             let mut cache = sync.next_up.lock().expect("next up");
             *cache = Some(NextUpRow {
+                unsettled: HashSet::new(),
+                shown: Vec::new(),
                 owner: Weak::new(),
                 scope: CacheScope {
                     profile: 1,
@@ -2273,7 +2506,7 @@ mod clear_progress_tests {
     /// Review finding RCS-02: with Trakt as the source, `clear_progress` (mark watched) removes
     /// every listed row from the Trakt snapshot before it notifies and before the background
     /// removal (`WatchProgressRepository.kt:1219-1225`). The removal itself is tested in
-    /// `trakt_progress::tracking_reads_tests::optimistic_removal_of_listed_rows`; this checks the
+    /// `nuvio_trackers::trakt_progress::tests::removed_playbacks_are_hidden_for_three_minutes`; this checks the
     /// order in the shell, which needs an `AppHandle` to run.
     #[test]
     fn provider_clear_removes_trakt_rows_optimistically_first() {
@@ -2364,6 +2597,8 @@ mod review_trakt_cw_tests {
         let snapshot = read_snapshot(api, scope);
         let items = snapshot.restore(&candidates, NOW, true, seeds_loaded, |_| false);
         let mut row = NextUpRow {
+            unsettled: HashSet::new(),
+            shown: Vec::new(),
             owner: Arc::downgrade(api),
             scope,
             candidates: Arc::new(candidates),
@@ -2391,6 +2626,8 @@ mod review_trakt_cw_tests {
     fn cached_trakt_row(api: &Arc<ApiState>, scope: CacheScope) -> Seed {
         let (seed, card, movie) = seed_and_rows();
         let mut row = NextUpRow {
+            unsettled: HashSet::new(),
+            shown: Vec::new(),
             owner: Arc::downgrade(api),
             scope,
             candidates: Arc::new(vec![seed.clone()]),
@@ -2540,21 +2777,26 @@ mod review_trakt_cw_tests {
     }
 
     /// RCW-01: a forced pull with Trakt as the source (the full pull, Clear Continue Watching cache)
-    /// invalidates the Trakt progress before it refreshes (`refreshActiveSource(force = true)` ->
-    /// `TraktTrackingProgressProvider.refresh(force)` -> `invalidateAndRefresh()`,
-    /// `TraktTrackingProgressProvider.kt:81-87`); an unforced pull still refreshes only.
+    /// syncs at once (`refreshActiveSource(force = true)` -> `TraktTrackingProgressProvider.refresh(force)`
+    /// with `USER_INITIATED`); an unforced pull waits for the five minute interval.
     #[test]
-    fn forced_pull_invalidates_the_trakt_progress() {
+    fn a_forced_pull_syncs_trakt_at_once() {
         let pull = section(production(), "pub async fn pull(", "\n}\n");
         let trakt = section(
             pull,
             "if crate::trakt_progress::is_active(api) {",
             "return Ok(false);",
         );
-        let forced = section(trakt, "if force {", "} else {");
-        assert!(forced.contains("invalidate_and_refresh(app, &shared)"), "{trakt}");
-        let unforced = section(trakt, "} else {", "}");
-        assert!(unforced.contains("refresh_now(app, &shared)"), "{trakt}");
+        assert!(trakt.contains("refresh(app, &shared, force)"), "{trakt}");
+        let refresh = section(
+            include_str!("trakt_progress.rs"),
+            "pub async fn refresh(",
+            "\n}\n",
+        );
+        let forced = section(refresh, "if force {", "} else {");
+        assert!(forced.contains("UserInitiated"), "{refresh}");
+        let unforced = section(refresh, "} else {", "}");
+        assert!(unforced.contains("Automatic"), "{refresh}");
     }
 
     /// RCW-02: the series reconciliation (after Continue Watching's "Mark as watched", CW-09)
@@ -2593,6 +2835,8 @@ mod review_trakt_cw_tests {
         card.background = None;
         card.image_url = None;
         let mut row = NextUpRow {
+            unsettled: HashSet::new(),
+            shown: Vec::new(),
             owner: Arc::downgrade(&api),
             scope,
             candidates: Arc::new(vec![seed.clone()]),

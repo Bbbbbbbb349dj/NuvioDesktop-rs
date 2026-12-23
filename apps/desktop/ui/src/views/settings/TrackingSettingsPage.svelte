@@ -28,6 +28,7 @@
     simklResumeAuthorization,
     simklSyncNow,
     simklDisconnect,
+    simklRewatchModeSelectable,
     trackingSettingsGet,
     trackingSettingsSet,
     traktAuthState,
@@ -35,13 +36,16 @@
     traktCommentsSet,
     traktConnect,
     traktDisconnect,
+    traktSyncNow,
     type LibrarySourceMode,
     type MdbListAuthUiState,
     type MdbListLibraryListOption,
     type MdbListLibraryListsUi,
     type MoreLikeThisSource,
+    type SimklAnimeIdPreference,
     type SimklAuthError,
     type SimklAuthUiState,
+    type SimklRewatchMode,
     type TrackingProviderId,
     type TrackingSettingsUiState,
     type TraktAuthUiState,
@@ -55,9 +59,19 @@
   let showSimklSyncInfo = $state(false);
   let mdblist = $state<MdbListAuthUiState | null>(null);
   let tracking = $state<TrackingSettingsUiState | null>(null);
-  let activePicker = $state<"LIBRARY" | "WATCH_PROGRESS" | "MORE_LIKE_THIS" | "CW_WINDOW" | "RATINGS" | null>(
-    null,
-  );
+  let activePicker = $state<
+    | "LIBRARY"
+    | "WATCH_PROGRESS"
+    | "MORE_LIKE_THIS"
+    | "CW_WINDOW"
+    | "RATINGS"
+    | "SIMKL_ANIME_ID"
+    | "SIMKL_REWATCH"
+    | null
+  >(null);
+  /** `SimklRewatchUpgradeDialog`: the plan does not record rewatches. */
+  let rewatchUpgradeOpen = $state(false);
+  let rewatchUpgradeBrowserError = $state(false);
   let confirmDisconnect = $state<TrackingProviderId | null>(null);
   const simklConnected = $derived(simkl?.mode === "CONNECTED");
   const mdblistConnected = $derived(mdblist?.mode === "CONNECTED");
@@ -157,6 +171,46 @@
     { value: "SIMKL", labelKey: "trakt_more_like_this_source_simkl", descKey: "settings_tracking_simkl_recommendations_description" },
   ];
 
+  const ANIME_IDS: { value: SimklAnimeIdPreference; labelKey: string; descKey: string }[] = [
+    { value: "IMDB", labelKey: "settings_tracking_anime_id_imdb", descKey: "settings_tracking_anime_id_imdb_description" },
+    { value: "MAL", labelKey: "settings_tracking_anime_id_mal", descKey: "settings_tracking_anime_id_mal_description" },
+    { value: "KITSU", labelKey: "settings_tracking_anime_id_kitsu", descKey: "settings_tracking_anime_id_kitsu_description" },
+    { value: "TVDB", labelKey: "settings_tracking_anime_id_tvdb", descKey: "settings_tracking_anime_id_tvdb_description" },
+  ];
+
+  const REWATCH_MODES: { value: SimklRewatchMode; labelKey: string; descKey: string }[] = [
+    { value: "OFF", labelKey: "settings_tracking_rewatch_off", descKey: "settings_tracking_rewatch_off_description" },
+    { value: "SEMI_AUTOMATIC", labelKey: "settings_tracking_rewatch_semi_automatic", descKey: "settings_tracking_rewatch_semi_automatic_description" },
+    { value: "AUTOMATIC", labelKey: "settings_tracking_rewatch_automatic", descKey: "settings_tracking_rewatch_automatic_description" },
+  ];
+
+  const animeIdLabel = (preference: SimklAnimeIdPreference) =>
+    t(ANIME_IDS.find((option) => option.value === preference)?.labelKey ?? "settings_tracking_anime_id_imdb");
+  const rewatchLabel = (mode: SimklRewatchMode) =>
+    t(REWATCH_MODES.find((option) => option.value === mode)?.labelKey ?? "settings_tracking_rewatch_off");
+
+  /** Simkl records rewatches only for Pro and VIP, so the plan is read when the user turns them on. */
+  async function selectRewatchMode(mode: SimklRewatchMode) {
+    try {
+      if (mode === "OFF" || (await simklRewatchModeSelectable(mode))) {
+        await updateTracking({ simklRewatchMode: mode });
+      } else {
+        rewatchUpgradeBrowserError = false;
+        rewatchUpgradeOpen = true;
+      }
+    } catch (failure) {
+      console.warn("simkl plan check failed", failure);
+    }
+  }
+
+  function openSimklVip() {
+    rewatchUpgradeBrowserError = false;
+    void openExternalUrl("https://simkl.com/vip/").catch((failure) => {
+      console.warn("openExternalUrl failed", failure);
+      rewatchUpgradeBrowserError = true;
+    });
+  }
+
   const DAYS_OPTIONS = [14, 30, 60, 90, 180, 365, 0];
 
   function refreshTrackingSettings() {
@@ -230,6 +284,14 @@
       trakt = await traktDisconnect();
     } catch (failure) {
       console.warn("trakt disconnect failed", failure);
+    }
+  }
+
+  async function onTraktSyncNow() {
+    try {
+      trakt = await traktSyncNow();
+    } catch (failure) {
+      console.warn("trakt sync failed", failure);
     }
   }
 
@@ -425,6 +487,15 @@
                 {t("settings_trakt_save_actions_description")}
               </span>
             </div>
+            <button
+              type="button"
+              class="pill-btn primary"
+              disabled={trakt.isLoading || trakt.isSyncing}
+              onclick={onTraktSyncNow}
+            >
+              {@render syncGlyph(trakt.isSyncing)}
+              {t("settings_trakt_sync_now")}
+            </button>
           {:else if trakt.mode === "AWAITING_APPROVAL"}
             <span class="connected-title">{t("settings_trakt_device_finish_sign_in")}</span>
             <span class="brand-desc">
@@ -468,11 +539,13 @@
             </button>
           {/if}
 
-          {#if trakt.statusMessage}
+          {#if trakt.statusMessage && trakt.mode !== "CONNECTED"}
             <div class="status-strip">{t(trakt.statusMessage)}</div>
           {/if}
           {#if trakt.errorMessage}
             <div class="status-strip error">{t(trakt.errorMessage)}</div>
+          {:else if trakt.syncErrorMessage}
+            <div class="status-strip error">{trakt.syncErrorMessage}</div>
           {/if}
           <!-- The footer row: Trakt has no website action, so a connected card shows Disconnect alone
                at its own width (WIN-03). -->
@@ -789,6 +862,35 @@
   </section>
 {/if}
 
+{#if simklConnected && tracking}
+  <!-- `settings_tracking_anime_section`: `SimklFeaturesSection`. -->
+  <section class="settings-section">
+    <h3 class="section-label accounts-label">{t("settings_tracking_anime_section")}</h3>
+    <div class="group">
+      <button type="button" class="pref-row" onclick={() => (activePicker = "SIMKL_ANIME_ID")}>
+        <span class="pref-copy">
+          <span class="pref-title">{t("settings_tracking_anime_id_title")}</span>
+          <span class="pref-desc">{t("settings_tracking_anime_id_subtitle")}</span>
+        </span>
+        <span class="pref-value">{animeIdLabel(tracking.simklAnimeIdPreference)}</span>
+      </button>
+      <div class="divider"></div>
+      <CompletionThresholdRow
+        percent={tracking.simklWatchedThresholdPercent}
+        onCommit={(simklWatchedThresholdPercent) => void updateTracking({ simklWatchedThresholdPercent })}
+      />
+      <div class="divider"></div>
+      <button type="button" class="pref-row" onclick={() => (activePicker = "SIMKL_REWATCH")}>
+        <span class="pref-copy">
+          <span class="pref-title">{t("settings_tracking_rewatch_title")}</span>
+          <span class="pref-desc">{t("settings_tracking_rewatch_subtitle")}</span>
+        </span>
+        <span class="pref-value">{rewatchLabel(tracking.simklRewatchMode)}</span>
+      </button>
+    </div>
+  </section>
+{/if}
+
 {#if mdblistConnected}
   <!-- `settings_tracking_mdblist_section`: `MdbListLibraryListsSection`. -->
   <section class="settings-section">
@@ -845,6 +947,74 @@
   </DialogSurface>
 {/if}
 
+{#if activePicker === "SIMKL_ANIME_ID" && tracking}
+  <DialogSurface onDismissRequest={() => (activePicker = null)}>
+    <h3 class="dialog-title">{t("settings_tracking_anime_id_dialog_title")}</h3>
+    <p class="dialog-sub">{t("settings_tracking_anime_id_dialog_subtitle")}</p>
+    <div class="picker-list">
+      {#each ANIME_IDS as option (option.value)}
+        <button
+          type="button"
+          class="picker-item"
+          class:selected={tracking.simklAnimeIdPreference === option.value}
+          onclick={() => {
+            void updateTracking({ simklAnimeIdPreference: option.value });
+            activePicker = null;
+          }}
+        >
+          <span class="picker-title">{t(option.labelKey)}</span>
+          <span class="picker-desc">{t(option.descKey)}</span>
+        </button>
+      {/each}
+    </div>
+    <DialogButtons>
+      <DialogButton text={t("action_cancel")} onclick={() => (activePicker = null)} />
+    </DialogButtons>
+  </DialogSurface>
+{/if}
+
+{#if activePicker === "SIMKL_REWATCH" && tracking}
+  <DialogSurface onDismissRequest={() => (activePicker = null)}>
+    <h3 class="dialog-title">{t("settings_tracking_rewatch_dialog_title")}</h3>
+    <p class="dialog-sub">{t("settings_tracking_rewatch_dialog_subtitle")}</p>
+    <div class="picker-list">
+      {#each REWATCH_MODES as option (option.value)}
+        <button
+          type="button"
+          class="picker-item"
+          class:selected={tracking.simklRewatchMode === option.value}
+          onclick={() => {
+            void selectRewatchMode(option.value);
+            activePicker = null;
+          }}
+        >
+          <span class="picker-title">{t(option.labelKey)}</span>
+          <span class="picker-desc">{t(option.descKey)}</span>
+        </button>
+      {/each}
+    </div>
+    <DialogButtons>
+      <DialogButton text={t("action_cancel")} onclick={() => (activePicker = null)} />
+    </DialogButtons>
+  </DialogSurface>
+{/if}
+
+{#if rewatchUpgradeOpen}
+  <DialogSurface
+    title={t("settings_tracking_rewatch_pro_title")}
+    message={t("settings_tracking_rewatch_pro_description")}
+    onDismissRequest={() => (rewatchUpgradeOpen = false)}
+  >
+    {#if rewatchUpgradeBrowserError}
+      <p class="dialog-sub error">{t("settings_trakt_failed_open_browser")}</p>
+    {/if}
+    <DialogButtons>
+      <DialogButton text={t("settings_tracking_rewatch_pro_not_now")} onclick={() => (rewatchUpgradeOpen = false)} />
+      <DialogButton text={t("settings_tracking_rewatch_pro_upgrade")} style="primary" onclick={openSimklVip} />
+    </DialogButtons>
+  </DialogSurface>
+{/if}
+
 {#if activePicker === "MORE_LIKE_THIS" && tracking}
   <DialogSurface onDismissRequest={() => (activePicker = null)}>
     <h3 class="dialog-title">{t("trakt_more_like_this_source_dialog_title")}</h3>
@@ -874,6 +1044,12 @@
 {#if activePicker === "RATINGS" && tracking}
   {@const options = [
     { value: null, desc: t("settings_tracking_ratings_off_description"), enabled: true, brand: "" },
+    {
+      value: "TRAKT" as const,
+      desc: t("settings_tracking_ratings_trakt_description"),
+      enabled: trakt?.mode === "CONNECTED",
+      brand: t("source_trakt"),
+    },
     {
       value: "SIMKL" as const,
       desc: t("settings_tracking_ratings_simkl_description"),

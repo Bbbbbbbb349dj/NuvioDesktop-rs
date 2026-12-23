@@ -183,6 +183,7 @@ impl Player {
     fn end_is_known(&self) -> bool {
         let playback = &self.output.playback;
         !playback.loading
+            && playback.has_played
             && self.output.error.is_none()
             && self.scrub_ms.is_none()
             && !nuvio_trackers::progress::is_short_placeholder_duration(playback.duration_ms)
@@ -196,12 +197,15 @@ impl Player {
         };
         let prefs = &a.playback_navigation.preferences.up_next;
         let playback = self.output.playback.clone();
+        // A stream that broke has not ended, and a seek that shows nothing is not there yet.
+        let ended = nuvio_trackers::completion::is_finished(&playback, None);
+        let position = playback.reached_ms();
         let auto = prefs.auto_play_next_episode_enabled;
         let (near, preload) = if self.end_is_known() {
             let intervals = self.skip_intervals();
-            let near = playback.ended
+            let near = ended
                 || should_show_next_episode_card(
-                    playback.position_ms,
+                    position,
                     playback.duration_ms,
                     &intervals,
                     prefs.threshold_mode,
@@ -211,7 +215,7 @@ impl Player {
             let preload = prefs.preload_next_episode_sources
                 && !a.playback_navigation.next.preloaded
                 && should_preload_next_episode_sources(
-                    playback.position_ms,
+                    position,
                     playback.duration_ms,
                     &intervals,
                     prefs.threshold_mode,
@@ -224,7 +228,7 @@ impl Player {
             (false, false)
         };
         let state = &a.playback_navigation.next;
-        if !near && !preload && !state.visible && state.run.is_none() && !playback.ended {
+        if !near && !preload && !state.visible && state.run.is_none() && !ended {
             return;
         }
         let Some((meta, current, _)) = self.playback_route() else {
@@ -254,10 +258,10 @@ impl Player {
         }
         let state = &mut self.app().playback_navigation.next;
         // The end of playback brings a closed card back once.
-        if playback.ended && !std::mem::replace(&mut state.ended, playback.ended) && auto && aired {
+        if ended && !std::mem::replace(&mut state.ended, ended) && auto && aired {
             state.dismissed = false;
         }
-        state.ended = playback.ended;
+        state.ended = ended;
         if state.question.is_some() {
             return;
         }

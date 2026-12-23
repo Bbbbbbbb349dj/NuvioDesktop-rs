@@ -97,6 +97,8 @@ pub(super) struct PageState {
     pub(super) badges: player_badges::PlayerBadges,
     /// Playback started by itself, so Back from it does not stop at the list.
     replaced: bool,
+    /// The player goes on to this, so nobody is asked whether it is a rewatch.
+    pub(super) goes_on: bool,
     /// The player the next stream was asked to open in.
     pub(super) asked: Option<services::external_player::Which>,
     /// What another player waits for.
@@ -1028,6 +1030,7 @@ fn shared_stream(meta: &Arc<MetaDetails>, video: &str, a: &Desktop, cx: &Context
     let ring = shell::colors(a).focus_ring.to_rgb_u32();
     let play = move |v: &mut Player, cx: &mut Context<Player>| {
         v.app().stream_page.replaced = false;
+        v.app().stream_page.goes_on = false;
         v.play_row(meta.clone(), video.clone(), stream.clone(), cx);
     };
     let clicked = play.clone();

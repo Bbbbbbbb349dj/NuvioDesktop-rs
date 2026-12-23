@@ -1,5 +1,5 @@
 //! `TrackingRatings` (`TrackingRatings.kt` at `upstream/Dev` @ `3bc13a527`): the user's own
-//! rating of a title, read from and written to the chosen rating source (Simkl or MDBList, while
+//! rating of a title, read from and written to the chosen rating source (Trakt, Simkl or MDBList, while
 //! connected and supporting the media). A rating just saved is shown until the provider's stored
 //! value matches it (`recent`).
 
@@ -43,7 +43,7 @@ pub struct RatingMedia {
 }
 
 impl RatingMedia {
-    fn reference(&self) -> TrackingMediaReference {
+    pub(crate) fn reference(&self) -> TrackingMediaReference {
         let mut reference = build_tracking_media_reference(
             &self.content_type,
             &self.meta_id,
@@ -74,7 +74,7 @@ fn supports(provider: TrackingProviderId, media: &TrackingMediaReference) -> boo
     match provider {
         TrackingProviderId::Simkl => nuvio_trackers::simkl::ratings::supports(media),
         TrackingProviderId::MdbList => nuvio_trackers::mdblist::user_ratings::supports(media),
-        _ => false,
+        TrackingProviderId::Trakt => nuvio_trackers::trakt_sync::ratings::supports(media),
     }
 }
 
@@ -82,7 +82,7 @@ fn is_connected(api: &ApiState, provider: TrackingProviderId) -> bool {
     match provider {
         TrackingProviderId::Simkl => crate::simkl::is_connected(api),
         TrackingProviderId::MdbList => crate::mdblist::is_connected(api),
-        _ => false,
+        TrackingProviderId::Trakt => crate::trakt::is_connected(api),
     }
 }
 
@@ -101,7 +101,7 @@ fn stored_rating(
     match provider {
         TrackingProviderId::Simkl => crate::simkl_tracking::rating(app, api, media),
         TrackingProviderId::MdbList => crate::mdblist_tracking::user_rating(app, api, media),
-        _ => None,
+        TrackingProviderId::Trakt => crate::trakt_sync::rating(app, api, media),
     }
 }
 
@@ -165,7 +165,7 @@ pub async fn tracking_rate(
     let saved = match provider {
         TrackingProviderId::Simkl => crate::simkl_tracking::rate(&app, &api, &reference, rating).await,
         TrackingProviderId::MdbList => crate::mdblist_tracking::rate(&app, &api, &reference, rating).await,
-        _ => Ok(false),
+        TrackingProviderId::Trakt => Ok(crate::trakt_sync::rate(&app, &api, &reference, rating).await),
     }
     .unwrap_or_else(|error| {
         log::warn!("rating not saved to {}: {error}", provider.storage_id());
@@ -185,10 +185,15 @@ pub async fn tracking_rate(
     Ok(saved)
 }
 
-/// `setSource` → `onEnabled`: MDBList refreshes its ratings when it becomes the source.
+/// `setSource` → `onEnabled`: MDBList and Trakt refresh their ratings when they become the source.
 pub(crate) fn on_source_changed(app: &AppHandle, api: &Arc<ApiState>, source: Option<TrackingProviderId>) {
-    if source == Some(TrackingProviderId::MdbList) {
-        crate::mdblist_tracking::spawn_ratings_refresh(app, api);
+    match source {
+        Some(TrackingProviderId::MdbList) => crate::mdblist_tracking::spawn_ratings_refresh(app, api),
+        Some(TrackingProviderId::Trakt) => crate::trakt_sync::spawn_refresh(
+            &crate::trakt_sync::bound(app, api).sync,
+            nuvio_trackers::tracking_media::TrackingRefreshIntent::Invalidated,
+        ),
+        Some(TrackingProviderId::Simkl) | None => {}
     }
     let _ = app.emit(EVENT_TRACKING_RATINGS, ());
 }

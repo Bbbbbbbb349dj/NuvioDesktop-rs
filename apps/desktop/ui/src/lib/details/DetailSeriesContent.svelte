@@ -448,6 +448,12 @@
                   <Icon name="check" size={12} />
                 </span>
               {/if}
+              {#if watched && watchState?.rewatched}
+                <!-- `NuvioRewatchBadge`: 4 dp before the watched badge. -->
+                <span class="watched-badge" transition:fade style="top:8px;right:32px" aria-label={t("episode_cd_rewatched")}>
+                  <Icon name="refresh" size={14} />
+                </span>
+              {/if}
               {#if isUnavailable(video)}
                 <!-- `EpisodeAvailabilityBadge`: bottom start, 8 dp in (24 dp above a progress bar). -->
                 <span class="availability-badge" style={`left:8px;bottom:${progress !== null ? 24 : 8}px;max-width:calc(100% - 16px)`}
@@ -528,6 +534,12 @@
             <!-- `NuvioAnimatedWatchedBadge` (top end, inset by the content padding), faded in. -->
             <span class="watched-badge" transition:fade style={`top:${card.pad}px;right:${card.pad}px`} aria-label={t("episodes_cd_watched")}>
               <Icon name="check" size={12} />
+            </span>
+          {/if}
+          {#if watchState?.watched && watchState.rewatched}
+            <!-- `NuvioRewatchBadge`: 4 dp before the watched badge. -->
+            <span class="watched-badge" transition:fade style={`top:${card.pad}px;right:${card.pad + 24}px`} aria-label={t("episode_cd_rewatched")}>
+              <Icon name="refresh" size={14} />
             </span>
           {/if}
           {#if isUnavailable(video)}

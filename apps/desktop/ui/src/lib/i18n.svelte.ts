@@ -29,6 +29,7 @@ export const APP_LANGUAGES: readonly AppLanguageOption[] = [
   { code: "ro", labelKey: "lang_romanian" },
   { code: "ru", labelKey: "lang_russian" },
   { code: "sk", labelKey: "lang_slovak" },
+  { code: "sl", labelKey: "lang_slovenian" },
   { code: "es", labelKey: "lang_spanish" },
   { code: "ta", labelKey: "lang_tamil" },
   { code: "tr", labelKey: "lang_turkish" },
@@ -342,6 +343,15 @@ export function localizedUpNextLabel(
   return t("continue_watching_up_next");
 }
 
+/** `watchAgainLabel`. */
+export function localizedWatchAgainLabel(
+  seasonNumber: number | null | undefined,
+  episodeNumber: number | null | undefined,
+): string {
+  const episodeCode = localizedSeasonEpisodeCode(seasonNumber, episodeNumber);
+  return episodeCode ? t("action_watch_again_episode", episodeCode) : t("action_watch_again");
+}
+
 /** `SeriesPrimaryAction.label` as upstream builds it (`SeriesContinuity.kt:205-212`). */
 export function seriesPrimaryActionLabel(
   action: Pick<SeriesPrimaryAction, "kind" | "seasonNumber" | "episodeNumber">,
@@ -351,6 +361,8 @@ export function seriesPrimaryActionLabel(
       return localizedResumeLabel(action.seasonNumber, action.episodeNumber);
     case "UP_NEXT":
       return localizedUpNextLabel(action.seasonNumber, action.episodeNumber);
+    case "WATCH_AGAIN":
+      return localizedWatchAgainLabel(action.seasonNumber, action.episodeNumber);
     default:
       return localizedPlayLabel(action.seasonNumber, action.episodeNumber);
   }

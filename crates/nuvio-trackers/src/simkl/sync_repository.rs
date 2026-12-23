@@ -11,10 +11,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
 
 use super::api::SimklNowFn;
-use super::models::{SimklAnimeIdPreference, SimklSyncSnapshot, SimklSyncState};
+use super::models::{SimklAnimeIdPreference, SimklLibraryEntry, SimklSyncSnapshot, SimklSyncState};
 use super::mutations::{SimklMutationReceipt, SimklScrobbleResult};
-use super::sync::{SimklSyncRemote, synchronize};
+use super::rewatch_runs::{derive_rewatch_runs, merge_rewatch_sessions};
+use super::sync::{RewatchSettings, SimklSyncRemote, synchronize};
 use crate::mdblist::sync_repository::TrackingRefreshGate;
+use crate::tracking::SimklRewatchMode;
 use crate::tracking_media::TrackingRefreshIntent;
 
 /// `SimklSyncStorage` key (profile scoped).
@@ -77,6 +79,10 @@ pub struct SimklSyncAccount {
     pub synchronize_user_settings: SimklUserSettingsSync,
     /// `TrackingSettingsRepository.simklAnimeIdPreference`.
     pub anime_id_preference: Arc<dyn Fn() -> SimklAnimeIdPreference + Send + Sync>,
+    /// `TrackingSettingsRepository.simklRewatchMode` and `SimklAuthRepository.accountType`.
+    pub rewatch: Arc<dyn Fn() -> RewatchSettings + Send + Sync>,
+    /// `SimklAuthRepository.ensurePlanLoaded`.
+    pub ensure_plan_loaded: Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>,
 }
 
 struct Inner {
@@ -146,6 +152,12 @@ impl<R: SimklSyncRemote> SimklSyncRepository<R> {
         self.state().snapshot
     }
 
+    /// Reads the snapshot in place: a large library is expensive to copy.
+    pub fn read<T>(&self, read: impl FnOnce(&SimklSyncSnapshot) -> T) -> T {
+        self.ensure_loaded();
+        read(&self.state.borrow().snapshot)
+    }
+
     pub fn profile_id(&self) -> i32 {
         lock(&self.inner).profile_id
     }
@@ -212,7 +224,8 @@ impl<R: SimklSyncRemote> SimklSyncRepository<R> {
                         )
                 },
                 || async {
-                    self.refresh_snapshot(generation).await;
+                    let force_rewatch_read = intent == TrackingRefreshIntent::UserInitiated;
+                    self.refresh_snapshot(generation, force_rewatch_read).await;
                     Ok(())
                 },
             )
@@ -225,7 +238,7 @@ impl<R: SimklSyncRemote> SimklSyncRepository<R> {
             && completed.error_message.is_none()
     }
 
-    async fn refresh_snapshot(&self, generation: i64) {
+    async fn refresh_snapshot(&self, generation: i64, force_rewatch_read: bool) {
         let _guard = self.snapshot_mutex.lock().await;
         let profile_id = self.profile_id();
         let previous = self.state.borrow().clone();
@@ -234,8 +247,21 @@ impl<R: SimklSyncRemote> SimklSyncRepository<R> {
             error_message: None,
             ..previous.clone()
         });
+        // `shouldLoadSimklPlanForRewatches`: the plan was never read and the mode depends on it.
+        let rewatch = (self.account.rewatch)();
+        if rewatch.mode != SimklRewatchMode::Off && rewatch.account_type.is_none() {
+            (self.account.ensure_plan_loaded)().await;
+        }
         let preference = (self.account.anime_id_preference)();
-        let result = synchronize(&self.remote, &previous.snapshot, preference, &*self.now).await;
+        let result = synchronize(
+            &self.remote,
+            &previous.snapshot,
+            preference,
+            &*self.account.rewatch,
+            force_rewatch_read,
+            &*self.now,
+        )
+        .await;
         let snapshot = match result {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -353,6 +379,47 @@ impl<R: SimklSyncRemote> SimklSyncRepository<R> {
             .await
     }
 
+    /// `adoptRewatchSessions`: what a read after a write found, merged into the stored sessions.
+    pub async fn adopt_rewatch_sessions(&self, read: &[SimklLibraryEntry]) {
+        self.change_rewatch_sessions(|stored| merge_rewatch_sessions(read, stored))
+            .await;
+    }
+
+    /// `dropRewatchSession`: a session this app closed leaves at once.
+    pub async fn drop_rewatch_session(&self, session_id: i64) {
+        self.change_rewatch_sessions(|stored| {
+            stored
+                .iter()
+                .filter(|session| session.rewatch_id != Some(session_id))
+                .cloned()
+                .collect()
+        })
+        .await;
+    }
+
+    /// `refreshRewatchRuns`: the runs follow a change of the mode without another read.
+    pub async fn refresh_rewatch_runs(&self) {
+        self.change_rewatch_sessions(<[SimklLibraryEntry]>::to_vec).await;
+    }
+
+    /// `persistRewatchSessions`.
+    async fn change_rewatch_sessions(
+        &self,
+        change: impl FnOnce(&[SimklLibraryEntry]) -> Vec<SimklLibraryEntry>,
+    ) {
+        let preference = (self.account.anime_id_preference)();
+        let offer_runs = (self.account.rewatch)().mode != SimklRewatchMode::Off;
+        self.commit_with(|snapshot, _| {
+            let rewatch_sessions = change(&snapshot.rewatch_sessions);
+            Some(SimklSyncSnapshot {
+                rewatch_runs: derive_rewatch_runs(&rewatch_sessions, offer_runs, preference),
+                rewatch_sessions,
+                ..snapshot.clone()
+            })
+        })
+        .await;
+    }
+
     /// `onProfileChanged`.
     pub fn on_profile_changed(&self, profile_id: i32) {
         {
@@ -451,6 +518,8 @@ mod tests {
                 })
             },
             anime_id_preference: Arc::new(|| SimklAnimeIdPreference::Imdb),
+            rewatch: Arc::new(RewatchSettings::default),
+            ensure_plan_loaded: Arc::new(|| Box::pin(async {})),
         };
         let clock = Arc::clone(&now);
         let repository = SimklSyncRepository::new(

@@ -6,9 +6,9 @@ use crate::api::ApiState;
 use crate::auth::ActiveApi;
 use nuvio_trackers::tracking::{
     LibrarySourceMode, MoreLikeThisSource, PENDING_WATCH_PROGRESS_SOURCE_KEY,
-    PendingWatchProgressSourceChange, SimklAnimeIdPreference, TRAKT_SETTINGS_STORAGE_KEY, TrackingProviderId,
-    TrackingSettings, TrackingSettingsPatch, WatchProgressSource, effective_library_source_mode,
-    effective_watch_progress_source,
+    PendingWatchProgressSourceChange, SimklAnimeIdPreference, SimklRewatchMode, TRAKT_SETTINGS_STORAGE_KEY,
+    TrackingProviderId, TrackingSettings, TrackingSettingsPatch, WatchProgressSource,
+    effective_library_source_mode, effective_watch_progress_source,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -26,6 +26,8 @@ pub struct TrackingSettingsUiState {
     pub more_like_this_source: MoreLikeThisSource,
     pub continue_watching_days_cap: i32,
     pub simkl_anime_id_preference: SimklAnimeIdPreference,
+    pub simkl_rewatch_mode: SimklRewatchMode,
+    pub simkl_watched_threshold_percent: i32,
     #[serde(rename = "mdbListWatchedThresholdPercent")]
     pub mdblist_watched_threshold_percent: i32,
     pub rating_source: Option<TrackingProviderId>,
@@ -107,6 +109,8 @@ fn build_ui_state(api: &ApiState) -> TrackingSettingsUiState {
         more_like_this_source: settings.more_like_this_source,
         continue_watching_days_cap: settings.continue_watching_days_cap,
         simkl_anime_id_preference: settings.simkl_anime_id_preference,
+        simkl_rewatch_mode: settings.simkl_rewatch_mode,
+        simkl_watched_threshold_percent: settings.simkl_watched_threshold_percent,
         mdblist_watched_threshold_percent: settings.mdblist_watched_threshold_percent,
         rating_source: settings.rating_source,
         connected_providers,
@@ -150,6 +154,9 @@ pub async fn tracking_settings_set(
         }
     }
     apply_tracking_change(&app, &state.shared(), &previous, &normalized);
+    if previous.simkl_rewatch_mode != normalized.simkl_rewatch_mode {
+        crate::simkl_tracking::on_rewatch_mode_changed(&app, &state.shared(), normalized.simkl_rewatch_mode);
+    }
     Ok(build_ui_state(&state))
 }
 
@@ -167,13 +174,12 @@ pub(crate) fn apply_tracking_change(
     if previous.rating_source != normalized.rating_source {
         crate::tracking_ratings::on_source_changed(&app, state, normalized.rating_source);
     }
-    // `selectWatchProgressSource` / `setContinueWatchingDaysCap`: the Trakt progress is
-    // refreshed for the new source or window.
-    if (previous.watch_progress_source != normalized.watch_progress_source
-        || previous.continue_watching_days_cap != normalized.continue_watching_days_cap)
+    // `selectWatchProgressSource`: `refresh(sourceChanged = true)`. The Continue Watching window is
+    // only applied to the rows already read.
+    if previous.watch_progress_source != normalized.watch_progress_source
         && crate::trakt_progress::is_active(state)
     {
-        crate::trakt_progress::spawn_refresh(&app, true);
+        crate::trakt_progress::spawn_forced_refresh(&app);
     }
     // `setSimklAnimeIdPreference` -> `SimklSyncRepository.invalidateProjections`.
     if previous.simkl_anime_id_preference != normalized.simkl_anime_id_preference {

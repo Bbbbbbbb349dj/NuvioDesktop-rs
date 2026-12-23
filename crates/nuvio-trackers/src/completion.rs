@@ -4,6 +4,8 @@
 //! (`TrackingReads.kt`) and `completionFractionFor` (`WatchingPolicies.kt`) at `upstream/Dev` @
 //! `7ecfd69ec`.
 
+use nuvio_core::{PLAYBACK_END_TOLERANCE_MS, PlayerPlaybackSnapshot};
+
 use crate::progress::COMPLETION_PERCENT_THRESHOLD;
 
 /// `TRACKING_COMPLETION_BAR_PERCENT`: the player reports a finished playback from here up, and
@@ -24,6 +26,28 @@ pub const MIN_PROGRESS_QUERY_KEY: &str = "min_progress";
 /// The bounds a tracker accepts for `min_progress`.
 const MIN_PROGRESS_MIN_PERCENT: i32 = 50;
 const MIN_PROGRESS_MAX_PERCENT: i32 = 100;
+
+/// Whether an engine that reports the end of the file is at the end of the content.
+pub fn is_at_end(position_ms: i64, duration_ms: i64) -> bool {
+    duration_ms > 0 && duration_ms - position_ms <= PLAYBACK_END_TOLERANCE_MS
+}
+
+/// Whether a reported end finishes the playback (REV-01, not upstream). An engine also reports the
+/// end when a read fails for good, wherever it was: such an end is an interruption unless the
+/// playback had passed `threshold_percent` (the bar of a source that has one, else 80 %).
+pub fn reached_end(position_ms: i64, duration_ms: i64, threshold_percent: Option<f64>) -> bool {
+    let bar = threshold_percent.unwrap_or(TRACKING_COMPLETION_BAR_PERCENT);
+    is_at_end(position_ms, duration_ms)
+        || (duration_ms > 0 && position_ms as f64 / duration_ms as f64 * 100.0 >= bar)
+}
+
+/// Whether the playback of a snapshot finished. A file that never played has not, however far in it
+/// would have started (REV-05).
+pub fn is_finished(snapshot: &PlayerPlaybackSnapshot, threshold_percent: Option<f64>) -> bool {
+    snapshot.ended
+        && snapshot.has_played
+        && reached_end(snapshot.position_ms, snapshot.duration_ms, threshold_percent)
+}
 
 /// `coerceSimklWatchedThresholdPercent`.
 pub fn coerce_watched_threshold_percent(percent: i32) -> i32 {
@@ -90,6 +114,48 @@ pub fn completion_fraction_for(content_end_percent: Option<f64>) -> Option<f64> 
 mod tests {
     use super::*;
     use crate::progress::is_progress_complete;
+
+    #[test]
+    fn an_end_counts_only_near_the_end_or_past_the_bar() {
+        let duration = 600_000;
+        assert!(reached_end(duration, duration, None));
+        assert!(reached_end(480_000, duration, None));
+        // A stream that broke at 35 %, one that never opened and one without a duration.
+        assert!(!reached_end(210_000, duration, None));
+        assert!(!reached_end(0, duration, None));
+        assert!(!reached_end(210_000, 0, None));
+        // A source that counts a watch only from 95 %.
+        assert!(!reached_end(510_000, duration, Some(95.0)));
+        assert!(reached_end(595_500, duration, Some(100.0)));
+        assert!(is_at_end(595_000, duration) && !is_at_end(594_999, duration));
+    }
+
+    /// REV-05: a resume whose source gave nothing ends as well, and finishes nothing.
+    #[test]
+    fn a_file_that_never_played_is_not_finished() {
+        let snapshot = PlayerPlaybackSnapshot {
+            position_ms: 598_000,
+            duration_ms: 600_000,
+            ended: true,
+            has_played: true,
+            ..PlayerPlaybackSnapshot::default()
+        };
+        assert!(is_finished(&snapshot, None));
+        assert!(!is_finished(
+            &PlayerPlaybackSnapshot {
+                has_played: false,
+                ..snapshot.clone()
+            },
+            None
+        ));
+        assert!(!is_finished(
+            &PlayerPlaybackSnapshot {
+                position_ms: 300_000,
+                ..snapshot
+            },
+            None
+        ));
+    }
 
     #[test]
     fn the_threshold_is_the_users_or_a_usable_credits_marker() {

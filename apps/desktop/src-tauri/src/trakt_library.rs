@@ -32,6 +32,11 @@ const MAX_RESPONSE_BYTES: usize = nuvio_trackers::trakt_progress::TRAKT_WATCHED_
 struct Inner {
     owner: Weak<ApiState>,
     profile: i32,
+    /// `profileGeneration`: a request started before a profile change, a sign-in or a sign-out
+    /// never publishes or stores its answer.
+    generation: u64,
+    /// `storedContent`.
+    stored: Option<StoredTraktLibraryPayload>,
     loaded: bool,
     state: TraktLibraryUiState,
     last_refresh_at_ms: i64,
@@ -39,6 +44,22 @@ struct Inner {
     /// The last automatic attempt: the screen reloads on every publish, so a failing source
     /// is not retried by its own error notification (port guard).
     last_attempt_at_ms: i64,
+}
+
+/// The profile and generation a request belongs to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Scope {
+    profile: i32,
+    generation: u64,
+}
+
+impl Inner {
+    fn scope(&self) -> Scope {
+        Scope {
+            profile: self.profile,
+            generation: self.generation,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -91,26 +112,18 @@ impl TraktLibrary {
             *inner = Inner {
                 owner,
                 profile,
+                generation: inner.generation + 1,
                 loaded: true,
                 ..Inner::default()
             };
             // `loadSnapshotFromDisk`.
-            let stored = api
+            inner.stored = api
                 .get_setting(TRAKT_LIBRARY_STORAGE_KEY)
                 .ok()
                 .flatten()
-                .filter(|raw| !raw.trim().is_empty())
-                .and_then(
-                    |raw| match serde_json::from_str::<StoredTraktLibraryPayload>(raw.trim()) {
-                        Ok(payload) => Some(payload),
-                        Err(error) => {
-                            log::warn!("Failed to parse cached Trakt library payload: {error}");
-                            None
-                        }
-                    },
-                );
-            if let Some(payload) = stored {
-                inner.state = rebuild_ui_state(payload.list_tabs, &payload.entries_by_list);
+                .and_then(|raw| StoredTraktLibraryPayload::decode(&raw));
+            if let Some(payload) = &inner.stored {
+                inner.state = rebuild_ui_state(payload.list_tabs.clone(), &payload.entries_by_list);
             }
         }
         inner
@@ -120,25 +133,44 @@ impl TraktLibrary {
         self.state(api).state.clone()
     }
 
-    fn publish(&self, app: &AppHandle, api: &Arc<ApiState>, state: TraktLibraryUiState) -> bool {
+    fn publish(&self, app: &AppHandle, api: &Arc<ApiState>, scope: Scope, state: TraktLibraryUiState) {
         let mut inner = self.state(api);
-        if inner.profile != api.profile() {
-            return false;
+        if inner.scope() != scope {
+            return;
         }
         inner.state = state;
         drop(inner);
-        notify(app, api.profile());
-        true
+        notify(app, scope.profile);
     }
 
-    /// `clearLocalState`: the profile's snapshot is dropped and its storage cleared.
-    pub fn clear_local_state(&self, api: &Arc<ApiState>) {
+    /// `persistSnapshot`: the library of `scope`, when it is not what is stored already.
+    fn persist(&self, api: &Arc<ApiState>, scope: Scope, state: &TraktLibraryUiState) {
         let mut inner = self.state(api);
-        inner.state = TraktLibraryUiState::default();
-        inner.last_refresh_at_ms = 0;
-        inner.last_list_tabs_refresh_at_ms = 0;
-        drop(inner);
-        let _ = api.set_setting(TRAKT_LIBRARY_STORAGE_KEY, "");
+        let content = StoredTraktLibraryPayload::from_state(state);
+        if inner.scope() != scope || inner.stored.as_ref() == Some(&content) {
+            return;
+        }
+        if let Ok(raw) = serde_json::to_string(&content)
+            && api.set_setting(TRAKT_LIBRARY_STORAGE_KEY, &raw).is_ok()
+        {
+            inner.stored = Some(content);
+        }
+    }
+
+    /// `clearCurrentProfile`: a sign-in or sign-out of `profile` drops its stored library.
+    pub fn clear_profile(&self, api: &Arc<ApiState>, profile: i32) {
+        let key = nuvio_storage::profile_setting_key(TRAKT_LIBRARY_STORAGE_KEY, profile);
+        let mut inner = self.state(api);
+        let _ = api.database().set_setting(&key, "");
+        if inner.profile == profile {
+            *inner = Inner {
+                owner: inner.owner.clone(),
+                profile,
+                generation: inner.generation + 1,
+                loaded: true,
+                ..Inner::default()
+            };
+        }
     }
 
     /// `refreshNow` (`force`) / `ensureFresh`. An automatic refresh does not wait behind a
@@ -162,7 +194,7 @@ impl TraktLibrary {
         } else {
             SNAPSHOT_CACHE_TTL_MS
         };
-        let current = {
+        let (scope, current) = {
             let mut inner = self.state(api);
             if inner.state.has_loaded
                 && inner.state.error_message.is_none()
@@ -177,7 +209,7 @@ impl TraktLibrary {
                 return;
             }
             inner.last_attempt_at_ms = now;
-            inner.state.clone()
+            (inner.scope(), inner.state.clone())
         };
         let Some((client, token)) = crate::trakt::authorized_client_with_app(app, api).await else {
             let mut inner = self.state(api);
@@ -189,19 +221,21 @@ impl TraktLibrary {
         self.publish(
             app,
             api,
+            scope,
             TraktLibraryUiState {
                 is_loading: true,
                 error_message: None,
                 ..current
             },
         );
-        match self.fetch_snapshot(app, api, &client, &token).await {
+        let fetched = self.fetch_snapshot(app, api, scope, &client, &token).await;
+        if self.state(api).scope() != scope {
+            return;
+        }
+        match fetched {
             Ok(snapshot) => {
-                self.publish(app, api, snapshot.clone());
-                // `persistSnapshot`.
-                if let Ok(raw) = serde_json::to_string(&StoredTraktLibraryPayload::from_state(&snapshot)) {
-                    let _ = api.set_setting(TRAKT_LIBRARY_STORAGE_KEY, &raw);
-                }
+                self.publish(app, api, scope, snapshot.clone());
+                self.persist(api, scope, &snapshot);
                 self.state(api).last_refresh_at_ms = now;
             }
             Err(error) => {
@@ -210,7 +244,7 @@ impl TraktLibrary {
                 state.is_loading = false;
                 state.has_loaded = true;
                 state.error_message = Some(load_error_message(&error));
-                self.publish(app, api, state);
+                self.publish(app, api, scope, state);
             }
         }
     }
@@ -221,6 +255,7 @@ impl TraktLibrary {
         &self,
         app: &AppHandle,
         api: &Arc<ApiState>,
+        scope: Scope,
         client: &TraktClient,
         token: &str,
     ) -> Result<TraktLibraryUiState, String> {
@@ -270,7 +305,7 @@ impl TraktLibrary {
             entries.insert(key, items?);
             let mut partial = rebuild_ui_state(tabs.clone(), &entries);
             partial.is_loading = true;
-            self.publish(app, api, partial);
+            self.publish(app, api, scope, partial);
         }
         Ok(rebuild_ui_state(tabs, &entries))
     }
@@ -328,10 +363,14 @@ impl TraktLibrary {
                 keys.push(key.clone());
             }
         }
-        let previous = self.snapshot(api);
+        let (scope, previous) = {
+            let inner = self.state(api);
+            (inner.scope(), inner.state.clone())
+        };
         self.publish(
             app,
             api,
+            scope,
             apply_optimistic_membership_changes(&previous, item, desired, now_ms()),
         );
         let result = async {
@@ -381,7 +420,10 @@ impl TraktLibrary {
         }
         .await;
         if result.is_err() {
-            self.publish(app, api, previous);
+            self.publish(app, api, scope, previous);
+        } else if previous.has_loaded {
+            let state = self.snapshot(api);
+            self.persist(api, scope, &state);
         }
         result
     }
@@ -532,5 +574,16 @@ pub fn spawn_refresh(app: &AppHandle, force: bool) {
             return;
         }
         app.state::<TraktLibrary>().refresh(&app, &api, force).await;
+    });
+}
+
+/// `refresh(force = true)` after a sync saw the watchlist or the lists change, whichever library
+/// source is active.
+pub(crate) fn spawn_forced_refresh(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(api) = app.state::<crate::auth::Shell>().active() {
+            app.state::<TraktLibrary>().refresh(&app, &api, true).await;
+        }
     });
 }

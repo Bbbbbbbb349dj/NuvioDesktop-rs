@@ -47,6 +47,13 @@ fn series_action_label(
     match (action.kind, code) {
         (Kind::Resume, Some(code)) => text(cx, "action_resume_episode", "Resume %1$s", &[Arg::Text(&code)]),
         (Kind::Resume, None) => tr(cx, "action_resume", "Resume").into(),
+        (Kind::WatchAgain, Some(code)) => text(
+            cx,
+            "action_watch_again_episode",
+            "Watch again %1$s",
+            &[Arg::Text(&code)],
+        ),
+        (Kind::WatchAgain, None) => tr(cx, "action_watch_again", "Watch again").into(),
         (_, Some(code)) => text(cx, "action_play_episode", "Play %1$s", &[Arg::Text(&code)]),
         (_, None) => tr(cx, "action_play", "Play").into(),
     }
@@ -65,6 +72,8 @@ fn play(m: &Arc<MetaDetails>, a: &Desktop, cx: &Context<Player>) -> Stateful<Div
         series_action_label(action, cx).into()
     } else if a.details.movie_resume {
         tr(cx, "action_resume", "Resume").into()
+    } else if a.details.watched && m.kind != "series" && m.videos.is_empty() {
+        tr(cx, "action_watch_again", "Watch again").into()
     } else {
         tr(cx, "action_play", "Play").into()
     };

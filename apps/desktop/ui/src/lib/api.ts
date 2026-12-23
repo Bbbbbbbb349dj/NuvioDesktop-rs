@@ -866,6 +866,9 @@ export interface ContinueWatchingItem {
   pauseDescription: string | null;
   released: string | null;
   isNextUp: boolean;
+  /** The watched episode a next-up card follows; the rewatch run's own position for its card. */
+  nextUpSeedSeasonNumber?: number | null;
+  nextUpSeedEpisodeNumber?: number | null;
   isReleaseAlert: boolean;
   isNewSeasonRelease: boolean;
   resumePositionMs: number;
@@ -1005,8 +1008,14 @@ export const continueWatchingOpensDetails = (
   nowMs = Date.now(),
 ) =>
   action === "DETAILS" || (action === "DETAILS_FOR_UPCOMING" && isUpcomingContinueWatching(item, nowMs));
-export const watchProgressRemove = (contentId: string, nextUp: boolean) =>
-  invoke<void>("watch_progress_remove", { contentId, nextUp });
+/** Removes the card. The card of a rewatch run closes its Simkl session instead of being dismissed. */
+export const watchProgressRemove = (item: ContinueWatchingItem) =>
+  invoke<void>("watch_progress_remove", {
+    contentId: item.parentMetaId,
+    nextUp: item.isNextUp,
+    seedSeason: item.nextUpSeedSeasonNumber ?? null,
+    seedEpisode: item.nextUpSeedEpisodeNumber ?? null,
+  });
 /** `WatchingActions.markContinueWatchingWatched`. */
 export const continueWatchingMarkWatched = (parentMetaId: string, videoId: string) =>
   invoke<void>("continue_watching_mark_watched", { parentMetaId, videoId });
@@ -1023,11 +1032,15 @@ export interface EpisodeWatchState {
   watched: boolean;
   /** The episode card's progress bar, when the row has a duration and is not completed. */
   progressFraction: number | null;
+  /** The running Simkl rewatch has covered this episode. */
+  rewatched: boolean;
 }
 
 export interface DetailsWatchedState {
   posterWatched: boolean;
   episodes: EpisodeWatchState[];
+  /** The title has a running rewatch, so its watched episodes offer the rewatch action. */
+  hasActiveRewatch: boolean;
 }
 
 /** The episode action overlay's labels and visibility (as `EpisodeWatchedActionSheet`). */
@@ -1056,7 +1069,7 @@ export const detailsWatchedState = (meta: MetaDetails) =>
 export interface SeriesPrimaryAction {
   /** English label; the screen shows the localized label for `kind`. */
   label: string;
-  kind: "RESUME" | "UP_NEXT" | "PLAY";
+  kind: "RESUME" | "UP_NEXT" | "PLAY" | "WATCH_AGAIN";
   videoId: string;
   seasonNumber: number | null;
   episodeNumber: number | null;
@@ -1396,11 +1409,16 @@ export type TraktAuthUiState = {
   statusMessage: string | null;
   errorMessage: string | null;
   commentsEnabled: boolean;
+  /** The Trakt snapshot is syncing. */
+  isSyncing: boolean;
+  /** Why the last sync failed, shown when there is no sign-in error. */
+  syncErrorMessage: string | null;
 };
 export const traktAuthState = () => invoke<TraktAuthUiState>("trakt_auth_state");
 export const traktConnect = () => invoke<TraktAuthUiState>("trakt_connect");
 export const traktCancelConnect = () => invoke<TraktAuthUiState>("trakt_cancel_connect");
 export const traktDisconnect = () => invoke<TraktAuthUiState>("trakt_disconnect");
+export const traktSyncNow = () => invoke<TraktAuthUiState>("trakt_sync_now");
 export const traktCommentsSet = (enabled: boolean) =>
   invoke<TraktAuthUiState>("trakt_comments_set", { enabled });
 export type TraktCommentReview = {
@@ -1485,6 +1503,23 @@ export const simklConnect = () => invoke<string | null>("simkl_connect");
 export const simklResumeAuthorization = () => invoke<string | null>("simkl_resume_authorization");
 export const simklCancelConnect = () => invoke<SimklAuthUiState>("simkl_cancel_connect");
 export const simklDisconnect = () => invoke<SimklAuthUiState>("simkl_disconnect");
+/** Whether the Simkl plan allows the mode (Pro or VIP; Off always), read from the account. */
+export const simklRewatchModeSelectable = (mode: SimklRewatchMode) =>
+  invoke<boolean>("simkl_rewatch_mode_selectable", { mode });
+/** `EpisodeRewatchActions`: what the write of an episode did. */
+export type EpisodeRewatchOutcome = "marked" | "unmarked" | "tooSoon" | "notRecorded" | "failed" | "pending";
+/** `markRewatched`: writes a watched episode into the running Simkl rewatch. */
+export const episodeMarkRewatched = (media: RatingMedia) =>
+  invoke<EpisodeRewatchOutcome>("episode_mark_rewatched", { media });
+/** `unmarkRewatched`: removes the rewatch; the original watch stays. */
+export const episodeUnmarkRewatched = (media: RatingMedia) =>
+  invoke<EpisodeRewatchOutcome>("episode_unmark_rewatched", { media });
+/** `simkl-rewatch-question`: the question before a playback opened (`true`) or closed. */
+export const EVENT_REWATCH_QUESTION = "simkl-rewatch-question";
+export const rewatchQuestionOpen = () => invoke<boolean>("rewatch_question_open");
+export const rewatchQuestionShown = () => invoke<void>("rewatch_question_shown");
+export const rewatchQuestionAnswer = (answer: "grant" | "decline" | "dismiss") =>
+  invoke<void>("rewatch_question_answer", { answer });
 export type MdbListAuthUiState = {
   mode: TraktConnectionMode;
   credentialsConfigured: boolean;
@@ -1569,6 +1604,8 @@ export type WatchProgressSource = "TRAKT" | "SIMKL" | "NUVIO_SYNC" | "MDBLIST";
 export type LibrarySourceMode = "LOCAL" | "TRAKT" | "SIMKL" | "MDBLIST";
 export type MoreLikeThisSource = "TRAKT" | "TMDB" | "SIMKL";
 export type SimklAnimeIdPreference = "IMDB" | "MAL" | "KITSU" | "TVDB";
+/** `SimklRewatchMode`: how repeat viewings are recorded on Simkl. */
+export type SimklRewatchMode = "OFF" | "SEMI_AUTOMATIC" | "AUTOMATIC";
 /** `TraktSettingsUiState`. */
 export type TrackingSettings = {
   watchProgressSource: WatchProgressSource;
@@ -1576,6 +1613,9 @@ export type TrackingSettings = {
   librarySourceMode: LibrarySourceMode;
   moreLikeThisSource: MoreLikeThisSource;
   simklAnimeIdPreference: SimklAnimeIdPreference;
+  simklRewatchMode: SimklRewatchMode;
+  /** Where a Simkl playback counts as finished, 80 to 100 %. */
+  simklWatchedThresholdPercent: number;
   /** Where an MDBList playback counts as finished, 80 to 100 %. */
   mdbListWatchedThresholdPercent: number;
   ratingSource: TrackingProviderId | null;
@@ -2686,6 +2726,9 @@ export const appLanguageSet = (code: string) =>
 /** `WatchProgressSourceCoordinator.ensureStarted`: refreshes the active watch source once per
  * profile and effective source (Home, Tracking settings). */
 export const watchSourceEnsureStarted = () => invoke<void>("watch_source_ensure_started");
+
+/** `LibraryStatusAutomation.ensureStarted`: the main content starts the status automation. */
+export const libraryStatusEnsureStarted = () => invoke<void>("library_status_ensure_started");
 
 /** `MetaDetails.ratingReference(episode)`: what a rating is attached to. */
 export type RatingMedia = {

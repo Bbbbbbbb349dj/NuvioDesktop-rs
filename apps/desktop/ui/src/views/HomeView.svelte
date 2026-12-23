@@ -1205,7 +1205,7 @@
 
   function removeContinueWatching(item: ContinueWatchingItem) {
     const request = continueWatchingDisintegrationRequests.arm(continueWatchingItemKey(item));
-    void watchProgressRemove(item.parentMetaId, item.isNextUp).catch((failure) => {
+    void watchProgressRemove(item).catch((failure) => {
       continueWatchingDisintegrationRequests.cancel(request);
       console.warn("remove progress failed", failure);
     });

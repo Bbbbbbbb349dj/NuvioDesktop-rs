@@ -339,6 +339,7 @@ mod tests {
                     ..TrackingMutationResolution::default()
                 })
                 .collect(),
+            added_count: 0,
         }
     }
 

@@ -17,12 +17,68 @@ pub struct TitleWatched {
     pub poster_watched: bool,
     /// One for each of the title's videos, in their order.
     pub episodes: Vec<EpisodeWatched>,
+    /// The title has a running rewatch, so its watched episodes offer to be watched again.
+    pub has_active_rewatch: bool,
 }
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EpisodeWatched {
     pub watched: bool,
     pub progress_fraction: Option<f32>,
+    pub rewatched: bool,
+}
+
+/// What became of writing or removing the rewatch of an episode.
+pub use crate::simkl_tracking::EpisodeRewatchOutcome;
+/// The answer to "start a rewatch?".
+pub use nuvio_trackers::simkl::rewatch::RewatchAnswer;
+
+/// Rewatches, which only Simkl keeps.
+impl Profile {
+    /// The running rewatch of a title.
+    pub fn rewatch_of(&self, title: &str) -> Option<nuvio_trackers::rewatch::RewatchRunPosition> {
+        crate::simkl_tracking::rewatch_of(&self.app, &self.api, title).map(|(run, _)| run)
+    }
+    /// Writes an episode into the running rewatch, or takes it out. The original watch stays.
+    pub async fn set_episode_rewatched(
+        &self,
+        meta: &MetaDetails,
+        episode: &nuvio_core::meta::MetaVideo,
+        rewatched: bool,
+    ) -> EpisodeRewatchOutcome {
+        use crate::simkl_tracking::{episode_mark_rewatched, episode_unmark_rewatched};
+        let media = crate::tracking_ratings::RatingMedia {
+            video_id: Some(episode.id.clone()),
+            season: episode.season,
+            episode: episode.episode,
+            episode_title: Some(episode.title.clone()),
+            ..Self::rated(meta)
+        };
+        let done = if rewatched {
+            episode_mark_rewatched(self.app(), self.api(), media).await
+        } else {
+            episode_unmark_rewatched(self.app(), self.api(), media).await
+        };
+        done.unwrap_or(EpisodeRewatchOutcome::Failed)
+    }
+    /// Waits for the answer to "start a rewatch?" when a title finished a while ago is opened again,
+    /// `percent` in. It returns at once when there is nothing to ask.
+    pub async fn prepare_playback(
+        &self,
+        playing: &nuvio_trackers::WatchProgressPlaybackSession,
+        percent: f64,
+    ) {
+        crate::simkl_tracking::prepare_playback(&self.app, &self.api, &self.playing(playing), percent).await;
+    }
+    pub fn rewatch_question_open(&self) -> bool {
+        crate::simkl_tracking::rewatch_question_open(self.app(), self.api())
+    }
+    pub fn rewatch_question_shown(&self) {
+        crate::simkl_tracking::rewatch_question_shown(self.app(), self.api());
+    }
+    pub fn answer_rewatch(&self, answer: RewatchAnswer) {
+        crate::simkl_tracking::rewatch_question_answer(self.app(), self.api(), answer);
+    }
 }
 
 impl Profile {

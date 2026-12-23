@@ -37,7 +37,9 @@
       ? t("tracking_source_simkl")
       : ratingState.provider === "MDBLIST"
         ? t("tracking_source_mdblist")
-        : (ratingState.provider ?? ""),
+        : ratingState.provider === "TRAKT"
+          ? t("source_trakt")
+          : "",
   );
 
   async function submit(rating: number | null) {

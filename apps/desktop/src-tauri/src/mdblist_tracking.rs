@@ -407,6 +407,7 @@ async fn load_mapping(
                             episode: number,
                             title: episode.name,
                             video_id: None,
+                            aired_at_ms: None,
                         })
                     })
                     .collect()
@@ -911,10 +912,10 @@ async fn history_write(app: &AppHandle, api: &Arc<ApiState>, items: &[WatchedIte
     let mut history = Vec::with_capacity(items.len());
     for item in items {
         let media = to_mdblist_numbering(app, api, watched_reference(item), &projection).await;
-        history.push(TrackingHistoryItem {
+        history.push(TrackingHistoryItem::new(
             media,
-            watched_at_epoch_ms: (!remove).then_some(item.marked_at_epoch_ms),
-        });
+            (!remove).then_some(item.marked_at_epoch_ms),
+        ));
     }
     match change_history(app, &bound, scope, history, remove).await {
         Ok(result) if !result.is_complete() => {

@@ -303,6 +303,7 @@ impl Player {
             },
             false,
         );
+        a.stream_page.goes_on = true;
         a.stream_filter = None;
         a.stream_groups.clone_from(&state.groups);
         self.follow_streams(data, meta.clone(), video.to_owned(), false, None, cx);

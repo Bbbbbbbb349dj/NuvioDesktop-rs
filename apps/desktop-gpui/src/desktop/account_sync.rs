@@ -87,6 +87,7 @@ impl Player {
         rt().spawn(async move {
             if guest {
                 data.tracking().history_read();
+                data.tracking().library_read();
             }
             // Old plugin repositories are updated once for a profile.
             let _ = data.plugin_repositories().open().await;
@@ -108,6 +109,10 @@ impl Player {
                         v.show_speech_model();
                         cx.notify();
                     });
+                    continue;
+                }
+                if let Event::Rewatch(open) = event {
+                    let _ = this.update(cx, |v, cx| v.ask_rewatch(open, cx));
                     continue;
                 }
                 if let Event::Attempt | Event::Tuning = event {
@@ -198,6 +203,7 @@ impl Player {
                 | Event::Tuning
                 | Event::Usenet
                 | Event::Outcomes
+                | Event::Rewatch(_)
                 | Event::Ratings
                 | Event::Speech
                 | Event::Debrid

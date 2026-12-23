@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use nuvio_trackers::trakt_episode_mapping::{
-    self as rules, EpisodeMappingEntry, addon_episode_entries, has_same_season_structure,
+    self as rules, AddonEpisodeResolution, EpisodeMappingEntry, TraktEpisodeResolution,
+    addon_episode_entries, has_same_season_numbers, has_same_season_structure,
 };
 use tokio::sync::OnceCell;
 
@@ -117,7 +118,7 @@ impl TraktEpisodeMapping {
             .clone()
     }
 
-    /// `getTraktEpisodes`: `/shows/{id}/seasons?extended=episodes`; a failed request is not
+    /// `getTraktEpisodes`: `/shows/{id}/seasons?extended=full,episodes`; a failed request is not
     /// cached.
     async fn trakt_episodes(&self, api: &ApiState, show_lookup_id: &str) -> Vec<EpisodeMappingEntry> {
         let cell = cell(&self.trakt_episodes, show_lookup_id);
@@ -129,7 +130,7 @@ impl TraktEpisodeMapping {
                         api.addon_client().http(),
                         &token,
                         "GET",
-                        &format!("/shows/{show_lookup_id}/seasons?extended=episodes"),
+                        &format!("/shows/{show_lookup_id}/seasons?extended=full,episodes"),
                         nuvio_trackers::trakt_progress::TRAKT_WATCHED_MAX_RESPONSE_BODY_BYTES,
                     )
                     .await
@@ -143,9 +144,8 @@ impl TraktEpisodeMapping {
         result.cloned().unwrap_or_default()
     }
 
-    /// `resolveAddonEpisodeMapping`: the addon numbering of a Trakt episode, when the two
-    /// numberings differ (Trakt → addon).
-    pub async fn resolve_addon_episode_mapping(
+    /// `resolveAddonEpisode`: the addon number of a Trakt episode (Trakt → addon).
+    pub async fn resolve_addon_episode(
         &self,
         api: &ApiState,
         content_id: &str,
@@ -153,10 +153,13 @@ impl TraktEpisodeMapping {
         season: Option<i32>,
         episode: Option<i32>,
         episode_title: Option<&str>,
-    ) -> Option<EpisodeMappingEntry> {
-        let (season, episode) = (season?, episode?);
-        let content_id = Some(content_id).filter(|id| !id.trim().is_empty())?;
-        let content_type = Some(content_type).filter(|kind| !kind.trim().is_empty())?;
+    ) -> AddonEpisodeResolution {
+        let (Some(season), Some(episode)) = (season, episode) else {
+            return AddonEpisodeResolution::Unchanged;
+        };
+        if content_id.trim().is_empty() || content_type.trim().is_empty() {
+            return AddonEpisodeResolution::Unchanged;
+        }
         let key = format!(
             "reverse|{}|{}|{season}|{episode}|{}",
             content_type.trim().to_lowercase(),
@@ -171,34 +174,38 @@ impl TraktEpisodeMapping {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&key)
         {
-            return Some(mapped.clone());
+            return AddonEpisodeResolution::Mapped(mapped.clone());
         }
         let addon = self.addon_episodes(api, content_id, content_type).await;
         if addon.is_empty() {
-            return None;
+            return AddonEpisodeResolution::Unavailable;
         }
-        let lookup = rules::resolve_show_lookup_id(Some(content_id), None)?;
+        let Some(lookup) = rules::resolve_show_lookup_id(Some(content_id), None) else {
+            return AddonEpisodeResolution::Unchanged;
+        };
         let trakt = self.trakt_episodes(api, &lookup).await;
         if trakt.is_empty() {
-            return None;
+            return AddonEpisodeResolution::Unavailable;
         }
         let addon_has_episode = addon
             .iter()
             .any(|entry| entry.season == season && entry.episode == episode);
-        if addon_has_episode && has_same_season_structure(&addon, &trakt) {
-            return None;
+        if addon_has_episode && has_same_season_numbers(&addon, &trakt) {
+            return AddonEpisodeResolution::Unchanged;
         }
-        let mapped =
-            rules::reverse_remap_episode_by_title_or_index(season, episode, episode_title, &addon, &trakt)?;
+        let Some(mapped) =
+            rules::reverse_remap_episode_by_title_or_index(season, episode, episode_title, &addon, &trakt)
+        else {
+            return AddonEpisodeResolution::Unchanged;
+        };
         self.reverse_mappings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key, mapped.clone());
-        Some(mapped)
+        AddonEpisodeResolution::Mapped(mapped)
     }
 
-    /// `resolveEpisodeMapping`: the Trakt numbering of an addon episode, when the two
-    /// numberings differ (addon → Trakt).
+    /// `resolveEpisodeMapping`: the Trakt number of an addon episode, when it is another one.
     #[allow(clippy::too_many_arguments)]
     pub async fn resolve_episode_mapping(
         &self,
@@ -210,11 +217,44 @@ impl TraktEpisodeMapping {
         episode: Option<i32>,
         episode_title: Option<&str>,
     ) -> Option<EpisodeMappingEntry> {
-        let content_id = content_id.map(str::trim).filter(|id| !id.is_empty())?;
+        match self
+            .resolve_trakt_episode(
+                api,
+                content_id,
+                content_type,
+                video_id,
+                season,
+                episode,
+                episode_title,
+            )
+            .await
+        {
+            TraktEpisodeResolution::Mapped(entry) => Some(entry),
+            TraktEpisodeResolution::Unchanged | TraktEpisodeResolution::Unavailable => None,
+        }
+    }
+
+    /// `resolveTraktEpisode`: the Trakt number of an addon episode (addon → Trakt).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn resolve_trakt_episode(
+        &self,
+        api: &ApiState,
+        content_id: Option<&str>,
+        content_type: Option<&str>,
+        video_id: Option<&str>,
+        season: Option<i32>,
+        episode: Option<i32>,
+        episode_title: Option<&str>,
+    ) -> TraktEpisodeResolution {
+        let content_id = content_id.map(str::trim).filter(|id| !id.is_empty());
         let content_type = content_type
             .map(|kind| kind.trim().to_lowercase())
-            .filter(|kind| !kind.is_empty())?;
-        let (season, episode) = (season?, episode?);
+            .filter(|kind| !kind.is_empty());
+        let (Some(content_id), Some(content_type), Some(season), Some(episode)) =
+            (content_id, content_type, season, episode)
+        else {
+            return TraktEpisodeResolution::Unchanged;
+        };
         let key = format!(
             "{content_type}|{content_id}|{}|{season}|{episode}",
             video_id.map(str::trim).unwrap_or_default()
@@ -225,23 +265,37 @@ impl TraktEpisodeMapping {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&key)
         {
-            return Some(mapped.clone());
+            return TraktEpisodeResolution::Mapped(mapped.clone());
         }
         let addon = self.addon_episodes(api, content_id, &content_type).await;
         if addon.is_empty() {
-            return None;
+            return TraktEpisodeResolution::Unavailable;
         }
-        let lookup = rules::resolve_show_lookup_id(Some(content_id), video_id)?;
+        let Some(lookup) = rules::resolve_show_lookup_id(Some(content_id), video_id) else {
+            return TraktEpisodeResolution::Unchanged;
+        };
         let trakt = self.trakt_episodes(api, &lookup).await;
-        if trakt.is_empty() || has_same_season_structure(&addon, &trakt) {
-            return None;
+        if trakt.is_empty() {
+            return TraktEpisodeResolution::Unavailable;
         }
-        let mapped =
-            rules::remap_episode_by_title_or_index(season, episode, video_id, episode_title, &addon, &trakt)?;
+        if has_same_season_structure(&addon, &trakt) {
+            return TraktEpisodeResolution::Unchanged;
+        }
+        let Some(mapped) = rules::remap_episode_by_title_or_index(
+            season,
+            episode,
+            video_id,
+            episode_title,
+            &addon,
+            &trakt,
+            has_same_season_numbers(&addon, &trakt),
+        ) else {
+            return TraktEpisodeResolution::Unavailable;
+        };
         self.mappings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key, mapped.clone());
-        Some(mapped)
+        TraktEpisodeResolution::Mapped(mapped)
     }
 }

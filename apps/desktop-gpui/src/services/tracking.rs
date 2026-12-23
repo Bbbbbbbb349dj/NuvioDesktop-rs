@@ -32,6 +32,8 @@ pub(crate) enum Event {
     Usenet,
     /// A Usenet release played, or failed for good.
     Outcomes,
+    /// "Start a rewatch?" is asked before a playback, or was answered.
+    Rewatch(bool),
     /// Something could not be done, by the name of its text.
     Toast(&'static str),
     /// What another player waits for before it opens a stream.
@@ -112,6 +114,7 @@ fn event(name: &str, payload: &serde_json::Value) -> Option<Event> {
         "plugins-state" => return Some(Event::Plugins),
         "usenet-tune-progress" => return Some(Event::Tuning),
         "usenet-stats" | "usenet-indexer-status" | "usenet-startup-report" => return Some(Event::Usenet),
+        "simkl-rewatch-question" => return Some(Event::Rewatch(payload.as_bool() == Some(true))),
         "usenet-outcomes" => return Some(Event::Outcomes),
         "servers-toast" => {
             const FAILED: &str = "servers_watched_failed";

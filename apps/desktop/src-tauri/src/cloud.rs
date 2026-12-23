@@ -19,7 +19,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::async_runtime::JoinHandle;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+
+/// A selected profile's Nuvio library has been pulled, or will not be.
+pub(crate) const EVENT_LIBRARY_PULLED: &str = "library-pulled";
 
 const PUSH_DEBOUNCE: Duration = Duration::from_millis(500);
 /// `CollectionSyncService.PUSH_DEBOUNCE_MS`: collections push 1.5 s after the last change.
@@ -59,6 +62,9 @@ struct Inner {
     activity_done: Option<(Token, Instant)>,
     /// `completedInitialPull`: the Home layout pushes only after its first pull.
     home_ready: Option<Token>,
+    /// The selected profile, and whether a pull of its Nuvio library has answered since it was
+    /// selected: the library status automation waits for it (REV-02, port only).
+    library_gate: Option<(i32, bool)>,
     /// `cachedSharedSettings`: the remote blob, merged under the local keys on push.
     home_remote: Option<(Token, Value)>,
     /// The last pulled (or pushed) profile settings blob; pushes start from it so the sections
@@ -154,10 +160,19 @@ impl CloudSync {
     /// `pullAllForProfile` (+ `startPeriodicNuvioSyncPull`): ignored when a full pull of this
     /// profile is running or finished less than 10 s ago.
     pub fn pull_profile(&self, app: &AppHandle) {
+        // Before anything waits: the status automation must not run ahead of this pull.
+        let selected = app.state::<Shell>().active().map(|api| api.profile());
+        if let Some(profile) = selected {
+            self.await_library(profile);
+        }
         let inner = Arc::clone(&self.inner);
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let Some((accounts, api, token)) = context(&app).await else {
+                // No account: no pull will come.
+                if let Some(profile) = selected {
+                    app.state::<CloudSync>().library_answered(&app, profile);
+                }
                 return;
             };
             let mut guard = inner.lock().expect("cloud sync");
@@ -170,6 +185,11 @@ impl CloudSync {
                 .as_ref()
                 .is_some_and(|(done, at)| done == &token && at.elapsed() < FULL_MIN_INTERVAL);
             if running || fresh {
+                drop(guard);
+                if fresh {
+                    // That pull brought the library moments ago.
+                    app.state::<CloudSync>().library_answered(&app, token.profile);
+                }
                 return;
             }
             abort(guard.full.take());
@@ -188,6 +208,37 @@ impl CloudSync {
                 guard.periodic = Some((token, periodic));
             }
         });
+    }
+
+    /// A newly selected profile: its Nuvio library counts as not pulled until a pull answers.
+    /// Selecting the same profile again keeps what is known.
+    pub(crate) fn await_library(&self, profile: i32) {
+        let mut inner = self.inner.lock().expect("cloud sync");
+        if inner.library_gate.is_none_or(|(selected, _)| selected != profile) {
+            inner.library_gate = Some((profile, false));
+        }
+    }
+
+    /// A pull of `profile`'s Nuvio library succeeded or failed, or none will be made.
+    pub(crate) fn library_answered<R: Runtime>(&self, app: &AppHandle<R>, profile: i32) {
+        let first = {
+            let mut inner = self.inner.lock().expect("cloud sync");
+            let waiting = inner.library_gate == Some((profile, false));
+            if waiting {
+                inner.library_gate = Some((profile, true));
+            }
+            waiting
+        };
+        if first {
+            let _ = app.emit(EVENT_LIBRARY_PULLED, ());
+        }
+    }
+
+    /// Whether the Nuvio library `api` reads is still waiting for its first pull. A provider's
+    /// library is never pulled into it, so nothing is waited for while one is the source.
+    pub(crate) fn library_awaited(&self, api: &ApiState) -> bool {
+        let waiting = self.inner.lock().expect("cloud sync").library_gate == Some((api.profile(), false));
+        waiting && library_is_local(api)
     }
 
     /// `requestForegroundPull`: the library, 2.5 s after the window returns, at most every
@@ -718,10 +769,13 @@ async fn pull_library(
         crate::simkl_library::refresh(app, api, automatic).await;
         return Ok(false);
     }
-    accounts
+    let pulled = accounts
         .pull_library(api.database(), token.profile)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string());
+    // Success or failure: the status automation may run from here on.
+    app.state::<CloudSync>().library_answered(app, token.profile);
+    pulled
 }
 
 /// `WatchProgressSourceCoordinator.refreshActiveSource` for the Nuvio source: a snapshot on a

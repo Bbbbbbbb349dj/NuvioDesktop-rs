@@ -30,6 +30,11 @@ pub async fn player_open(
 ) -> Result<PlayerOpenResponse, String> {
     if let Some(progress) = request.progress.as_mut() {
         progress.profile_id = session.profile();
+        // `trackersPrepared`: the player surface waits for the answer to "start a rewatch?". Only the
+        // opened title is asked about, not the episodes the player moves on to.
+        let media = crate::mdblist_tracking::playback_reference(progress);
+        let percent = f64::from(request.start_progress_fraction.unwrap_or(0.0)) * 100.0;
+        crate::simkl_tracking::prepare_playback(&app, &session.shared(), &media, percent).await;
     }
     blocking(app, move |app| app.state::<PlayerHost>().open(app, request)).await
 }

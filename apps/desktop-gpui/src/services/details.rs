@@ -13,6 +13,10 @@ pub(crate) struct DetailsState {
     pub season_text_mode: bool,
     pub watched: bool,
     pub watched_episodes: std::collections::HashSet<String>,
+    /// The ones a running rewatch has covered.
+    pub rewatched_episodes: std::collections::HashSet<String>,
+    /// The title is being watched again, on Simkl.
+    pub rewatching: bool,
     pub target: Option<String>,
     /// The episode the play button opens and whether it resumes, follows or starts there.
     pub series_action: Option<SeriesPrimaryAction>,
@@ -29,10 +33,14 @@ impl Data {
         let entries = self.shown_progress()?;
         let title = self.tracking().title_watched(m);
         let mut watched_episodes = std::collections::HashSet::new();
+        let mut rewatched_episodes = std::collections::HashSet::new();
         let mut episode_progress = std::collections::HashMap::new();
         for (video, episode) in m.videos.iter().zip(&title.episodes) {
             if episode.watched {
                 watched_episodes.insert(video.id.clone());
+            }
+            if episode.rewatched {
+                rewatched_episodes.insert(video.id.clone());
             }
             if let Some(fraction) = episode.progress_fraction.filter(|part| part.is_finite()) {
                 episode_progress.insert(video.id.clone(), fraction);
@@ -64,6 +72,7 @@ impl Data {
                 self.continue_preferences()?.up_next_from_furthest_episode,
                 false,
                 true,
+                self.tracking().rewatch_of(&m.id).as_ref(),
             )
         } else {
             None
@@ -97,6 +106,8 @@ impl Data {
             season_text_mode,
             watched: title.poster_watched,
             watched_episodes,
+            rewatched_episodes,
+            rewatching: title.has_active_rewatch,
             target,
             series_action,
             movie_resume,

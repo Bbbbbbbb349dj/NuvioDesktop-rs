@@ -38,6 +38,7 @@ import { appIconSelect, appIconState, playerClose } from "./lib/api";
   import { registerEscapeBase, unregisterEscapeBase } from "./lib/escapeShortcut";
   import { focusNavigationZone, onRouteChanged } from "./lib/desktopSpatialNav";
   import { startWatchedPosters } from "./lib/watched.svelte";
+  import RewatchPromptHost from "./lib/RewatchPromptHost.svelte";
   import TrackingMembershipRemovalConfirmationHost from "./lib/TrackingMembershipRemovalConfirmationHost.svelte";
   import TrackingListPickerDialog from "./lib/TrackingListPickerDialog.svelte";
   import PosterActionsHost from "./lib/PosterActionsHost.svelte";
@@ -50,6 +51,7 @@ import { appIconSelect, appIconState, playerClose } from "./lib/api";
   import {
     addonInitialize,
     discordPresencePublish,
+    libraryStatusEnsureStarted,
     metaFetch,
     metaOpenId,
     serversCollectionTarget,
@@ -403,6 +405,9 @@ import { appIconSelect, appIconState, playerClose } from "./lib/api";
   // `requestForegroundRefresh()` whenever the window becomes active (`AppForegroundMonitor`).
   onMount(() => {
     ensureNetworkStatusStarted();
+    // `LibraryStatusAutomation.ensureStarted()`: here and not at launch, so no status is written
+    // before a profile is chosen.
+    void libraryStatusEnsureStarted().catch((failure) => console.warn("library statuses not started", failure));
     // `MainAppContent`: `remember { AddonRepository.initialize() }`.
     void addonInitialize().catch((failure) => console.warn("addon initialize failed", failure));
     void reloadCustomPosterSettings();
@@ -1238,6 +1243,7 @@ import { appIconSelect, appIconState, playerClose } from "./lib/api";
          confirmation draws over the picker (`MetaDetailsScreen.kt:1927-1994`). -->
     <TrackingListPickerDialog />
     <TrackingMembershipRemovalConfirmationHost />
+    <RewatchPromptHost />
     <ControllerHintToolbar />
   </div>
 {/if}

@@ -551,7 +551,8 @@ pub(super) async fn switch_to_source(
                     .filter(|current| current.video_id == next.video_id)
                     .and_then(|current| {
                         let snapshot = host.current()?.snapshot();
-                        current.entry_at(snapshot.position_ms, snapshot.duration_ms, snapshot.ended, 0)
+                        let ended = nuvio_trackers::completion::is_finished(&snapshot, None);
+                        current.entry_at(snapshot.reached_ms(), snapshot.duration_ms, ended, 0)
                     });
                 let saved = flushed.or_else(|| {
                     super::episodes::saved_episode_progress(

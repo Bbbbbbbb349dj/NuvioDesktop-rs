@@ -385,7 +385,7 @@ fn rtw03_save_failure_shows_the_command_message() {
 /// RTW-04: with Trakt active, Remove from Continue Watching removes every listed row from the
 /// snapshot before the background deletes (`WatchProgressRepository.kt:1262-1268`), also when no
 /// row is Trakt-compatible (then nothing is sent). The removal itself is tested in
-/// `trakt_progress::tracking_reads_tests::optimistic_removal_of_listed_rows`.
+/// `nuvio_trackers::trakt_progress::tests::removed_playbacks_are_hidden_for_three_minutes`.
 #[test]
 fn rtw04_trakt_cw_removal_is_optimistic_for_every_row_first() {
     let progress = production(include_str!("watch_progress.rs"));

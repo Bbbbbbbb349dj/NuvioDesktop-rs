@@ -32,6 +32,9 @@
     detailsToggleEpisodes,
     detailsToggleWatched,
     detailsWatchedState,
+    episodeMarkRewatched,
+    episodeUnmarkRewatched,
+    type EpisodeRewatchOutcome,
     detailsPrimaryAction,
     type DetailsPrimaryAction,
     imageUrl,
@@ -1018,13 +1021,24 @@
       if (destroyed || meta !== current || episodeOverlay) return;
       const season = video.season ?? 0;
       const seasonLabel = seasonLabelOf(season);
-      const actions: PosterZoomAction[] = [
-        {
+      const actions: PosterZoomAction[] = [];
+      const rewatched = watchState?.episodes[videoIndex]?.rewatched ?? false;
+      if (state.episodeWatched && watchState?.hasActiveRewatch) {
+        actions.push({
+          icon: "refresh",
+          label: rewatched ? t("episode_mark_not_rewatched") : t("episode_mark_rewatched"),
+          onSelected: () => void toggleEpisodeRewatched(ratingMedia(current, video), rewatched),
+        });
+      }
+      // A recorded rewatch owns the episode until it is removed: only the rewatch action shows, and
+      // the original watch can be cleared once the rewatch is gone.
+      if (!rewatched) {
+        actions.push({
           icon: "checkCircle",
           label: state.episodeWatched ? t("episode_mark_unwatched") : t("episode_mark_watched"),
           onSelected: () => toggleEpisodes({ kind: "episode", videoIndex }, state.episodeWatched),
-        },
-      ];
+        });
+      }
       if (state.canMarkPrevious) {
         actions.push({
           icon: "doneAll",
@@ -1070,6 +1084,27 @@
     void detailsToggleEpisodes(meta, scope, currentlyWatched).catch((failure) =>
       console.warn("toggle episodes failed", failure),
     );
+  }
+
+  const REWATCH_MESSAGES: Record<EpisodeRewatchOutcome, string | null> = {
+    marked: "detail_episode_marked_rewatched",
+    unmarked: "detail_episode_marked_not_rewatched",
+    tooSoon: "detail_rewatch_too_soon",
+    notRecorded: "detail_rewatch_not_recorded",
+    failed: "detail_rewatch_update_failed",
+    pending: null,
+  };
+
+  /** `EpisodeRewatchActions`: writes or removes the Simkl rewatch of a watched episode. */
+  async function toggleEpisodeRewatched(media: RatingMedia, rewatched: boolean) {
+    try {
+      const outcome = await (rewatched ? episodeUnmarkRewatched(media) : episodeMarkRewatched(media));
+      const message = REWATCH_MESSAGES[outcome];
+      if (message) showToast(t(message));
+    } catch (failure) {
+      console.warn("episode rewatch failed", failure);
+      showToast(t("detail_rewatch_update_failed"));
+    }
   }
 
   function playEpisode(video: MetaVideo, options?: { startFromBeginning?: boolean; manual?: boolean }) {
@@ -1254,7 +1289,9 @@
           ? seriesPrimaryActionLabel(seriesPlayAction)
           : meta?.type !== "series" && !hasEpisodes && primaryAction?.movieResume
             ? t("action_resume")
-            : t("action_play"),
+            : meta?.type !== "series" && !hasEpisodes && watchState?.posterWatched
+              ? t("action_watch_again")
+              : t("action_play"),
   );
   const onPrimaryPlayLongClick = $derived(
     !shufflePoolEmpty && showManualPlayOption && playbackCheck.canStream

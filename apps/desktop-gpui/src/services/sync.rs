@@ -291,7 +291,12 @@ impl Session {
         self.report();
         let link = &self.link;
         let (library, progress, watched, home, collections, plugins) = tokio::join!(
-            self.library.first(link),
+            async {
+                let library = self.library.first(link).await;
+                // Also when it could not be read: nothing waits for it from here on.
+                link.data.tracking().library_read();
+                library
+            },
             self.progress.first(link),
             self.watched.first(link),
             self.home.first(link),

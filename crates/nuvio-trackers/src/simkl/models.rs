@@ -5,6 +5,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::rewatch::RewatchRunPosition;
 pub use crate::tracking::SimklAnimeIdPreference;
 
 /// `SimklMediaType`.
@@ -189,6 +190,14 @@ pub struct SimklLibraryEntry {
     #[serde(rename = "anime_type", skip_serializing_if = "Option::is_none")]
     pub anime_type: Option<String>,
     pub seasons: Vec<SimklSeason>,
+    /// The rewatch sidecar row Simkl returns next to the canonical row when a read asks for
+    /// rewatches: it holds the episodes of that viewing, the canonical row never moves.
+    #[serde(rename = "is_rewatch", skip_serializing_if = "std::ops::Not::not")]
+    pub is_rewatch: bool,
+    #[serde(rename = "rewatch_id", skip_serializing_if = "Option::is_none")]
+    pub rewatch_id: Option<i64>,
+    #[serde(rename = "rewatch_status", skip_serializing_if = "Option::is_none")]
+    pub rewatch_status: Option<String>,
 }
 
 impl SimklLibraryEntry {
@@ -363,16 +372,10 @@ impl SimklPlaybackSession {
     }
 }
 
-fn schema_version_default() -> i32 {
-    1
-}
-
 /// `SimklSyncSnapshot`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SimklSyncSnapshot {
-    #[serde(default = "schema_version_default")]
-    pub schema_version: i32,
     pub is_initialized: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watermark: Option<String>,
@@ -380,25 +383,18 @@ pub struct SimklSyncSnapshot {
     pub activities: Option<SimklActivities>,
     pub entries: Vec<SimklLibraryEntry>,
     pub playback: Vec<SimklPlaybackSession>,
+    /// The runs of the account's rewatch sessions. Not part of `entries`: a session shares the show
+    /// with its canonical row, whose watch position it must not replace.
+    pub rewatch_runs: Vec<RewatchRunPosition>,
+    /// The running sessions the runs come from, kept so a change of the mode derives them again.
+    pub rewatch_sessions: Vec<SimklLibraryEntry>,
+    /// Whether `rewatch_sessions` is the whole set the account holds. While it is not, a sync reads
+    /// the sessions in full instead of a delta that would never mention the old ones.
+    pub rewatch_sessions_complete: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_synced_at_epoch_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_checked_at_epoch_ms: Option<i64>,
-}
-
-impl Default for SimklSyncSnapshot {
-    fn default() -> Self {
-        Self {
-            schema_version: 1,
-            is_initialized: false,
-            watermark: None,
-            activities: None,
-            entries: Vec::new(),
-            playback: Vec::new(),
-            last_synced_at_epoch_ms: None,
-            last_checked_at_epoch_ms: None,
-        }
-    }
 }
 
 /// `SimklSyncUiState`.
@@ -454,7 +450,7 @@ mod tests {
         let json = serde_json::to_string(&snapshot).unwrap();
         assert_eq!(
             json,
-            r#"{"schemaVersion":1,"isInitialized":true,"watermark":"2026-01-01T00:00:00Z","entries":[{"mediaType":"movies","status":"plantowatch","watched_episodes_count":0,"total_episodes_count":0,"not_aired_episodes_count":0,"movie":{"ids":{}},"seasons":[]}],"playback":[]}"#
+            r#"{"isInitialized":true,"watermark":"2026-01-01T00:00:00Z","entries":[{"mediaType":"movies","status":"plantowatch","watched_episodes_count":0,"total_episodes_count":0,"not_aired_episodes_count":0,"movie":{"ids":{}},"seasons":[]}],"playback":[],"rewatchRuns":[],"rewatchSessions":[],"rewatchSessionsComplete":false}"#
         );
         assert_eq!(
             serde_json::from_str::<SimklSyncSnapshot>(&json).unwrap(),

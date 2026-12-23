@@ -113,15 +113,15 @@ impl Profile {
     }
     /// The minute's look at Trakt, and Nuvio's own lists following what is watched.
     fn start_background(&self) {
-        let started = crate::async_runtime::kept(|| {
-            crate::trakt_progress::start_poller(&self.app);
-            crate::library_status::start(&self.app);
+        let mut background = self.background.lock().unwrap_or_else(PoisonError::into_inner);
+        if !background.is_empty() {
+            return;
+        }
+        *background = crate::async_runtime::kept(|| {
+            crate::trakt_sync::start_periodic(&self.app);
+            crate::library_status::library_status_ensure_started(self.app());
             crate::calendar::start_release_alert_refresh(&self.app);
         });
-        let mut background = self.background.lock().unwrap_or_else(PoisonError::into_inner);
-        for task in std::mem::replace(&mut *background, started) {
-            task.abort();
-        }
     }
     /// Reads the source in use once per change of source.
     pub async fn follow_source(&self) {
@@ -166,6 +166,14 @@ impl Profile {
     pub fn history_read(&self) {
         self.history_read.store(true, Ordering::Relaxed);
     }
+    /// Nuvio's library was read from the account, or could not be, or the profile has no account.
+    /// Until then nothing in it follows what is watched: a title removed on another device would
+    /// come back.
+    pub fn library_read(&self) {
+        self.app
+            .state::<crate::cloud::CloudSync>()
+            .library_answered(&self.app);
+    }
     pub(crate) fn has_read_history(&self) -> bool {
         self.history_read.load(Ordering::Relaxed)
     }
@@ -197,7 +205,7 @@ impl Profile {
     pub async fn clear_watching_cache(&self) -> Result<(), String> {
         crate::watch_progress::watch_progress_clear_cache(self.app(), self.api()).await?;
         if crate::trakt_progress::is_active(&self.api) {
-            crate::trakt_progress::invalidate_and_refresh(&self.app, &self.api).await;
+            crate::trakt_progress::refresh(&self.app, &self.api, true).await;
         } else {
             crate::watch_progress::refresh_provider_source(&self.app, &self.api, true).await;
         }
@@ -294,9 +302,24 @@ impl Profile {
         let (title, video) = (title.to_owned(), video.to_owned());
         crate::watched::continue_watching_mark_watched(self.app(), self.api(), title, video).await
     }
-    /// Takes a title out of Continue Watching.
-    pub async fn remove_card(&self, title: &str, next_up: bool) -> Result<(), String> {
-        crate::watch_progress::watch_progress_remove(self.app(), self.api(), title.to_owned(), next_up).await
+    /// Takes a title out of Continue Watching. `follows` is the episode a next-up card comes after,
+    /// which tells the card of a rewatch: its session closes then.
+    pub async fn remove_card(
+        &self,
+        title: &str,
+        next_up: bool,
+        follows: (Option<i32>, Option<i32>),
+    ) -> Result<(), String> {
+        let title = title.to_owned();
+        crate::watch_progress::watch_progress_remove(
+            self.app(),
+            self.api(),
+            title,
+            next_up,
+            follows.0,
+            follows.1,
+        )
+        .await
     }
 
     /// `upsertPlaybackProgress`, and `flushPlaybackProgress` when `flush` says so.

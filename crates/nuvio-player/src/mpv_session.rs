@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use nuvio_core::media_source::is_allowed_player_source_in;
 use nuvio_core::player::events;
 use nuvio_core::{
-    DecoderPriority, MpvTrack, PlayerError, PlayerEvent, PlayerInitConfig, PlayerPlaybackSnapshot,
-    ResizeMode, SubtitleAppearance, SubtitleStyle,
+    DecoderPriority, MpvTrack, PLAYBACK_END_TOLERANCE_MS, PlayerError, PlayerEvent, PlayerInitConfig,
+    PlayerPlaybackSnapshot, ResizeMode, SubtitleAppearance, SubtitleStyle, reached_position_ms,
 };
 
 use crate::mpv_ffi::{
@@ -327,6 +327,70 @@ pub fn compute_is_loading(
     !file_ready || (core_idle && !paused && !ended) || paused_for_cache
 }
 
+/// How long a seek may take to reach mpv's playback loop: until then mpv can still show the old
+/// position.
+const SEEK_SETTLE: Duration = Duration::from_secs(1);
+
+/// How near the duration mpv's position is the end itself.
+const VERY_END_MS: i64 = 500;
+
+/// Where a file has played, to tell its real end from a read that failed for good (REV-05). mpv
+/// reports the end of the file for both, and after a seek that never landed it gives the duration as
+/// the position.
+#[derive(Debug, Default)]
+struct PlayedPosition {
+    has_played: bool,
+    /// The last position played, or the start of a file that has not played yet.
+    position_ms: i64,
+    /// The last seek, until it shows a frame.
+    seek: Option<(i64, Instant)>,
+}
+
+impl PlayedPosition {
+    fn starting_at(position_ms: i64) -> Self {
+        Self {
+            position_ms,
+            ..Self::default()
+        }
+    }
+
+    fn seek_to(&mut self, target_ms: i64, now: Instant) {
+        self.seek = Some((target_ms, now));
+        if !self.has_played {
+            // It only moves the start.
+            self.position_ms = target_ms;
+        }
+    }
+
+    /// A frame is on screen at `position_ms`. Right after a seek that can still be the old place.
+    fn showing_at(&mut self, position_ms: i64, now: Instant) {
+        if let Some((target, at)) = self.seek {
+            let is_old_place = (position_ms - self.position_ms).abs() < (position_ms - target).abs();
+            if is_old_place && now.duration_since(at) < SEEK_SETTLE {
+                return;
+            }
+        }
+        self.seek = None;
+        self.position_ms = position_ms;
+    }
+
+    /// Where the playback has got to while the last seek has shown nothing.
+    fn unlanded_seek_from_ms(&self) -> Option<i64> {
+        self.seek.map(|(target, _)| target.min(self.position_ms))
+    }
+
+    /// The position of a file that reports its end: the reported one only near the real end.
+    fn end_position_ms(&self, reported_ms: i64, duration_ms: i64) -> i64 {
+        let target = self.seek.map(|(target, _)| target);
+        let reached = reached_position_ms(self.position_ms, target, duration_ms);
+        if duration_ms - reached <= PLAYBACK_END_TOLERANCE_MS {
+            reported_ms
+        } else {
+            reached
+        }
+    }
+}
+
 /// ASS/SSA override decision (`syncSubtitleTrackOverrideLocked`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AssOverride {
@@ -440,6 +504,7 @@ pub struct MpvSession {
     applied_video_filter: Mutex<String>,
     subtitle: Mutex<SubtitleState>,
     audio_error_seen: AtomicBool,
+    played: Mutex<PlayedPosition>,
     /// `PlayerInitConfig::trusted_unc_roots` (fix review RSEC-01).
     trusted_unc_roots: Vec<String>,
 }
@@ -448,6 +513,10 @@ impl std::fmt::Debug for MpvSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MpvSession").finish_non_exhaustive()
     }
+}
+
+fn seconds_to_ms(seconds: f64) -> i64 {
+    (seconds * 1000.0).round() as i64
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -546,6 +615,9 @@ impl MpvSession {
             ),
             subtitle: Mutex::new(SubtitleState::default()),
             audio_error_seen: AtomicBool::new(false),
+            played: Mutex::new(PlayedPosition::starting_at(seconds_to_ms(
+                cfg.start_seconds().unwrap_or(0.0),
+            ))),
             trusted_unc_roots: cfg.trusted_unc_roots.clone(),
         })
     }
@@ -780,11 +852,24 @@ impl MpvSession {
     }
 
     pub fn seek_to_ms(&self, position_ms: i64) {
+        let position_ms = position_ms.max(0);
+        lock(&self.played).seek_to(position_ms, Instant::now());
         let seconds = format!("{:.6}", position_ms as f64 / 1000.0);
         self.command(&["seek", &seconds, "absolute+exact"]);
     }
 
     pub fn seek_by_ms(&self, offset_ms: i64) {
+        if self.is_ended() {
+            // mpv would step from the position it claims, which can be the end of a file it lost.
+            return self.seek_to_ms(self.playback_position().0 + offset_ms);
+        }
+        let position_ms = self.position_ms();
+        {
+            // Steps in quick succession add up, in mpv as here.
+            let mut played = lock(&self.played);
+            let from_ms = played.seek.map_or(position_ms, |(target, _)| target);
+            played.seek_to((from_ms + offset_ms).max(0), Instant::now());
+        }
         let seconds = format!("{:.6}", offset_ms as f64 / 1000.0);
         self.command(&["seek", &seconds, "relative+exact"]);
     }
@@ -841,11 +926,40 @@ impl MpvSession {
     }
 
     pub fn duration_ms(&self) -> i64 {
-        (self.f64_or("duration", 0.0) * 1000.0).round() as i64
+        seconds_to_ms(self.f64_or("duration", 0.0))
     }
 
+    /// mpv's own position.
     pub fn position_ms(&self) -> i64 {
-        (self.f64_or("time-pos", 0.0) * 1000.0).round() as i64
+        seconds_to_ms(self.f64_or("time-pos", 0.0))
+    }
+
+    /// Records where the file plays, and gives its position and whether it ended. At an end that is
+    /// where the playback got to. Both come from one reading: mpv's position of an ended file must
+    /// never pass for a played one.
+    fn playback_position(&self) -> (i64, bool) {
+        let position_ms = self.position_ms();
+        // In this order: a seek is over when it shows a frame or finds none, and then the file ended. An
+        // end that came after the position was read has not moved it yet.
+        let is_seeking = self.flag_or("seeking", true);
+        let is_ended = self.is_ended();
+        let mut played = lock(&self.played);
+        if is_ended {
+            return (played.end_position_ms(position_ms, self.duration_ms()), true);
+        }
+        if !is_seeking {
+            played.showing_at(position_ms, Instant::now());
+        }
+        if !self.flag_or("core-idle", true) {
+            played.has_played = true;
+            return (position_ms, false);
+        }
+        // mpv can be at the end of a file it lost before it says that the file ended.
+        let duration_ms = self.duration_ms();
+        if duration_ms > 0 && duration_ms - position_ms <= VERY_END_MS {
+            return (played.end_position_ms(position_ms, duration_ms), false);
+        }
+        (position_ms, false)
     }
 
     pub fn buffered_position_ms(&self) -> i64 {
@@ -916,14 +1030,21 @@ impl MpvSession {
         if !self.is_alive() {
             return PlayerPlaybackSnapshot::default();
         }
+        let (position_ms, ended) = self.playback_position();
+        let (has_played, unlanded_seek_from_ms) = {
+            let played = lock(&self.played);
+            (played.has_played, played.unlanded_seek_from_ms())
+        };
         PlayerPlaybackSnapshot {
             duration_ms: self.duration_ms(),
-            position_ms: self.position_ms(),
+            position_ms,
+            has_played,
+            unlanded_seek_from_ms: unlanded_seek_from_ms.filter(|_| !ended),
             buffered_position_ms: self.buffered_position_ms(),
             volume_level: self.volume(),
             paused: self.is_paused(),
             loading: self.is_loading(),
-            ended: self.is_ended(),
+            ended,
             speed: self.speed() as f32,
             audio_tracks: self.tracks("audio"),
             subtitle_tracks: self.tracks("sub"),
@@ -964,6 +1085,7 @@ impl MpvSession {
             log::warn!("mpv source refused: not http(s) or a local path");
             return;
         }
+        *lock(&self.played) = PlayedPosition::starting_at(start_ms.max(0));
         let start = (start_ms > 0).then(|| start_ms as f64 / 1000.0);
         if let Some(Err(error)) = self.with(|handle| load_file(handle, url, start, start_fraction)) {
             log::warn!("{error}");
@@ -1344,6 +1466,61 @@ mod tests {
             resize_mode_properties(ResizeMode::Stretch)[0],
             ("keepaspect", "no")
         );
+    }
+
+    /// REV-05: an end is judged by what was played, or by the seek that was to follow it.
+    #[test]
+    fn an_end_is_where_the_file_played_or_was_sent() {
+        const DURATION: i64 = 600_000;
+        let opened = Instant::now();
+        let at = |ms: u64| opened + Duration::from_millis(ms);
+        let mut played = PlayedPosition::starting_at(120_000);
+        assert_eq!(played.end_position_ms(DURATION, DURATION), 120_000);
+        played.showing_at(121_000, at(1_000));
+        played.has_played = true;
+        assert_eq!(played.end_position_ms(DURATION, DURATION), 121_000);
+
+        // Skipping ahead on a dead link reaches nothing, however far or often: only the last seconds
+        // may end before a position is read there.
+        for (step, target) in [300_000, 510_000, 570_000, 594_999].into_iter().enumerate() {
+            played.seek_to(target, at(2_000 + step as u64));
+            assert_eq!(played.end_position_ms(DURATION, DURATION), 121_000, "{target}");
+            assert_eq!(played.unlanded_seek_from_ms(), Some(121_000), "{target}");
+        }
+        played.seek_to(595_000, at(2_010));
+        assert_eq!(played.end_position_ms(DURATION, DURATION), DURATION);
+        // Before the end is reported, not even those.
+        assert_eq!(played.unlanded_seek_from_ms(), Some(121_000));
+        // Going back, the target is where it is, also when read just before the seek ran.
+        played.seek_to(60_000, at(2_020));
+        played.showing_at(121_100, at(2_050));
+        assert_eq!(played.end_position_ms(DURATION, DURATION), 60_000);
+
+        // A seek that lands is over at once, and the file plays on from there.
+        played.seek_to(300_000, at(2_100));
+        played.showing_at(121_200, at(2_150));
+        assert_eq!(played.unlanded_seek_from_ms(), Some(121_000));
+        played.showing_at(300_040, at(2_300));
+        assert_eq!(played.unlanded_seek_from_ms(), None);
+        assert_eq!(played.end_position_ms(DURATION, DURATION), 300_040);
+        // One that lands far from its target took a moment.
+        played.seek_to(500_000, at(3_000));
+        played.showing_at(310_000, at(4_500));
+        assert_eq!(played.end_position_ms(DURATION, DURATION), 310_000);
+
+        // The real end keeps the position mpv gives.
+        played.showing_at(599_000, at(300_000));
+        assert_eq!(played.end_position_ms(600_021, DURATION), 600_021);
+        // So does a seek onto the last seconds that ends at once.
+        played.seek_to(10_000, at(301_000));
+        played.seek_to(598_000, at(302_000));
+        assert_eq!(played.end_position_ms(600_021, DURATION), 600_021);
+
+        // Before it plays, a seek only moves the start.
+        let mut resumed = PlayedPosition::starting_at(540_000);
+        resumed.seek_to(570_000, at(0));
+        assert_eq!(resumed.end_position_ms(DURATION, DURATION), 570_000);
+        assert!(!resumed.has_played);
     }
 
     #[test]

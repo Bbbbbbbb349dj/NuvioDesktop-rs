@@ -260,6 +260,7 @@ impl Player {
         };
         let (meta, video, row) = (meta.clone(), video.to_owned(), row.clone());
         self.app().stream_page.replaced = false;
+        self.app().stream_page.goes_on = false;
         self.play_row(meta, video, row, cx);
     }
 
@@ -368,6 +369,7 @@ impl Player {
         let preparing_from_streams = matches!(&self.app().page, Page::Streams {meta, video, ..}
             if meta.id == m.id && meta.kind == m.kind && *video == vid);
         let writes = self.app().finishing.clone();
+        let goes_on = self.app().stream_page.goes_on;
         self.job(
             async move {
                 let setup = async move {
@@ -418,6 +420,10 @@ impl Player {
                         }
                         None => None,
                     };
+                    if outside.is_none() && !goes_on {
+                        let percent = f64::from(resume.progress_fraction.unwrap_or_default()) * 100.;
+                        d.tracking().prepare_playback(&s, percent).await;
+                    }
                     let tracking = outside.is_none().then(|| d.watch_playback(&s));
                     let presence_allowed = discord::allowed(&d).unwrap_or(false);
                     Ok::<_, String>((

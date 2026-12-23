@@ -680,6 +680,7 @@ mod tests {
             episode,
             title: Some(title.into()),
             video_id: None,
+            aired_at_ms: None,
         }
     }
 

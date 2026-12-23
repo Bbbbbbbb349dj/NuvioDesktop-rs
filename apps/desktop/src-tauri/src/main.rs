@@ -77,6 +77,7 @@ mod trakt;
 mod trakt_episode_mapping;
 mod trakt_library;
 mod trakt_progress;
+mod trakt_sync;
 mod trakt_watched;
 mod tray;
 mod ui_scale;
@@ -256,10 +257,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(trailer::TrailerState::new().map_err(std::io::Error::other)?);
     app.manage(trakt::TraktShell::default());
     trakt::install(app.handle());
+    app.manage(trakt_sync::TraktSyncShell::default());
     app.manage(trakt_progress::TraktProgress::default());
     app.manage(trakt_episode_mapping::TraktEpisodeMapping::default());
     app.manage(trakt_library::TraktLibrary::default());
-    trakt_progress::start_poller(app.handle());
+    trakt_sync::start_periodic(app.handle());
     calendar::start_release_alert_refresh(app.handle());
     app.manage(simkl::SimklShell::default());
     app.manage(simkl_tracking::SimklTracking::default());
@@ -281,7 +283,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(debrid::DebridShell::default());
     app.manage(servers_plex::PlexSignInSession::default());
     app.manage(servers_silo::SiloSignInSession::default());
-    library_status::start(app.handle());
+    // Started by the main content (`library_status_ensure_started`), not here.
+    app.manage(library_status::LibraryStatusAutomation::default());
 
     app.manage(window_state::WindowStateStore::open(app_data_dir(app.handle())));
     app.manage(ui_scale::UiScaleState::default());
@@ -528,12 +531,20 @@ fn main() {
             trakt::trakt_connect,
             trakt::trakt_cancel_connect,
             trakt::trakt_disconnect,
+            trakt_sync::trakt_sync_now,
             trakt::trakt_comments_set,
             trakt::trakt_comments_fetch,
             simkl::simkl_auth_state,
             simkl::simkl_connect,
             simkl::simkl_resume_authorization,
             simkl::simkl_sync_now,
+            simkl_tracking::simkl_rewatch_mode_selectable,
+            simkl_tracking::episode_mark_rewatched,
+            simkl_tracking::episode_unmark_rewatched,
+            simkl_tracking::rewatch_question_open,
+            simkl_tracking::rewatch_question_shown,
+            simkl_tracking::rewatch_question_answer,
+            library_status::library_status_ensure_started,
             source_coordinator::watch_source_ensure_started,
             source_coordinator::watch_source_refresh_active,
             tracking_ratings::tracking_rating_state,

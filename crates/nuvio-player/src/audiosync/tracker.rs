@@ -727,7 +727,7 @@ impl AudioSyncTracker {
         } else {
             0.0
         });
-        if !Self::starts_agree_cached(&local, &estimate, self.track.starts(), penalty, starts_cache) {
+        if !Self::starts_agree_cached(&local, &estimate, &self.track, penalty, starts_cache) {
             return None;
         }
         let locked = SubtitleSyncModel::new(vec![SubtitleSyncSegment::new(
@@ -1652,6 +1652,8 @@ impl AudioSyncTracker {
             strong_scenes,
         }
     }
+    /// `startsAgree`: line starts matched against where speech rises find the same offset and stand
+    /// out there. `track` is the whole subtitle; its line starts are taken here.
     fn starts_agree_cached(
         segments: &[SpeechSegment],
         estimate: &Estimate,
@@ -1661,7 +1663,7 @@ impl AudioSyncTracker {
     ) -> bool {
         let Some(fit) = cache
             .get(segments)
-            .and_then(|starts| starts.estimate(track, &[estimate.scale], None, None))
+            .and_then(|starts| starts.estimate(track.starts(), &[estimate.scale], None, None))
         else {
             return false;
         };
@@ -1669,6 +1671,8 @@ impl AudioSyncTracker {
             && (fit.shift_ms - estimate.shift_ms).abs() <= STARTS_AGREEMENT_MS
             && fit.separation >= ACCEPT_START_SEPARATION + penalty / 2.0
     }
+    /// `startsPreferRate`: line starts find the offset at this rate and score higher there than at
+    /// the rival's. `track` is the whole subtitle; its line starts are taken here.
     fn starts_prefer_rate(
         segments: &[SpeechSegment],
         estimate: &Estimate,
@@ -1678,13 +1682,13 @@ impl AudioSyncTracker {
     ) -> bool {
         let Some(own) = cache
             .get(segments)
-            .and_then(|starts| starts.estimate(track, &[estimate.scale], None, None))
+            .and_then(|starts| starts.estimate(track.starts(), &[estimate.scale], None, None))
         else {
             return false;
         };
         let other = cache
             .get(segments)
-            .and_then(|starts| starts.estimate(track, &[rival.scale], None, None))
+            .and_then(|starts| starts.estimate(track.starts(), &[rival.scale], None, None))
             .map(|fit| fit.peak)
             .unwrap_or(f64::NEG_INFINITY);
         !own.at_search_edge

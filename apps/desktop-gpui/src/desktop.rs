@@ -97,6 +97,7 @@ mod profile_switcher;
 mod rating_sheet;
 mod ratings;
 mod resume_launch;
+mod rewatch;
 mod scrollbar;
 mod series;
 mod settings;
@@ -348,6 +349,8 @@ pub struct Desktop {
     panes: scrollbar::Panes,
     stream_results: streams::Results,
     stream_groups: Vec<services::stream_search::Group>,
+    /// "Start a rewatch?" is open.
+    rewatch: Option<gpui::FocusHandle>,
     stream_search: Option<gpui::Task<()>>,
     stream_fetch: streams::status::FetchState,
     /// What a chosen result is waiting for, when it cannot be played as it is.
@@ -488,6 +491,7 @@ impl Desktop {
             panes: Default::default(),
             stream_results: Default::default(),
             stream_groups: Vec::new(),
+            rewatch: None,
             stream_search: None,
             stream_fetch: Default::default(),
             stream_opening: None,
@@ -833,6 +837,10 @@ impl Player {
         }
         if key == "escape" && self.app().native_settings.home_display_editor.is_some() {
             self.cancel_home_display_name(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if key == "escape" && self.close_rewatch(window, cx) {
             cx.stop_propagation();
             return;
         }

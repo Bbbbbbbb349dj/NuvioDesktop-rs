@@ -3654,6 +3654,7 @@ name = "nuvio-trackers"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "futures",
  "indexmap 2.14.2",
  "log",
  "nuvio-core",

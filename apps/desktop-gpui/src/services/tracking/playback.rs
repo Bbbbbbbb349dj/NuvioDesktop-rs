@@ -5,6 +5,7 @@ use crate::services::{Data, now};
 use nuvio_core::PlayerPlaybackSnapshot;
 use nuvio_trackers::{
     WatchProgressPlaybackSession,
+    completion::is_at_end,
     player_scrobbles::{PlayerScrobble, PlayerScrobbles, should_update_tracking_scrobble_after_seek},
     progress::is_short_placeholder_duration,
     tracking_media::{TrackingScrobbleAction, TrackingScrobbleEvent},
@@ -42,8 +43,9 @@ pub(crate) struct Look {
     pub(crate) hidden: bool,
 }
 
+/// How far it was played: a place that was only sought does not count.
 fn percent(p: &PlayerPlaybackSnapshot) -> f32 {
-    ((p.position_ms.max(0) as f64 / p.duration_ms.max(1) as f64) * 100.).clamp(0., 100.) as f32
+    ((p.reached_ms().max(0) as f64 / p.duration_ms.max(1) as f64) * 100.).clamp(0., 100.) as f32
 }
 
 /// What the last look at the player found.
@@ -92,15 +94,22 @@ impl Monitor {
             self.playing = false;
             self.scrobbles.pending_seek_restart = false;
             let told = !std::mem::replace(&mut self.ended, true);
-            let stop = told
-                .then(|| self.scrobbles.completion_stop(100., content_end))
+            // A source that gave nothing was no viewing, and one that broke is not at its end.
+            let at_end = is_at_end(p.position_ms, p.duration_ms);
+            let stop = (told && p.has_played)
+                .then(|| self.scrobbles.ended(percent(p), at_end, content_end))
                 .flatten();
             return (stop.into_iter().map(all).collect(), false);
         }
         self.ended = false;
         let playing = p.is_playing();
         let mut tell = Vec::new();
-        let seeked = !p.loading && self.seek(p, at);
+        let mut seeked = !p.loading && self.seek(p, at);
+        // It is told once it shows a frame, which a dead link never does.
+        if seeked && p.unlanded_seek_from_ms.is_some() {
+            self.seeked = true;
+            seeked = false;
+        }
         if seeked && should_update_tracking_scrobble_after_seek(self.scrobbles.is_active(), percent(p)) {
             let here = |s: &Self| {
                 s.scrobbles
@@ -138,7 +147,8 @@ impl Monitor {
 
     fn close(&mut self, look: &Look) -> Option<Tell> {
         let p = &look.playback;
-        if p.duration_ms <= 0 || is_short_placeholder_duration(p.duration_ms) || self.ended {
+        let nothing = p.duration_ms <= 0 || is_short_placeholder_duration(p.duration_ms);
+        if nothing || !p.has_played || self.ended {
             return None;
         }
         let stop = self.scrobbles.stop(percent(p), look.content_end)?;
@@ -252,11 +262,16 @@ mod tests {
                 paused,
                 loading: false,
                 speed: 1.,
+                has_played: true,
                 ..Default::default()
             })
         }
         fn see(&mut self, p: PlayerPlaybackSnapshot) -> Vec<(bool, TrackingScrobbleAction)> {
             self.watch(&shown(&p))
+        }
+        fn tell(&mut self, p: &PlayerPlaybackSnapshot) -> Vec<Tell> {
+            self.at += POLL;
+            self.monitor.look(&shown(p), true, self.at).0
         }
         fn watch(&mut self, look: &Look) -> Vec<(bool, TrackingScrobbleAction)> {
             self.at += POLL;
@@ -287,6 +302,7 @@ mod tests {
             duration_ms: 1_000_000,
             paused: true,
             loading: false,
+            has_played: true,
             ..Default::default()
         });
         minimised.hidden = true;
@@ -308,11 +324,64 @@ mod tests {
             duration_ms: 1_000_000,
             ended: true,
             loading: false,
+            has_played: true,
             ..Default::default()
         };
         assert_eq!(play.see(end.clone()), [(true, Stop)]);
         assert_eq!(play.see(end.clone()), []);
         assert!(play.monitor.close(&shown(&end)).is_none());
+    }
+
+    #[test]
+    fn only_what_was_played_counts() {
+        let at = |position_s: i64, ended, has_played| PlayerPlaybackSnapshot {
+            position_ms: position_s * 1_000,
+            duration_ms: 1_000_000,
+            ended,
+            has_played,
+            paused: false,
+            loading: false,
+            speed: 1.,
+            ..Default::default()
+        };
+        let told = |tell: Vec<Tell>| match tell.as_slice() {
+            [Tell::All(Stop, scrobble)] => Some(scrobble.progress_percent),
+            _ => None,
+        };
+        let started = || {
+            let mut play = Play::new();
+            play.look(100, false);
+            play
+        };
+        // The stream broke where it was, and is not at its end.
+        let mut play = started();
+        assert_eq!(told(play.tell(&at(350, true, true))), Some(35.));
+        assert_eq!(told(started().tell(&at(1_000, true, true))), Some(100.));
+        // Its source gave nothing.
+        let mut nothing = Play::new();
+        assert!(nothing.tell(&at(990, true, false)).is_empty());
+        assert!(nothing.monitor.close(&shown(&at(990, false, false))).is_none());
+        // A seek onto a link that shows nothing is not told, and it stops where it left.
+        let mut sought = started();
+        let waiting = PlayerPlaybackSnapshot {
+            unlanded_seek_from_ms: Some(101_000),
+            ..at(980, false, true)
+        };
+        for _ in 0..3 {
+            assert_eq!(sought.tell(&waiting), []);
+        }
+        let Some(Tell::All(Stop, stop)) = sought.monitor.close(&shown(&waiting)) else {
+            panic!("it was playing");
+        };
+        assert!((stop.progress_percent - 10.1).abs() < 0.01);
+        let mut landed = started();
+        let waiting = PlayerPlaybackSnapshot {
+            position_ms: 500_000,
+            ..waiting
+        };
+        assert_eq!(landed.tell(&waiting), []);
+        assert_eq!(landed.tell(&waiting), []);
+        assert_eq!(landed.look(500, false), [(false, Stop), (false, Start)]);
     }
 
     #[test]
@@ -336,6 +405,7 @@ mod tests {
             duration_ms: 1_000_000,
             loading: false,
             speed: 4.,
+            has_played: true,
             ..Default::default()
         };
         play.see(fast(105_000));
@@ -350,6 +420,7 @@ mod tests {
             position_ms: 1_000,
             duration_ms: 60_000,
             loading: false,
+            has_played: true,
             ..Default::default()
         };
         assert_eq!(play.see(clip.clone()), []);

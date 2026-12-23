@@ -16,6 +16,10 @@ use super::models::{
     SimklMediaType, SimklPlaybackSession, SimklSyncSnapshot,
 };
 use super::projections::parse_simkl_utc_epoch_ms;
+use super::rewatch::{ALLOW_REWATCH_QUERY, is_rewatch_plan_eligible};
+use super::rewatch_runs::{derive_rewatch_runs, merge_rewatch_sessions};
+use crate::rewatch::RewatchRunPosition;
+use crate::tracking::SimklRewatchMode;
 
 /// A sync failure: an API error, an undecodable body, or a changed account.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +67,24 @@ pub trait SimklSyncRemote: Send + Sync {
     fn fetch_playback(
         &self,
     ) -> impl Future<Output = Result<Vec<SimklPlaybackSession>, SimklSyncError>> + Send;
+    /// `fetchRewatchSessions`: the sessions of the shows and the anime, apart from the library read
+    /// so that no session replaces its canonical row. `date_from` pairs the read with the sync
+    /// watermark: only the changed items come back. `None` reads every item.
+    fn fetch_rewatch_sessions(
+        &self,
+        date_from: Option<&str>,
+    ) -> impl Future<Output = Result<Vec<SimklLibraryEntry>, SimklSyncError>> + Send;
+}
+
+/// `REWATCH_SESSION_TYPES`: a movie session has no episodes, so it never becomes a run.
+const REWATCH_SESSION_TYPES: [SimklMediaType; 2] = [SimklMediaType::Shows, SimklMediaType::Anime];
+
+/// The rewatch settings a sync reads at the moment it needs them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RewatchSettings {
+    pub mode: SimklRewatchMode,
+    /// The plan of the account, `None` while it was never read.
+    pub account_type: Option<String>,
 }
 
 fn decode<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, SimklSyncError> {
@@ -143,6 +165,34 @@ impl<E: SimklHttpEngine> SimklSyncRemote for SimklApiSyncRemote<E> {
             .await?;
         decode(&response.body)
     }
+
+    async fn fetch_rewatch_sessions(
+        &self,
+        date_from: Option<&str>,
+    ) -> Result<Vec<SimklLibraryEntry>, SimklSyncError> {
+        let mut sessions = Vec::new();
+        for kind in REWATCH_SESSION_TYPES {
+            let mut request = SimklApiRequest::new(
+                SimklHttpMethod::Get,
+                format!("/sync/all-items/{}", kind.api_value()),
+            );
+            request.query = [
+                Some(("extended", "full_anime_seasons")),
+                Some(("episode_tvdb_id", "yes")),
+                Some(ALLOW_REWATCH_QUERY),
+                Some(("episode_watched_at", "yes")),
+                Some(("language", "en")),
+                date_from.map(|value| ("date_from", value)),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect();
+            let response = self.client.execute(&request).await?;
+            sessions.extend(decode_all_items(&response.body)?.entries_for(kind));
+        }
+        Ok(sessions)
+    }
 }
 
 /// `SimklSyncEngine.synchronize`.
@@ -150,13 +200,15 @@ pub async fn synchronize<R: SimklSyncRemote>(
     remote: &R,
     current: &SimklSyncSnapshot,
     preference: SimklAnimeIdPreference,
+    rewatch: &(dyn Fn() -> RewatchSettings + Send + Sync),
+    force_rewatch_read: bool,
     now: &(dyn Fn() -> i64 + Send + Sync),
 ) -> Result<SimklSyncSnapshot, SimklSyncError> {
     if !current.is_initialized {
-        return initial_sync(remote, preference, now).await;
+        return initial_sync(remote, preference, rewatch, now).await;
     }
     let activities = remote.fetch_activities().await?;
-    if activities.all == current.watermark {
+    if activities.all == current.watermark && !force_rewatch_read && current.rewatch_sessions_complete {
         return Ok(SimklSyncSnapshot {
             activities: Some(activities),
             last_checked_at_epoch_ms: Some(now()),
@@ -164,7 +216,7 @@ pub async fn synchronize<R: SimklSyncRemote>(
         });
     }
     let Some(watermark) = current.watermark.clone() else {
-        return initial_sync(remote, preference, now).await;
+        return initial_sync(remote, preference, rewatch, now).await;
     };
     let mut entries = current.entries.clone();
     if has_all_items_activity_changed(current.activities.as_ref(), &activities) {
@@ -183,11 +235,22 @@ pub async fn synchronize<R: SimklSyncRemote>(
         current.playback.clone()
     };
     let now = now();
+    let sessions = if force_rewatch_read
+        || !current.rewatch_sessions_complete
+        || has_rewatch_activity_changed(current.activities.as_ref(), &activities)
+    {
+        read_rewatch_runs(remote, Some(current), preference, rewatch()).await
+    } else {
+        RewatchRead::kept(Some(current))
+    };
     Ok(SimklSyncSnapshot {
         watermark: activities.all.clone(),
         activities: Some(activities),
         entries,
         playback,
+        rewatch_runs: sessions.runs,
+        rewatch_sessions: sessions.sessions,
+        rewatch_sessions_complete: sessions.complete,
         last_synced_at_epoch_ms: Some(now),
         last_checked_at_epoch_ms: Some(now),
         ..current.clone()
@@ -195,12 +258,78 @@ pub async fn synchronize<R: SimklSyncRemote>(
     .reconcile_watched_playback(preference))
 }
 
-/// `initialSync`: every type, then playback, then the watermark.
+/// `SimklRewatchRead`: the runs and the sessions they were derived from.
+struct RewatchRead {
+    runs: Vec<RewatchRunPosition>,
+    sessions: Vec<SimklLibraryEntry>,
+    complete: bool,
+}
+
+impl RewatchRead {
+    /// What the snapshot holds already.
+    fn kept(current: Option<&SimklSyncSnapshot>) -> Self {
+        Self {
+            runs: current
+                .map(|snapshot| snapshot.rewatch_runs.clone())
+                .unwrap_or_default(),
+            sessions: current
+                .map(|snapshot| snapshot.rewatch_sessions.clone())
+                .unwrap_or_default(),
+            complete: current.is_some_and(|snapshot| snapshot.rewatch_sessions_complete),
+        }
+    }
+}
+
+/// `readRewatchRuns`: the sessions of the account and their runs. Nothing is read while rewatches are
+/// off or the plan cannot hold them: the runs go, the sessions stay for when they are turned on
+/// again. A failed read keeps what the last one found, and the next one starts over.
+async fn read_rewatch_runs<R: SimklSyncRemote>(
+    remote: &R,
+    current: Option<&SimklSyncSnapshot>,
+    preference: SimklAnimeIdPreference,
+    settings: RewatchSettings,
+) -> RewatchRead {
+    let kept = RewatchRead::kept(current);
+    let account_type = settings.account_type.as_deref();
+    if settings.mode == SimklRewatchMode::Off || !is_rewatch_plan_eligible(account_type) {
+        let holds_no_sessions = settings.mode == SimklRewatchMode::Off || account_type.is_some();
+        return RewatchRead {
+            runs: if holds_no_sessions { Vec::new() } else { kept.runs },
+            ..kept
+        };
+    }
+    // Only a completed read may be continued as a delta.
+    let date_from = current
+        .filter(|snapshot| snapshot.rewatch_sessions_complete)
+        .and_then(|snapshot| snapshot.watermark.as_deref());
+    match remote.fetch_rewatch_sessions(date_from).await {
+        Ok(read) => {
+            let sessions = merge_rewatch_sessions(&read, &kept.sessions);
+            RewatchRead {
+                runs: derive_rewatch_runs(&sessions, true, preference),
+                sessions,
+                complete: true,
+            }
+        }
+        Err(error) => {
+            log::warn!("Simkl rewatch sessions could not be read: {error}");
+            RewatchRead {
+                complete: false,
+                ..kept
+            }
+        }
+    }
+}
+
+/// `initialSync`: the watermark, every type, then playback. The watermark comes first, so what
+/// changes during the download is in the next delta.
 async fn initial_sync<R: SimklSyncRemote>(
     remote: &R,
     preference: SimklAnimeIdPreference,
+    rewatch: &(dyn Fn() -> RewatchSettings + Send + Sync),
     now: &(dyn Fn() -> i64 + Send + Sync),
 ) -> Result<SimklSyncSnapshot, SimklSyncError> {
+    let activities = remote.fetch_activities().await?;
     let mut entries: Vec<SimklLibraryEntry> = Vec::new();
     for kind in SimklMediaType::ALL {
         entries.extend(
@@ -211,8 +340,8 @@ async fn initial_sync<R: SimklSyncRemote>(
         );
     }
     let playback = remote.fetch_playback().await?;
-    let activities = remote.fetch_activities().await?;
     let now = now();
+    let sessions = read_rewatch_runs(remote, None, preference, rewatch()).await;
     // `distinctBy(stableKey)`: the first of each key; all entries without a key count as one.
     let mut seen: HashSet<Option<String>> = HashSet::new();
     entries.retain(|entry| seen.insert(entry.stable_key()));
@@ -222,9 +351,11 @@ async fn initial_sync<R: SimklSyncRemote>(
         activities: Some(activities),
         entries,
         playback,
+        rewatch_runs: sessions.runs,
+        rewatch_sessions: sessions.sessions,
+        rewatch_sessions_complete: sessions.complete,
         last_synced_at_epoch_ms: Some(now),
         last_checked_at_epoch_ms: Some(now),
-        ..SimklSyncSnapshot::default()
     }
     .reconcile_watched_playback(preference))
 }
@@ -248,7 +379,8 @@ fn compare_entries(left: &SimklLibraryEntry, right: &SimklLibraryEntry) -> Order
         })
 }
 
-/// `mergeDelta`: the delta replaces entries by stable key; entries without one are dropped.
+/// `mergeDelta`: the delta replaces entries by stable key; entries without one are dropped. An entry
+/// that comes back under a new key also replaces the one held under the old key.
 pub fn merge_delta(current: &[SimklLibraryEntry], delta: &SimklAllItemsResponse) -> Vec<SimklLibraryEntry> {
     let mut merged: IndexMap<String, SimklLibraryEntry> = current
         .iter()
@@ -258,6 +390,18 @@ pub fn merge_delta(current: &[SimklLibraryEntry], delta: &SimklAllItemsResponse)
         for entry in delta.entries_for(kind) {
             if let Some(key) = entry.stable_key() {
                 merged.insert(key, entry);
+            }
+        }
+    }
+    for kind in delta.present_types() {
+        for changed in delta.entries_for(kind) {
+            let changed_key = changed.stable_key();
+            if let Some(media) = changed.media() {
+                merged.retain(|key, entry| {
+                    changed_key.as_ref() == Some(key)
+                        || entry.media_type != kind
+                        || !entry.media().is_some_and(|held| held.matches_target(media))
+                });
             }
         }
     }
@@ -309,6 +453,11 @@ fn has_removal_activity_changed(previous: Option<&SimklActivities>, current: &Si
             .into_iter()
             .any(|kind| previous.domain(kind).removed_from_list != current.domain(kind).removed_from_list)
     })
+}
+
+/// `hasRewatchActivityChanged`.
+fn has_rewatch_activity_changed(previous: Option<&SimklActivities>, current: &SimklActivities) -> bool {
+    previous.is_none_or(|previous| previous.tv_shows != current.tv_shows || previous.anime != current.anime)
 }
 
 fn has_playback_activity_changed(previous: Option<&SimklActivities>, current: &SimklActivities) -> bool {
@@ -390,6 +539,8 @@ pub(crate) mod test_support {
         pub activities: Mutex<Vec<SimklActivities>>,
         pub all_items: Mutex<Vec<SimklAllItemsResponse>>,
         pub playback: Mutex<Vec<Vec<SimklPlaybackSession>>>,
+        /// The rewatch sessions read, `None` for a read that fails.
+        pub sessions: Mutex<Vec<Option<Vec<SimklLibraryEntry>>>>,
         pub requests: Mutex<Vec<String>>,
         pub fail: Mutex<bool>,
     }
@@ -425,6 +576,20 @@ pub(crate) mod test_support {
             } else {
                 queue.remove(0)
             })
+        }
+
+        async fn fetch_rewatch_sessions(
+            &self,
+            date_from: Option<&str>,
+        ) -> Result<Vec<SimklLibraryEntry>, SimklSyncError> {
+            self.record(format!("sessions {}", date_from.unwrap_or("all")))?;
+            let mut queue = self.sessions.lock().unwrap();
+            if queue.is_empty() {
+                return Ok(Vec::new());
+            }
+            queue
+                .remove(0)
+                .ok_or_else(|| SimklSyncError::Decoding("not readable".into()))
         }
 
         async fn fetch_playback(&self) -> Result<Vec<SimklPlaybackSession>, SimklSyncError> {
@@ -469,6 +634,9 @@ mod tests {
         5_000
     }
 
+    /// Rewatches off, as every account starts.
+    const OFF: fn() -> RewatchSettings = RewatchSettings::default;
+
     fn all_items(json: serde_json::Value) -> SimklAllItemsResponse {
         serde_json::from_value(json).unwrap()
     }
@@ -484,7 +652,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_first_sync_downloads_every_type() {
+    async fn the_first_sync_reads_the_activities_and_then_every_type() {
         let remote = TestRemote::default();
         remote.all_items.lock().unwrap().extend([
             all_items(json!({"shows": [{"show": {"title": "B", "ids": {"simkl": 2}}}]})),
@@ -496,7 +664,7 @@ mod tests {
             .lock()
             .unwrap()
             .push(activities("w1", None, None, None));
-        let snapshot = synchronize(&remote, &SimklSyncSnapshot::default(), IMDB, &now)
+        let snapshot = synchronize(&remote, &SimklSyncSnapshot::default(), IMDB, &OFF, false, &now)
             .await
             .unwrap();
         assert!(snapshot.is_initialized);
@@ -506,13 +674,140 @@ mod tests {
         assert_eq!(
             remote.requests.lock().unwrap().clone(),
             vec![
+                "activities",
                 "Bootstrap(Shows)",
                 "Bootstrap(Movies)",
                 "Bootstrap(Anime)",
-                "playback",
-                "activities"
+                "playback"
             ]
         );
+    }
+
+    fn pro() -> RewatchSettings {
+        RewatchSettings {
+            mode: SimklRewatchMode::Automatic,
+            account_type: Some("pro".into()),
+        }
+    }
+
+    fn session(id: i64) -> SimklLibraryEntry {
+        serde_json::from_value(json!({
+            "mediaType": "shows",
+            "last_watched_at": "2026-01-01T00:00:00Z",
+            "show": {"ids": {"simkl": id, "imdb": format!("tt{id}")}},
+            "seasons": [{"number": 1, "episodes": [{"number": 2, "watched_at": "2026-01-01T00:00:00Z"}]}],
+            "is_rewatch": true,
+            "rewatch_id": id,
+            "rewatch_status": "active"
+        }))
+        .unwrap()
+    }
+
+    fn session_reads(remote: &TestRemote) -> Vec<String> {
+        let requests = remote.requests.lock().unwrap();
+        requests
+            .iter()
+            .filter(|request| request.starts_with("sessions"))
+            .cloned()
+            .collect()
+    }
+
+    /// The first read of the sessions is whole, the next ones pair with the watermark, and a failed
+    /// read makes the next one whole again.
+    #[tokio::test]
+    async fn the_rewatch_sessions_are_read_with_the_watermark() {
+        let remote = TestRemote::default();
+        remote.activities.lock().unwrap().extend([
+            activities("w1", None, None, None),
+            activities("w1", None, None, None),
+            activities("w2", Some("p2"), None, None),
+            activities("w2", Some("p2"), None, None),
+            activities("w2", Some("p2"), None, None),
+        ]);
+        remote.sessions.lock().unwrap().extend([
+            Some(vec![session(1)]),
+            None,
+            Some(vec![session(1), session(2)]),
+        ]);
+        let mut snapshot = SimklSyncSnapshot::default();
+        let mut runs = Vec::new();
+        for force in [false, false, true, false, false] {
+            snapshot = synchronize(&remote, &snapshot, IMDB, &pro, force, &now)
+                .await
+                .unwrap();
+            runs.push((snapshot.rewatch_runs.len(), snapshot.rewatch_sessions_complete));
+        }
+        assert_eq!(runs, vec![(1, true), (1, true), (1, false), (2, true), (2, true)]);
+        assert_eq!(
+            session_reads(&remote),
+            vec!["sessions all", "sessions w1", "sessions all"]
+        );
+        assert!(snapshot.entries.is_empty(), "no session replaces a library row");
+    }
+
+    #[tokio::test]
+    async fn a_sync_with_rewatches_off_keeps_the_sessions_and_drops_the_runs() {
+        let current = SimklSyncSnapshot {
+            is_initialized: true,
+            watermark: Some("w1".into()),
+            rewatch_sessions: vec![session(7)],
+            rewatch_runs: derive_rewatch_runs(&[session(7)], true, IMDB),
+            ..SimklSyncSnapshot::default()
+        };
+        assert_eq!(current.rewatch_runs.len(), 1);
+        let plan = |account_type: Option<&str>| RewatchSettings {
+            account_type: account_type.map(str::to_owned),
+            ..pro()
+        };
+        // A plan that was never read proves nothing, so its runs stay.
+        for (settings, runs) in [(OFF(), 0), (plan(Some("free")), 0), (plan(None), 1)] {
+            let remote = TestRemote::default();
+            remote
+                .activities
+                .lock()
+                .unwrap()
+                .push(activities("w1", None, None, None));
+            let rewatch = move || settings.clone();
+            let synced = synchronize(&remote, &current, IMDB, &rewatch, false, &now)
+                .await
+                .unwrap();
+            assert_eq!(synced.rewatch_runs.len(), runs);
+            assert_eq!(synced.rewatch_sessions, current.rewatch_sessions);
+            assert!(session_reads(&remote).is_empty());
+        }
+    }
+
+    /// The read of the sessions is a `GET` per type, with `allow_rewatch` and the watermark.
+    #[tokio::test]
+    async fn the_session_read_asks_for_shows_and_anime() {
+        use super::super::api::test_support::{Clock, StaticCredentials, TestEngine, client};
+        let engine = TestEngine::default();
+        let credentials = Arc::new(StaticCredentials::default());
+        *credentials.token.lock().unwrap() = Some("token".into());
+        let remote = SimklApiSyncRemote::new(Arc::new(client(&engine, &Clock::new(), credentials)));
+        for _ in 0..4 {
+            engine.reply(200, "null");
+        }
+        remote
+            .fetch_rewatch_sessions(Some("2026-05-08T14:23:11Z"))
+            .await
+            .unwrap();
+        remote.fetch_rewatch_sessions(None).await.unwrap();
+        let sent = engine.sent();
+        assert_eq!(sent.len(), 4);
+        let expected = [
+            ("/shows?", true),
+            ("/anime?", true),
+            ("/shows?", false),
+            ("/anime?", false),
+        ];
+        for (request, (path, dated)) in sent.iter().zip(expected) {
+            assert_eq!(request.method, "GET");
+            assert!(request.url.contains(path), "{}", request.url);
+            assert!(request.url.contains("allow_rewatch=yes"));
+            assert_eq!(request.url.contains("date_from=2026-05-08T14%3A23%3A11Z"), dated);
+            assert_eq!(request.url.contains("date_from="), dated);
+        }
     }
 
     #[tokio::test]
@@ -527,9 +822,12 @@ mod tests {
             is_initialized: true,
             watermark: Some("w1".into()),
             last_synced_at_epoch_ms: Some(1),
+            rewatch_sessions_complete: true,
             ..SimklSyncSnapshot::default()
         };
-        let snapshot = synchronize(&remote, &current, IMDB, &now).await.unwrap();
+        let snapshot = synchronize(&remote, &current, IMDB, &OFF, false, &now)
+            .await
+            .unwrap();
         assert_eq!(snapshot.last_checked_at_epoch_ms, Some(5_000));
         assert_eq!(snapshot.last_synced_at_epoch_ms, Some(1));
         assert_eq!(remote.requests.lock().unwrap().len(), 1);
@@ -560,7 +858,9 @@ mod tests {
             )],
             ..SimklSyncSnapshot::default()
         };
-        let snapshot = synchronize(&remote, &current, IMDB, &now).await.unwrap();
+        let snapshot = synchronize(&remote, &current, IMDB, &OFF, false, &now)
+            .await
+            .unwrap();
         assert_eq!(snapshot.watermark.as_deref(), Some("w2"));
         assert_eq!(snapshot.entries.len(), 1);
         assert_eq!(snapshot.entries[0].stable_key().as_deref(), Some("shows:simkl:3"));
@@ -586,6 +886,16 @@ mod tests {
             .collect();
         assert_eq!(titles, vec!["Alpha", "Zed"]);
         assert_eq!(merged[0].status, Some(SimklListStatus::Completed));
+    }
+
+    #[test]
+    fn a_delta_drops_a_row_held_under_another_key() {
+        let stale = entry(SimklMediaType::Shows, media("Old", json!({"tmdb": 555})), None);
+        let delta =
+            all_items(json!({"shows": [{"show": {"title": "New", "ids": {"simkl": 20, "tmdb": 555}}}]}));
+        let merged = merge_delta(&[stale], &delta);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].stable_key().as_deref(), Some("shows:simkl:20"));
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::cmp::Ordering;
 
 use crate::next_up::surface;
 use crate::progress::{build_playback_video_id, is_series_like};
+use crate::rewatch::RewatchRunPosition;
 use crate::series::is_released_by;
 use crate::{WatchProgressEntry, WatchedItem};
 
@@ -18,6 +19,8 @@ pub enum SeriesPrimaryActionKind {
     Resume,
     UpNext,
     Play,
+    /// `watchAgainLabel`: a series watched to its end starts over.
+    WatchAgain,
 }
 
 /// `SeriesPrimaryAction`.
@@ -47,6 +50,12 @@ pub fn season_episode_code(season: Option<i32>, episode: Option<i32>) -> Option<
 /// `playLabel`.
 pub fn play_label(season: Option<i32>, episode: Option<i32>) -> String {
     season_episode_code(season, episode).map_or_else(|| "Play".into(), |code| format!("Play {code}"))
+}
+
+/// `watchAgainLabel`.
+pub fn watch_again_label(season: Option<i32>, episode: Option<i32>) -> String {
+    season_episode_code(season, episode)
+        .map_or_else(|| "Watch again".into(), |code| format!("Watch again {code}"))
 }
 
 /// `resumeLabel`.
@@ -248,6 +257,72 @@ pub fn next_released_episode<'a>(
     next_released_episode_after(&meta.id, &sorted, season, episode, today, now, false)
 }
 
+/// `RewatchPlayAction`: what the Play action does with an open run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RewatchPlayAction {
+    Keep,
+    Advance,
+    Reject,
+}
+
+/// `rewatchPlayActionFor`: `next` is the run's next step and `latest` the last completed viewing.
+/// Newer than the run, a mark of the step moves the run on and one past it retires the run.
+fn rewatch_play_action(
+    run_marked_at: i64,
+    next: Option<(i32, i32)>,
+    latest: Option<((i32, i32), i64)>,
+) -> RewatchPlayAction {
+    let Some(next) = next else {
+        return RewatchPlayAction::Reject;
+    };
+    let Some((mark, marked_at)) = latest else {
+        return RewatchPlayAction::Keep;
+    };
+    if run_marked_at <= 0 || marked_at <= run_marked_at {
+        return RewatchPlayAction::Keep;
+    }
+    match mark.cmp(&next) {
+        Ordering::Greater => RewatchPlayAction::Reject,
+        Ordering::Equal => RewatchPlayAction::Advance,
+        Ordering::Less => RewatchPlayAction::Keep,
+    }
+}
+
+/// `latestCompletedCanonicalMark`: the newest completed viewing of the series, the first of equals.
+fn latest_completed_mark(
+    kind: &str,
+    id: &str,
+    entries: &[WatchProgressEntry],
+    watched: &[WatchedItem],
+) -> Option<((i32, i32), i64)> {
+    let mut marks: indexmap::IndexMap<(i32, i32), i64> = indexmap::IndexMap::new();
+    let from_watched = watched
+        .iter()
+        .filter(|item| matches_content(&item.kind, &item.id, kind, id))
+        .filter_map(|item| {
+            Some((
+                item.season.zip(item.episode)?,
+                item.normalized_marked_at().marked_at_epoch_ms,
+            ))
+        });
+    let from_progress = entries
+        .iter()
+        .filter(|entry| {
+            entry.is_completed && matches_content(&entry.parent_meta_type, &entry.parent_meta_id, kind, id)
+        })
+        .filter_map(|entry| {
+            Some((
+                entry.season_number.zip(entry.episode_number)?,
+                entry.last_updated_epoch_ms,
+            ))
+        });
+    for (number, marked_at) in from_watched.chain(from_progress) {
+        let latest = marks.entry(number).or_insert(marked_at);
+        *latest = (*latest).max(marked_at);
+    }
+    max_with(marks, |a, b| a.1.cmp(&b.1))
+}
+
 /// `MetaDetails.seriesPrimaryAction` → `decideSeriesPrimaryAction`. `is_episode_watched` adds the
 /// watched keys' episodes (`WatchingState.isEpisodeWatched`) as watched marks at time 0.
 #[allow(clippy::too_many_arguments)]
@@ -261,6 +336,7 @@ pub fn series_primary_action(
     prefer_furthest: bool,
     show_unaired: bool,
     allow_rewatch: bool,
+    rewatch_run: Option<&RewatchRunPosition>,
 ) -> Option<SeriesPrimaryAction> {
     let (kind, id) = (meta.kind.as_str(), meta.id.as_str());
     let mut watched: Vec<WatchedItem> = watched_items
@@ -294,6 +370,59 @@ pub fn series_primary_action(
         .collect();
     sorted.sort_by_key(|video| (normalize_season(video.season), video.episode.unwrap_or(0)));
 
+    let action = |episode: &MetaVideo, action_kind: SeriesPrimaryActionKind, resume: Option<i64>| {
+        let label = match action_kind {
+            SeriesPrimaryActionKind::Resume => resume_label,
+            SeriesPrimaryActionKind::UpNext => up_next_label,
+            SeriesPrimaryActionKind::Play => play_label,
+            SeriesPrimaryActionKind::WatchAgain => watch_again_label,
+        };
+        SeriesPrimaryAction {
+            label: label(episode.season, episode.episode),
+            kind: action_kind,
+            video_id: build_playback_video_id(id, episode.season, episode.episode, Some(&episode.id)),
+            season_number: episode.season,
+            episode_number: episode.episode,
+            episode_title: Some(episode.title.clone()),
+            episode_thumbnail: episode.thumbnail.clone(),
+            resume_position_ms: resume,
+        }
+    };
+    let next_after =
+        |season, episode| next_released_episode_after(id, &sorted, season, episode, today, now, show_unaired);
+
+    // A rewatch run the user follows decides while the canonical watch has not moved past its next
+    // step. Without an episode after the run the canonical position decides, as without a run.
+    if let Some(run) = rewatch_run {
+        let number = |video: &MetaVideo| video.season.zip(video.episode);
+        let expected = next_after(run.season_number, run.episode_number);
+        let latest = latest_completed_mark(kind, id, entries, &watched);
+        let step = match rewatch_play_action(run.marked_at_epoch_ms, expected.and_then(number), latest) {
+            RewatchPlayAction::Keep => expected,
+            RewatchPlayAction::Advance => expected
+                .and_then(number)
+                .and_then(|(season, episode)| next_after(season, episode)),
+            RewatchPlayAction::Reject => None,
+        };
+        if let Some(step) = step {
+            let paused = entries.iter().find(|entry| {
+                matches_content(&entry.parent_meta_type, &entry.parent_meta_id, kind, id)
+                    && entry.season_number == step.season
+                    && entry.episode_number == step.episode
+                    && !entry.is_completed
+                    && entry.last_position_ms > 0
+            });
+            return Some(match paused {
+                Some(entry) => action(
+                    step,
+                    SeriesPrimaryActionKind::Resume,
+                    Some(entry.last_position_ms),
+                ),
+                None => action(step, SeriesPrimaryActionKind::UpNext, None),
+            });
+        }
+    }
+
     let resume = resume_progress(kind, id, entries);
     let latest = latest_completed(kind, id, entries, &watched, prefer_furthest);
     if let Some(resume) = resume
@@ -311,29 +440,13 @@ pub fn series_primary_action(
         });
     }
 
-    let next = latest.and_then(|latest| {
-        next_released_episode_after(
-            id,
-            &sorted,
-            latest.season,
-            latest.episode,
-            today,
-            now,
-            show_unaired,
-        )
-    });
-    if latest.is_some() && next.is_none() && !allow_rewatch {
-        return None;
-    }
-    let episode = next.or_else(|| {
+    let first_released = |default_video_id: Option<&str>| {
         let released: Vec<&MetaVideo> = sorted
             .iter()
             .copied()
             .filter(|video| is_released_by(video.released.as_deref(), video.available, now))
             .collect();
-        meta.default_video_id
-            .as_deref()
-            .filter(|_| latest.is_none())
+        default_video_id
             .and_then(|default| released.iter().copied().find(|video| video.id == default))
             .or_else(|| {
                 released
@@ -342,25 +455,20 @@ pub fn series_primary_action(
                     .find(|video| normalize_season(video.season) > 0)
             })
             .or_else(|| released.first().copied())
-    })?;
-    Some(SeriesPrimaryAction {
-        label: if next.is_some() {
-            up_next_label(episode.season, episode.episode)
-        } else {
-            play_label(episode.season, episode.episode)
-        },
-        kind: if next.is_some() {
-            SeriesPrimaryActionKind::UpNext
-        } else {
-            SeriesPrimaryActionKind::Play
-        },
-        video_id: build_playback_video_id(id, episode.season, episode.episode, Some(&episode.id)),
-        season_number: episode.season,
-        episode_number: episode.episode,
-        episode_title: Some(episode.title.clone()),
-        episode_thumbnail: episode.thumbnail.clone(),
-        resume_position_ms: None,
-    })
+    };
+    let Some(latest) = latest else {
+        return first_released(meta.default_video_id.as_deref())
+            .map(|episode| action(episode, SeriesPrimaryActionKind::Play, None));
+    };
+    if let Some(next) = next_after(latest.season, latest.episode) {
+        return Some(action(next, SeriesPrimaryActionKind::UpNext, None));
+    }
+    // Watched to its last episode: from the first one again, which gives the progress and the trackers
+    // something real to record.
+    allow_rewatch
+        .then(|| first_released(None))
+        .flatten()
+        .map(|episode| action(episode, SeriesPrimaryActionKind::WatchAgain, None))
 }
 
 #[cfg(test)]

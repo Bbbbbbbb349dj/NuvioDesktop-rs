@@ -18,11 +18,15 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 use url::Url;
 
+use nuvio_addons::events::AddonPlayerAction;
 use nuvio_core::PlayerPlaybackSnapshot;
+use nuvio_core::reached_position_ms;
 use nuvio_player::content_end::content_end_percent;
 use nuvio_trackers::WatchProgressPlaybackSession;
 use nuvio_trackers::completion::TRACKING_COMPLETION_BAR_PERCENT;
-use nuvio_trackers::player_scrobbles::{PlayerScrobble, next_scrobble_playback_id};
+use nuvio_trackers::player_scrobbles::{
+    PlayerScrobble, next_scrobble_playback_id, should_update_tracking_scrobble_after_seek,
+};
 use nuvio_trackers::tracking_media::TrackingScrobbleAction;
 
 const MPV_HEADERS: &[&str] = &["user-agent", "referer", "referrer", "origin"];
@@ -1745,6 +1749,26 @@ pub enum TrackerEvent {
     SeekStart,
 }
 
+impl TrackerEvent {
+    fn scrobble_action(self) -> TrackingScrobbleAction {
+        match self {
+            Self::Start | Self::SeekStart => TrackingScrobbleAction::Start,
+            Self::Pause => TrackingScrobbleAction::Pause,
+            Self::Stop | Self::SeekStop => TrackingScrobbleAction::Stop,
+        }
+    }
+
+    /// What the add-ons that follow the player are told: everything but a seek.
+    fn addon_action(self) -> Option<AddonPlayerAction> {
+        match self {
+            Self::Start => Some(AddonPlayerAction::Start),
+            Self::Pause => Some(AddonPlayerAction::Pause),
+            Self::Stop => Some(AddonPlayerAction::Stop),
+            Self::SeekStart | Self::SeekStop => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExternalPlaybackSample {
     pub position_ms: i64,
@@ -1758,14 +1782,32 @@ pub struct ExternalPlaybackResult {
     pub position_ms: i64,
     pub duration_ms: i64,
     pub ended_by_user: bool,
+    /// Without it nothing was watched, wherever the player would have started.
+    pub has_played: bool,
 }
+
+/// How near the duration a position is the end itself.
+const VERY_END_MS: i64 = 1_000;
+/// The longest time between two samples of a player that plays.
+const MAX_SAMPLE_GAP_MS: i64 = 2_000;
 
 /// Port of `ExternalPlaybackTracker`; pure so the update/finish rules are unit tested.
 pub struct ExternalPlaybackTracker {
     last: Option<ExternalPlaybackSample>,
+    /// The last position the player moved on to while playing, or the first one it gave (REV-05).
+    played_ms: i64,
+    /// The last jump, until the player moves on from there.
+    seek_target_ms: Option<i64>,
+    /// The last sample is a jump onto the very end: a player that cannot read on after a seek reports
+    /// the duration as its position.
+    claims_end: bool,
+    /// The position moved on while playing.
+    has_played: bool,
     sampled_at: i64,
     saved_at: Option<i64>,
-    seek_pending: Option<ExternalPlaybackSample>,
+    /// Whether the last event told of a playing player; `None` before the start.
+    told_playing: Option<bool>,
+    /// When the last seek counts (`seekJob`).
     seek_due_at: Option<i64>,
 }
 
@@ -1773,9 +1815,13 @@ impl ExternalPlaybackTracker {
     pub fn new(now_ms: i64) -> Self {
         Self {
             last: None,
+            played_ms: 0,
+            seek_target_ms: None,
+            claims_end: false,
+            has_played: false,
             sampled_at: now_ms,
             saved_at: None,
-            seek_pending: None,
+            told_playing: None,
             seek_due_at: None,
         }
     }
@@ -1787,21 +1833,6 @@ impl ExternalPlaybackTracker {
         on_save: &mut dyn FnMut(ExternalPlaybackSample, bool),
         on_event: &mut dyn FnMut(TrackerEvent, ExternalPlaybackSample, bool),
     ) {
-        if self.seek_due_at.is_some_and(|due| now_ms >= due)
-            && let Some(pending) = self.seek_pending.take()
-        {
-            self.seek_due_at = None;
-            on_save(pending, true);
-            let percent = if pending.duration_ms > 0 {
-                pending.position_ms as f32 / pending.duration_ms as f32 * 100.0
-            } else {
-                0.0
-            };
-            if (pending.playing && percent < 80.0) || percent < 4.0 || percent > 95.0 {
-                on_event(TrackerEvent::SeekStop, pending, true);
-                on_event(TrackerEvent::SeekStart, pending, true);
-            }
-        }
         if sample.duration_ms <= 0
             || nuvio_trackers::progress::is_short_placeholder_duration(sample.duration_ms)
         {
@@ -1815,23 +1846,33 @@ impl ExternalPlaybackTracker {
             return;
         }
         let elapsed = (now_ms - self.sampled_at).max(0);
-        let position = if sample.ended {
+        // REV-01: a stream that breaks also "ends" for the player, which may already have forgotten the
+        // position. Away from the end it is a playback stopped where it got to.
+        let reached = reached_position_ms(self.played_ms, self.seek_target_ms, sample.duration_ms);
+        let reached_end = sample.ended
+            && self.has_played
+            && nuvio_trackers::completion::reached_end(reached, sample.duration_ms, None);
+        let position = if reached_end {
             sample.duration_ms
+        } else if sample.ended {
+            reached
         } else {
             sample.position_ms.min(sample.duration_ms)
         };
         let current = ExternalPlaybackSample {
             position_ms: position,
+            ended: reached_end,
+            playing: sample.playing && !sample.ended,
             ..sample
         };
         self.last = Some(current);
         self.sampled_at = now_ms;
-        if current.ended {
-            self.seek_pending = None;
+        if sample.ended {
+            self.claims_end = false;
+            self.seek_target_ms = None;
             self.seek_due_at = None;
             return;
         }
-        let transition = previous.is_some_and(|prev| prev.playing != current.playing);
         let jump = current.position_ms
             - previous
                 .map(|prev| prev.position_ms)
@@ -1841,42 +1882,120 @@ impl ExternalPlaybackTracker {
         } else {
             jump != 0
         };
+        // Players report about twice a second while they play. A longer silence is a stall, and a jump
+        // after it is not playback.
+        let moved_on = previous.is_some_and(|prev| prev.playing)
+            && jump > 0
+            && jump <= elapsed.min(MAX_SAMPLE_GAP_MS) * 2 + 2_000;
+        let is_very_end = current.duration_ms - current.position_ms <= VERY_END_MS;
+        self.claims_end = is_very_end && !moved_on && (jump != 0 || self.claims_end);
+        if moved_on {
+            self.has_played = true;
+            self.played_ms = current.position_ms;
+            self.seek_target_ms = None;
+        } else if previous.is_none() {
+            self.played_ms = current.position_ms;
+        } else if jump != 0 && !self.claims_end {
+            self.seek_target_ms = Some(current.position_ms);
+        }
+        // Until the player moves on from the target of a seek, the playback is where it last played.
+        let landed = self.landed();
+        let reached = ExternalPlaybackSample {
+            position_ms: if landed {
+                current.position_ms
+            } else {
+                self.reached_ms()
+            },
+            ..current
+        };
+        // Upstream starts with the first sample. Here the position has to move on first, so a source that
+        // gives nothing never shows as being watched (REV-06).
+        let transition =
+            self.has_played && self.told_playing != Some(current.playing) && (landed || !current.playing);
         if transition {
-            self.seek_pending = None;
             self.seek_due_at = None;
+            if !current.playing && self.told_playing.is_none() {
+                on_event(TrackerEvent::Start, previous.unwrap_or(current), false);
+            }
             on_event(
                 if current.playing {
                     TrackerEvent::Start
                 } else {
                     TrackerEvent::Pause
                 },
-                current,
+                reached,
                 false,
             );
+            self.told_playing = Some(current.playing);
         } else if sought {
-            self.seek_pending = Some(current);
             self.seek_due_at = Some(now_ms + SEEK_DEBOUNCE_MS);
+        } else if landed && self.seek_due_at.is_some_and(|due| now_ms >= due) {
+            self.seek_due_at = None;
+            self.after_seek(current, on_save, on_event);
         }
         let due = self
             .saved_at
-            .map(|saved| now_ms - saved >= PROGRESS_SAVE_INTERVAL_MS)
-            .unwrap_or(true);
-        if transition || (current.playing && due && self.seek_due_at.is_none()) {
-            self.saved_at = Some(now_ms);
-            if should_store_progress(current.position_ms, current.duration_ms) {
-                on_save(current, !current.playing);
-            }
+            .is_none_or(|saved| now_ms - saved >= PROGRESS_SAVE_INTERVAL_MS);
+        let periodic = landed && current.playing && due && self.seek_due_at.is_none();
+        if transition || (self.has_played && periodic) {
+            self.save(reached, !current.playing, on_save);
+        }
+    }
+
+    /// The player moved on from its last jump.
+    fn landed(&self) -> bool {
+        self.seek_target_ms.is_none() && !self.claims_end
+    }
+
+    /// Where the playback is while a jump has not landed: a dead link leaves the player at the target
+    /// or at the very end, and neither has played (REV-05).
+    fn reached_ms(&self) -> i64 {
+        self.seek_target_ms
+            .map_or(self.played_ms, |target| target.min(self.played_ms))
+    }
+
+    /// `save`.
+    fn save(
+        &mut self,
+        sample: ExternalPlaybackSample,
+        sync_remote: bool,
+        on_save: &mut dyn FnMut(ExternalPlaybackSample, bool),
+    ) {
+        if should_store_progress(sample.position_ms, sample.duration_ms) {
+            self.saved_at = Some(self.sampled_at);
+            on_save(sample, sync_remote);
+        }
+    }
+
+    /// The body of `seekJob`: stores where the player is by now and, while it plays between 1 % and
+    /// 80 %, restarts the trackers' session there. Upstream does so 700 ms after the jump; here it also
+    /// waits until the player moves on from there.
+    fn after_seek(
+        &mut self,
+        latest: ExternalPlaybackSample,
+        on_save: &mut dyn FnMut(ExternalPlaybackSample, bool),
+        on_event: &mut dyn FnMut(TrackerEvent, ExternalPlaybackSample, bool),
+    ) {
+        self.save(latest, true, on_save);
+        let percent = latest.position_ms as f32 / latest.duration_ms as f32 * 100.0;
+        if should_update_tracking_scrobble_after_seek(latest.playing, percent) {
+            on_event(TrackerEvent::SeekStop, latest, true);
+            on_event(TrackerEvent::SeekStart, latest, true);
         }
     }
 
     pub fn finish(&mut self) -> Option<ExternalPlaybackResult> {
-        self.seek_pending = None;
         self.seek_due_at = None;
         let sample = self.last.take()?;
         Some(ExternalPlaybackResult {
-            position_ms: sample.position_ms,
+            position_ms: if sample.ended || self.landed() {
+                sample.position_ms
+            } else {
+                self.reached_ms()
+            },
             duration_ms: sample.duration_ms,
             ended_by_user: !sample.ended,
+            has_played: self.has_played,
         })
     }
 }
@@ -1918,7 +2037,6 @@ fn external_scrobble(
 struct LiveSink {
     app: AppHandle,
     session: WatchProgressPlaybackSession,
-    addon_state: nuvio_addons::events::AddonPlayerEventState,
     start_position_ms: i64,
     content_end_seconds: Option<f64>,
     playback_id: i64,
@@ -1958,6 +2076,7 @@ impl LiveSink {
             position_ms: sample.position_ms,
             paused: !sample.playing,
             loading: false,
+            has_played: true,
             ended: sample.ended,
             ..Default::default()
         };
@@ -1971,6 +2090,9 @@ impl LiveSink {
     }
 
     fn finalize(&mut self, result: ExternalPlaybackResult) {
+        if !result.has_played {
+            return;
+        }
         if result.position_ms <= 0 && result.ended_by_user {
             if result.duration_ms > 0 {
                 self.event(
@@ -1996,6 +2118,7 @@ impl LiveSink {
             position_ms: result.position_ms,
             paused: true,
             loading: false,
+            has_played: true,
             ended: !result.ended_by_user,
             ..Default::default()
         };
@@ -2022,53 +2145,37 @@ impl LiveSink {
         }
     }
 
+    /// `sendExternalPlaybackEvent`.
     fn event(&mut self, event: TrackerEvent, sample: ExternalPlaybackSample, seek: bool) {
-        if sample.duration_ms <= 0
+        let is_active_profile = self
+            .app
+            .state::<crate::auth::Shell>()
+            .active()
+            .is_some_and(|api| api.profile() == self.session.profile_id);
+        if !is_active_profile
+            || sample.duration_ms <= 0
             || nuvio_trackers::progress::is_short_placeholder_duration(sample.duration_ms)
         {
             return;
         }
-        let snapshot = PlayerPlaybackSnapshot {
-            duration_ms: sample.duration_ms,
-            position_ms: sample.position_ms,
-            paused: !sample.playing,
-            loading: false,
-            ended: sample.ended,
-            ..Default::default()
-        };
-        let action = match event {
-            TrackerEvent::Start | TrackerEvent::SeekStart => TrackingScrobbleAction::Start,
-            TrackerEvent::Pause => TrackingScrobbleAction::Pause,
-            TrackerEvent::Stop | TrackerEvent::SeekStop => TrackingScrobbleAction::Stop,
-        };
+        if let Some(action) = event.addon_action() {
+            crate::addon_events::dispatch_player(
+                &self.app,
+                &self.session.content_type,
+                &self.session.video_id,
+                action,
+                sample.position_ms,
+                sample.duration_ms,
+            );
+        }
         let scrobble = external_scrobble(
-            action,
+            event.scrobble_action(),
             sample,
             self.start_position_ms,
             self.content_end_seconds,
             self.playback_id,
         );
         let _ = self.events.send((scrobble, seek));
-        let addon_action = match event {
-            TrackerEvent::Start | TrackerEvent::SeekStart => nuvio_addons::events::AddonPlayerAction::Start,
-            TrackerEvent::Pause => nuvio_addons::events::AddonPlayerAction::Pause,
-            TrackerEvent::Stop | TrackerEvent::SeekStop => nuvio_addons::events::AddonPlayerAction::Stop,
-        };
-        if event == TrackerEvent::Stop {
-            let events =
-                self.addon_state
-                    .apply(addon_action, &self.session.content_type, &self.session.video_id);
-            for addon_event in events {
-                crate::addon_events::dispatch_player(
-                    &self.app,
-                    &addon_event.content_type,
-                    &addon_event.video_id,
-                    addon_event.action,
-                    snapshot.position_ms,
-                    snapshot.duration_ms,
-                );
-            }
-        }
     }
 }
 
@@ -2207,7 +2314,6 @@ fn run_monitor(
         events: spawn_scrobbles(&app, &session),
         app,
         session,
-        addon_state: Default::default(),
         start_position_ms: request.resume_position_ms,
         content_end_seconds: request.content_end_seconds,
         playback_id: next_scrobble_playback_id(now_ms()),
@@ -2881,21 +2987,28 @@ mod tests {
             .expect("VLC starts");
         let samples = RefCell::new(Vec::new());
         monitor_vlc(&request, &monitor, &mut child, &mut |sample| {
-            samples.borrow_mut().push(sample)
+            samples.borrow_mut().push((sample, now_ms()))
         });
         let samples = samples.into_inner();
         eprintln!("samples: {samples:?}");
-        let mut tracker = ExternalPlaybackTracker::new(now_ms());
+        let mut tracker = ExternalPlaybackTracker::new(samples[0].1);
+        let mut events = Vec::new();
         let saves = RefCell::new(Vec::new());
-        for sample in &samples {
+        for (sample, at) in &samples {
             tracker.update(
                 *sample,
-                now_ms(),
+                *at,
                 &mut |value, _| saves.borrow_mut().push((session.profile_id, value.position_ms)),
-                &mut |_, _, _| {},
+                &mut |event, value, _| events.push((event, value.position_ms)),
             );
         }
         eprintln!("saves (profile, position): {:?}", saves.borrow());
+        eprintln!("events: {events:?}");
+        assert!(
+            matches!(events.as_slice(), [(TrackerEvent::Start, 170_000..)]),
+            "{events:?}"
+        );
+        let samples: Vec<_> = samples.into_iter().map(|(sample, _)| sample).collect();
         assert!(samples.len() >= 3, "VLC reported progress");
         assert!(
             samples
@@ -3557,7 +3670,8 @@ mod tests {
             &mut |e, _, _| events.push(e),
         );
         assert_eq!(saves.len(), 1);
-        assert_eq!(saves[0].0.position_ms, 600);
+        // Upstream stores the first sample; here the position has to move on first (REV-06).
+        assert_eq!(saves[0].0.position_ms, 1_000);
         assert!(!saves[0].1);
         tracker.update(
             ExternalPlaybackSample {
@@ -3572,6 +3686,18 @@ mod tests {
         );
         assert!(events.contains(&TrackerEvent::Pause));
         assert!(saves.iter().any(|(_, sync)| *sync));
+        // Upstream ends here from 1.1 s; an end counts only near the last position seen (REV-05).
+        tracker.update(
+            ExternalPlaybackSample {
+                position_ms: 3_598_000,
+                duration_ms: 3_600_000,
+                playing: true,
+                ended: false,
+            },
+            3500,
+            &mut |s, sync| saves.push((s, sync)),
+            &mut |e, _, _| events.push(e),
+        );
         tracker.update(
             ExternalPlaybackSample {
                 position_ms: 3_600_000,
@@ -3602,6 +3728,231 @@ mod tests {
         let early_result = early.finish().unwrap();
         assert_eq!(early_result.position_ms, 30_000);
         assert!(early_result.ended_by_user);
+    }
+
+    /// The result of a 10 minute playback after `(position, playing, ended, now)` samples.
+    fn external_result(samples: &[(i64, bool, bool, i64)]) -> ExternalPlaybackResult {
+        let mut tracker = ExternalPlaybackTracker::new(0);
+        for (position_ms, playing, ended, now_ms) in samples {
+            tracker.update(
+                ExternalPlaybackSample {
+                    position_ms: *position_ms,
+                    duration_ms: 600_000,
+                    playing: *playing,
+                    ended: *ended,
+                },
+                *now_ms,
+                &mut |_, _| {},
+                &mut |_, _, _| {},
+            );
+        }
+        tracker.finish().unwrap()
+    }
+
+    /// REV-01: a stream that breaks also "ends" for the player, which can report the end with or
+    /// without a position. Only an end near the last position seen finishes the item.
+    #[test]
+    fn an_end_away_from_the_last_position_is_a_stop_there() {
+        let finish = |last_ms: i64, end: Option<i64>| {
+            let mut samples = vec![
+                (last_ms - 1_000, true, false, 1_000),
+                (last_ms, true, false, 2_000),
+            ];
+            samples.extend(end.map(|position_ms| (position_ms, false, true, 3_000)));
+            external_result(&samples)
+        };
+        for reported in [0, 210_500, 600_000] {
+            let broken = finish(210_000, Some(reported));
+            assert!(broken.ended_by_user && broken.has_played, "{broken:?}");
+            assert_eq!(broken.position_ms, 210_000);
+        }
+        for (last, reported) in [(598_000, 0), (520_000, 600_000), (598_000, 600_000)] {
+            let ended = finish(last, Some(reported));
+            assert!(!ended.ended_by_user, "{ended:?}");
+            assert_eq!(ended.position_ms, 600_000);
+        }
+        assert!(finish(598_000, None).ended_by_user);
+    }
+
+    /// REV-05: after a seek onto a dead link the player gives the duration as its position, with the
+    /// end or just before it. However often the user skips ahead, the item is where it last played.
+    #[test]
+    fn a_seek_that_never_lands_reaches_nothing() {
+        let playing = [(119_000, true, false, 1_000), (120_000, true, false, 2_000)];
+        let sought = |position_ms| (position_ms, true, false, 2_500);
+        let claimed = (600_000, true, false, 2_600);
+        let end = |now_ms| (600_000, true, true, now_ms);
+        for after in [
+            vec![end(2_700)],
+            vec![claimed, end(2_700)],
+            vec![claimed, (600_000, true, false, 3_200), end(3_300)],
+            // The user closes the player before it says so.
+            vec![claimed],
+            vec![sought(300_000), end(2_700)],
+            vec![sought(510_000), (570_000, true, false, 2_900), end(3_000)],
+            // An empty answer: the end comes after a long silence.
+            vec![sought(570_000), (600_000, true, false, 28_500), end(28_600)],
+        ] {
+            let result = external_result(&[playing.as_slice(), &after].concat());
+            assert!(result.ended_by_user && result.has_played, "{after:?}: {result:?}");
+            assert_eq!(result.position_ms, 120_000, "{after:?}");
+        }
+        let back = external_result(&[playing.as_slice(), &[sought(60_000), end(2_700)]].concat());
+        assert!(back.ended_by_user);
+        assert_eq!(back.position_ms, 60_000);
+        // Near the end the item is over, whether the seek had time to play or not.
+        for landed in [
+            vec![
+                (590_000, true, false, 2_500),
+                (591_000, true, false, 3_500),
+                end(12_500),
+            ],
+            vec![sought(597_000), end(5_500)],
+        ] {
+            assert!(!external_result(&[playing.as_slice(), &landed].concat()).ended_by_user);
+        }
+        // Closed at the target of a seek, nothing says that the player got there; once it moved on, it did.
+        let closed = external_result(&[playing.as_slice(), &[sought(570_000)]].concat());
+        assert_eq!(closed.position_ms, 120_000);
+        let landed = [sought(570_000), (570_400, true, false, 3_000)];
+        let closed = external_result(&[playing.as_slice(), &landed].concat());
+        assert_eq!(closed.position_ms, 570_400);
+    }
+
+    /// REV-05: on a link that stops sending bytes the player stands at the target of a seek. Nothing is
+    /// told or stored from there, or the episode would pass for watched.
+    #[test]
+    fn a_seek_onto_a_dead_link_is_not_stored() {
+        let playing = [(9_400, true, 0), (10_400, true, 1_000)];
+        let stalled = (1..60).map(|second| (568_000, true, 1_000 + second * 1_000));
+        let mut samples: Vec<_> = playing.into_iter().chain(stalled).collect();
+        let (events, synced) = external_events(&samples);
+        assert_eq!(events, [(TrackerEvent::Start, 10_400)]);
+        assert!(synced.is_empty(), "{synced:?}");
+        // Paused there, the playback is where it last played; going on takes a position that moves.
+        samples.extend([(568_000, false, 61_000), (568_000, true, 62_000)]);
+        let (events, synced) = external_events(&samples);
+        assert_eq!(
+            events,
+            [(TrackerEvent::Start, 10_400), (TrackerEvent::Pause, 10_400)]
+        );
+        assert_eq!(synced, [10_400]);
+        samples.push((568_500, true, 62_500));
+        let (events, _) = external_events(&samples);
+        assert_eq!(events.last(), Some(&(TrackerEvent::Start, 568_500)));
+    }
+
+    /// The events and the synced saves of a 10 minute playback.
+    fn external_events(samples: &[(i64, bool, i64)]) -> (Vec<(TrackerEvent, i64)>, Vec<i64>) {
+        let mut tracker = ExternalPlaybackTracker::new(0);
+        let (mut events, mut synced) = (Vec::new(), Vec::new());
+        for (position_ms, playing, now_ms) in samples {
+            tracker.update(
+                ExternalPlaybackSample {
+                    position_ms: *position_ms,
+                    duration_ms: 600_000,
+                    playing: *playing,
+                    ended: false,
+                },
+                *now_ms,
+                &mut |sample, sync_remote| synced.extend(sync_remote.then_some(sample.position_ms)),
+                &mut |event, sample, seek| {
+                    assert_eq!(seek, event.addon_action().is_none(), "add-ons hear all but seeks");
+                    events.push((event, sample.position_ms));
+                },
+            );
+        }
+        (events, synced)
+    }
+
+    /// REV-06: the trackers and the add-ons hear of the playback when it begins, not after a pause.
+    /// The order is that of `DesktopExternalProgressTest`.
+    #[test]
+    fn a_playback_starts_pauses_and_goes_on() {
+        use TrackerEvent::{Pause, SeekStart, SeekStop, Start};
+        let (events, synced) = external_events(&[
+            (60_000, true, 0),
+            (61_000, true, 1_000),
+            (62_000, true, 2_000),
+            (62_500, false, 2_500),
+            (62_500, false, 3_500),
+            (62_500, true, 4_000),
+            (63_000, true, 4_500),
+            (200_000, true, 5_000),
+            (240_000, true, 5_500),
+            (241_000, true, 6_500),
+        ]);
+        let expected = [
+            (Start, 61_000),
+            (Pause, 62_500),
+            (Start, 62_500),
+            (SeekStop, 241_000),
+            (SeekStart, 241_000),
+        ];
+        assert_eq!(events, expected);
+        assert_eq!(synced, [62_500, 241_000]);
+
+        // Paused before the second look at the position: it did play.
+        let (events, _) = external_events(&[(60_000, true, 0), (60_400, false, 400)]);
+        assert_eq!(events, [(Start, 60_000), (Pause, 60_400)]);
+    }
+
+    /// REV-06: a source that gives nothing is not being watched, whatever the user does with it.
+    #[test]
+    fn a_playback_that_never_moves_sends_nothing() {
+        let (events, synced) = external_events(&[
+            (540_000, true, 0),
+            (540_000, true, 1_000),
+            (540_000, false, 2_000),
+            (540_000, true, 3_000),
+            (120_000, true, 4_000),
+            (120_000, true, 5_000),
+        ]);
+        assert!(events.is_empty() && synced.is_empty(), "{events:?} {synced:?}");
+    }
+
+    /// REV-06: a look at the last minutes is no watch: `shouldUpdateTrackingScrobbleAfterSeek`.
+    #[test]
+    fn a_seek_restarts_the_session_only_between_1_and_80_percent() {
+        let seeks = |playing: bool, target: i64| {
+            let mut samples = vec![(60_000, true, 0), (61_000, true, 1_000)];
+            if !playing {
+                samples.push((61_000, false, 1_500));
+            }
+            // The second look finds it where the seek went: a paused player is there only once it plays.
+            let landed = target + if playing { 1_000 } else { 0 };
+            samples.extend([(target, playing, 2_000), (landed, playing, 3_000)]);
+            let (events, synced) = external_events(&samples);
+            let stored = if playing { landed } else { 61_000 };
+            assert_eq!(synced.last(), Some(&stored), "{target}, playing {playing}");
+            events
+                .iter()
+                .filter(|(event, _)| event.addon_action().is_none())
+                .count()
+        };
+        assert_eq!(seeks(true, 300_000), 2);
+        for target in [3_000, 480_000, 582_000] {
+            assert_eq!(seeks(true, target), 0, "{target}");
+        }
+        for target in [3_000, 300_000, 582_000] {
+            assert_eq!(seeks(false, target), 0, "{target} paused");
+        }
+    }
+
+    /// REV-05: a resume whose source gives nothing never moves on.
+    #[test]
+    fn a_resume_that_never_plays_was_not_watched() {
+        for samples in [
+            vec![(570_000, true, false, 1_000), (600_000, true, true, 1_500)],
+            vec![(570_000, true, false, 1_000), (570_000, true, false, 2_000)],
+            vec![(600_000, true, true, 1_000)],
+        ] {
+            let result = external_result(&samples);
+            assert!(
+                result.ended_by_user && !result.has_played,
+                "{samples:?}: {result:?}"
+            );
+        }
     }
 
     #[derive(Default)]

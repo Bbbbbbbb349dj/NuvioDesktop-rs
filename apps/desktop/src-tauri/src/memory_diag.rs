@@ -26,12 +26,7 @@ pub(crate) fn log_memory_stats(app: &AppHandle) {
     stats.extend(app.state::<crate::simkl_library::SimklLibrary>().memory_stats());
     stats.extend(app.state::<crate::simkl_tracking::SimklTracking>().memory_stats());
     stats.extend(app.state::<crate::trakt_library::TraktLibrary>().memory_stats());
-    if let Some(api) = app.state::<crate::auth::Shell>().active() {
-        stats.extend(
-            app.state::<crate::trakt_progress::TraktProgress>()
-                .memory_stats(api.profile()),
-        );
-    }
+    stats.extend(app.state::<crate::trakt_sync::TraktSyncShell>().memory_stats());
     stats.extend(
         app.state::<crate::trakt_episode_mapping::TraktEpisodeMapping>()
             .memory_stats(),

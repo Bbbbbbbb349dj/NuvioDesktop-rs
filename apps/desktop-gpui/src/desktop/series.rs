@@ -406,25 +406,41 @@ fn card(
         );
     }
     if watched {
-        let mut badge = div()
-            .absolute()
-            .top(px(s.inner))
-            .size(px(26.))
-            .rounded_full()
-            .flex()
-            .justify_center()
-            .items_center()
-            .bg(rgba(0x191919cc))
-            .text_color(rgb(0xffffff))
-            .child("✓");
+        let round = || {
+            div()
+                .absolute()
+                .top(px(s.inner))
+                .size(px(26.))
+                .rounded_full()
+                .flex()
+                .justify_center()
+                .items_center()
+                .bg(rgba(0x191919cc))
+                .text_color(rgb(0xffffff))
+        };
+        let mut again = a.details.rewatched_episodes.contains(&ep.id).then(|| {
+            let name = crate::locale::tr(cx, "episode_cd_rewatched", "Rewatched");
+            round().id("rewatched").aria_label(name).child(
+                gpui::svg()
+                    .path("material:refresh")
+                    .size(px(14.))
+                    .text_color(rgb(0xffffff)),
+            )
+        });
+        let mut badge = round().child("✓");
+        // It stands beside the other one, before it.
+        const BESIDE: f32 = 30.;
         if list {
-            badge = badge.left(px(s.w - 34.))
+            badge = badge.left(px(s.w - 34.));
+            again = again.map(|again| again.left(px(s.w - 34. - BESIDE)));
         } else if active {
-            badge = badge.right(px(s.inner))
+            badge = badge.right(px(s.inner));
+            again = again.map(|again| again.right(px(s.inner + BESIDE)));
         } else {
-            badge = badge.left(px(s.inner))
+            badge = badge.left(px(s.inner));
+            again = again.map(|again| again.left(px(s.inner + BESIDE)));
         }
-        item = item.child(badge);
+        item = item.children(again).child(badge);
     }
     if let Some(progress) = progress {
         let width = s.w - s.inner * 2.;
@@ -832,10 +848,26 @@ impl Player {
         } else {
             tr(cx, "episode_mark_watched", "Mark as watched")
         };
-        let (title, video) = (meta.clone(), ep.id.clone());
-        let mut rows = vec![Row::new("material:checkCircle", caption, move |v, cx| {
-            v.set_title_watched(title.clone(), Some(video.clone()), cx)
-        })];
+        let mut rows = Vec::new();
+        let again = a.details.rewatched_episodes.contains(id);
+        if seen.contains(id) && a.details.rewatching {
+            let label = if again {
+                tr(cx, "episode_mark_not_rewatched", "Mark as not rewatched")
+            } else {
+                tr(cx, "episode_mark_rewatched", "Mark as rewatched")
+            };
+            let (title, video) = (meta.clone(), ep.id.clone());
+            rows.push(Row::new("material:refresh", label, move |v, cx| {
+                v.set_episode_rewatched(title.clone(), video.clone(), !again, cx)
+            }));
+        }
+        // The original watch can go once its rewatch is gone.
+        if !again {
+            let (title, video) = (meta.clone(), ep.id.clone());
+            rows.push(Row::new("material:checkCircle", caption, move |v, cx| {
+                v.set_title_watched(title.clone(), Some(video.clone()), cx)
+            }));
+        }
         let season = label(normalized(ep.season), cx);
         let stamp = services::now();
         for (scope, icon) in [

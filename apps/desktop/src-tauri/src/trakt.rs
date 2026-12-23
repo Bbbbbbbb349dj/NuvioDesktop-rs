@@ -112,11 +112,20 @@ pub(crate) fn on_profile_changed(app: &AppHandle, api: &ApiState) {
     emit_ui(app, api);
 }
 
-/// `TraktAuthRepository.clearLocalState` (from `LocalAccountDataCleaner.wipe`): the poll stops
-/// and the watched-shows snapshot is dropped (`TraktAuthRepository.kt:105-113`).
+/// `TraktAuthRepository.clearLocalState` (from `LocalAccountDataCleaner.wipe`): the poll stops.
 pub(crate) fn clear_local_state(app: &AppHandle) {
     app.state::<TraktShell>().reset_for_new_profile();
-    crate::trakt_progress::clear_watched_shows_snapshot();
+}
+
+/// `TraktSyncRepository.clearCurrentProfile()` and `TraktLibraryRepository.clearCurrentProfile()`:
+/// a sign-in or sign-out of `profile` forgets what was stored of its earlier session. Never under
+/// [`refresh_mutex`]: it waits for a running sync, whose requests may need that lock.
+async fn clear_provider_state(app: &AppHandle, api: &std::sync::Arc<ApiState>, profile: i32) {
+    crate::trakt_sync::clear_profile(app, api, profile).await;
+    app.state::<crate::trakt_library::TraktLibrary>()
+        .clear_profile(api, profile);
+    // The progress source may be another one now.
+    crate::watch_progress::notify(app, profile);
 }
 
 pub(crate) fn credentials() -> TraktCredentials {
@@ -355,19 +364,24 @@ fn load_comments_enabled(api: &ApiState) -> bool {
         .unwrap_or(true)
 }
 
-fn snapshot_ui(app: &AppHandle, api: &ApiState) -> TraktAuthUiState {
+pub(crate) fn snapshot_ui(app: &AppHandle, api: &ApiState) -> TraktAuthUiState {
     let shell = app.state::<TraktShell>();
     let auth = load_auth_state(api);
-    auth.to_ui_state(
-        credentials().is_configured(),
-        *lock(&shell.loading),
-        lock(&shell.status_message).clone(),
-        lock(&shell.error_message).clone(),
-        load_comments_enabled(api),
-    )
+    let (is_syncing, sync_error_message) = crate::trakt_sync::card_sync_state(app, api);
+    TraktAuthUiState {
+        is_syncing,
+        sync_error_message,
+        ..auth.to_ui_state(
+            credentials().is_configured(),
+            *lock(&shell.loading),
+            lock(&shell.status_message).clone(),
+            lock(&shell.error_message).clone(),
+            load_comments_enabled(api),
+        )
+    }
 }
 
-fn emit_ui(app: &AppHandle, api: &ApiState) {
+pub(crate) fn emit_ui(app: &AppHandle, api: &ApiState) {
     let _ = app.emit(EVENT_TRAKT_AUTH, snapshot_ui(app, api));
 }
 
@@ -531,10 +545,8 @@ async fn poll_device_token(
                 if !store_approved_token(&api, owner, &token) {
                     return;
                 }
-                // The connection makes Trakt the effective progress source again
-                // (`activateSource` -> `onActivated()`): no row of an earlier Trakt session stays.
-                app.state::<crate::trakt_progress::TraktProgress>()
-                    .clear_local_state(app, owner.profile);
+                // No row of an earlier Trakt session stays.
+                clear_provider_state(app, &api, owner.profile).await;
                 // `refreshUserSettings(profileId)` after the token is stored.
                 let profile = trakt
                     .fetch_user_profile(api.addon_client().http(), &token.access_token)
@@ -548,8 +560,13 @@ async fn poll_device_token(
                 *lock(&shell.status_message) = Some("trakt_connected_status".into());
                 *lock(&shell.error_message) = None;
                 emit_ui(app, &api);
-                // `connectionRefreshIntent = INVALIDATED`: the library refreshes now.
+                // `connectionRefreshIntent = INVALIDATED`: the library refreshes now, and so does
+                // the progress when the connection made Trakt its source
+                // (`WatchProgressSourceCoordinator`).
                 crate::trakt_library::spawn_refresh(app, true);
+                if crate::trakt_progress::is_active(&api) {
+                    crate::trakt_progress::spawn_forced_refresh(app);
+                }
                 return;
             }
         }
@@ -685,7 +702,7 @@ pub fn trakt_cancel_connect(app: AppHandle, state: ActiveApi) -> Result<TraktAut
 /// (`TraktAuthRepository.kt:611-643`).
 #[tauri::command]
 pub async fn trakt_disconnect(app: AppHandle, state: ActiveApi) -> Result<TraktAuthUiState, String> {
-    let _refresh_guard = refresh_mutex().lock().await;
+    let refresh_guard = refresh_mutex().lock().await;
     let shell = app.state::<TraktShell>();
     let owner = DeviceFlowOwner::of(&state);
     shell.stop_polling();
@@ -696,16 +713,12 @@ pub async fn trakt_disconnect(app: AppHandle, state: ActiveApi) -> Result<TraktA
         let _ = client().revoke_token(state.addon_client().http(), token).await;
     }
     let saved = save_auth_state_for(&state, owner.profile, &TraktAuthState::default());
-    // `clearLocalState` of the Trakt providers, only while that profile is still the active one
-    // (their state is the active profile's).
+    drop(refresh_guard);
     if flow_is_current(&app, owner) {
         app.state::<crate::trakt_episode_mapping::TraktEpisodeMapping>()
             .clear();
-        app.state::<crate::trakt_progress::TraktProgress>()
-            .clear_local_state(&app, owner.profile);
-        app.state::<crate::trakt_library::TraktLibrary>()
-            .clear_local_state(&state.shared());
     }
+    clear_provider_state(&app, &state.shared(), owner.profile).await;
     *lock(&shell.loading) = false;
     // `disconnect`: `statusMessage = trakt_disconnected_status` (`TraktAuthRepository.kt:636-642`).
     *lock(&shell.status_message) = Some("trakt_disconnected_status".into());
@@ -793,7 +806,7 @@ fn episode_mapping_input(media: &TrackingMediaReference) -> Option<EpisodeMappin
 }
 
 /// Runs one Trakt scrobble to completion (`scrobble`, `sendScrobble`): the completion gate, auth
-/// refresh, episode mapping, dedupe window, the stop retries and the progress refresh after a stop.
+/// refresh, episode mapping, dedupe window, the stop retries, and what a stop changed in the snapshot.
 pub async fn scrobble_now(
     app: &AppHandle,
     profile_id: i32,
@@ -850,7 +863,7 @@ pub async fn scrobble_now(
             return;
         }
     }
-    if let Err(error) = trakt
+    let sent = match trakt
         .send_scrobble(
             api.addon_client().http(),
             &access_token,
@@ -860,9 +873,12 @@ pub async fn scrobble_now(
         )
         .await
     {
-        log::warn!("{error}");
-        return;
-    }
+        Ok(sent) => sent,
+        Err(error) => {
+            log::warn!("{error}");
+            return;
+        }
+    };
     {
         let shell = app.state::<TraktShell>();
         let mut deduper = lock(&shell.deduper);
@@ -876,7 +892,9 @@ pub async fn scrobble_now(
         deduper.record_completion(action, event);
     }
     if action == TraktScrobbleAction::Stop {
-        crate::trakt_progress::invalidate_and_refresh(app, &api).await;
+        let now_ms = nuvio_core::release_date::now_epoch_ms();
+        let receipt = item.stop_receipt(sent.action.as_deref(), progress_pct, now_ms);
+        crate::trakt_sync::commit_stop(app, &api, receipt).await;
     }
 }
 
@@ -1276,8 +1294,7 @@ mod tracking_reads_tests {
     }
 
     /// TRR-04: auth status/error messages are i18n keys, the page translates `statusMessage`,
-    /// and the progress load error is a key (`TraktAuthRepository.kt:130, 259, 308, 342, 401,
-    /// 421, 432, 606`; `TraktProgressRepository.kt:353`).
+    /// (`TraktAuthRepository.kt:130, 259, 308, 342, 401, 421, 432, 606`).
     #[test]
     fn device_auth_messages_and_status_translation_use_i18n_keys() {
         let source = production();
@@ -1308,9 +1325,6 @@ mod tracking_reads_tests {
         }
         let page = include_str!("../../ui/src/views/settings/TrackingSettingsPage.svelte");
         assert!(page.contains("t(trakt.statusMessage)"));
-        let progress = include_str!("trakt_progress.rs");
-        assert!(progress.contains("trakt_progress_load_failed"));
-        assert!(!progress.contains("\"Failed to load Trakt progress\""));
     }
 }
 

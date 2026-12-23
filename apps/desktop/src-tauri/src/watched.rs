@@ -560,8 +560,15 @@ async fn pull_provider(
 ) -> Result<bool, String> {
     let (items, extra_watched_keys) = match provider {
         "trakt" => {
-            let projection = crate::trakt_watched::pull(api).await?;
-            (projection.items, projection.extra_watched_keys)
+            let Some(shared) = app
+                .state::<Shell>()
+                .active()
+                .filter(|active| std::ptr::eq(active.as_ref(), api))
+            else {
+                return Ok(false);
+            };
+            let projection = crate::trakt_watched::pull(app, &shared).await?;
+            (projection.items.clone(), projection.extra_watched_keys.clone())
         }
         "mdblist" => {
             let Some(shared) = app
@@ -609,7 +616,7 @@ pub fn spawn_provider_refresh(app: &AppHandle) {
 }
 
 /// `WatchedRepository.startExtraKeysObserverIfNeeded`: when the active provider's extra watched
-/// keys change (sync state or MDBList episode mappings), re-pull the provider snapshot and
+/// keys change (sync state or episode mappings), re-pull the provider snapshot and
 /// update the stored extra keys so watched keys and items stay reactive.
 pub(crate) fn spawn_extra_keys_check(app: &AppHandle) {
     let app = app.clone();
@@ -620,12 +627,16 @@ pub(crate) fn spawn_extra_keys_check(app: &AppHandle) {
         let Some(provider) = active_source(&api) else {
             return;
         };
-        if provider == TrackingProviderId::Trakt.storage_id() {
-            return;
-        }
         let profile = api.profile();
         let current_keys = |api: &ApiState| -> Option<BTreeSet<String>> {
             match provider {
+                "trakt" => {
+                    let shared = app
+                        .state::<Shell>()
+                        .active()
+                        .filter(|active| std::ptr::eq(active.as_ref(), api))?;
+                    Some(crate::trakt_watched::current_extra_watched_keys(&app, &shared))
+                }
                 "mdblist" => {
                     let shared = app
                         .state::<Shell>()
@@ -776,6 +787,7 @@ pub async fn continue_watching_mark_watched(
         return Ok(());
     }
     let api = api.shared();
+    crate::watch_progress::record_rewatch_mark(&app, &api, profile, &item);
     mark(&app, &api, profile, &[continue_watching_watched_item(&item)]);
     crate::watch_progress::clear_progress(
         &app,
@@ -991,6 +1003,8 @@ pub struct EpisodeWatchState {
     watched: bool,
     /// The progress bar (`progressEntry.takeIf { durationMs > 0 && !isCompleted }`).
     progress_fraction: Option<f32>,
+    /// The running rewatch has covered this episode (`rememberRewatchedEpisodes`).
+    rewatched: bool,
 }
 
 /// The details screen's watched state: the hero toggle and each video of `meta.videos`.
@@ -999,6 +1013,8 @@ pub struct EpisodeWatchState {
 pub struct DetailsWatchedState {
     poster_watched: bool,
     episodes: Vec<EpisodeWatchState>,
+    /// The title has a rewatch run with episodes, so its watched episodes offer the rewatch action.
+    has_active_rewatch: bool,
 }
 
 #[tauri::command]
@@ -1017,7 +1033,11 @@ pub async fn details_watched_state(
     }
     let entries = crate::watch_progress::current_entries(&app, &api.shared());
     let context = EpisodeWatchContext::load(&app, &api.shared(), api.profile(), &meta, entries);
+    let rewatched = crate::simkl_tracking::rewatch_of(&app, &api.shared(), &meta.id)
+        .map(|(_, episodes)| episodes)
+        .unwrap_or_default();
     DetailsWatchedState {
+        has_active_rewatch: !rewatched.is_empty(),
         poster_watched: context.watched.is_poster_watched(&meta.kind, &meta.id),
         episodes: meta
             .videos
@@ -1028,6 +1048,10 @@ pub async fn details_watched_state(
                     .progress(&meta, episode)
                     .filter(|entry| entry.duration_ms > 0 && !entry.is_completed)
                     .map(WatchProgressEntry::progress_fraction),
+                rewatched: episode
+                    .season
+                    .zip(episode.episode)
+                    .is_some_and(|number| rewatched.contains(&number)),
             })
             .collect(),
     }
@@ -1092,6 +1116,9 @@ pub async fn details_primary_action(
             prefs.up_next_from_furthest_episode,
             false,
             true,
+            crate::simkl_tracking::rewatch_of(&app, &api.shared(), &meta.id)
+                .map(|(run, _)| run)
+                .as_ref(),
         )
     };
     DetailsPrimaryAction {

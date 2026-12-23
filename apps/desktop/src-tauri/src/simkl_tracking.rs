@@ -1,30 +1,38 @@
 //! Simkl as a tracking provider (`SimklApplicationAdapters.kt`: `SimklWatchedSyncAdapter`,
 //! `SimklProgressRepository`, `SimklTrackingProgressProvider`; `SimklMutationRepository` and
-//! `SimklAnimeWatchedFallback.kt` at `upstream/Dev` @ `3bc13a527`). The rules live in
-//! `nuvio_trackers::simkl`.
+//! `SimklAnimeWatchedFallback.kt` at `upstream/Dev` @ `3bc13a527`; `EpisodeRewatchActions.kt` and
+//! `RewatchPromptHost.kt` at `7ecfd69ec`). The rules and the writes live in `nuvio_trackers::simkl`.
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use nuvio_trackers::WatchProgressEntry;
-use nuvio_trackers::simkl::models::{SimklAnimeIdPreference, SimklSyncState};
-use nuvio_trackers::simkl::mutations::{
-    SimklMutationReceipt, SimklMutationService, receipt_result, simkl_history_push_items,
-};
+use nuvio_trackers::rewatch::{OPTIMISTIC_RUN_HOLD_MS, RewatchRunPosition, account_caught_up, run_of};
+use nuvio_trackers::simkl::models::{SimklAnimeIdPreference, SimklLibraryEntry, SimklSyncState};
+use nuvio_trackers::simkl::mutations::simkl_history_push_items;
 use nuvio_trackers::simkl::projections::{is_watched_by_anime_fallback, resolve_anime_episode_for_simkl};
+use nuvio_trackers::simkl::rewatch::{
+    RewatchAnswer, history_rewatch_was_recorded, is_rewatch_mode_selectable,
+};
+use nuvio_trackers::simkl::rewatch_runs::rewatched_catalogue_episodes_of;
 use nuvio_trackers::simkl::sync_repository::SimklRefreshOrigin;
 use nuvio_trackers::simkl::{SimklApiRequest, SimklHttpMethod};
-use nuvio_trackers::tracking::{TrackingProviderId, WatchProgressSource, effective_watch_progress_source};
+use nuvio_trackers::tracking::{
+    SimklRewatchMode, TrackingProviderId, WatchProgressSource, effective_watch_progress_source,
+};
 use nuvio_trackers::tracking_media::{
     TrackingHistoryItem, TrackingMediaReference, TrackingMutationResult, TrackingRefreshIntent,
     TrackingScrobbleAction, TrackingScrobbleEvent,
 };
 use nuvio_trackers::watched::WatchedItem;
+use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use crate::api::ApiState;
-use crate::auth::Shell;
+use crate::auth::{ActiveApi, Shell};
 use crate::simkl::{Bound, SimklShell};
+use crate::tracking_ratings::RatingMedia;
 
 /// `SIMKL_PLAYBACK_PROGRESS_KEY_PREFIX`.
 const PLAYBACK_PROGRESS_KEY_PREFIX: &str = "simkl-playback:";
@@ -46,6 +54,10 @@ pub struct SimklTracking {
     progress: Mutex<ProjectionCache>,
     /// `SimklAnimeWatchedFallback.optimisticallyRemoved`.
     optimistically_removed: Mutex<HashSet<String>>,
+    /// `EpisodeRewatchActions.pendingVideoIds`.
+    pending_rewatches: Mutex<HashSet<String>>,
+    /// The runs and sessions the views last read.
+    shown_rewatches: Mutex<(Vec<RewatchRunPosition>, Vec<SimklLibraryEntry>)>,
 }
 
 impl SimklTracking {
@@ -100,7 +112,25 @@ pub(crate) fn on_sync_changed(app: &AppHandle) {
         crate::watch_progress::on_provider_changed(app, &api);
         crate::watched::notify(app, api.profile());
         crate::watched::spawn_extra_keys_check(app);
+    } else if rewatches_changed(app, &api) {
+        // The rows and the details follow the runs whatever the progress source is.
+        crate::watch_progress::notify(app, api.profile());
+        crate::watched::notify(app, api.profile());
     }
+}
+
+/// Whether the runs or their sessions differ from the last ones the views were told of.
+fn rewatches_changed(app: &AppHandle, api: &Arc<ApiState>) -> bool {
+    let current = bound(app, api)
+        .sync
+        .read(|snapshot| (snapshot.rewatch_runs.clone(), snapshot.rewatch_sessions.clone()));
+    let tracking = tracking(app);
+    let mut shown = lock(&tracking.shown_rewatches);
+    let changed = *shown != current;
+    if changed {
+        *shown = current;
+    }
+    changed
 }
 
 // ---- `SimklTrackingProgressProvider` / `SimklProgressRepository` ----
@@ -335,8 +365,8 @@ pub(crate) async fn push_watched(app: &AppHandle, api: &Arc<ApiState>, items: &[
     let preference = preference(api);
     let history: Vec<TrackingHistoryItem> = pushable
         .iter()
-        .map(|item| TrackingHistoryItem {
-            media: snapshot.media_reference(
+        .map(|item| {
+            let media = snapshot.media_reference(
                 preference,
                 &item.id,
                 &item.kind,
@@ -347,11 +377,11 @@ pub(crate) async fn push_watched(app: &AppHandle, api: &Arc<ApiState>, items: &[
                 None,
                 item.video_id.as_deref(),
                 item.poster.as_deref(),
-            ),
-            watched_at_epoch_ms: Some(item.marked_at_epoch_ms),
+            );
+            TrackingHistoryItem::new(media, Some(item.marked_at_epoch_ms))
         })
         .collect();
-    report("watched", add_to_history(app, &bound, history).await);
+    report("watched", bound.tracker.add_to_history(history).await);
 }
 
 /// `delete`: only episode marks are removed from the Simkl history; their video ids stay
@@ -391,7 +421,7 @@ pub(crate) async fn delete_watched(app: &AppHandle, api: &Arc<ApiState>, items: 
             resolve_anime_episode_for_simkl(&snapshot.enrich_media_reference(&reference))
         })
         .collect();
-    report("watched", remove_from_history(app, &bound, &media).await);
+    report("watched", bound.tracker.remove_from_history(&media).await);
 }
 
 fn report(what: &str, result: Result<TrackingMutationResult, String>) {
@@ -408,63 +438,7 @@ fn report(what: &str, result: Result<TrackingMutationResult, String>) {
 
 // ---- `SimklMutationRepository` ----
 
-/// `onMutationCommitted`: the receipt goes into the snapshot; a write Simkl may have expanded
-/// starts a sync.
-async fn commit(bound: &Bound, receipt: Option<SimklMutationReceipt>) -> TrackingMutationResult {
-    let Some(receipt) = receipt else {
-        return TrackingMutationResult::default();
-    };
-    bound.sync.commit_mutation(&receipt).await;
-    if receipt.requires_reconciliation {
-        let sync = Arc::clone(&bound.sync);
-        tauri::async_runtime::spawn(async move {
-            sync.refresh(TrackingRefreshIntent::Invalidated, SimklRefreshOrigin::Mutation)
-                .await;
-        });
-    }
-    receipt_result(Some(&receipt))
-}
-
-/// `addToHistory`: references enriched from the snapshot, anime episodes in Simkl's terms.
-async fn add_to_history(
-    app: &AppHandle,
-    bound: &Bound,
-    items: Vec<TrackingHistoryItem>,
-) -> Result<TrackingMutationResult, String> {
-    let _ = app;
-    let snapshot = bound.sync.state().snapshot;
-    let resolved: Vec<TrackingHistoryItem> = items
-        .into_iter()
-        .map(|item| TrackingHistoryItem {
-            media: resolve_anime_episode_for_simkl(&snapshot.enrich_media_reference(&item.media)),
-            ..item
-        })
-        .collect();
-    let service = SimklMutationService::new(Arc::clone(&bound.api));
-    let receipt = service
-        .add_to_history(&resolved)
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(commit(bound, receipt).await)
-}
-
-/// `removeFromHistory`.
-async fn remove_from_history(
-    app: &AppHandle,
-    bound: &Bound,
-    items: &[TrackingMediaReference],
-) -> Result<TrackingMutationResult, String> {
-    let _ = app;
-    let service = SimklMutationService::new(Arc::clone(&bound.api));
-    let receipt = service
-        .remove_from_history(items)
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(commit(bound, receipt).await)
-}
-
-/// `scrobble`: the reference enriched from the snapshot; a pause or stop answer goes into the
-/// snapshot.
+/// `scrobble`: a pause or stop answer goes into the snapshot.
 pub(crate) async fn scrobble(
     app: &AppHandle,
     api: &Arc<ApiState>,
@@ -475,21 +449,250 @@ pub(crate) async fn scrobble(
     if !bound.auth.is_authenticated() {
         return Ok(());
     }
-    bound.sync.ensure_loaded();
-    let enriched = bound.sync.state().snapshot.enrich_media_reference(&event.media);
-    let event = TrackingScrobbleEvent {
-        media: resolve_anime_episode_for_simkl(&enriched),
-        ..event
-    };
-    let service = SimklMutationService::new(Arc::clone(&bound.api));
-    let result = service
-        .scrobble(action, &event)
-        .await
-        .map_err(|error| error.to_string())?;
-    if action != TrackingScrobbleAction::Start {
-        bound.sync.commit_scrobble(&result).await;
+    bound.tracker.scrobble(action, event).await
+}
+
+/// `completionThresholdPercent`: where a playback counts as watched on the account.
+pub(crate) fn completion_threshold(api: &ApiState, content_end_percent: Option<f64>) -> f64 {
+    f64::from(nuvio_trackers::completion::completion_threshold_percent(
+        crate::tracking::load_settings(api).simkl_watched_threshold_percent,
+        content_end_percent,
+    ))
+}
+
+// ---- Rewatches ----
+
+/// The runs of the account (`SimklSyncSnapshot.rewatchRuns`).
+pub(crate) fn rewatch_runs(app: &AppHandle, api: &Arc<ApiState>) -> Vec<RewatchRunPosition> {
+    bound(app, api)
+        .sync
+        .read(|snapshot| snapshot.rewatch_runs.clone())
+}
+
+/// The open run of a title and the episodes it has covered (`rememberRewatchedEpisodes`).
+pub(crate) fn rewatch_of(
+    app: &AppHandle,
+    api: &Arc<ApiState>,
+    meta_id: &str,
+) -> Option<(RewatchRunPosition, BTreeSet<(i32, i32)>)> {
+    let preference = preference(api);
+    bound(app, api).sync.read(|snapshot| {
+        let run = run_of(&snapshot.rewatch_runs, meta_id)?.clone();
+        let episodes =
+            rewatched_catalogue_episodes_of(&snapshot.rewatch_sessions, &run.content_id, preference);
+        Some((run, episodes))
+    })
+}
+
+/// `closeRunningRewatchSession` for the card of a run.
+pub(crate) async fn close_run(app: &AppHandle, api: &Arc<ApiState>, run: &RewatchRunPosition) -> bool {
+    let bound = bound(app, api);
+    let media = bound.sync.snapshot().media_reference(
+        preference(api),
+        &run.content_id,
+        "series",
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    bound.tracker.close_running_rewatch_session(&media).await
+}
+
+/// Waits until the account's own run reached `run`, for `OPTIMISTIC_RUN_HOLD_MS` at most.
+pub(crate) async fn wait_for_run(app: &AppHandle, api: &Arc<ApiState>, run: &RewatchRunPosition) {
+    let mut state = bound(app, api).sync.subscribe();
+    let caught_up = state.wait_for(|state| account_caught_up(&state.snapshot.rewatch_runs, run));
+    let _ = tokio::time::timeout(Duration::from_millis(OPTIMISTIC_RUN_HOLD_MS), caught_up).await;
+}
+
+/// `EpisodeRewatchActions`: what a write did, for its message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EpisodeRewatchOutcome {
+    Marked,
+    Unmarked,
+    TooSoon,
+    NotRecorded,
+    Failed,
+    /// Another write of this episode has not ended: nothing was sent.
+    Pending,
+}
+
+/// `REMOVAL_REFRESH_DELAY_MS`.
+const REMOVAL_REFRESH_DELAY: Duration = Duration::from_millis(1_500);
+
+/// Holds an episode while a rewatch write of it runs (`begin` and `end`).
+struct PendingRewatch {
+    app: AppHandle,
+    key: String,
+}
+
+impl PendingRewatch {
+    fn begin(app: &AppHandle, media: &TrackingMediaReference) -> Option<Self> {
+        let episode = media.episode.as_ref()?;
+        let key = format!("{}:{:?}:{}", media.stable_key(), episode.season, episode.number);
+        lock(&tracking(app).pending_rewatches)
+            .insert(key.clone())
+            .then(|| Self {
+                app: app.clone(),
+                key,
+            })
     }
-    Ok(())
+}
+
+impl Drop for PendingRewatch {
+    fn drop(&mut self) {
+        lock(&tracking(&self.app).pending_rewatches).remove(&self.key);
+    }
+}
+
+/// The answer of Simkl to an explicit "Mark as rewatched". A write inside the two-day gap can still
+/// name the active session, so the missing added episode says it was not recorded.
+fn mark_outcome(result: &TrackingMutationResult) -> EpisodeRewatchOutcome {
+    let status = result
+        .resolutions
+        .iter()
+        .find_map(|resolution| resolution.rewatch_status.as_deref());
+    if !result.is_complete() {
+        EpisodeRewatchOutcome::Failed
+    } else if history_rewatch_was_recorded(status, result.added_count) {
+        EpisodeRewatchOutcome::Marked
+    } else if status.is_some_and(|status| status.trim().eq_ignore_ascii_case("too_soon")) {
+        EpisodeRewatchOutcome::TooSoon
+    } else {
+        EpisodeRewatchOutcome::NotRecorded
+    }
+}
+
+/// `markRewatched`: writes an episode the account already watched into its open run. Only Simkl hears
+/// about it, and the local watched state does not change.
+#[tauri::command]
+pub async fn episode_mark_rewatched(
+    app: AppHandle,
+    state: ActiveApi,
+    media: RatingMedia,
+) -> Result<EpisodeRewatchOutcome, String> {
+    let media = media.reference();
+    let Some(_pending) = PendingRewatch::begin(&app, &media) else {
+        return Ok(EpisodeRewatchOutcome::Pending);
+    };
+    let item = TrackingHistoryItem {
+        is_rewatch: true,
+        ..TrackingHistoryItem::new(media, None)
+    };
+    let tracker = bound(&app, &state.shared()).tracker;
+    Ok(match tracker.add_to_history(vec![item]).await {
+        Ok(result) => mark_outcome(&result),
+        Err(error) => {
+            log::warn!("Failed to mark the episode rewatched: {error}");
+            EpisodeRewatchOutcome::Failed
+        }
+    })
+}
+
+/// `unmarkRewatched`: drops that viewing from its session; the original watch stays. The account is
+/// read again once Simkl had time to publish the removal.
+#[tauri::command]
+pub async fn episode_unmark_rewatched(
+    app: AppHandle,
+    state: ActiveApi,
+    media: RatingMedia,
+) -> Result<EpisodeRewatchOutcome, String> {
+    let media = media.reference();
+    let Some(pending) = PendingRewatch::begin(&app, &media) else {
+        return Ok(EpisodeRewatchOutcome::Pending);
+    };
+    let bound = bound(&app, &state.shared());
+    let outcome = match bound.tracker.remove_rewatch_from_history(&media).await {
+        Ok(Some(result)) if result.is_complete() => EpisodeRewatchOutcome::Unmarked,
+        Ok(_) => {
+            log::warn!("Simkl did not find the rewatch to remove");
+            EpisodeRewatchOutcome::Failed
+        }
+        Err(error) => {
+            log::warn!("Failed to remove the episode rewatch: {error}");
+            EpisodeRewatchOutcome::Failed
+        }
+    };
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(REMOVAL_REFRESH_DELAY).await;
+        bound
+            .sync
+            .refresh(TrackingRefreshIntent::UserInitiated, SimklRefreshOrigin::Unknown)
+            .await;
+        drop(pending);
+    });
+    Ok(outcome)
+}
+
+/// `TrackingScrobbleCoordinator.preparePlayback`: returns once the question before a playback is
+/// answered, at once when there is none. `progress_percent` is where the playback resumes.
+pub(crate) async fn prepare_playback(
+    app: &AppHandle,
+    api: &Arc<ApiState>,
+    media: &TrackingMediaReference,
+    progress_percent: f64,
+) {
+    if media.has_resolvable_identity() {
+        let tracker = bound(app, api).tracker;
+        tracker.prepare_playback(media, progress_percent).await;
+    }
+}
+
+/// Whether the question is open (`RewatchPromptHost`).
+#[tauri::command]
+pub fn rewatch_question_open(app: AppHandle, state: ActiveApi) -> bool {
+    bound(&app, &state.shared()).tracker.consent().is_question_open()
+}
+
+/// `markQuestionShown`.
+#[tauri::command]
+pub fn rewatch_question_shown(app: AppHandle, state: ActiveApi) {
+    bound(&app, &state.shared())
+        .tracker
+        .consent()
+        .mark_question_shown();
+}
+
+/// `grant`, `decline` and `dismiss`.
+#[tauri::command]
+pub fn rewatch_question_answer(app: AppHandle, state: ActiveApi, answer: RewatchAnswer) {
+    bound(&app, &state.shared()).tracker.consent().answer(answer);
+}
+
+/// Whether the plan allows `mode`, read from the account when the stored one does not prove it
+/// (`SimklFeaturesSection`).
+#[tauri::command]
+pub async fn simkl_rewatch_mode_selectable(
+    app: AppHandle,
+    state: ActiveApi,
+    mode: SimklRewatchMode,
+) -> Result<bool, String> {
+    let bound = bound(&app, &state.shared());
+    let plan = bound.auth.ensure_plan_loaded(&bound.api).await;
+    Ok(is_rewatch_mode_selectable(mode, plan.as_deref()))
+}
+
+/// `TrackingSettingsRepository.setSimklRewatchMode`: the runs follow the mode at once, and turning
+/// rewatches on reads the sessions of the account.
+pub(crate) fn on_rewatch_mode_changed(app: &AppHandle, api: &Arc<ApiState>, mode: SimklRewatchMode) {
+    let bound = bound(app, api);
+    if mode == SimklRewatchMode::Off {
+        bound.tracker.consent().clear();
+    }
+    tauri::async_runtime::spawn(async move {
+        bound.sync.refresh_rewatch_runs().await;
+        if mode != SimklRewatchMode::Off {
+            bound
+                .sync
+                .refresh(TrackingRefreshIntent::UserInitiated, SimklRefreshOrigin::Unknown)
+                .await;
+        }
+    });
 }
 
 // ---- `SimklRatings` (`TrackingRatingProvider`) ----
@@ -557,4 +760,40 @@ pub(crate) async fn rate(
         }
     }
     Ok(not_found == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nuvio_trackers::tracking_media::TrackingMutationResolution;
+
+    #[test]
+    fn the_answer_of_a_rewatch_mark_picks_its_message() {
+        let result =
+            |status: Option<&str>, added_count: i32, not_found_count: usize| TrackingMutationResult {
+                attempted_count: 1,
+                not_found_count,
+                added_count,
+                resolutions: vec![TrackingMutationResolution {
+                    rewatch_status: status.map(str::to_owned),
+                    ..TrackingMutationResolution::default()
+                }],
+            };
+        use EpisodeRewatchOutcome::{Failed, Marked, NotRecorded, TooSoon};
+        for (status, added, not_found, expected) in [
+            (Some("active"), 1, 0, Marked),
+            (Some("completed"), 1, 0, Marked),
+            (Some("active"), 0, 0, NotRecorded),
+            (Some("Too_Soon"), 0, 0, TooSoon),
+            (Some("pro_required"), 0, 0, NotRecorded),
+            (None, 1, 0, NotRecorded),
+            (Some("active"), 1, 1, Failed),
+        ] {
+            assert_eq!(
+                mark_outcome(&result(status, added, not_found)),
+                expected,
+                "{status:?}"
+            );
+        }
+    }
 }

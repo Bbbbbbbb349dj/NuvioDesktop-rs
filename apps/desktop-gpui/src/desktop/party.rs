@@ -548,7 +548,7 @@ impl Player {
 
     /// The player lets go of what it has. Another title may follow it.
     pub(crate) fn clear_party_media(&mut self, cx: &mut Context<Self>) {
-        let position = self.output.playback.position_ms;
+        let position = self.output.playback.reached_ms();
         let Some(a) = self.desktop.as_mut() else { return };
         a.party.ask = None;
         a.fields.playback_party_message.clear();
