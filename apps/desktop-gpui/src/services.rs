@@ -51,7 +51,7 @@ use nuvio_core::{
 };
 use nuvio_net::{HttpClient, NetConfig};
 use nuvio_storage::Database;
-use nuvio_sync::{Accounts, ProfileState, Server};
+use nuvio_sync::{Accounts, AuthError, ProfileState, Server};
 use nuvio_trackers::progress::resolve_stream_resume_state;
 use nuvio_trackers::{StreamResumeState, WatchProgressPlaybackSession, WatchProgressState, WatchedState};
 use std::{
@@ -164,14 +164,29 @@ impl Host {
             _ => Err("The account service configuration is incomplete.".into()),
         }
     }
-    pub async fn restore(&self) -> Result<bool> {
-        match self {
-            Self::Local(_) => Ok(true),
-            Self::Cloud(a, _) => {
-                a.refresh_if_due().await.map_err(err)?;
-                Ok(a.current_user().await.is_some())
-            }
+    /// The profiles of whoever is signed in, if anyone is. When the account service does not answer
+    /// it goes on with what it knows, as the release does: each request renews the session once the
+    /// service is there again.
+    pub async fn restore(&self) -> Result<Option<ProfileState>> {
+        let Self::Cloud(a, _) = self else {
+            return Ok(Some(ProfileState::default()));
+        };
+        let renewed = a.refresh_if_due().await;
+        if a.current_user().await.is_none() {
+            return match renewed {
+                Ok(_) | Err(AuthError::Expired) => Ok(None),
+                Err(why) => Err(err(why)),
+            };
         }
+        let Err(why) = renewed else {
+            return self.profiles().await.map(Some);
+        };
+        let known = a.profile_state().await.map_err(err)?;
+        if known.profiles.is_empty() {
+            return Err(err(why));
+        }
+        log::warn!("starting without the account service: {why}");
+        Ok(Some(known))
     }
     pub async fn profiles(&self) -> Result<ProfileState> {
         match self {
@@ -190,9 +205,16 @@ impl Host {
                     .iter()
                     .find(|p| p.profile_index == index)
                     .ok_or("Profile no longer available.")?;
+                // Without an answer since the app was opened there is hardly one now, and the profile
+                // itself says whether it was locked.
+                let patience = match a.access_token().await {
+                    Some(_) => std::time::Duration::from_secs(60),
+                    None => std::time::Duration::from_secs(3),
+                };
+                let locks = tokio::time::timeout(patience, a.pull_profile_locks()).await;
                 let locked = profile.pin_enabled
-                    || a.pull_profile_locks()
-                        .await
+                    || locks
+                        .unwrap_or_default()
                         .iter()
                         .any(|p| p.profile_index == index && p.pin_enabled);
                 if locked && (pin.is_empty() || !a.verify_pin(index, pin).await.map_err(err)?.unlocked) {

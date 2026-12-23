@@ -614,9 +614,8 @@ impl Player {
                 } else {
                     None
                 };
-                let active = local.is_none() && h.restore().await?;
-                let p = if active { Some(h.profiles().await?) } else { None };
-                let lost = local.is_none() && !active && h.lost_session().await;
+                let p = if local.is_none() { h.restore().await? } else { None };
+                let lost = local.is_none() && p.is_none() && h.lost_session().await;
                 Ok((h, p, local, lost))
             },
             cx,
