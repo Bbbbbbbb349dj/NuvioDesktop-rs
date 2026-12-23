@@ -4,12 +4,14 @@
     windows_subsystem = "windows"
 )]
 mod assets;
+mod close_to_tray;
 mod desktop;
 mod floating;
 mod hold_speed;
 mod hud;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod hud_capture;
+mod instance;
 mod keep_awake;
 mod launch;
 mod locale;
@@ -61,13 +63,26 @@ fn main() -> std::process::ExitCode {
         }
     }
 
+    let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+    if let launch::Launch::App(link) = &launch
+        && let Ok(root) = services::app_data_root()
+    {
+        let link = link.as_ref().and_then(|_| std::env::args().next_back());
+        let sender = sender.clone();
+        let woken = move |link: Option<String>| {
+            let _ = sender.send(link.and_then(|link| launch::app_link(&link)));
+        };
+        if !instance::claim(&root, link.as_deref(), Box::new(woken)) {
+            return std::process::ExitCode::SUCCESS;
+        }
+    }
+
     let failed = std::sync::Arc::new(StartupStatus::default());
     let opening_failed = failed.clone();
     let app = ui_scale::application().with_assets(assets::Assets);
-    let (sender, mut events) = tokio::sync::watch::channel(None);
     app.on_open_urls(move |urls| {
         if let Some(link) = urls.iter().rev().take(32).find_map(|u| launch::app_link(u)) {
-            sender.send_replace(Some(link));
+            let _ = sender.send(Some(link));
         }
     });
     app.run(move |cx: &mut App| {
@@ -78,23 +93,33 @@ fn main() -> std::process::ExitCode {
         } else {
             None
         };
+        let tray = matches!(launch, launch::Launch::App(_));
+        cx.on_app_quit(|_| {
+            instance::release();
+            async {}
+        })
+        .detach();
         let opening = open_main_window(cx, launch, services::Host::open, placement);
+        if tray {
+            close_to_tray::start(cx);
+        }
         cx.spawn(async move |cx| {
             let Some(window) = finish_main_opening(opening.await, &opening_failed, cx) else {
                 return;
             };
-            while events.changed().await.is_ok() {
-                let Some(link) = events.borrow_and_update().clone() else {
-                    continue;
-                };
-                if window
-                    .update(cx, |v, w, cx| {
-                        w.activate_window();
+            while let Some(link) = events.recv().await {
+                let host = window.update(cx, |v, w, cx| {
+                    w.activate_window();
+                    if let Some(link) = link {
                         v.receive_app_link(link, cx)
-                    })
-                    .is_err()
-                {
-                    break;
+                    }
+                    video_surface::host(w)
+                });
+                let Ok(_host) = host else { break };
+                // It may be hidden, which GPUI knows nothing of.
+                #[cfg(windows)]
+                if let Some(host) = _host {
+                    instance::show(host);
                 }
             }
         })

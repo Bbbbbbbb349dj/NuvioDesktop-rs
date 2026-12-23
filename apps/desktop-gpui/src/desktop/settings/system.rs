@@ -134,6 +134,18 @@ fn sign_out(_: &Desktop, cx: &Context<Player>) -> Dialog {
 }
 
 pub(super) fn advanced(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
+    use crate::close_to_tray;
+    if close_to_tray::SUPPORTED {
+        let tray = Row::switch(
+            "close-to-tray",
+            say(cx, "settings_advanced_close_to_tray"),
+            say(cx, "settings_advanced_close_to_tray_description"),
+            close_to_tray::is_on(cx),
+            |on, _, cx| close_to_tray::set(on, cx),
+        );
+        let title = say(cx, "settings_advanced_section_window_behavior");
+        p = p.child(section(title, vec![tray], a, cx));
+    }
     if let Some((user, remembers)) = a.native_settings.account.as_ref() {
         let user = user.clone();
         let remember = Row::switch(

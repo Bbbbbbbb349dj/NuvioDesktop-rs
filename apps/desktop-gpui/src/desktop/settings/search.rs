@@ -254,6 +254,8 @@ const ENTRIES: &[(Place, &str, &str, &str)] = &[
     (Layout, "settings_appearance_nav_bar_style", "", "settings_appearance_nav_bar_style"),
     (Appearance, "settings_appearance_app_language", "", "settings_appearance_section_display"),
     (Advanced, "settings_advanced_remember_last_profile", "settings_advanced_remember_last_profile_description", "settings_advanced_section_startup"),
+    #[cfg(windows)]
+    (Advanced, "settings_advanced_close_to_tray", "settings_advanced_close_to_tray_description", "settings_advanced_section_window_behavior"),
     (Advanced, "settings_advanced_controller_input", "settings_advanced_controller_input_description", "settings_advanced_section_controller"),
     (Advanced, "settings_advanced_clear_cw_cache", "settings_advanced_clear_cw_cache_subtitle", "settings_advanced_section_cache"),
     (ContinueWatching, "compose_settings_page_continue_watching", "settings_appearance_continue_watching_description", ""),

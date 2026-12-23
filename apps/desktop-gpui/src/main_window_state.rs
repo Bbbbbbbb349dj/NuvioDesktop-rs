@@ -301,6 +301,13 @@ impl WindowStore {
         let player = cx.weak_entity();
         let closing = Cell::new(false);
         window.on_window_should_close(cx, move |window, cx| {
+            #[cfg(windows)]
+            if crate::close_to_tray::is_on(cx) {
+                if let Some(host) = crate::video_surface::host(window) {
+                    crate::instance::hide(host);
+                }
+                return false;
+            }
             if closing.get() {
                 // Duplicate native requests cannot close ahead of the outstanding write.
                 return false;

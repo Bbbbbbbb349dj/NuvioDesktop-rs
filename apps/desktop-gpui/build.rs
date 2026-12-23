@@ -5,7 +5,26 @@ use std::{
     env, fs,
     path::PathBuf,
 };
+/// The icon of the program and of its windows, and what Windows shows about the file.
+fn windows_resources() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let icon = "../desktop/src-tauri/icons/icon.ico";
+    println!("cargo:rerun-if-changed={icon}");
+    let mut resources = winresource::WindowsResource::new();
+    // GPUI looks for number 1.
+    resources
+        .set_icon_with_id(icon, "1")
+        .set("ProductName", "Nuvio GPUI")
+        .set("FileDescription", "Nuvio GPUI");
+    if let Err(error) = resources.compile() {
+        println!("cargo:warning=The program has no icon: {error}");
+    }
+}
+
 fn main() {
+    windows_resources();
     // Build scripts can be reused by Cargo across worktrees. Read resources from the
     // crate being built at execution time, not the crate which compiled this helper.
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"));
