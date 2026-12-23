@@ -201,7 +201,7 @@ fn real_desktop_explicit_cloud_file_playback() {
         !v.app().loading && matches!(v.app().page, Page::Section(Section::Library))
     });
     action(&mut app, win, |v, cx| {
-        v.open_cloud_library(cx);
+        v.library_tab(super::super::saved::Tab::Cloud, cx);
         v.app().library_display.cloud_view.fixture_origin = Some(endpoint);
     });
     wait(&mut app, win, |v| {

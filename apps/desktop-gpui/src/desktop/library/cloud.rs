@@ -669,6 +669,8 @@ fn entry(
         card.child(fixture::mark("second-page-result"))
     } else if matches_item(item, "playback proof") {
         card.child(fixture::mark("playback-proof-result"))
+    } else if files.len() > 1 {
+        card.child(fixture::mark("several-files-result"))
     } else {
         card
     };
@@ -896,6 +898,8 @@ mod fixture {
                         rows.push(serde_json::json!({"id":90,"name":"Z collection",
                             "status":"downloading","progress":0.41,
                             "files":[{"id":2,"name":"Rare scene.mp4"},{"id":3,"name":"Text notes"}]}));
+                        rows.push(serde_json::json!({"id":91,"name":"Z finished","status":"ready",
+                            "files":[{"id":2,"name":"Rare scene.mp4"},{"id":3,"name":"Rare ending.mp4"}]}));
                         serde_json::Value::Array(rows)
                     } else if path.starts_with("/v1/api/torrents/") {
                         serde_json::json!([{"id":11,"name":format!("Fixture torrent {TORBOX_TOKEN}"),"status":"ready",

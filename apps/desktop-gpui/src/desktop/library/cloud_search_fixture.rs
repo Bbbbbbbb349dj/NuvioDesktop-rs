@@ -110,7 +110,7 @@ fn real_desktop_cloud_library_searches_loaded_file_names_and_progress() {
     });
     action(&mut app, win, |v, cx| {
         v.section(Section::Library, cx);
-        v.open_cloud_library(cx);
+        v.library_tab(super::super::saved::Tab::Cloud, cx);
         v.app().library_display.cloud_view.fixture_origin = Some(fixture.origin.clone());
     });
     wait(&mut app, win, |v| {
@@ -128,7 +128,7 @@ fn real_desktop_cloud_library_searches_loaded_file_names_and_progress() {
             .unwrap()
             .providers[0]
             .items;
-        assert_eq!(rows.len(), 36);
+        assert_eq!(rows.len(), 37);
         let row = rows.iter().find(|row| row.name == "Z collection").unwrap();
         assert_eq!(status_parts(row, |_| "?".into()), ["Downloading", "41%"]);
         assert!(!query_key(&row.name).contains("rare"));
@@ -152,14 +152,18 @@ fn real_desktop_cloud_library_searches_loaded_file_names_and_progress() {
         .unwrap()
         .save(base.join("cloud-library-filtered-progress-native.png"))
         .unwrap();
+    let chosen = |app: &mut HeadlessAppContext| {
+        action(app, win, |v, _| {
+            v.app().library_display.cloud_view.selected.is_some()
+        })
+    };
+    // Nothing of what is still downloading can be played yet.
     click(&mut app, win, "second-page-result");
-    assert!(action(&mut app, win, |v, _| v
-        .app()
-        .library_display
-        .cloud_view
-        .selected
-        .is_some()));
+    assert!(!chosen(&mut app));
+    click(&mut app, win, "several-files-result");
+    assert!(chosen(&mut app));
     keys(&mut app, win, &["escape"]);
+    assert!(!chosen(&mut app));
     draw(&mut app, win);
     assert!(HIT.with_borrow(|hits| hits.contains_key("second-page-result")));
     click(&mut app, win, "clear");
