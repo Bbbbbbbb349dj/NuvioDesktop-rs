@@ -178,6 +178,29 @@ fn real_desktop_local_cc_auto_sync() {
                 && v.output.subtitle_delay_ms == 100
         },
     );
+    // With a profile only an add-on's subtitle has its lines read, as in the release. A player
+    // without one reads those of the aligned file.
+    let win = app
+        .open_window(size(px(1024.), px(576.)), |w, cx| cx.new(|cx| Player::new(w, cx)))
+        .unwrap();
+    app.simulate_window_scale_factor_change(win.into(), 1.);
+    action(&mut app, win, |v, cx| v.open(clip.to_str().unwrap(), cx));
+    wait(&mut app, win, "the same MP4 without a profile", |v| {
+        v.output.frame.is_some() && v.output.playback.subtitle_tracks.iter().any(|t| !t.external)
+    });
+    app.update_window(win.into(), |_, w, cx| {
+        w.dispatch_keystroke(gpui::Keystroke::parse("s").unwrap(), cx);
+        w.draw(cx).clear(cx);
+    })
+    .unwrap();
+    action(&mut app, win, |v, cx| {
+        v.local_sync.fixture_pick = Some(late.clone());
+        v.pick_local_sync(cx)
+    });
+    wait(&mut app, win, "the aligned SRT without a profile", |v| {
+        let mut tracks = v.output.playback.subtitle_tracks.iter();
+        tracks.any(|t| t.external && t.selected && t.label.contains("Aligned local SRT"))
+    });
     // Pause at a deterministic audible marker and select the nearest caption line.
     let marker = starts[0] as i64 + 1_300;
     action(&mut app, win, |v, _| {

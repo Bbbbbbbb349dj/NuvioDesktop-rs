@@ -547,7 +547,7 @@ fn real_desktop_routes() {
         &mut app,
         win,
         "profile-enabled addon captions discovered with local-address guard",
-        |v| v.addon_subtitles().len() == 1,
+        |v| v.addon_subtitles().len() == 2,
     );
     app.update_window(win.into(), |_, w, cx| {
         w.dispatch_keystroke(gpui::Keystroke::parse("s").unwrap(), cx);
@@ -557,7 +557,9 @@ fn real_desktop_routes() {
         v.panel == Some(crate::Panel::Subtitles)
     });
     shot(&mut app, win, &base, "playing-addon-subtitles");
-    click(&mut app, win, 320., 105.);
+    // No language is chosen yet: English, then the first of its two.
+    click(&mut app, win, 138., 160.);
+    click(&mut app, win, 320., 130.);
     wait(
         &mut app,
         win,
@@ -783,7 +785,7 @@ fn real_desktop_routes() {
         |v| v.panel == Some(crate::Panel::Chapters) && v.output.chapters.len() == 2,
     );
     shot(&mut app, win, &base, "playing-chapters");
-    click(&mut app, win, 135., 432.);
+    click(&mut app, win, 760., 204.);
     wait(
         &mut app,
         win,
@@ -1459,9 +1461,17 @@ fn real_desktop_cold_and_warm_application_links() {
             cx,
         );
         assert!(matches!(v.app().page, Page::Party));
-        assert_eq!(v.app().fields.party_code, "K7M2QX");
         assert!(v.commands.is_none());
     });
+    // The code is typed in, letter after letter.
+    for _ in 0..16 {
+        app.advance_clock(Duration::from_millis(60));
+        app.run_until_parked();
+    }
+    assert_eq!(
+        action(&mut app, win, |v, _| v.app().fields.party_code.clone()),
+        "K7M2QX"
+    );
 }
 
 #[test]
@@ -3009,7 +3019,7 @@ fn real_desktop_floating_video_lifecycle() {
         &mut app,
         win,
         "real floating fixture discovered safe captions",
-        |v| v.addon_subtitles().len() == 1,
+        |v| v.addon_subtitles().len() == 2,
     );
     action(&mut app, win, |v, cx| v.choose_addon_subtitle(0, cx));
     wait(&mut app, win, "actual subtitle selected before floating", |v| {
@@ -3309,8 +3319,10 @@ fn real_desktop_series_seasons_scroll_and_back() {
             w.draw(cx).clear(cx);
         })
         .unwrap();
-        press(&mut app, win, "down");
-        press(&mut app, win, "down");
+        // The back button, the seasons, the episodes.
+        for _ in 0..3 {
+            press(&mut app, win, "down");
+        }
         let selected = app
             .update_window(win.into(), |root, w, cx| {
                 root.downcast::<Player>()

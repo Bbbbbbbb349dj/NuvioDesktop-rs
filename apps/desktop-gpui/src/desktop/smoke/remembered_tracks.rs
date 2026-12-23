@@ -336,7 +336,7 @@ fn real_desktop_explicit_embedded_tracks_survive_source_and_profile_reopen() {
                 .unwrap();
             let choice: serde_json::Value = serde_json::from_str(&record).unwrap();
             assert_eq!(choice["subtitleType"], "DISABLED");
-            assert!(choice.get("addonSubtitleUrl").is_none());
+            assert!(choice["addonSubtitleUrl"].is_null());
             assert!(
                 data.db
                     .get_setting(&nuvio_storage::profile_setting_key(&key, 2))
