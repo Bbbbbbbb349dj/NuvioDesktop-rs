@@ -825,6 +825,12 @@ impl Sheet<'_, '_> {
                 streams.reuse_binge_group,
             ));
         }
+        rows.push(self.switch(
+            service::UP_NEXT_PRELOAD,
+            "settings_playback_preload_next_episode",
+            "settings_playback_preload_next_episode_description",
+            next.preload_next_episode_sources,
+        ));
         rows.push(self.choose(
             service::UP_NEXT_MODE,
             "settings_playback_threshold_mode",

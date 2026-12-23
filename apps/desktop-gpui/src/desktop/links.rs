@@ -16,6 +16,7 @@ impl Player {
         }
     }
     pub(super) fn profile_ready(&mut self, cx: &mut Context<Self>) {
+        self.look_at_network(false, cx);
         self.start_sync(cx);
         self.start_tracking(cx);
         self.begin_party(cx);

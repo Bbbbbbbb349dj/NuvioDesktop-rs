@@ -51,6 +51,7 @@ mod media_servers;
 mod member_badge;
 mod motion;
 mod navigation;
+mod network;
 mod next_episode;
 mod own_posters;
 mod parts;
@@ -355,6 +356,7 @@ pub struct Desktop {
     /// What the torrent engine does.
     pub(crate) torrents: torrents::Torrents,
     pub(crate) trouble: failed_source::Trouble,
+    network: network::Network,
     /// "Start a rewatch?" is open.
     rewatch: Option<gpui::FocusHandle>,
     stream_search: Option<gpui::Task<()>>,
@@ -499,6 +501,7 @@ impl Desktop {
             stream_groups: Vec::new(),
             torrents: Default::default(),
             trouble: Default::default(),
+            network: Default::default(),
             rewatch: None,
             stream_search: None,
             stream_fetch: Default::default(),

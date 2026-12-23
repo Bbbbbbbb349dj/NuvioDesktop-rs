@@ -255,6 +255,7 @@ pub(super) fn screen(a: &Desktop, rail: &Arc<Rail>, width: f32, height: f32, cx:
     } else if failed {
         let title = tr(cx, "catalog_load_failed_title", "Couldn’t load this catalog");
         let message = tr(cx, "catalog_load_failed", "Unable to load catalog items.");
+        let (title, message) = network::missing(a, cx).unwrap_or((title, message));
         let card = state_card::card(title, message, a);
         state_card::with_retry(card, "catalog-retry", a, cx, again)
     } else {

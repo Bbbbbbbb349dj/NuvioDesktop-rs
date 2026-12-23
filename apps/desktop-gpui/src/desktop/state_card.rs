@@ -75,5 +75,9 @@ pub(super) fn with_retry(
     cx: &Context<Player>,
     run: impl Fn(&mut Player, &mut Context<Player>) + Clone + 'static,
 ) -> Div {
-    with_action(card, id, tr(cx, "action_retry", "Retry"), a, cx, run)
+    let again = move |v: &mut Player, cx: &mut Context<Player>| {
+        v.look_at_network(false, cx);
+        run(v, cx);
+    };
+    with_action(card, id, tr(cx, "action_retry", "Retry"), a, cx, again)
 }

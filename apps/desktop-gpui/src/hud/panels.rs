@@ -201,7 +201,13 @@ impl Player {
                     view.interact(cx);
                 }))
         });
-        let title = text("compose_player_chapters", "Chapters");
+        let count = i32::try_from(self.output.chapters.len()).unwrap_or(i32::MAX);
+        let title = crate::locale_format::text(
+            cx,
+            "compose_player_panel_chapters",
+            "Chapters (%1$d)",
+            &[Arg::Number(count)],
+        );
         let close = text("compose_player_panel_close", "Close");
         div()
             .absolute()

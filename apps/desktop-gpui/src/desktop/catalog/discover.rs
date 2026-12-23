@@ -99,7 +99,7 @@ fn resolve<'a>(sources: &'a [Source], saved: Option<&str>, shown: Option<&str>) 
 
 impl Player {
     /// `refreshDiscover`: the same sources keep what is on screen unless it is `forced`.
-    pub(super) fn refresh_discover(&mut self, forced: bool, cx: &mut Context<Self>) {
+    pub(in crate::desktop) fn refresh_discover(&mut self, forced: bool, cx: &mut Context<Self>) {
         let Some(data) = self.app().data.clone() else {
             return;
         };
@@ -292,6 +292,8 @@ fn nothing_card(nothing: Nothing, a: &Desktop, cx: &Context<Player>) -> Div {
             ),
         ),
     };
+    let missing = network::missing(a, cx).filter(|_| nothing == Nothing::Failed);
+    let (title, message) = missing.unwrap_or((title, message));
     let card = state_card::card(title, message, a);
     if nothing != Nothing::Failed {
         return card;

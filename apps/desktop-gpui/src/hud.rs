@@ -821,6 +821,20 @@ impl Player {
                             .child(
                                 div()
                                     .id("clock")
+                                    .role(Role::Button)
+                                    .aria_label(if self.remaining {
+                                        crate::locale::tr(
+                                            cx,
+                                            "compose_player_show_elapsed_time",
+                                            "Show elapsed time",
+                                        )
+                                    } else {
+                                        crate::locale::tr(
+                                            cx,
+                                            "compose_player_show_remaining_time",
+                                            "Show remaining time",
+                                        )
+                                    })
                                     .occlude()
                                     .cursor_pointer()
                                     .text_size(px(clock_font))

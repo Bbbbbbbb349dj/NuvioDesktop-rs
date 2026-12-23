@@ -372,7 +372,7 @@ impl Player {
     }
 
     /// `retryLibraryLoad`.
-    fn retry_library(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::desktop) fn retry_library(&mut self, cx: &mut Context<Self>) {
         let a = self.app();
         let Some(data) = a.data.clone() else { return };
         if let Some(sync) = &a.sync {
@@ -673,7 +673,10 @@ fn failed_card(error: &str, a: &Desktop, cx: &Context<Player>) -> Div {
             "Could not load your MDBList library",
         ),
     };
-    let card = state_card::card(title, settings::trackers::message(error.trim(), cx), a);
+    let card = match network::missing(a, cx) {
+        Some((title, message)) => state_card::card(title, message, a),
+        None => state_card::card(title, settings::trackers::message(error.trim(), cx), a),
+    };
     state_card::with_retry(card, "library-retry", a, cx, Player::retry_library)
 }
 

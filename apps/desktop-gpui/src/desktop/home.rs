@@ -308,6 +308,8 @@ pub(super) fn empty_card(a: &Desktop, pad: f32, cx: &Context<Player>) -> Option<
             ),
         )
     };
+    let missing = network::missing(a, cx).filter(|_| failure);
+    let (title, message) = missing.unwrap_or((title, message));
     let palette = super::shell::colors(a);
     let mut surface = col()
         .p(px(18.))
@@ -333,6 +335,7 @@ pub(super) fn empty_card(a: &Desktop, pad: f32, cx: &Context<Player>) -> Option<
             cx,
             |v, cx| {
                 if !v.app().home.feed.loading {
+                    v.look_at_network(false, cx);
                     v.refresh_home(true, cx);
                 }
             },

@@ -382,6 +382,7 @@ impl Player {
         cx.observe_window_activation(window, |v, window, cx| {
             if window.is_window_active() {
                 v.window_returned();
+                v.look_at_network_soon(cx);
                 v.refresh_party();
             } else {
                 v.release_space();

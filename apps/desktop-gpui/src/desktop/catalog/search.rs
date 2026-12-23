@@ -180,7 +180,7 @@ impl Player {
     }
 
     /// `SearchRepository.search`. The same search again keeps its results unless it is `forced`.
-    fn start_search(&mut self, forced: bool, cx: &mut Context<Self>) {
+    pub(in crate::desktop) fn start_search(&mut self, forced: bool, cx: &mut Context<Self>) {
         let a = self.app();
         let Some(data) = a.data.clone() else { return };
         let query = a.fields.search.trim().to_owned();
@@ -388,6 +388,8 @@ fn outcome_card(outcome: SearchCompletion, a: &Desktop, cx: &Context<Player>) ->
             ),
         ),
     };
+    let missing = network::missing(a, cx).filter(|_| outcome == SearchCompletion::Failed);
+    let (title, message) = missing.unwrap_or((title, message));
     let card = state_card::card(title, message, a);
     if outcome != SearchCompletion::Failed {
         return card;

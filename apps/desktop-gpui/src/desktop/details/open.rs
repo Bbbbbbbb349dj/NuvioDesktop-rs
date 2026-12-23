@@ -228,6 +228,7 @@ pub(in crate::desktop) fn screen(opening: &Opening, a: &Desktop, height: f32, cx
         )
         .to_owned(),
     };
+    let message = network::missing(a, cx).map_or(message, |(_, message)| message.to_owned());
     let palette = shell::colors(a);
     let retry = tr(cx, "action_retry", "Retry");
     page.child(
@@ -264,6 +265,9 @@ pub(in crate::desktop) fn screen(opening: &Opening, a: &Desktop, height: f32, cx
             .font_weight(FontWeight::SEMIBOLD)
             .focus_visible(|s| s.border_2().border_color(rgb(palette.focus_ring.to_rgb_u32())))
             .child(retry)
-            .on_click(cx.listener(|v, _, _, cx| v.load_details(cx))),
+            .on_click(cx.listener(|v, _, _, cx| {
+                v.look_at_network(false, cx);
+                v.load_details(cx);
+            })),
     )
 }
