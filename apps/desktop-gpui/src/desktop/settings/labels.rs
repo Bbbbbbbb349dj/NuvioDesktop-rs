@@ -35,6 +35,7 @@ pub(super) fn page<'a>(cx: &App, route: &'a str) -> &'a str {
         super::debrid::ROUTE => ("compose_settings_page_debrid", "Connected Services"),
         super::metadata::TMDB => ("compose_settings_page_tmdb_enrichment", "TMDB Enrichment"),
         super::metadata::RATINGS => ("compose_settings_page_mdblist_ratings", "MDBList Ratings"),
+        super::plugins::ROUTE => ("compose_settings_page_plugins", "Plugins"),
         "Tracking" => ("compose_settings_page_tracking", "Tracking"),
         "Media servers" => ("compose_settings_page_media_servers", "Media servers"),
         super::servers::ONE => ("compose_settings_page_media_server", "Media server"),

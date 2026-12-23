@@ -342,9 +342,7 @@ async fn enabled_plugin_providers_are_searched_and_grouped_like_the_profile_asks
         names(&complete),
         [("Zeta", 1, false, false), ("alpha", 2, false, false)]
     );
-    apart
-        .revoke_plugin_consent(crate::services::plugin_inventory::Revoke::All)
-        .unwrap();
+    apart.plugin_repositories().enable(false).await.unwrap();
     let mut search = apart.search_streams(&meta, &meta.id, false).await.unwrap();
     assert!(until(&mut search, |state| state.complete).await.groups.is_empty());
 }

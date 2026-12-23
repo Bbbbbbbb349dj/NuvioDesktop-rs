@@ -840,6 +840,7 @@ impl Player {
             Field::Search => self.on_query_edit(cx),
             Field::HomeDisplayName => self.catalog_name_edited(cx),
             Field::ThemeColor => self.theme_color_edited(cx),
+            Field::PluginRepository => self.plugin_address_edited(),
             Field::SettingText | Field::SettingSecret | Field::SettingArea => {
                 self.setting_text_edited();
                 self.server_field_edited(field);
@@ -862,11 +863,6 @@ impl Player {
         if key == "escape" && self.app().native_settings.home_display_editor.is_some() {
             self.cancel_home_display_name(cx);
             cx.stop_propagation();
-            return;
-        }
-        if key == "escape" && self.app().native_settings.discard_plugin_confirmation() {
-            cx.stop_propagation();
-            cx.notify();
             return;
         }
         if key == "escape" && self.close_rating(window, cx) {
@@ -1059,7 +1055,7 @@ impl Player {
                     Field::SettingsSearch => {} // The results follow what is typed.
                     Field::HomeDisplayName => self.save_home_display_name(cx),
                     Field::Addon => self.install(cx),
-                    Field::PluginRepository => self.review_plugin_catalog_url(cx),
+                    Field::PluginRepository => self.add_plugin_repository(cx),
                     Field::Form(_) => self.submit_form(cx),
                     Field::Email => self.app().fields.focus_on(Field::Password),
                     Field::Password => self.login(false, cx),

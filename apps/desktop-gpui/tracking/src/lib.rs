@@ -25,6 +25,8 @@ pub use news::{
     FallbackReason, OpenFailure, Opened, TunePhase, TuneProgress, Usenet, end_usenet, install_usenet,
     release_usenet, stop_tuning, tuning, usenet_in_front, usenet_plays,
 };
+mod plugin;
+pub use plugin::{AddPluginRepositoryResult, PluginRuntimeResult, PluginScraper, Plugins, PluginsUiState};
 mod server;
 pub(crate) use server::marks as servers_watched;
 pub use server::{SERVER_REQUEST_CANCELLED, ServerSource};
@@ -53,6 +55,7 @@ fallback! {
     mdblist_ratings "../../../desktop/src-tauri/src/mdblist_ratings.rs",
     mdblist_tracking "../../../desktop/src-tauri/src/mdblist_tracking.rs",
     media_roots "../../../desktop/src-tauri/src/media_roots.rs",
+    plugins "../../../desktop/src-tauri/src/plugins.rs",
     related "../../../desktop/src-tauri/src/related.rs",
     server_marks "../../../desktop/src-tauri/src/servers_watched.rs",
     servers "../../../desktop/src-tauri/src/servers.rs",
@@ -369,6 +372,10 @@ pub(crate) mod tmdb {
     pub fn load(api: &crate::api::ApiState) -> TmdbSettings {
         TmdbSettings::load(|key| api.get_setting(key).ok().flatten())
     }
+}
+
+pub(crate) mod stream_search {
+    pub(crate) const LOG: &str = "nuvio::streams";
 }
 
 /// Playing from a server and downloading from it are the native app's (`services/media_servers.rs`).

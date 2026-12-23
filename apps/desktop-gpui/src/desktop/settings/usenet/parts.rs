@@ -4,17 +4,9 @@ use super::super::*;
 use gpui::{AnyElement, Rgba, rgba, svg};
 use std::rc::Rc;
 
-/// The ids of the fields of a form, by their place.
-const SLOTS: [&str; FORM] = [
-    "form-0", "form-1", "form-2", "form-3", "form-4", "form-5", "form-6", "form-7", "form-8", "form-9",
-    "form-10", "form-11", "form-12", "form-13", "form-14", "form-15", "form-16", "form-17", "form-18",
-    "form-19", "form-20", "form-21", "form-22", "form-23", "form-24", "form-25", "form-26", "form-27",
-    "form-28", "form-29", "form-30", "form-31", "form-32", "form-33", "form-34", "form-35", "form-36",
-    "form-37",
-];
 /// The field at a place of the form that is open.
 pub(super) fn written(place: usize, label: &str, a: &Desktop, cx: &Context<Player>) -> Div {
-    outlined(Field::Form(place as u8), SLOTS[place], label, "", a, cx)
+    outlined(Field::Form(place as u8), pieces::SLOTS[place], label, "", a, cx)
 }
 /// Puts a text in a field. The caret goes to its end when somebody writes there.
 pub(super) fn put(a: &mut Desktop, field: Field, text: String) {
@@ -224,45 +216,6 @@ pub(super) fn wide_button(
         .children(turning)
         .child(label)
 }
-/// `NuvioPrimaryButton`.
-pub(super) fn primary_button(
-    id: &'static str,
-    label: &'static str,
-    enabled: bool,
-    a: &Desktop,
-    cx: &Context<Player>,
-    run: impl Fn(&mut Player, &mut Context<Player>) + 'static,
-) -> Stateful<Div> {
-    let colors = shell::colors(a);
-    let button = words(16., 20.)
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .flex_none()
-        .w_full()
-        .h(px(52.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(16.))
-        .border_2()
-        .border_color(rgba(0))
-        .bg(rgb(colors.secondary.to_rgb_u32()))
-        .text_color(rgb(colors.on_secondary.to_rgb_u32()))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(label);
-    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-    let button = button.relative().child(pieces::marked(label.into()));
-    if !enabled {
-        return button.opacity(0.38);
-    }
-    button
-        .tab_index(0)
-        .cursor_pointer()
-        .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
-        .on_click(cx.listener(move |v, _, _, cx| run(v, cx)))
-}
-
 /// An `IconButton` that can be off.
 pub(super) fn icon_button(
     id: String,

@@ -34,6 +34,8 @@ pub trait Host: Send + Sync {
 pub struct ApiState {
     session: u64,
     profile: i32,
+    /// Whose settings are read and written: the open profile's.
+    settings_profile: i32,
     addon_profile: i32,
     database: Arc<Database>,
     client: AddonClient,
@@ -56,6 +58,7 @@ impl ApiState {
         Self {
             session: SESSION.fetch_add(1, Ordering::Relaxed),
             profile,
+            settings_profile: profile,
             addon_profile,
             database,
             client,
@@ -63,6 +66,21 @@ impl ApiState {
             related: Default::default(),
             details: Mutex::default(),
             host,
+        }
+    }
+    /// The same profile where it uses the plugin repositories of `owner`.
+    pub(crate) fn on_plugins_of(&self, owner: i32) -> Self {
+        Self {
+            session: self.session,
+            profile: owner,
+            settings_profile: self.settings_profile,
+            addon_profile: self.addon_profile,
+            database: self.database.clone(),
+            client: self.client.clone(),
+            tmdb: self.tmdb.clone(),
+            related: Default::default(),
+            details: Mutex::default(),
+            host: self.host.clone(),
         }
     }
     pub(crate) fn session_id(&self) -> u64 {
@@ -84,15 +102,16 @@ impl ApiState {
         AddonRepository::new(self.database.clone(), self.addon_profile)
     }
     pub(crate) fn get_setting(&self, key: &str) -> Result<Option<String>, StorageError> {
-        self.database.get_setting(&profile_setting_key(key, self.profile))
+        self.database
+            .get_setting(&profile_setting_key(key, self.settings_profile))
     }
     pub(crate) fn set_setting(&self, key: &str, value: &str) -> Result<(), StorageError> {
         self.database
-            .set_setting(&profile_setting_key(key, self.profile), value)
+            .set_setting(&profile_setting_key(key, self.settings_profile), value)
     }
     pub(crate) fn remove_setting(&self, key: &str) -> Result<(), StorageError> {
         self.database
-            .remove_setting(&profile_setting_key(key, self.profile))
+            .remove_setting(&profile_setting_key(key, self.settings_profile))
     }
     pub(crate) fn store_get(&self, key: &str) -> Result<Option<String>, StorageError> {
         self.database.get_setting(key)

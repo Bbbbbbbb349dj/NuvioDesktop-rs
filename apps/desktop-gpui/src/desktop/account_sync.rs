@@ -88,6 +88,8 @@ impl Player {
             if guest {
                 data.tracking().history_read();
             }
+            // Old plugin repositories are updated once for a profile.
+            let _ = data.plugin_repositories().open().await;
             data.tracking().start().await
         });
         cx.spawn(async move |this, cx| {
@@ -155,6 +157,7 @@ impl Player {
                 Event::Changed(more) => changed = changed.and(*more),
                 Event::Accounts
                 | Event::Attempt
+                | Event::Plugins
                 | Event::Tuning
                 | Event::Usenet
                 | Event::Ratings
@@ -178,6 +181,9 @@ impl Player {
         }
         if open && news.contains(&Event::Debrid) {
             self.read_debrid(cx);
+        }
+        if open && news.contains(&Event::Plugins) {
+            self.plugin_news(cx);
         }
         if open && news.contains(&Event::Usenet) {
             self.usenet_news(cx);

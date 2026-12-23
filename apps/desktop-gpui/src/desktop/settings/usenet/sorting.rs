@@ -1,7 +1,7 @@
 //! The custom sorting (`UsenetSortingPage.svelte`, `rankingEditing.ts`). What is changed stays a
 //! draft until Save, which checks it and makes it the sorting of this profile's results.
 use super::parts::{
-    act, add_button, chip, chips, icon_button, primary_button, put, small, switch_line, text_button, written,
+    act, add_button, chip, chips, icon_button, put, small, switch_line, text_button, written,
 };
 use super::*;
 use gpui::{AnyElement, ClipboardItem};
@@ -627,7 +627,7 @@ fn profile(editor: &Editor, draft: &Profile, a: &Desktop, cx: &Context<Player>) 
     let column = column()
         .child(hint("usenet_ranking_intro", cx))
         .children(state)
-        .child(primary_button(
+        .child(pieces::primary_button(
             "usenet-sorting-save",
             say(cx, "usenet_save"),
             true,
@@ -1020,7 +1020,7 @@ fn previewed(editor: &Editor, a: &Desktop, cx: &Context<Player>) -> Div {
         .font_family(MONOSPACE)
         .text_size(px(12. * dialog::SCALE))
         .line_height(px(16. * dialog::SCALE));
-    let run = primary_button(
+    let run = pieces::primary_button(
         "usenet-preview",
         say(cx, "usenet_ranking_preview"),
         true,

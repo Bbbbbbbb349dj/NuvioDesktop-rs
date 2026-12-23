@@ -38,6 +38,7 @@ mod metadata;
 mod outside;
 mod pieces;
 mod playback;
+pub(super) mod plugins;
 #[path = "release_check.rs"]
 mod release_check;
 mod saved;
@@ -49,17 +50,12 @@ pub(super) mod trackers;
 pub(super) mod usenet;
 mod watching;
 
-#[path = "plugin_inventory.rs"]
-mod plugin_inventory;
-
 #[derive(Default)]
 pub(super) struct Screen {
     category: Category,
     category_focus: OnceCell<[FocusHandle; CATEGORIES.len()]>,
     content_focus: OnceCell<FocusHandle>,
-    installed_plugins: Option<crate::services::plugin_inventory::Inventory>,
-    plugin_confirmation: Option<plugin_inventory::Confirmation>,
-    pub(super) plugin_preview: plugin_inventory::preview::Ui,
+    pub(super) plugins: plugins::Ui,
     pub(super) stream_appearance: Option<StreamAppearance>,
     watching_cleared: bool,
     discord_allowed: Option<bool>,
@@ -103,9 +99,6 @@ impl Screen {
     fn content_focus(&self, cx: &gpui::App) -> &FocusHandle {
         self.content_focus
             .get_or_init(|| cx.focus_handle().tab_stop(false))
-    }
-    pub(super) fn discard_plugin_confirmation(&mut self) -> bool {
-        self.plugin_confirmation.take().is_some()
     }
     /// What is wrong with the text of the open dialog.
     pub(super) fn error(&self) -> &str {
@@ -159,7 +152,6 @@ impl Category {
 fn category_for(name: &str) -> Category {
     match name {
         "Account" | "Profiles" => Category::You,
-        plugin_inventory::preview::ROUTE => Category::Services,
         "Appearance"
         | "Detail Page"
         | "Streams"
@@ -168,13 +160,9 @@ fn category_for(name: &str) -> Category {
         | "Layout"
         | "Home Layout"
         | "Continue Watching" => Category::Look,
-        "Integrations"
-        | "Tracking"
-        | "Plugins"
-        | metadata::TMDB
-        | metadata::RATINGS
-        | usenet::ALL
-        | debrid::ROUTE => Category::Services,
+        "Integrations" | "Tracking" | metadata::TMDB | metadata::RATINGS | usenet::ALL | debrid::ROUTE => {
+            Category::Services
+        }
         "About" | "Advanced" | "Gamepad" | "Licenses & attributions" | "Supporters & contributors" => {
             Category::System
         }
@@ -513,10 +501,6 @@ fn screen_heading(name: &str, a: &Desktop, cx: &Context<Player>) -> Div {
     )
 }
 
-pub(super) fn plugin_catalog_preview_route() -> &'static str {
-    plugin_inventory::preview::ROUTE
-}
-
 pub(super) fn handles(page: &str) -> bool {
     matches!(
         page,
@@ -552,8 +536,7 @@ pub(super) fn handles(page: &str) -> bool {
             | debrid::ROUTE
             | metadata::TMDB
             | metadata::RATINGS
-            | "Plugins"
-            | plugin_inventory::preview::ROUTE
+            | plugins::ROUTE
             | "Advanced"
             | "About"
             | "Licenses & attributions"
@@ -594,12 +577,7 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
     a.native_settings.category = category_for(page);
     a.navigate(Page::Setting(page.into()), true);
     match page {
-        "Plugins" => {
-            a.native_settings.installed_plugins = None;
-            view.job(async move { data.installed_plugins() }, cx, |v, state, _| {
-                v.app().native_settings.installed_plugins = Some(state);
-            });
-        }
+        plugins::ROUTE => plugins::load(view, cx),
         "Content discovery" => playback::load(view, cx),
         page if playback::is(page) => playback::load(view, cx),
         "Streams" => badges::load(view, cx),
@@ -782,16 +760,6 @@ impl Player {
     }
 }
 
-fn section(name: &str) -> Div {
-    col().gap_1().child(
-        div()
-            .mt_2()
-            .mb_1()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(0xbdbdbd))
-            .child(name.to_owned()),
-    )
-}
 pub(super) fn activate_key(event: &KeyDownEvent) -> bool {
     let mods = event.keystroke.modifiers;
     !event.is_held
@@ -956,8 +924,7 @@ pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context
         "Playback" => p.child(playback::root(a, cx)),
         page if playback::is(page) => playback::screen(page, p, a, cx),
         "Advanced" => system::advanced(p, a, cx),
-        "Plugins" => plugin_inventory::screen(p, a, cx),
-        plugin_inventory::preview::ROUTE => plugin_inventory::preview::screen(p, a, cx),
+        plugins::ROUTE => plugins::screen(p, a, cx),
         "Integrations" => menus::integrations(p, a, cx),
         debrid::ROUTE => debrid::screen(p, a, cx),
         metadata::TMDB => metadata::tmdb(p, a, cx),
@@ -1246,22 +1213,10 @@ pub(super) mod fixture {
 
     #[test]
     #[ignore = "run tools/verify-desktop.sh with native fonts and isolated storage"]
-    fn real_desktop_plugin_catalog_preview_is_explicit_and_never_fetches_code() {
-        use gpui::EntityInputHandler;
-        use std::{
-            io::{BufRead, BufReader, Write},
-            net::TcpListener,
-        };
+    fn real_desktop_plugins_are_installed_tested_and_switched_off() {
         let scratch = PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
-        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
-        socket.set_nonblocking(true).unwrap();
-        let port = socket.local_addr().unwrap().port();
-        let address = format!("http://127.0.0.1:{port}/fixture");
-        let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
-        let host = Host::Local(db.clone());
-        let scope = nuvio_core::plugins::stored_plugin_state_key(1);
-        let raw = r#"{"pluginsEnabled":false,"repositories":[],"scrapers":[],"opaque":{"keep":true}}"#;
-        db.set_setting(&scope, raw).unwrap();
+        let port = crate::services::plugins::fixture_repository();
+        let host = Host::Local(Arc::new(nuvio_storage::Database::open_in_memory().unwrap()));
         let mut app = HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
             Arc::new(crate::assets::Assets),
@@ -1277,222 +1232,29 @@ pub(super) mod fixture {
                 })
             })
             .unwrap();
-        app.simulate_window_scale_factor_change(win.into(), 1.);
-        wait(&mut app, win, |a| !a.loading && a.data.is_some());
-        update(&mut app, win, |v, cx| {
-            v.app().native_settings.plugin_preview.policy.literal_fixture_port = Some(port);
-            v.open_setting("Plugins", cx);
-        });
-        wait(&mut app, win, |a| {
-            !a.loading && a.native_settings.installed_plugins.is_some()
-        });
-        assert_eq!(
-            socket.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        press(&mut app, win, "Preview repository metadata");
-        let prepare = |app: &mut HeadlessAppContext| {
-            press(app, win, "Plugin repository URL");
-            app.update_window(win.into(), |v, w, cx| {
-                v.downcast::<Player>().ok().unwrap().update(cx, |v, cx| {
-                    assert_eq!(v.app().fields.focus, Some(Field::PluginRepository));
-                    v.replace_text_in_range(None, &address, w, cx);
-                });
-            })
-            .unwrap();
-            press(app, win, "Review repository URL");
-            draw(app, win);
-            assert!(POSITIONS.with_borrow(|seen| seen.contains_key("Fetch metadata")));
-        };
-        prepare(&mut app);
-        assert_eq!(
-            socket.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        press(&mut app, win, "Cancel preview");
-        assert_eq!(
-            socket.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        prepare(&mut app);
-        draw(&mut app, win);
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(scratch.join("plugin-catalog-consent-native.png"))
-            .unwrap();
-        let server = std::thread::spawn(move || {
-            let start = Instant::now();
-            let (mut conn, _) = loop {
-                match socket.accept() {
-                    Ok(ok) => break ok,
-                    Err(e)
-                        if e.kind() == std::io::ErrorKind::WouldBlock
-                            && start.elapsed() < Duration::from_secs(8) =>
-                    {
-                        std::thread::sleep(Duration::from_millis(5))
-                    }
-                    Err(e) => panic!("Plugin fixture accept: {e}"),
-                }
-            };
-            conn.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            let mut reader = BufReader::new(&conn);
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            assert_eq!(line.trim(), "GET /fixture/manifest.json HTTP/1.1");
-            loop {
-                line.clear();
-                assert!(reader.read_line(&mut line).unwrap() > 0);
-                if line.trim().is_empty() {
-                    break;
-                }
-            }
-            let body = r#"{"name":"Fixture catalog","version":"1.0","scrapers":[{"id":"demo","name":"Demo provider","version":"2.0","filename":"do-not-fetch.js","logo":"http://127.0.0.1:1/do-not-load.png"}]}"#;
-            write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-            socket
-        });
-        press(&mut app, win, "Fetch metadata");
-        wait(&mut app, win, |a| {
-            !a.loading && a.native_settings.plugin_preview.reviewed_for_test()
-        });
-        draw(&mut app, win);
-        assert!(POSITIONS.with_borrow(|seen| seen.contains_key("Preview another URL")));
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(scratch.join("plugin-catalog-preview-native.png"))
-            .unwrap();
-        let socket = server.join().unwrap();
-        assert_eq!(
-            socket.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        assert_eq!(db.get_setting(&scope).unwrap().as_deref(), Some(raw));
-    }
-
-    #[test]
-    #[ignore = "run tools/verify-desktop.sh with native fonts and isolated storage"]
-    fn real_desktop_plugins_inventory_and_fallback_revoke() {
-        let scratch = PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
-        let root = scratch.join("stored-plugin-ui");
-        let data = rt()
-            .block_on(Host::configured(&root, "", "").unwrap().select(1, ""))
-            .unwrap();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let repo = format!(
-            "http://{}/manifest.json?secret=private-fixture",
-            listener.local_addr().unwrap()
-        );
-        let installed = serde_json::json!({
-            "pluginsEnabled":true, "groupStreamsByRepository":true,
-            "repositories":[{"name":"Owner repository","manifestUrl":repo,"version":"1.0.0"}],
-            "scrapers":[{"id":"owner_provider","repositoryUrl":repo,"name":"Owner provider","version":"1.0.0",
-                "manifestEnabled":true,"enabled":true,"hasSettings":true,"supportedTypes":["movie","anime"],
-                "code":"inert legacy fixture is never evaluated","futureDetail":{"keep":true}}],
-            "futureField":{"keep":12}
-        });
-        let key = nuvio_core::plugins::stored_plugin_state_key(1);
-        data.db.set_setting(&key, &installed.to_string()).unwrap();
-
-        let mut app = HeadlessAppContext::with_platform(
-            gpui_platform::current_platform(true).text_system(),
-            Arc::new(crate::assets::Assets),
-            gpui_platform::current_headless_renderer,
-        );
-        app.update(|cx| crate::assets::load_fonts(cx));
-        let win = app
-            .open_window(size(px(1100.), px(860.)), move |w, cx| {
-                cx.new(|cx| {
-                    let mut v = Player::new(w, cx);
-                    v.start_host(move || Host::configured(&root, "", ""), cx);
-                    v
-                })
-            })
-            .unwrap();
         app.simulate_window_scale_factor_change(win.into(), 1.0);
         wait(&mut app, win, |a| !a.loading && a.data.is_some());
-        update(&mut app, win, |v, cx| v.section(Section::Settings, cx));
-        press(&mut app, win, "Watch");
-        press(&mut app, win, "Content & Discovery");
-        press(&mut app, win, "Plugins");
-        wait(&mut app, win, |a| {
-            !a.loading
-                && a.native_settings
-                    .installed_plugins
-                    .as_ref()
-                    .is_some_and(|p| p.repositories.len() == 1)
+        update(&mut app, win, |v, cx| v.open_setting(plugins::ROUTE, cx));
+        wait(&mut app, win, |a| a.native_settings.plugins.shown().is_some());
+        update(&mut app, win, |v, cx| {
+            *v.app().fields.get_mut(Field::PluginRepository) = format!("http://127.0.0.1:{port}");
+            cx.notify();
         });
+        press(&mut app, win, "Install Plugin Repository");
+        let shown = |a: &Desktop| {
+            let state = a.native_settings.plugins.shown()?;
+            state.scrapers.first().map(|one| one.enabled)
+        };
+        wait(&mut app, win, |a| shown(a) == Some(true));
+        press(&mut app, win, "Test Provider");
+        wait(&mut app, win, |a| a.native_settings.plugins.tested() == Some(1));
         draw(&mut app, win);
         app.capture_screenshot(win.into())
             .unwrap()
-            .save(scratch.join("plugins-inventory.png"))
+            .save(scratch.join("plugins-native.png"))
             .unwrap();
-        press(&mut app, win, "Turn off all plugins");
-        press(&mut app, win, "Cancel");
-        assert!(data.installed_plugins().unwrap().fallback_enabled);
-        press(&mut app, win, "Owner provider");
-        press(&mut app, win, "Turn off");
-        wait(&mut app, win, |a| {
-            !a.loading
-                && a.native_settings
-                    .installed_plugins
-                    .as_ref()
-                    .is_some_and(|p| !p.repositories[0].providers[0].fallback_enabled)
-        });
-        let after: serde_json::Value =
-            serde_json::from_str(&data.db.get_setting(&key).unwrap().unwrap()).unwrap();
-        assert_eq!(after["scrapers"][0]["enabled"], false);
-        assert_eq!(after["scrapers"][0]["code"], installed["scrapers"][0]["code"]);
-        assert_eq!(
-            after["scrapers"][0]["futureDetail"],
-            installed["scrapers"][0]["futureDetail"]
-        );
-        assert_eq!(after["futureField"], installed["futureField"]);
-        assert!(data.installed_plugins().unwrap().fallback_enabled);
-        press(&mut app, win, "Turn off all plugins");
-        press(&mut app, win, "Turn off");
-        wait(&mut app, win, |a| {
-            !a.loading
-                && a.native_settings
-                    .installed_plugins
-                    .as_ref()
-                    .is_some_and(|p| !p.fallback_enabled)
-        });
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        draw(&mut app, win);
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(scratch.join("plugins-permissions-revoked.png"))
-            .unwrap();
-        press(&mut app, win, "Remove Owner repository…");
-        draw(&mut app, win);
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(scratch.join("plugins-remove-confirmation.png"))
-            .unwrap();
-        press(&mut app, win, "Cancel");
-        assert_eq!(data.installed_plugins().unwrap().repositories.len(), 1);
-        press(&mut app, win, "Remove Owner repository…");
-        press(&mut app, win, "Remove repository");
-        wait(&mut app, win, |a| {
-            !a.loading
-                && a.native_settings
-                    .installed_plugins
-                    .as_ref()
-                    .is_some_and(|plugins| plugins.repositories.is_empty())
-        });
-        let value: serde_json::Value =
-            serde_json::from_str(&data.db.get_setting(&key).unwrap().unwrap()).unwrap();
-        assert_eq!(value["repositories"], serde_json::json!([]));
-        assert_eq!(value["scrapers"], serde_json::json!([]));
-        assert_eq!(value["pluginsEnabled"], false);
-        assert_eq!(value["futureField"], installed["futureField"]);
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
+        press(&mut app, win, "Demo provider");
+        wait(&mut app, win, |a| shown(a) == Some(false));
     }
 
     #[test]

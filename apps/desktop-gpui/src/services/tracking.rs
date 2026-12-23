@@ -22,6 +22,8 @@ pub(crate) enum Event {
     Ratings,
     /// The debrid accounts, their settings or a sign-in are different.
     Debrid,
+    /// The plugin repositories or their providers are different.
+    Plugins,
     /// Built-in Usenet tries another release (`usenet::Access::attempt`).
     Attempt,
     /// The tuner of the Usenet providers is further (`nuvio_gpui_tracking::tuning`).
@@ -103,6 +105,7 @@ fn event(name: &str, payload: &serde_json::Value) -> Option<Event> {
         }
         "tracking-ratings" => return Some(Event::Ratings),
         "debrid-changed" => return Some(Event::Debrid),
+        "plugins-state" => return Some(Event::Plugins),
         "usenet-tune-progress" => return Some(Event::Tuning),
         "usenet-stats" | "usenet-indexer-status" | "usenet-startup-report" => return Some(Event::Usenet),
         "servers-toast" => {

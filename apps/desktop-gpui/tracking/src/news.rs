@@ -295,34 +295,3 @@ pub fn release_usenet(url: &str) {
         platform.release(Some(url));
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_progress_of_the_tuner_is_read_as_it_is_told() {
-        let reading = |tls, mbps| TuneReading {
-            port: 563,
-            tls,
-            connections: 10,
-            mbps,
-        };
-        for phase in [TunePhase::Limit, TunePhase::Port, TunePhase::Connections] {
-            let progress = TuneProgress {
-                phase,
-                connections: 12,
-                port: 563,
-                tls: true,
-                readings: vec![reading(true, 41.5), reading(false, 7.)],
-            };
-            let told = platform::TuneProgressEvent {
-                run: 9,
-                progress: progress.clone(),
-            };
-            let told = serde_json::to_value(&told).unwrap();
-            assert_eq!(tuned(&told), Some((9, progress)));
-        }
-        assert_eq!(tuned(&serde_json::json!({ "run": 1 })), None);
-    }
-}

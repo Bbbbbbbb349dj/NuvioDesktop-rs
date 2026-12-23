@@ -17,11 +17,6 @@ impl Desktop {
         if !matches!(&page,Page::Setting(name) if name=="Supporters & contributors") {
             self.native_settings.membership = Default::default();
         }
-        self.native_settings.discard_plugin_confirmation();
-        if !matches!(&page, Page::Setting(s) if s == settings::plugin_catalog_preview_route()) {
-            self.native_settings.plugin_preview.clear();
-            self.fields.plugin_repository.clear();
-        }
         self.native_settings.home_display_editor = None;
         self.fields.home_display_name.clear();
         self.presence.end();

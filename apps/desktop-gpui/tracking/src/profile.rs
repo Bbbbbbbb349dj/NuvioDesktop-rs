@@ -17,7 +17,7 @@ use nuvio_trackers::{
     watched::WatchedItem,
 };
 use std::sync::{
-    Arc, Mutex, PoisonError,
+    Arc, Mutex, OnceLock, PoisonError,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -46,6 +46,8 @@ pub struct ContinueWatching {
 pub struct Profile {
     pub(crate) app: AppHandle,
     pub(crate) api: Arc<ApiState>,
+    /// The same on the plugin repositories in use, which can be another profile's.
+    pub(crate) plugins: OnceLock<Arc<ApiState>>,
     background: Mutex<Vec<tokio::task::AbortHandle>>,
     /// Nuvio's own history is all here. A profile of an account has to read it first.
     history_read: AtomicBool,
@@ -85,6 +87,7 @@ impl Profile {
         Self {
             app,
             api,
+            plugins: OnceLock::new(),
             background: Mutex::default(),
             history_read: AtomicBool::new(false),
         }

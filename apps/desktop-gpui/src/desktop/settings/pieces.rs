@@ -49,6 +49,78 @@ pub(super) fn pill(
         .child(label)
 }
 
+/// The ids of the fields of a form, by their place.
+pub(super) const SLOTS: [&str; FORM] = [
+    "form-0", "form-1", "form-2", "form-3", "form-4", "form-5", "form-6", "form-7", "form-8", "form-9",
+    "form-10", "form-11", "form-12", "form-13", "form-14", "form-15", "form-16", "form-17", "form-18",
+    "form-19", "form-20", "form-21", "form-22", "form-23", "form-24", "form-25", "form-26", "form-27",
+    "form-28", "form-29", "form-30", "form-31", "form-32", "form-33", "form-34", "form-35", "form-36",
+    "form-37",
+];
+/// `NuvioPrimaryButton`.
+pub(super) fn primary_button(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    a: &Desktop,
+    cx: &Context<Player>,
+    run: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+) -> Stateful<Div> {
+    let colors = shell::colors(a);
+    let button = words(16., 20.)
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .flex_none()
+        .w_full()
+        .h(px(52.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(16.))
+        .border_2()
+        .border_color(rgba(0))
+        .bg(rgb(colors.secondary.to_rgb_u32()))
+        .text_color(rgb(colors.on_secondary.to_rgb_u32()))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label);
+    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+    let button = button.relative().child(marked(label.into()));
+    if !enabled {
+        return button.opacity(0.38);
+    }
+    button
+        .tab_index(0)
+        .cursor_pointer()
+        .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
+        .on_click(cx.listener(move |v, _, _, cx| run(v, cx)))
+}
+
+/// `NuvioSurfaceCard`.
+pub(super) fn surface_card(a: &Desktop) -> Div {
+    div()
+        .w_full()
+        .p(px(18.))
+        .flex()
+        .flex_col()
+        .rounded(px(24.))
+        .bg(dialog::surface(a))
+}
+/// `NuvioInfoBadge`.
+pub(super) fn badge(text: impl Into<SharedString>, a: &Desktop) -> Div {
+    words(12., 14.)
+        .flex_none()
+        .max_w_full()
+        .px(px(10.))
+        .py(px(6.))
+        .rounded_full()
+        .truncate()
+        .bg(rgb(shell::colors(a).background_card.to_rgb_u32()))
+        .text_color(rgb(dialog::MUTED))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text.into())
+}
+
 /// `NuvioChip`: one of a few choices, 48 px high for the pointer.
 pub(super) fn chip(
     id: impl Into<ElementId>,
@@ -193,12 +265,12 @@ pub(super) fn lone_switch(
     cx: &Context<Player>,
     run: impl Fn(&mut Player, &mut Context<Player>) + 'static,
 ) -> Stateful<Div> {
-    let (id, run) = (id.into(), Rc::new(run));
+    let (id, name, run) = (id.into(), label.into(), Rc::new(run));
     let click = run.clone();
     div()
         .id(ElementId::Name(id.clone()))
         .role(Role::Switch)
-        .aria_label(label.into())
+        .aria_label(name.clone())
         .aria_toggled(if on {
             gpui::Toggled::True
         } else {
@@ -212,6 +284,11 @@ pub(super) fn lone_switch(
         .cursor_pointer()
         .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
         .child(switch(&id, on, true, a, cx))
+        .map(|s| {
+            #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+            let s = s.relative().child(marked(name.clone()));
+            s
+        })
         .on_click(cx.listener(move |v, _, _, cx| {
             cx.stop_propagation();
             click(v, cx);

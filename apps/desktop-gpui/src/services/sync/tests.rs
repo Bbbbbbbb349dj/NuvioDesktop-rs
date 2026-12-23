@@ -53,6 +53,7 @@ struct Account {
     keys: Vec<Value>,
     home: Option<Value>,
     collections: Option<Value>,
+    plugins: Vec<Value>,
     library: List,
     progress: List,
     watched: List,
@@ -87,6 +88,7 @@ impl Account {
             "sync_push_home_catalog_settings" => self.home = Some(params["p_settings_json"].clone()),
             "sync_pull_collections" => done = one("collections_json", &self.collections),
             "sync_push_collections" => self.collections = Some(params["p_collections_json"].clone()),
+            "sync_push_plugins" => self.plugins = rows("p_plugins"),
             "sync_get_library_delta_cursor" => done = json!(self.library.log.len()),
             "sync_pull_library" => done = self.library.all(),
             "sync_pull_library_delta" => done = self.library.since(params),
@@ -179,6 +181,7 @@ fn serve(mut stream: TcpStream, account: &Mutex<Account>) -> std::io::Result<()>
                     "poster": "https://fixture.invalid/p.png", "background": "https://fixture.invalid/b.png"}}),
                 )
             }
+            None if path.starts_with("/rest/v1/plugins?") => Some(json!(account.lock().unwrap().plugins)),
             None => Some(Value::Null),
         },
     };
@@ -405,6 +408,45 @@ async fn a_new_computer_receives_the_account_and_sends_nothing() {
     session.send().await.unwrap();
     session.activity().await.unwrap();
     assert_eq!(rig.server().sent(), NOTHING);
+}
+
+#[tokio::test]
+async fn only_added_and_removed_plugin_repositories_go_over_the_newest_list() {
+    let rig = Rig::new(|_| {}).await;
+    let address = |name: &str| format!("http://127.0.0.1:{}/{name}/manifest.json", rig.port);
+    let row = |name: &str| json!({"url": address(name), "name": name, "enabled": true, "sort_order": 0});
+    let here = |names: &[&str]| {
+        let all: Vec<_> = names
+            .iter()
+            .map(|name| json!({"manifestUrl": address(name), "name": name, "lastUpdated": i64::MAX}))
+            .collect();
+        let key = nuvio_core::plugins::stored_plugin_state_key(PROFILE);
+        let state = json!({ "repositories": all });
+        rig.data.db.set_setting(&key, &state.to_string()).unwrap();
+    };
+    let list = |rows: &[Value]| -> Vec<String> {
+        rows.iter()
+            .map(|row| row["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let stored = || {
+        let key = nuvio_core::plugins::stored_plugin_state_key(PROFILE);
+        let state: Value = serde_json::from_str(&rig.data.db.get_setting(&key).unwrap().unwrap()).unwrap();
+        state["repositories"].as_array().unwrap().len()
+    };
+    rig.server().plugins = vec![row("one"), row("two")];
+    let mut session = rig.opened().await;
+    assert_eq!(stored(), 2);
+    session.send().await.unwrap();
+    assert_eq!(rig.server().sent(), NOTHING);
+    // Another computer adds one while this one removes one and adds one.
+    rig.server().plugins.push(row("three"));
+    here(&["two", "four"]);
+    session.send().await.unwrap();
+    assert_eq!(list(&rig.server().plugins), ["two", "three", "four"]);
+    assert_eq!(rig.server().sent(), ["sync_push_plugins"]);
+    session.send().await.unwrap();
+    assert_eq!(rig.server().sent().len(), 1);
 }
 
 #[tokio::test]
