@@ -1,6 +1,9 @@
 //! The style column of the subtitles panel (`subtitleStylePanel`) and what its buttons change.
 //! Text subtitles and ASS ones keep a style each, and the panel edits the one on screen.
-use super::*;
+use super::{
+    ink::Ink,
+    *,
+};
 use nuvio_core::subtitle_style::{
     BOTTOM_OFFSET_MAX, COLOR_SWATCHES, FONT_SIZE_MAX_SP, FONT_SIZE_MIN_SP, SubtitleStyleState, color_alpha,
     with_alpha_percent,
@@ -81,22 +84,23 @@ fn rgb_of(color: &str) -> u32 {
         .unwrap_or_default()
 }
 
-fn label(text: &'static str) -> Div {
+fn label(text: &'static str, ink: &Ink) -> Div {
     div()
-        .text_size(px(14.))
-        .line_height(px(20.))
+        .text_size(px(ink.size(14., 16.)))
+        .line_height(px(ink.size(20., 22.)))
         .font_weight(FontWeight::MEDIUM)
         .child(text)
 }
 
 /// `.style-section`: a label above its control.
-pub(super) fn section(text: &'static str) -> Div {
+pub(super) fn section(text: &'static str, cx: &Context<Player>) -> Div {
+    let ink = Ink::of(cx);
     div()
         .flex()
         .flex_col()
         .items_start()
-        .gap(px(10.))
-        .child(label(text))
+        .gap(px(ink.size(10., 12.)))
+        .child(label(text, ink))
 }
 
 impl Player {
@@ -165,7 +169,7 @@ impl Player {
         let mut card = div()
             .flex()
             .flex_col()
-            .gap(px(16.))
+            .gap(px(Ink::of(cx).size(16., 20.)))
             .pr(px(8.))
             .pb(px(8.))
             .child(self.caption_delay(cx));
@@ -184,7 +188,7 @@ impl Player {
         }
         let reset = text("subtitle_reset_appearance", "Reset appearance");
         card = card
-            .children(self.caption_sync_section(cx))
+            .child(self.caption_sync_section(cx))
             .child(div().flex().child(panel_button(
                 "caption-reset-look",
                 reset,
@@ -207,7 +211,7 @@ impl Player {
     fn caption_delay(&self, cx: &Context<Self>) -> Div {
         let text = crate::locale::tr(cx, "compose_player_subtitle_delay", "Subtitle Delay");
         let reset = crate::locale::tr(cx, "compose_player_reset", "Reset");
-        section(text).child(
+        section(text, cx).child(
             div()
                 .flex()
                 .flex_wrap()
@@ -245,7 +249,7 @@ fn controls(card: Div, style: &SubtitleStyleState, cx: &Context<Player>) -> Div 
     let look = &style.appearance;
     let (text_alpha, back_alpha) = (percent(&style.text_color), percent(&style.background_color));
     card.child(
-        section(text("subtitle_font", "Font")).child(div().flex().flex_wrap().gap(px(8.)).children(
+        section(text("subtitle_font", "Font"), cx).child(div().flex().flex_wrap().gap(px(8.)).children(
             fonts.map(|(id, name)| {
                 panel_button(id, name, name, look.font_id == id, cx, move |v, cx| {
                     v.style_captions(Edit::Font(id), cx)
@@ -355,7 +359,7 @@ fn toggle(id: &'static str, name: &'static str, on: bool, change: Edit, cx: &Con
     } else {
         crate::locale::tr(cx, "compose_action_off", "Off")
     };
-    section(name).child(panel_button(id, name, state, on, cx, move |v, cx| {
+    section(name, cx).child(panel_button(id, name, state, on, cx, move |v, cx| {
         v.style_captions(change, cx)
     }))
 }
@@ -367,7 +371,7 @@ fn steps(
     [less, more]: [Edit; 2],
     cx: &Context<Player>,
 ) -> Div {
-    section(name).child(stepper(
+    section(name, cx).child(stepper(
         id,
         name,
         value,
@@ -385,11 +389,13 @@ fn swatches(
     cx: &Context<Player>,
 ) -> Div {
     let selected = rgb_of(color);
-    section(name).child(
+    let ink = Ink::of(cx);
+    let (side, focus) = (ink.size(32., 38.), ink.focus);
+    section(name, cx).child(
         div()
             .flex()
             .flex_wrap()
-            .gap(px(8.))
+            .gap(px(ink.size(8., 10.)))
             .children(COLOR_SWATCHES.iter().enumerate().map(|(index, swatch)| {
                 let fill = rgb_of(swatch);
                 div()
@@ -398,7 +404,7 @@ fn swatches(
                     .aria_label(format!("{name} {}", index + 1))
                     .tab_stop(true)
                     .cursor_pointer()
-                    .size(px(32.))
+                    .size(px(side))
                     .flex_none()
                     .rounded_full()
                     .border_2()
@@ -407,7 +413,7 @@ fn swatches(
                     } else {
                         rgba(0xffffff38)
                     })
-                    .focus_visible(|swatch| swatch.border_color(rgb(0x9ecaff)))
+                    .focus_visible(move |swatch| swatch.border_color(rgb(focus)))
                     .bg(rgb(fill))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         cx.stop_propagation();
@@ -426,6 +432,8 @@ fn stepper(
     less: impl Fn(&mut Player, &mut Context<Player>) + 'static,
     more: impl Fn(&mut Player, &mut Context<Player>) + 'static,
 ) -> Div {
+    let ink = Ink::of(cx);
+    let focus = ink.focus;
     let step = |side: usize, sign: &'static str| {
         div()
             .id((id, side))
@@ -433,17 +441,17 @@ fn stepper(
             .aria_label(format!("{name} {sign}"))
             .tab_stop(true)
             .cursor_pointer()
-            .size(px(40.))
+            .size(px(ink.size(40., 46.)))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(12.))
+            .rounded(px(ink.size(12., 14.)))
             .border_1()
             .border_color(rgba(0))
             .bg(rgba(0xffffff14))
             .hover(|step| step.bg(rgba(0xffffff21)))
-            .focus_visible(|step| step.border_color(rgb(0xf5f5f5)))
+            .focus_visible(move |step| step.border_color(rgb(focus)))
             .text_size(px(20.))
             .line_height(px(20.))
             .font_weight(FontWeight::SEMIBOLD)
@@ -453,7 +461,7 @@ fn stepper(
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(8.))
+        .gap(px(ink.size(8., 10.)))
         .child(step(0, "−").on_click(cx.listener(move |v, _, _, cx| {
             cx.stop_propagation();
             less(v, cx);
@@ -461,14 +469,14 @@ fn stepper(
         })))
         .child(
             div()
-                .min_w(px(84.))
-                .px(px(12.))
-                .py(px(10.))
-                .rounded(px(12.))
+                .min_w(px(ink.size(84., 98.)))
+                .px(px(ink.size(12., 14.)))
+                .py(px(ink.size(10., 12.)))
+                .rounded(px(ink.size(12., 14.)))
                 .bg(rgba(0xffffff0f))
                 .text_center()
-                .text_size(px(14.))
-                .line_height(px(20.))
+                .text_size(px(ink.size(14., 16.)))
+                .line_height(px(ink.size(20., 22.)))
                 .font_weight(FontWeight::MEDIUM)
                 .child(value),
         )
@@ -488,6 +496,8 @@ pub(crate) fn panel_button(
     cx: &Context<Player>,
     action: impl Fn(&mut Player, &mut Context<Player>) + 'static,
 ) -> Stateful<Div> {
+    let ink = Ink::of(cx);
+    let (focus, strong) = (ink.focus, ink.strong);
     let button = div()
         .id(id)
         .role(Role::Button)
@@ -502,7 +512,7 @@ pub(crate) fn panel_button(
         .rounded(px(12.))
         .border_1()
         .border_color(rgba(0xffffff1f))
-        .focus_visible(|button| button.border_color(rgb(0xf5f5f5)))
+        .focus_visible(move |button| button.border_color(rgb(focus)))
         .text_size(px(14.))
         .line_height(px(17.))
         .font_weight(FontWeight::SEMIBOLD)
@@ -513,11 +523,14 @@ pub(crate) fn panel_button(
             v.interact(cx)
         }));
     if on {
-        button.bg(rgb(0xf5f5f5)).text_color(rgb(0x0d0d0d))
+        button
+            .bg(rgb(ink.accent))
+            .text_color(rgb(ink.on_accent))
+            .hover(move |button| button.bg(rgb(strong)))
     } else {
         button
-            .bg(rgb(0x1c1c1c))
-            .text_color(rgb(0xb8bec5))
+            .bg(rgb(ink.card))
+            .text_color(rgb(ink.secondary))
             .hover(|button| button.bg(rgba(0xffffff21)))
     }
 }

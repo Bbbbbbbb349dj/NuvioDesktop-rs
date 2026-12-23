@@ -67,7 +67,6 @@ pub struct PlaybackPreferences {
     pub ass_subtitle_style: nuvio_core::subtitle_style::SubtitleStyleState,
     pub subtitle_strip_sdh: bool,
     pub subtitle_use_forced: bool,
-    pub subtitle_show_preferred: bool,
 }
 pub(crate) fn device_caption_languages() -> Vec<String> {
     sys_locale::get_locales()
@@ -75,15 +74,6 @@ pub(crate) fn device_caption_languages() -> Vec<String> {
         .filter_map(|s| languages::normalize_language_code(&s))
         .filter(|s| s != "c" && s != "posix")
         .collect()
-}
-impl PlaybackPreferences {
-    pub(crate) fn caption_filter_targets(&self) -> Vec<String> {
-        languages::preferred_subtitle_targets(
-            &self.primary_subtitle,
-            self.secondary_subtitle.as_deref(),
-            &device_caption_languages(),
-        )
-    }
 }
 pub use nuvio_core::badges::StreamBadgePlacement;
 
@@ -281,7 +271,7 @@ pub struct TrackingStatus {
 }
 
 impl Data {
-    pub(super) fn preference(&self, key: &str) -> Result<Option<String>> {
+    pub(crate) fn preference(&self, key: &str) -> Result<Option<String>> {
         self.db
             .get_setting(&profile_setting_key(key, self.profile))
             .map_err(err)
@@ -375,7 +365,6 @@ impl Data {
             ),
             subtitle_strip_sdh: flag(SUBTITLE_STRIP_SDH, false)?,
             subtitle_use_forced: flag(SUBTITLE_USE_FORCED, true)?,
-            subtitle_show_preferred: flag(SUBTITLE_SHOW_PREFERRED, false)?,
             search_seconds: self.stream_policy()?.timeout_seconds,
             threshold: up_next(|key| self.preference(key).ok().flatten()),
         })

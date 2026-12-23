@@ -1,8 +1,12 @@
 //! Transport subset of the mirrored player-ui/controls.{html,css,js}.
 pub(crate) mod caption_style;
+pub(crate) mod ink;
 mod panels;
+mod rails;
+pub(crate) use ink::Ink;
+pub(crate) use rails::Opened;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-pub(crate) use panels::track_fixture_bounds;
+pub(crate) use rails::track_fixture_bounds;
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -122,6 +126,13 @@ pub(crate) fn icon(name: &'static str, size: f32) -> gpui::Svg {
         .size(px(size))
         .flex_none()
         .text_color(rgb(0xffffff))
+}
+
+/// `--theme-accent-gradient`, for a palette that has one: from its first colour to its last.
+fn two_ends(ink: &Ink) -> Option<gpui::Background> {
+    let (first, last) = (ink.gradient.first()?, ink.gradient.last()?);
+    let stop = |color: u32, at| linear_color_stop(rgb(color), at);
+    Some(linear_gradient(90., stop(*first, 0.), stop(*last, 1.)))
 }
 
 fn gradient(top: bool) -> Div {
@@ -356,7 +367,8 @@ impl Player {
         let state = &self.output.playback;
         let current = self.scrub_ms.unwrap_or(state.position_ms);
         let fraction = |ms: i64| (ms as f32 / state.duration_ms.max(1) as f32).clamp(0., 1.);
-        let fill = |ms, color| {
+        let ink = Ink::of(cx);
+        let fill = |ms, color: gpui::Rgba| {
             div()
                 .absolute()
                 .h_full()
@@ -364,7 +376,7 @@ impl Player {
                 .rounded_tl(px(5.))
                 .rounded_bl(px(5.))
                 .when(fraction(ms) >= 1., |fill| fill.rounded_full())
-                .bg(rgba(color))
+                .bg(color)
         };
         div()
             .id("seek")
@@ -381,8 +393,8 @@ impl Player {
             .aria_numeric_value(current as f64)
             .aria_min_numeric_value(0.)
             .aria_max_numeric_value(state.duration_ms.max(0) as f64)
-            .child(fill(state.buffered_position_ms, 0xf5f5f559))
-            .child(fill(current, 0xf5f5f5ff))
+            .child(fill(state.buffered_position_ms, ink::alpha(ink.accent, 0.35)))
+            .child(fill(current, rgb(ink.accent)).when_some(two_ends(ink), |fill, colors| fill.bg(colors)))
             .when(self.pip.is_none() && self.has_playback_chapters(), |line| {
                 line.children(self.output.chapters.iter().filter_map(|chapter| {
                     let at = fraction(chapter.start_ms);
@@ -446,8 +458,10 @@ impl Player {
             text("compose_player_chapters", "Chapters"),
             text("cd_stream_info", "Stream info"),
         );
+        let ink = Ink::of(cx);
+        let strong = ink.strong;
         let item = |button: Stateful<Div>, glyph, label: String, primary: bool| {
-            let color = if primary { 0x0d0d0d } else { 0xffffff };
+            let color = if primary { ink.on_accent } else { 0xffffff };
             let size = if wide { 24. } else { 18. };
             let button = button
                 .text_color(rgb(color))
@@ -497,8 +511,8 @@ impl Player {
             .font_weight(FontWeight::NORMAL)
             .child(item(
                 button("playback", action, cx, |v, _, _| v.send(Command::Toggle))
-                    .bg(rgb(0xf5f5f5))
-                    .hover(|s| s.bg(rgb(0xffffff))),
+                    .bg(rgb(ink.accent))
+                    .hover(move |s| s.bg(rgb(strong))),
                 glyph,
                 action.into(),
                 true,
@@ -584,6 +598,7 @@ impl Player {
         let level = self
             .volume_drag
             .map_or(self.output.playback.volume_level, |(_, _, level)| level);
+        let ink = Ink::of(cx);
         let left = Rc::new(Cell::new(0.));
         let fraction = level as f32 / 2.;
         let track = div()
@@ -600,7 +615,8 @@ impl Player {
                     .w(relative(fraction))
                     .rounded_tl(px(3.))
                     .rounded_bl(px(3.))
-                    .bg(rgb(0xf5f5f5)),
+                    .bg(rgb(ink.accent))
+                    .when_some(two_ends(ink), |fill, colors| fill.bg(colors)),
             )
             .child(
                 div()
@@ -890,6 +906,14 @@ impl Render for Player {
         let viewport = window.viewport_size();
         let width: f32 = viewport.width.into();
         let height: f32 = viewport.height.into();
+        let wide = width >= 1_200.;
+        let ink = match &self.desktop {
+            Some(desktop) => Ink::new(crate::desktop::palette_of(desktop), wide),
+            None => Ink::new(ink::plain(), wide),
+        };
+        if cx.try_global::<Ink>() != Some(&ink) {
+            cx.set_global(ink);
+        }
         let root = div()
             .id("player")
             .relative()

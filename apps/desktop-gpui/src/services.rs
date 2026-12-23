@@ -34,6 +34,7 @@ pub(crate) mod shuffle;
 pub(crate) mod stream_policy;
 pub(crate) mod stream_search;
 pub(crate) mod subtitle_fonts;
+pub(crate) mod subtitles;
 pub(crate) mod sync;
 pub(crate) mod tracking;
 pub(crate) mod trailer;

@@ -70,6 +70,10 @@ pub type NativePlayer = macos_host::MacPlayer;
 ))]
 pub type NativePlayer = unsupported_host::UnsupportedPlayer;
 
+/// Without a native host the session is all there is: the client shows its picture and controls.
+#[cfg(not(feature = "native-host"))]
+pub type NativePlayer = mpv_session::MpvSession;
+
 /// Starts warming up the overlay WebView engine so the first player open is fast.
 /// Blocks for at most ~5 s and returns whether the warmup page reported ready.
 #[cfg(feature = "native-host")]

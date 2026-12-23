@@ -35,6 +35,7 @@ macro_rules! fallback {
     };
 }
 fallback! {
+    audiosync "../../../desktop/src-tauri/src/audiosync.rs",
     calendar "../../../desktop/src-tauri/src/calendar.rs",
     external_player "../../../desktop/src-tauri/src/external_player.rs",
     library_membership "../../../desktop/src-tauri/src/library_membership.rs",
@@ -87,10 +88,57 @@ pub(crate) mod api {
     /// `LibraryRemovalConfirmationRequiredException`, as `api.rs` marks it.
     pub const REMOVAL_CONFIRMATION_REQUIRED: &str = "removal-confirmation-required:";
 
-    /// The languages subtitles are wanted in.
+    /// `api.rs`: how subtitles are chosen.
     pub(crate) struct SubtitleSettings {
         pub preferred_language: String,
         pub secondary_language: Option<String>,
+        pub strip_sdh: bool,
+        pub use_forced_subtitles: bool,
+        pub show_only_preferred_languages: bool,
+        pub has_preferred_language: bool,
+    }
+    /// `api.rs`: only the languages of its rows matter here.
+    pub(crate) struct AudioSettings {
+        pub preferred_language: String,
+        pub secondary_language: Option<String>,
+    }
+    impl AudioSettings {
+        pub fn with_languages(preferred_language: String, secondary_language: Option<String>) -> Self {
+            Self {
+                preferred_language,
+                secondary_language,
+            }
+        }
+    }
+    /// A saved language, or one of the options that stand for no language of their own.
+    fn language(state: &ApiState, key: &str, options: &[&str]) -> Result<Option<String>, String> {
+        let saved = state.get_setting(key).map_err(|error| error.to_string())?;
+        let Some(saved) = saved.as_deref().map(str::trim) else {
+            return Ok(None);
+        };
+        if options.iter().any(|option| saved.eq_ignore_ascii_case(option)) {
+            return Ok(Some(saved.to_ascii_lowercase()));
+        }
+        Ok(nuvio_player::languages::normalize_language_code(saved))
+    }
+    pub(crate) fn load_audio_settings(state: &ApiState) -> Result<AudioSettings, String> {
+        use nuvio_player::languages::audio_option::{DEFAULT, DEVICE, ORIGINAL};
+        let read = |key| language(state, key, &[DEFAULT, DEVICE, ORIGINAL]);
+        Ok(AudioSettings::with_languages(
+            read("preferred_audio_language")?.unwrap_or_else(|| DEVICE.into()),
+            read("secondary_preferred_audio_language")?,
+        ))
+    }
+    pub(crate) fn load_autosync_preferences(
+        state: &ApiState,
+    ) -> Result<nuvio_player::autosync::Preferences, String> {
+        use nuvio_player::autosync::Preferences;
+        let read = |key| state.get_setting(key).map_err(|error| error.to_string());
+        Ok(Preferences::from_stored(
+            read(Preferences::ENABLED_KEY)?.as_deref(),
+            read(Preferences::AGGRESSIVE_KEY)?.as_deref(),
+            read(Preferences::TOLERANCE_KEY)?.as_deref(),
+        ))
     }
     pub(crate) fn load_skip_segments_settings(
         state: &ApiState,
@@ -121,15 +169,25 @@ pub(crate) mod api {
     }
 
     pub(crate) fn load_subtitle_settings(state: &ApiState) -> Result<SubtitleSettings, String> {
-        let read = |key: &str| {
+        use nuvio_player::languages::subtitle_option::{DEVICE, FORCED, NONE};
+        let read = |key| language(state, key, &[NONE, DEVICE, FORCED]);
+        let flag = |key: &str, default: bool| {
             let saved = state.get_setting(key).map_err(|error| error.to_string())?;
-            let normal = nuvio_player::languages::normalize_language_code;
-            Ok::<_, String>(saved.as_deref().and_then(normal))
+            Ok::<_, String>(saved.and_then(|value| value.parse().ok()).unwrap_or(default))
         };
-        let none = nuvio_player::languages::subtitle_option::NONE;
+        let preferred_language = read("preferred_subtitle_language")?.unwrap_or_else(|| NONE.into());
+        let secondary_language = read("secondary_preferred_subtitle_language")?;
         Ok(SubtitleSettings {
-            preferred_language: read("preferred_subtitle_language")?.unwrap_or_else(|| none.into()),
-            secondary_language: read("secondary_preferred_subtitle_language")?,
+            has_preferred_language: nuvio_player::languages::has_preferred_subtitle_language(
+                &preferred_language,
+                secondary_language.as_deref(),
+                &crate::device_language_tags(),
+            ),
+            preferred_language,
+            secondary_language,
+            strip_sdh: flag("subtitle_strip_sdh", false)?,
+            use_forced_subtitles: flag("subtitle_use_forced_subtitles", true)?,
+            show_only_preferred_languages: flag("subtitle_show_only_preferred_languages", false)?,
         })
     }
 
@@ -204,18 +262,8 @@ pub fn introdb_has_stand_in() -> bool {
         .is_some()
 }
 
-/// Only what decides whether an external player can open what is playing.
-pub mod player_host {
-    pub struct PlayerOpenRequest {
-        pub source: String,
-        pub source_audio_url: Option<String>,
-        pub headers: Vec<(String, String)>,
-        pub stream: Option<nuvio_core::streams::StreamItem>,
-        pub progress: Option<nuvio_trackers::WatchProgressPlaybackSession>,
-        pub behavior_hints: nuvio_core::streams::StreamBehaviorHints,
-        pub torrent: Option<()>,
-    }
-}
+pub mod player_host;
+pub use player_host::{Playing, SubtitleLanguage, SubtitleLine, SubtitleOption, SubtitlePanel, Subtitles};
 
 pub(crate) mod stream_auto_play {
     use nuvio_core::stream_auto_play::cache;
@@ -301,6 +349,33 @@ pub(crate) mod tmdb {
     }
     pub fn load(api: &crate::api::ApiState) -> TmdbSettings {
         TmdbSettings::load(|key| api.get_setting(key).ok().flatten())
+    }
+}
+
+/// `AudioSyncShell` is asked for like every other state, which has no arguments. Speech models are
+/// the computer's, not a profile's, and lie where the fallback app keeps them.
+static SPEECH: std::sync::OnceLock<(std::path::PathBuf, std::path::PathBuf)> = std::sync::OnceLock::new();
+/// Where speech models are kept, and what may be deleted at any time. Call it before the first video.
+pub fn keep_speech_models_in(data: std::path::PathBuf, cache: std::path::PathBuf) {
+    let _ = SPEECH.set((data, cache));
+}
+impl Default for audiosync::AudioSyncShell {
+    fn default() -> Self {
+        let (data, cache) = SPEECH.get().cloned().unwrap_or_else(|| {
+            let nowhere = std::env::temp_dir().join("nuvio-gpui-speech");
+            (nowhere.join("data"), nowhere.join("cache"))
+        });
+        Self::new(data, cache)
+    }
+}
+
+/// The native app does not ask a media server to draw subtitles into the picture.
+pub(crate) mod servers_playback {
+    pub(crate) struct Track {
+        pub selected: bool,
+    }
+    pub(crate) fn burn_in_subtitles(_: Option<&str>) -> Vec<Track> {
+        Vec::new()
     }
 }
 

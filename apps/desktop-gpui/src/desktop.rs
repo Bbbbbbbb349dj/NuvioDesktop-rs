@@ -53,6 +53,9 @@ mod party;
 pub(crate) use party::PlaybackDock;
 pub(crate) use playback_navigation::Prompts;
 
+pub(crate) fn palette_of(a: &Desktop) -> &nuvio_core::theme::ThemePalette {
+    shell::colors(a)
+}
 /// The theme's accent, the stronger one under the pointer, and the colour of text on them.
 pub(crate) fn accent_colors(a: &Desktop) -> (u32, u32, u32) {
     let colors = shell::colors(a);
@@ -585,6 +588,7 @@ impl Player {
         cx: &mut Context<Self>,
     ) {
         nuvio_gpui_tracking::use_runtime(rt().handle().clone());
+        services::subtitles::prepare();
         self.desktop = Some(Desktop::new());
         self.job(
             async move {

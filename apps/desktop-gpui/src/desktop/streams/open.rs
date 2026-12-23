@@ -457,11 +457,12 @@ impl Player {
                     ..prepared.file.unwrap_or_default()
                 };
                 prefs.configure(&mut config);
+                let subtitles = d.play_subtitles(&config, Some((&s, &played)));
                 v.open_config_with_tracks(
                     config,
                     title,
                     crate::player::TrackPreferences::from_profile(prefs)
-                        .with_title_choices(d.db.clone(), d.profile, &m.id)
+                        .with_subtitles(subtitles)
                         .with_video_delay(d.db.clone(), d.profile, &s.video_id),
                     resize_mode,
                     cx,
@@ -555,7 +556,7 @@ impl Player {
         if let Some(a) = self.desktop.as_mut() {
             a.presence.observe(p, self.output.picture().is_some(), closing);
         }
-        if self.output.frame.is_some()
+        if self.output.picture().is_some()
             && let Some(active) = self.desktop.as_mut().and_then(|a| a.active.as_mut())
             && !active.usenet_started
             && let Some(lease) = &active.usenet
@@ -565,12 +566,12 @@ impl Player {
         }
 
         let unverified_auto =
-            self.output.frame.is_none() && self.desktop.as_ref().is_some_and(|app| app.auto_stream.is_some());
+            self.output.picture().is_none() && self.desktop.as_ref().is_some_and(|app| app.auto_stream.is_some());
         if let Some(active) = self.desktop.as_mut().and_then(|a| a.active.as_mut())
             && let Some(look) = look
         {
             if let Some(tracking) = &active.tracking {
-                tracking.observe(&look, self.output.frame.is_some(), closing);
+                tracking.observe(&look, self.output.picture().is_some(), closing);
             }
             if !unverified_auto
                 && (closing

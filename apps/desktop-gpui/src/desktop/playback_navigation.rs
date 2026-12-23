@@ -62,7 +62,6 @@ pub(crate) struct Prompts {
 pub(super) struct Preferences {
     pub(super) skip: SkipSegmentsSettings,
     chapters_enabled: bool,
-    caption_languages: Vec<String>,
     pub(super) up_next: UpNextSettings,
     /// How long a search waits for a better source, which sets how early the next one starts.
     pub(super) search_seconds: i32,
@@ -72,7 +71,6 @@ impl Default for Preferences {
         Self {
             skip: SkipSegmentsSettings::default(),
             chapters_enabled: true,
-            caption_languages: Vec::new(),
             up_next: UpNextSettings::default(),
             search_seconds: 3,
         }
@@ -83,15 +81,6 @@ impl From<&crate::services::settings::PlaybackPreferences> for Preferences {
         Self {
             skip: prefs.skip.clone(),
             chapters_enabled: prefs.chapters,
-            caption_languages: if prefs.subtitle_show_preferred {
-                prefs
-                    .caption_filter_targets()
-                    .into_iter()
-                    .filter(|target| target != nuvio_player::languages::subtitle_option::FORCED)
-                    .collect()
-            } else {
-                Vec::new()
-            },
             up_next: prefs.threshold.clone(),
             search_seconds: prefs.search_seconds,
         }
@@ -109,7 +98,6 @@ pub(super) struct Navigation {
     pub(super) panel: Option<super::player_drawers::Drawer>,
     pub(super) next: super::next_episode::State,
     pub(super) binge: Option<super::next_episode::BingeRun>,
-    pub(super) subtitles: super::playback_subtitles::AddonCaptions,
     pub(super) segments: super::skip_segments::Segments,
     pub(super) draft: super::submit_segment::Draft,
 }
@@ -148,15 +136,6 @@ impl Player {
         self.interact(cx);
     }
 
-    /// Snapshot of the selected profile preference for this decoder session.
-    /// Standalone CLI playback has no profile; no reads take place in the HUD.
-    pub(crate) fn playback_caption_languages(&self) -> &[String] {
-        self.desktop
-            .as_ref()
-            .map(|a| a.playback_navigation.preferences.caption_languages.as_slice())
-            .unwrap_or_default()
-    }
-
     pub(crate) fn has_playback_chapters(&self) -> bool {
         self.output.chapters.len() > 1
             && self
@@ -181,6 +160,7 @@ impl Player {
         };
         self.stop(cx);
         let writes = self.app().finishing.clone();
+        let playing = data.clone();
         self.job(
             async move {
                 futures::future::join_all(writes).await;
@@ -192,7 +172,8 @@ impl Player {
                 prefs.configure(&mut cfg);
                 let resize_mode = prefs.resize_mode;
                 let interface = prefs.interface;
-                let tracks = crate::player::TrackPreferences::from_profile(prefs);
+                let subtitles = playing.play_subtitles(&cfg, None);
+                let tracks = crate::player::TrackPreferences::from_profile(prefs).with_subtitles(subtitles);
                 v.open_config_with_tracks(cfg, title, tracks, resize_mode, cx);
                 v.interface = interface;
                 v.app().playback_navigation.preferences = navigation;

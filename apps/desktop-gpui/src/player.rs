@@ -3,14 +3,12 @@
 mod frame_delivery;
 #[cfg(any(windows, test))]
 mod runtime_discovery;
-#[path = "track_choices.rs"]
-mod track_choices;
 pub use frame_delivery::Receiver as OutputReceiver;
 use frame_delivery::{Delivery, Policy};
 
 use std::io::Read;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,6 +19,7 @@ use crate::video_surface::VideoSurface;
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use nuvio_core::{PlayerInitConfig, PlayerPlaybackSnapshot};
+use nuvio_gpui_tracking::{SubtitlePanel, Subtitles};
 use nuvio_player::mpv_ffi::{self, MPV_END_FILE_REASON_ERROR, MpvEvent};
 use nuvio_player::mpv_session::{MpvOptionsProfile, MpvSession, SoftwareRenderer};
 use nuvio_player::{chapters, next_episode::SkipInterval, skip_sources::chapter_skip_intervals};
@@ -33,6 +32,8 @@ pub enum Command {
     SubtitleDelayBy(i32),
     ResetSubtitleDelay,
     CaptureSubtitleCue,
+    /// The same lines again, from a subtitle that may have changed.
+    ReloadSubtitleCues,
     ApplySubtitleCue(u64, usize),
     Toggle,
     SetPaused(bool),
@@ -42,6 +43,10 @@ pub enum Command {
     Speed(f64),
     Audio(i32),
     Subtitle(i32),
+    /// One of the add-ons' subtitles, by its place in their list.
+    AddonSubtitle(usize),
+    /// What an alignment ended with.
+    SubtitleDelay(i32),
     AttachCaption,
 }
 
@@ -76,6 +81,8 @@ pub struct SubtitleCueCapture {
 }
 
 const MAX_CAPTURE_BYTES: u64 = 256 * 1024;
+/// `SUBTITLE_DELAY_MAX_MS`.
+const DELAY: i32 = 60_000;
 static NEXT_SUBTITLE_CAPTURE: AtomicU64 = AtomicU64::new(1);
 
 fn caption_cues(file: &tempfile::NamedTempFile, at_ms: i64) -> Vec<nuvio_player::subtitle_cues::Cue> {
@@ -111,7 +118,7 @@ impl Command {
         output: &watch::Sender<Output>,
         captions: &CaptionInbox,
         delay_store: Option<&SubtitleDelay>,
-        choice_store: Option<&track_choices::Store>,
+        subtitles: Option<&Subtitles>,
     ) {
         if matches!(
             self,
@@ -121,11 +128,41 @@ impl Command {
                 | Self::ResetSubtitleDelay
                 | Self::ToggleSubtitleVisibility
         ) {
+            if let Some(subtitles) = subtitles.filter(|_| matches!(self, Self::SubtitleDelayBy(_) | Self::ResetSubtitleDelay)) {
+                subtitles.cancel_alignment();
+            }
             memory.capture = None;
             output.send_if_modified(|out| out.subtitle_cue_capture.take().is_some());
         }
         let mut cue_applied = false;
+        let of_kind = |kind: &str, id: i32| {
+            let mut tracks = session.tracks(kind).into_iter();
+            tracks.find(|track| track.id.parse() == Ok(id))
+        };
         match self {
+            Self::CaptureSubtitleCue if subtitles.is_some() => {
+                if let Some(subtitles) = subtitles {
+                    subtitles.read_lines(Some(session.position_ms()));
+                }
+            }
+            Self::ReloadSubtitleCues => {
+                if let Some(subtitles) = subtitles {
+                    subtitles.read_lines(None);
+                }
+            }
+            Self::ApplySubtitleCue(_, index) if subtitles.is_some() => {
+                if let Some(subtitles) = subtitles {
+                    subtitles.apply_line(index);
+                }
+            }
+            Self::AddonSubtitle(index) => {
+                if let Some(subtitles) = subtitles {
+                    subtitles.choose_addon(index);
+                    memory.external = None;
+                    session.set_subtitle_visible(true);
+                }
+            }
+            Self::SubtitleDelay(delay) => session.set_subtitle_delay_ms(delay.clamp(-DELAY, DELAY)),
             Self::CaptureSubtitleCue => {
                 if let Some(file) = &memory.external
                     && session.flag_or("sub-visibility", true)
@@ -172,8 +209,8 @@ impl Command {
             Self::Speed(speed) => session.set_speed(speed),
             Self::Audio(id) => {
                 session.select_audio_track(id);
-                if let Some(store) = choice_store {
-                    store.remember_audio(session, id);
+                if let Some(subtitles) = subtitles {
+                    subtitles.remember_audio(of_kind("audio", id).as_ref());
                 }
             }
             Self::Subtitle(id) => {
@@ -185,14 +222,16 @@ impl Command {
                 if memory.external.is_some() {
                     session.clear_external_subtitles(Some(id));
                     memory.external = None;
-                } else {
-                    session.select_subtitle_track(id);
+                }
+                match subtitles {
+                    // The title remembers it, and what was added goes.
+                    Some(subtitles) => {
+                        subtitles.choose_built_in(of_kind("sub", id).map_or(-1, |track| track.index));
+                    }
+                    None => session.select_subtitle_track(id),
                 }
                 // Selecting a row must also restore a track hidden with V.
                 session.set_subtitle_visible(true);
-                if let Some(store) = choice_store {
-                    store.remember_subtitle(session, id);
-                }
             }
             Self::AttachCaption => {
                 let chosen = captions.lock().ok().and_then(|mut slot| slot.take());
@@ -200,7 +239,7 @@ impl Command {
                     && let Some(path) = chosen.file.path().to_str()
                 {
                     let previous = session.tracks("sub");
-                    session.command(&["sub-add", path, "select", &chosen.label, &chosen.language]);
+                    session.command(&["sub-add", path, "select", &chosen.label]);
                     let applied = session.tracks("sub").iter().any(|track| {
                         track.external && track.selected && !previous.iter().any(|old| old.id == track.id)
                     });
@@ -211,9 +250,7 @@ impl Command {
                         session.set_subtitle_visible(true);
                         memory.external = Some(chosen.file);
                     }
-                    if let Some(id) = chosen.local_result {
-                        output.send_modify(|out| out.caption_result = Some((id, applied)));
-                    }
+                    output.send_modify(|out| out.caption_result = Some((chosen.result, applied)));
                 }
             }
             Self::StepAudio(forward) => {
@@ -222,8 +259,8 @@ impl Command {
                     && let Ok(id) = tracks[i].id.parse()
                 {
                     session.select_audio_track(id);
-                    if let Some(store) = choice_store {
-                        store.remember_audio(session, id);
+                    if let Some(subtitles) = subtitles {
+                        subtitles.remember_audio(Some(&tracks[i]));
                     }
                 }
             }
@@ -238,14 +275,19 @@ impl Command {
                         .and_then(|id| tracks.iter().find(|t| t.id.parse() == Ok(id)))
                         .or_else(|| tracks.first());
                     if let Some(id) = track.and_then(|t| t.id.parse().ok()) {
-                        session.select_subtitle_track(id);
+                        match subtitles {
+                            Some(subtitles) => {
+                                subtitles.choose_built_in(track.map_or(-1, |track| track.index));
+                            }
+                            None => session.select_subtitle_track(id),
+                        }
                         session.set_subtitle_visible(true);
                     }
                 }
             }
             Self::SubtitleDelayBy(delta) => {
                 let previous = (session.f64_or("sub-delay", 0.) * 1000.).round() as i32;
-                session.set_subtitle_delay_ms(previous.saturating_add(delta));
+                session.set_subtitle_delay_ms(previous.saturating_add(delta).clamp(-DELAY, DELAY));
             }
             Self::ResetSubtitleDelay => session.set_subtitle_delay_ms(0),
         }
@@ -255,15 +297,21 @@ impl Command {
             || matches!(
                 self,
                 Self::Subtitle(_)
+                    | Self::AddonSubtitle(_)
                     | Self::AttachCaption
                     | Self::ToggleSubtitleVisibility
+                    | Self::SubtitleDelay(_)
                     | Self::SubtitleDelayBy(_)
                     | Self::ResetSubtitleDelay
             )
         {
             let hidden = !session.flag_or("sub-visibility", true);
             let delay_ms = subtitle_delay_ms(session);
-            if (cue_applied || matches!(self, Self::SubtitleDelayBy(_) | Self::ResetSubtitleDelay))
+            if (cue_applied
+                || matches!(
+                    self,
+                    Self::SubtitleDelay(_) | Self::SubtitleDelayBy(_) | Self::ResetSubtitleDelay
+                ))
                 && let Some(store) = delay_store
                 && store.db.set_setting(&store.key, &delay_ms.to_string()).is_err()
             {
@@ -289,6 +337,8 @@ pub struct Output {
     pub subtitles_hidden: bool,
     pub subtitle_delay_ms: i32,
     pub subtitle_cue_capture: Option<Arc<SubtitleCueCapture>>,
+    /// The subtitles to choose from, in the player of a profile.
+    pub subtitles: Option<Arc<SubtitlePanel>>,
     pub caption_result: Option<(u64, bool)>,
     pub frame: Option<Arc<RenderImage>>,
     /// The video's shape once a `VideoSurface` shows it, which then has no `frame`.
@@ -351,8 +401,8 @@ const MAX_PENDING: usize = 64;
 struct Caption {
     file: tempfile::NamedTempFile,
     label: String,
-    language: String,
-    local_result: Option<u64>,
+    /// Which attempt the outcome is for.
+    result: u64,
 }
 type CaptionInbox = Arc<Mutex<Option<Caption>>>;
 /// The latest subtitle style asked for: quick changes replace each other.
@@ -364,15 +414,6 @@ pub struct Connection {
     viewport: watch::Sender<Option<Viewport>>,
     speed_hold: Arc<AtomicU64>,
     look: LookInbox,
-    track_choices_live: Option<Arc<std::sync::atomic::AtomicBool>>,
-}
-
-impl Drop for Connection {
-    fn drop(&mut self) {
-        if let Some(live) = &self.track_choices_live {
-            live.store(false, Ordering::Release);
-        }
-    }
 }
 
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
@@ -387,7 +428,6 @@ pub(super) fn fixture_connection() -> (Connection, mpsc::Receiver<Command>) {
             captions: Default::default(),
             speed_hold: Default::default(),
             look: Default::default(),
-            track_choices_live: None,
         },
         rx,
     )
@@ -406,24 +446,7 @@ impl Connection {
             .store(value.map_or(0, f64::to_bits), Ordering::Release);
     }
 
-    pub fn attach_caption(
-        &self,
-        file: tempfile::NamedTempFile,
-        label: String,
-        language: String,
-    ) -> Result<()> {
-        self.attach_caption_with_result(file, label, language, None)
-    }
     pub fn attach_local_caption(&self, file: tempfile::NamedTempFile, label: String, id: u64) -> Result<()> {
-        self.attach_caption_with_result(file, label, String::new(), Some(id))
-    }
-    fn attach_caption_with_result(
-        &self,
-        file: tempfile::NamedTempFile,
-        label: String,
-        language: String,
-        local_result: Option<u64>,
-    ) -> Result<()> {
         let mut slot = self
             .captions
             .lock()
@@ -435,8 +458,7 @@ impl Connection {
         *slot = Some(Caption {
             file,
             label,
-            language,
-            local_result,
+            result: id,
         });
         Ok(())
     }
@@ -494,8 +516,14 @@ pub struct TrackPreferences {
     use_forced: bool,
     style: Option<CaptionStyles>,
     delay_store: Option<SubtitleDelay>,
-    choice_store: Option<track_choices::Store>,
+    subtitles: Option<StartSubtitles>,
 }
+
+/// Gives the session to the release's own subtitle rules (`nuvio-gpui-tracking`), which choose the
+/// tracks a video starts with and remember the user's own choices. It gets what sets a delay and
+/// what says that the panel changed.
+pub(crate) type StartSubtitles =
+    Box<dyn FnOnce(Arc<MpvSession>, Arc<dyn Fn(i32) + Send + Sync>, Arc<dyn Fn() + Send + Sync>) -> Subtitles + Send>;
 struct SubtitleDelay {
     db: Arc<nuvio_storage::Database>,
     key: String,
@@ -537,7 +565,7 @@ impl TrackPreferences {
             use_forced: true,
             style: None,
             delay_store: None,
-            choice_store: None,
+            subtitles: None,
         }
     }
 
@@ -563,13 +591,8 @@ impl TrackPreferences {
         });
         tracks
     }
-    pub(crate) fn with_title_choices(
-        mut self,
-        db: Arc<nuvio_storage::Database>,
-        profile: i32,
-        title: &str,
-    ) -> Self {
-        self.choice_store = track_choices::Store::new(db, profile, title);
+    pub(crate) fn with_subtitles(mut self, start: StartSubtitles) -> Self {
+        self.subtitles = Some(start);
         self
     }
 
@@ -637,26 +660,11 @@ impl TrackPreferences {
                 })
                 .collect::<Vec<_>>()
         };
-        let remembered = self.choice_store.as_ref().and_then(track_choices::Store::read);
         let audio = describe(session.tracks("audio"));
         let audio_tracks = audio.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>();
         let mut selected = audio.iter().position(|(selected, _)| *selected);
-        let saved_audio = remembered.as_ref().and_then(|saved| {
-            let builtin: Vec<_> = session
-                .tracks("audio")
-                .into_iter()
-                .filter(|track| !track.external)
-                .collect();
-            let native = describe(builtin)
-                .into_iter()
-                .map(|(_, track)| track)
-                .collect::<Vec<_>>();
-            track_choices::restore_audio(&native, saved)
-        });
-        let chosen_audio = saved_audio.or_else(|| {
-            find_preferred_audio_track(&audio_tracks, &self.audio_targets)
-                .and_then(|index| audio_tracks[index].id.parse().ok())
-        });
+        let chosen_audio = find_preferred_audio_track(&audio_tracks, &self.audio_targets)
+            .and_then(|index| audio_tracks[index].id.parse().ok());
         if let Some(id) = chosen_audio {
             session.select_audio_track(id);
             selected = audio_tracks
@@ -689,15 +697,9 @@ impl TrackPreferences {
                 self.use_forced,
             )
         };
-        let preferred = remembered
-            .as_ref()
-            .and_then(|saved| track_choices::restore_subtitle(&subtitles, saved))
-            .or_else(|| {
-                plan.and_then(|plan| {
-                    find_preferred_subtitle_track(&subtitles, &plan.targets, plan.mode, audio)
-                })
-                .and_then(|i| subtitles[i].id.parse().ok())
-            })
+        let preferred = plan
+            .and_then(|plan| find_preferred_subtitle_track(&subtitles, &plan.targets, plan.mode, audio))
+            .and_then(|i| subtitles[i].id.parse().ok())
             .unwrap_or(-1);
         session.select_subtitle_track(preferred);
     }
@@ -739,10 +741,6 @@ fn open_with_delivery(
     let speed_mailbox = speed_hold.clone();
     let look = LookInbox::default();
     let look_inbox = look.clone();
-    let track_choices_live = tracks
-        .as_ref()
-        .and_then(|p| p.choice_store.as_ref())
-        .map(|store| store.active.clone());
     let (output, updates) = watch::channel(Output::default());
     let (viewport, sizes) = watch::channel(None);
     let (wake, pending_frame) = signal::channel(1);
@@ -781,7 +779,6 @@ fn open_with_delivery(
             captions,
             speed_hold,
             look,
-            track_choices_live,
         },
         consumer,
     ))
@@ -862,15 +859,16 @@ fn play(
         None => MpvSession::prepare_render(api, &cfg, &profile),
     }
     .map_err(|_| "Could not initialize libmpv.")?;
+    let session = Arc::new(session);
     let windowed = surface.is_some();
 
     // mpv/render.h: creation, draws and destruction share one thread. Never
     // wait on a synchronous mpv client call from that thread.
     let size = Mutex::new(Some([0, 0]));
-    thread::scope(|scope| {
+    let result = thread::scope(|scope| {
         let (ready, attached) = mpsc::sync_channel(1);
         let target = &size;
-        let client = &session;
+        let client = &*session;
         let callback = wake.clone();
         let draw = move || -> Result<()> {
             let video = SoftwareRenderer::attach(client, callback)
@@ -956,6 +954,27 @@ fn play(
             session
                 .start_prepared(&cfg)
                 .map_err(|_| "Could not open this video.")?;
+            let delays = Arc::<Mutex<Option<i32>>>::default();
+            let panel_changed = Arc::<AtomicBool>::default();
+            // Before the loop ends, for whatever reason, it lets go of the session.
+            let subtitles = track_preferences
+                .as_mut()
+                .and_then(|prefs| prefs.subtitles.take())
+                .map(|start| {
+                    let (delays, changed) = (delays.clone(), panel_changed.clone());
+                    start(
+                        session.clone(),
+                        Arc::new(move |delay| {
+                            if let Ok(mut inbox) = delays.lock() {
+                                *inbox = Some(delay);
+                            }
+                        }),
+                        Arc::new(move || changed.store(true, Ordering::Release)),
+                    )
+                });
+            let subtitles = subtitles.as_ref();
+            let mut last_loading = None;
+            let mut last_tracks = None::<Arc<PlayerPlaybackSnapshot>>;
             let mut last_update = Instant::now();
             let mut refresh = true;
             let mut display_size = [0; 2];
@@ -999,11 +1018,26 @@ fn play(
                         track_preferences
                             .as_ref()
                             .and_then(|prefs| prefs.delay_store.as_ref()),
-                        track_preferences
-                            .as_ref()
-                            .and_then(|prefs| prefs.choice_store.as_ref()),
+                        subtitles,
                     );
                     refresh = true;
+                }
+                if let Some(delay) = delays.lock().ok().and_then(|mut inbox| inbox.take()) {
+                    let store = track_preferences.as_ref().and_then(|prefs| prefs.delay_store.as_ref());
+                    Command::SubtitleDelay(delay).apply(&session, &mut tracks, output, &captions, store, subtitles);
+                    refresh = true;
+                }
+                if panel_changed.swap(false, Ordering::AcqRel)
+                    && let Some(subtitles) = subtitles
+                {
+                    let panel = subtitles.panel();
+                    output.send_if_modified(|out| {
+                        let changed = out.subtitles.as_deref() != Some(&panel);
+                        if changed {
+                            out.subtitles = Some(Arc::new(panel));
+                        }
+                        changed
+                    });
                 }
                 if let Some(changed) = look.lock().ok().and_then(|mut inbox| inbox.take())
                     && let Some(prefs) = track_preferences.as_mut()
@@ -1038,7 +1072,9 @@ fn play(
                 session.handle_event(&event);
                 if matches!(event, MpvEvent::FileLoaded) {
                     if let Some(prefs) = track_preferences.as_ref() {
-                        prefs.initialize(&session);
+                        if subtitles.is_none() {
+                            prefs.initialize(&session);
+                        }
                         prefs.restore_subtitle_delay(&session, output);
                     }
                     // Query container metadata once, never from GPUI's rendering thread.
@@ -1158,7 +1194,24 @@ fn play(
                     let _ = wake.try_send(());
                 }
                 if refresh || last_update.elapsed() >= Duration::from_millis(250) {
-                    let snapshot = session.snapshot();
+                    let snapshot = Arc::new(session.snapshot());
+                    if let Some(subtitles) = subtitles {
+                        if last_loading.replace(snapshot.loading) != Some(snapshot.loading) {
+                            subtitles.loading_changed(snapshot.loading);
+                        }
+                        let same = last_tracks.as_ref().is_some_and(|last| {
+                            last.audio_tracks == snapshot.audio_tracks
+                                && last.subtitle_tracks == snapshot.subtitle_tracks
+                        });
+                        if !same {
+                            last_tracks = Some(snapshot.clone());
+                            subtitles.tracks_changed(
+                                &snapshot.audio_tracks,
+                                &snapshot.subtitle_tracks,
+                                snapshot.loading,
+                            );
+                        }
+                    }
                     visible_captions = snapshot.subtitle_tracks.iter().any(|t| t.selected)
                         && session.flag_or("sub-visibility", true);
                     let ass = snapshot.subtitle_tracks.iter().any(|t| {
@@ -1184,7 +1237,7 @@ fn play(
                         });
                     }
                     output.send_if_modified(|out| {
-                        if *out.playback == snapshot {
+                        if out.playback == snapshot {
                             return false;
                         }
                         if diagnostics && refresh {
@@ -1196,7 +1249,7 @@ fn play(
                                 snapshot.volume_level * 100.
                             );
                         }
-                        out.playback = Arc::new(snapshot);
+                        out.playback = snapshot;
                         true
                     });
                     last_update = Instant::now();
@@ -1213,7 +1266,10 @@ fn play(
             eprintln!("Renderer closed");
         }
         result
-    })
+    });
+    // Whatever else still knows the session finds it closed.
+    session.terminate(Duration::from_secs(3));
+    result
 }
 
 fn opaque_bgra(pixels: &mut [u8]) {
@@ -1913,7 +1969,6 @@ mod mailbox_tests {
             captions: Default::default(),
             speed_hold: Default::default(),
             look: Default::default(),
-            track_choices_live: None,
         };
         connection.try_send(Command::Toggle).unwrap();
         for t in 0..100 {

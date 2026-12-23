@@ -2222,15 +2222,12 @@ pub(super) mod fixture {
         });
         press(&mut app, settings, &caption);
         let saved = rt().block_on(load().select(1, "")).unwrap();
-        wait(&mut app, settings, |_| {
-            saved.native_playback_settings().unwrap().subtitle_show_preferred
-        });
-        assert!(
-            !sibling
-                .native_playback_settings()
-                .unwrap()
-                .subtitle_show_preferred
-        );
+        let shows = |data: &Data| {
+            let saved = data.preference(crate::services::settings::SUBTITLE_SHOW_PREFERRED);
+            saved.unwrap().as_deref() == Some("true")
+        };
+        wait(&mut app, settings, |_| shows(&saved));
+        assert!(!shows(&sibling));
 
         let player = open(&mut app);
         update(&mut app, player, |v, cx| v.open(clip.to_str().unwrap(), cx));

@@ -295,7 +295,7 @@ struct Player {
     volume_drag: Option<(f32, f32, f64)>,
     remaining: bool,
     pip_locked: bool,
-    subtitle_language: Option<String>,
+    subtitles_opened: hud::Opened,
     local_sync: desktop::caption_sync::LocalSync,
     cloud_file_lease: Option<nuvio_engines::servers::relay::Lease>,
     restore_volume: f64,
@@ -431,7 +431,7 @@ impl Player {
             volume_drag: None,
             remaining: false,
             pip_locked: false,
-            subtitle_language: None,
+            subtitles_opened: Default::default(),
             local_sync: Default::default(),
             cloud_file_lease: None,
             restore_volume: 1.0,
@@ -489,7 +489,6 @@ impl Player {
         self.observe_auto_stream(cx);
         self.party_snapshot();
         self.update_auto_next(cx);
-        self.discover_playback_subtitles(cx);
         self.match_player_badges(cx);
         cx.notify();
     }
@@ -509,7 +508,6 @@ impl Player {
         self.clear_auto_stream();
         self.clear_party_media();
         self.reset_auto_next();
-        self.reset_playback_subtitles();
         self.local_sync.cancel();
         self.local_sync.media = None;
         self.clear_playback_panel();
@@ -524,7 +522,7 @@ impl Player {
         self.volume_drag = None;
         self.remaining = false;
         self.pip_locked = false;
-        self.subtitle_language = None;
+        self.subtitles_opened = Default::default();
         self.resize_mode = nuvio_core::ResizeMode::Fit;
         self.replace(Output::default(), cx);
     }
@@ -690,6 +688,7 @@ impl Player {
         if matches!(
             command,
             Command::Subtitle(_)
+                | Command::AddonSubtitle(_)
                 | Command::SubtitleDelayBy(_)
                 | Command::ResetSubtitleDelay
                 | Command::ApplySubtitleCue(_, _)
@@ -722,7 +721,7 @@ impl Player {
         self.cancel_hold_speed();
         self.clear_playback_panel();
         self.panel = (self.panel != Some(panel)).then_some(panel);
-        self.subtitle_language = None;
+        self.subtitles_opened = hud::Opened::of(&self.subtitle_panel());
     }
 
     fn embedded_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
