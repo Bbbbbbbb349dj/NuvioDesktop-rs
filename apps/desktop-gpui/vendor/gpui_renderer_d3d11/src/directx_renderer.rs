@@ -67,6 +67,7 @@ use crate::FontRenderingParams;
 use crate::directx_atlas::DirectXAtlas;
 use crate::directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
 use crate::directx_renderer::shader_resources::{ShaderModule, ShaderStage, shader_bytes};
+use crate::last_frame::{LastFrame, LastFramePainter, asked};
 
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
@@ -91,6 +92,10 @@ pub struct D3D11Renderer {
     /// In that case we want to discard the first frame that we draw as we got reset in the middle of a frame
     /// meaning we lost all the allocated gpu textures and scene resources.
     skip_draws: bool,
+
+    // Nuvio: what lays the last picture over the next ones, and whether there is one of this size.
+    last_frame: Option<LastFramePainter>,
+    presented: bool,
 }
 
 /// Direct3D objects
@@ -235,6 +240,8 @@ impl D3D11Renderer {
             width: 1,
             height: 1,
             skip_draws: false,
+            last_frame: None,
+            presented: false,
         })
     }
 
@@ -350,6 +357,8 @@ impl D3D11Renderer {
             }
 
             self.direct_composition.take();
+            self.last_frame.take();
+            self.presented = false;
             self.devices.take();
         }
 
@@ -407,7 +416,53 @@ impl D3D11Renderer {
             return Ok(());
         }
         self.render(scene, background_appearance)?;
-        self.present()
+        // Nuvio: one page fades into another.
+        if let Err(error) = self.lay_last_frame(asked()) {
+            log::error!("Failed to fade from the last frame: {error:?}");
+        }
+        self.present()?;
+        self.presented = true;
+        Ok(())
+    }
+
+    // Nuvio: draws the last picture of the window over the frame, and forgets it when nobody asks for it.
+    fn lay_last_frame(&mut self, over: Option<LastFrame>) -> Result<()> {
+        let Some(over) = over else {
+            if let Some(painter) = &mut self.last_frame {
+                painter.drop_picture();
+            }
+            return Ok(());
+        };
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let resources = self.resources.as_ref().context("resources missing")?;
+        if self.last_frame.is_none() {
+            let shader = |stage| shader_bytes(ShaderModule::LastFrame, stage);
+            self.last_frame = Some(LastFramePainter::new(
+                &devices.device,
+                create_vertex_shader(&devices.device, shader(ShaderStage::Vertex)?)?,
+                create_fragment_shader(&devices.device, shader(ShaderStage::Fragment)?)?,
+                create_constant_buffer::<crate::last_frame::Params>(&devices.device)?,
+            )?);
+        }
+        let Some(painter) = self.last_frame.as_mut() else {
+            return Ok(());
+        };
+        if over.take {
+            painter.drop_picture();
+            if self.presented {
+                // The buffers go round: the one shown last is the last to be drawn into again.
+                let shown: ID3D11Texture2D =
+                    unsafe { resources.swap_chain.GetBuffer(BUFFER_COUNT as u32 - 1) }?;
+                painter.take(&devices.device, &devices.device_context, &shown)?;
+            }
+        }
+        painter.draw(
+            &devices.device_context,
+            &resources.render_target_view,
+            (self.width, self.height),
+            over,
+            |buffer, params| update_buffer(&devices.device_context, buffer, params),
+        )
     }
 
     /// Clear the render target for `background_appearance` and encode every
@@ -634,6 +689,7 @@ impl D3D11Renderer {
         }
         self.width = width;
         self.height = height;
+        self.presented = false;
 
         // Clear the render target before resizing
         let devices = self.devices.as_ref().context("devices missing")?;
@@ -1782,6 +1838,8 @@ pub(crate) mod shader_resources {
         MonochromeSprite,
         SubpixelSprite,
         PolychromeSprite,
+        // Nuvio: see `last_frame.rs`.
+        LastFrame,
     }
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1826,6 +1884,8 @@ pub(crate) mod shader_resources {
             (ShaderModule::PolychromeSprite, ShaderStage::Fragment) => {
                 compiled_shader!("polychrome_sprite_ps")
             }
+            (ShaderModule::LastFrame, ShaderStage::Vertex) => compiled_shader!("last_frame_vs"),
+            (ShaderModule::LastFrame, ShaderStage::Fragment) => compiled_shader!("last_frame_ps"),
         };
         // The build script emits empty placeholders when it cannot run fxc.exe.
         anyhow::ensure!(

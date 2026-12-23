@@ -1418,3 +1418,25 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     color.a *= input.opacity * saturate(0.5 - distance);
     return color;
 }
+
+/*
+**
+**              Nuvio: the last picture of the window over the next ones
+**
+*/
+
+cbuffer LastFrameParams: register(b2) {
+    float3 last_frame_ground;
+    float last_frame_shown;
+};
+
+float4 last_frame_vertex(uint vertex_id: SV_VertexID): SV_Position {
+    return float4(float(vertex_id & 1u) * 2.0 - 1.0, 1.0 - float(vertex_id & 2u), 0.0, 1.0);
+}
+
+// The new frame is `shown` strong over the last one, which goes at the same pace: both over the ground.
+float4 last_frame_fragment(float4 position: SV_Position): SV_Target {
+    float left = 1.0 - last_frame_shown;
+    float3 last = t_sprite.Load(int3(position.xy, 0)).rgb;
+    return float4((last * left + last_frame_ground * last_frame_shown) * left, left);
+}

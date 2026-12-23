@@ -1,5 +1,6 @@
 mod cosmic_text_system;
 // Nuvio: see README.md.
+pub mod last_frame;
 #[cfg(target_os = "linux")]
 pub mod shared_picture;
 mod wgpu_atlas;

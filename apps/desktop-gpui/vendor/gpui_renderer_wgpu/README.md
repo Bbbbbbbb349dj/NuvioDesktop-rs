@@ -1,4 +1,4 @@
-# gpui_renderer_wgpu 0.3.0, with shared pictures
+# gpui_renderer_wgpu 0.3.0, with shared pictures and a last frame
 
 This is the published crate (Apache-2.0, `LICENSE-APACHE`) without its lockfile, `Cargo.toml.orig`, benchmark
 and the dependency of that. GPUI draws with it on Linux. The changes are marked with `Nuvio:`.
@@ -9,6 +9,8 @@ and the dependency of that. GPUI draws with it on Linux. The changes are marked 
 - `src/wgpu_renderer.rs` keeps hold of the pictures it shows until the card is done with them, so that nobody
   draws into them meanwhile.
 - `src/wgpu_context.rs` says which card GPUI uses.
+- `src/last_frame.rs` is new. It lays the last picture of the window over the next ones, so that a page can
+  fade into another. `draw` in `src/wgpu_renderer.rs` calls it, and the window can be read from for it.
 
 libmpv draws the player's picture that way (`src/shared_video.rs`). Images without a registered picture take
 the same path as before.

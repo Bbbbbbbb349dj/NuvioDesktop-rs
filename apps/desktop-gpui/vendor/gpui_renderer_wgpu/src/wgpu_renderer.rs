@@ -227,6 +227,8 @@ struct WgpuRendererCore {
     depth_texture: Option<DepthTexture>,
     /// Nuvio: the shared pictures of the last frame, which can be drawn again as it was.
     shown: Vec<Arc<()>>,
+    /// Nuvio: the last picture of the window, for a page that fades into another.
+    last_frames: crate::last_frame::LastFrames,
     /// Read by the headless renderer to create its render target.
     #[cfg(all(
         not(target_family = "wasm"),
@@ -470,7 +472,9 @@ impl WgpuRenderer {
         }
 
         let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            // Nuvio: also to be read from, where the window allows it (`last_frame.rs`).
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | (surface_caps.usages & wgpu::TextureUsages::COPY_SRC),
             format: surface_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: clamped_width.max(1),
@@ -1168,6 +1172,20 @@ impl WgpuRenderer {
             log::error!("{error:#}");
             return false;
         }
+        // Nuvio: one page fades into another.
+        let (device, queue) = (&core.resources.device, &core.resources.queue);
+        core.last_frames.lay(
+            device,
+            queue,
+            &frame.texture,
+            &frame_view,
+            crate::last_frame::asked(),
+        );
+        if crate::last_frame::kept() {
+            core.last_frames.keep(device, queue, &frame.texture);
+        } else {
+            core.last_frames.forget();
+        }
 
         core.resources.queue.present(frame);
         #[cfg(not(target_family = "wasm"))]
@@ -1304,6 +1322,7 @@ impl WgpuRendererCore {
             adapter_info: context.adapter.get_info(),
             depth_texture: None,
             shown: Vec::new(),
+            last_frames: Default::default(),
             #[cfg(all(
                 not(target_family = "wasm"),
                 any(test, feature = "bench-support", feature = "test-support")
