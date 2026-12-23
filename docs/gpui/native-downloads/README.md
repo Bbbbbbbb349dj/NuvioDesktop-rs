@@ -17,10 +17,15 @@ The page follows `DownloadsView.svelte`. The rules are in `src/services/download
 A download that an earlier build left behind has no link. It can be deleted, or replaced by downloading the
 title again.
 
-Missing: torrents, and subtitles beside the video. Play on a title's page does not look for its download.
+- An episode or a film that was downloaded plays from its file: from its page, from Continue Watching, from the
+  episodes in the player and as the next episode. Nothing is looked for before that. `Play manually` shows the
+  sources.
+
+Missing: torrents, and subtitles beside the video.
 
 ## Checks
 
 `cargo test downloads` uses a provider on this computer: breaking off and going on after a restart, two at
 once, pausing and resuming all, replacing, deleting, two profiles, and links that are refused. On 2026-12-23
-the Windows app was used the same way, and closed in the middle of a download.
+the Windows app was used the same way, and closed in the middle of a download. It also played a downloaded
+episode from the page of its series and after the one before it.

@@ -1,7 +1,24 @@
-# Native IntroDB skip timing
+# Skip segments
 
-The packaged 0.1.44-beta IntroDbConfig pins https://api.introdb.app/. GPUI uses its unauthenticated read-only segment lookup and retains the shared chapter merge and post-credits rules.
+The parts that can be skipped come from the chapters and from the release's own `skip_segments.rs`, compiled as
+it is: IntroDB, AniSkip and Anime-Skip, with the Simkl lookups that connect their ids. They are read with
+skipping off too, because where the credits start says how much of a title was watched.
 
-Playback → Skip segments → Use IntroDB is off by default, scoped to the unlocked profile and separate from local chapter skipping. The bounded request sends only IMDb ID and, for series, season and episode. No credentials, source URLs, redirects or submissions. Source replacement invalidates pending results.
+- **By itself** (`desktop/skip_segments.rs`): the kinds chosen in Settings are skipped once. A part that was
+  passed before the start, or that the user went into or out of by seeking, stays.
+- **The button** (`desktop/playback_navigation.rs`): with the controls hidden it goes away after ten seconds.
+  With them it is above the title.
+- **Submitting** (`desktop/submit_segment.rs`): with a key that IntroDB knows, a series has a flag in the
+  header of the player, which opens the panel for the start and the end of an intro, recap or outro.
+- The address is `https://api.introdb.app`, or `INTRODB_API_URL` when the build names one. Anime-Skip is asked
+  only with a client id of the user's own, and the Simkl lookups only in a build with a Simkl client id.
 
-The loopback-only real_desktop_introdb_catalog_skip fixture checks the movie and episode native skip clicks against actual libmpv positions (101.300 s and 15.400 s). This fixture passed in the complete M10 Linux window run. Actual external ID mapping, remote provider behavior and OS-specific playback remain open.
+An earlier build asked for a separate consent before it used IntroDB. That switch and its saved value are gone:
+the release's `Skip Intro` decides.
+
+## Checks
+
+`cargo test skip` and `cargo test submit` cover the rules. `real_desktop_introdb_catalog_skip` presses the
+button over real playback on Linux, with a server of its own. On 2026-12-23 the Windows app skipped a recap by
+itself, offered the intro with and without the controls, refused a wrong key and sent a segment, all to a
+made-up server. AniSkip and Anime-Skip were not tried.
