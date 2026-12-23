@@ -83,7 +83,7 @@ def main(profile="release"):
     env.update(SUPABASE_URL=url,SUPABASE_ANON_KEY=key,SUPABASE_FALLBACK_URL="")
     # Do not place public config in runner files, GitHub env, workflow outputs,
     # command line or logs. It enters the reviewed compiler process only.
-    subprocess.run(["cargo","build","--frozen","--profile",profile,"--target","x86_64-pc-windows-msvc","--bin","nuvio-gpui"],env=env,check=True)
+    subprocess.run(["cargo","build","--frozen","--timings","--profile",profile,"--target","x86_64-pc-windows-msvc","--bin","nuvio-gpui"],env=env,check=True)
     src=target/"x86_64-pc-windows-msvc"/profile/"nuvio-gpui.exe"
     # Prove this compiled release contains the two explicitly approved public values.
     binary_bytes=src.read_bytes()

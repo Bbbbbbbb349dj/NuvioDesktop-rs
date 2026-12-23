@@ -142,7 +142,7 @@ jobs:
           if (!(Test-Path -LiteralPath 'C:\msys64\ucrt64\bin\ffmpeg.exe')) { throw 'Signed UCRT ffmpeg package is missing its executable' }
       - name: Compile decoder tests with native SDK (debug loader override supported)
         shell: bash
-        run: cargo test --locked --no-run
+        run: cargo test --locked --no-run --bin nuvio-gpui
       - name: Decode generated media on macOS and verify loaded library identity
         if: runner.os == 'macOS'
         shell: bash

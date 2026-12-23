@@ -61,12 +61,16 @@ claims the original scheme from the fallback.
 
 ## Windows installer
 
-`.github/workflows/windows-installer.yml` makes it, only when the owner starts it by hand and confirms. It builds the
-program with the profile `dist`, collects the libraries, packages them, installs, updates and removes the result on the
-runner, and keeps the installer and its hash as an artifact for a week. It publishes nothing. `account` chooses whether
-the program can sign in, with the operator's published public client settings. The settings of other services (TMDB,
-Trakt, Simkl, MDBList, Premiumize, IntroDB, IMDb ratings) come from secrets of the repository when somebody sets them;
-whoever has the program can read them. **The workflow itself has not run yet**: its steps were run on a PC.
+`.github/workflows/windows-installer.yml` makes it, only when the owner starts it by hand and confirms. It collects the
+libraries, builds the program, packages both, installs, updates and removes the result on the runner, and keeps the
+installer and its hash as an artifact for a week. It publishes nothing. `profile` is `dist` for what others get, or
+`release` to try something sooner. `account` chooses whether the program can sign in, with the operator's published
+public client settings. The settings of other services (TMDB, Trakt, Simkl, MDBList, Premiumize, IntroDB, IMDb ratings)
+come from secrets of the repository when somebody sets them; whoever has the program can read them.
+
+Its first run, on 2026-12-23 at `f74dea8a` without the account, passed in 37 minutes, 34 of which built the program.
+The profile `release` took 20 to 24 minutes on the same kind of runner. Fetching the crates takes one minute, so a cache
+of the downloads saves next to nothing. `build-times-*` of each run shows what each crate took.
 
 The same by hand, after `cargo build --profile dist --locked`:
 

@@ -8,6 +8,12 @@ on:
         type: boolean
         default: true
         required: true
+      profile:
+        description: "dist: optimized, for others. release: built in two thirds of the time, to try something"
+        type: choice
+        options: [dist, release]
+        default: dist
+        required: true
       confirm:
         description: 'Owner requests this run'
         type: boolean
@@ -27,8 +33,8 @@ jobs:
       RUSTUP_TOOLCHAIN: '1.100.1'
       CARGO_INCREMENTAL: '0'
       TARGET: x86_64-pc-windows-msvc
-      # As the release is built: `[profile.dist]` in apps/desktop-gpui/Cargo.toml.
-      PROFILE_NAME: dist
+      # `[profile.dist]` in apps/desktop-gpui/Cargo.toml has the settings the release is built with.
+      PROFILE_NAME: ${{ inputs.profile }}
       PACKAGER: apps/desktop-gpui/tools/package-native
     defaults:
       run:
@@ -58,7 +64,13 @@ jobs:
           $dir = Join-Path $kit.FullName 'x64'
           "GPUI_FXC_PATH=$(Join-Path $dir 'fxc.exe')" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
           $dir | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
-      - name: Build the optimized program
+      # Before the build, which takes most of the time: what cannot be fetched ends the run at once.
+      - name: Collect the pinned player library, engines and installer tool
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -B "$env:PACKAGER/stage_windows_runtime.py" --output (Join-Path $env:RUNNER_TEMP 'runtime')
+      - name: Build the program
         working-directory: apps/desktop-gpui
         env:
           # Client settings of services, for whoever has set them as secrets of the repository. Anybody
@@ -84,13 +96,20 @@ jobs:
             python ../../tools/official-account/build-official-account.py $env:PROFILE_NAME
             $built = Join-Path $env:RUNNER_TEMP 'official-account-artifact\nuvio-gpui-account-enabled.exe'
           } else {
-            cargo build --frozen --profile $env:PROFILE_NAME --target $env:TARGET --bin nuvio-gpui
+            cargo build --frozen --timings --profile $env:PROFILE_NAME --target $env:TARGET --bin nuvio-gpui
             $built = Join-Path $env:CARGO_TARGET_DIR "$env:TARGET\$env:PROFILE_NAME\nuvio-gpui.exe"
           }
           if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
           $program = Join-Path $env:RUNNER_TEMP 'program'
           $null = New-Item -ItemType Directory -Path $program
           Copy-Item -LiteralPath $built -Destination (Join-Path $program 'nuvio-gpui.exe')
+      # What each crate took. It says where a cache of compiled crates would help, and how much.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: build-times-${{ inputs.profile }}-${{ github.sha }}
+          path: ${{ env.CARGO_TARGET_DIR }}/cargo-timings/cargo-timing.html
+          if-no-files-found: warn
+          retention-days: 7
       - name: Verify native shaders and the window subsystem
         run: |
           $ErrorActionPreference = 'Stop'
@@ -104,11 +123,6 @@ jobs:
           $bin = Join-Path $env:RUNNER_TEMP 'program\nuvio-gpui.exe'
           $sha = (Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash
           ./tools/windows-console/verify-windows-subsystem.ps1 -ProductionMain apps/desktop-gpui/src/main.rs -ProductionExecutable $bin -ExpectedExecutableSha256 $sha
-      - name: Collect the pinned player library, engines and installer tool
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          python -B "$env:PACKAGER/stage_windows_runtime.py" --output (Join-Path $env:RUNNER_TEMP 'runtime')
       - name: Package
         run: |
           $ErrorActionPreference = 'Stop'
@@ -129,7 +143,7 @@ jobs:
           & "$env:PACKAGER/smoke-installer.ps1" -Installer $setup[0].FullName -Folder (Join-Path $env:RUNNER_TEMP 'installed app')
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: windows-x64-installer-${{ inputs.account && 'account' || 'local' }}-${{ github.sha }}
+          name: windows-x64-installer-${{ inputs.account && 'account' || 'local' }}-${{ inputs.profile }}-${{ github.sha }}
           path: |
             ${{ runner.temp }}/package/*-Setup.exe
             ${{ runner.temp }}/package/SHA256SUMS
