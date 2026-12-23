@@ -18,7 +18,12 @@ fn same(one: Option<&str>, other: Option<&str>) -> bool {
 }
 
 /// `findCredentialRefreshCandidate`: what is most like `lost`, from the same addon.
-fn alike(rows: &[StreamItem], lost: &StreamItem, url: &str, debrid: &DebridSettings) -> Option<StreamItem> {
+fn alike(
+    rows: &[Arc<StreamItem>],
+    lost: &StreamItem,
+    url: &str,
+    debrid: &DebridSettings,
+) -> Option<StreamItem> {
     let usable = |row: &&StreamItem| {
         let of_addon = match lost.addon_id.trim().is_empty() {
             true => row.addon_name == lost.addon_name,
@@ -50,7 +55,7 @@ fn alike(rows: &[StreamItem], lost: &StreamItem, url: &str, debrid: &DebridSetti
         .sum::<i32>()
     };
     let mut best: Option<(i32, &StreamItem)> = None;
-    for row in rows.iter().filter(usable) {
+    for row in rows.iter().map(|row| &**row).filter(usable) {
         let score = score(row);
         // The first of equals.
         if best.is_none_or(|(most, _)| score > most) {
@@ -119,7 +124,8 @@ mod tests {
             row("one", "1080p", "Film.mkv", gone),
         ];
         let debrid = DebridSettings::default();
-        let found = |rows: &[StreamItem]| alike(rows, &lost, gone, &debrid).and_then(|row| row.url);
+        let rows = rows.map(Arc::new);
+        let found = |rows: &[Arc<StreamItem>]| alike(rows, &lost, gone, &debrid).and_then(|row| row.url);
         assert_eq!(found(&rows).as_deref(), Some("https://a.invalid/1?token=new"));
         // Nothing alike is better than nothing of the addon, as in the release.
         assert_eq!(found(&rows[..2]).as_deref(), Some("https://a.invalid/2"));

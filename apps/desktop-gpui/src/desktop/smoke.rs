@@ -521,7 +521,7 @@ fn real_desktop_routes() {
         let Page::Streams { meta, video, rows } = v.app().page.clone() else {
             panic!()
         };
-        v.play_row(meta, video, rows[0].clone(), cx)
+        v.play_row(meta, video, (*rows[0]).clone(), cx)
     });
     wait(&mut app, win, "decoded frames", |v| {
         v.output.frame.is_some() && v.output.playback.position_ms > 2000
@@ -769,7 +769,7 @@ fn real_desktop_routes() {
         let Page::Streams { meta, video, rows } = v.app().page.clone() else {
             panic!()
         };
-        v.play_row(meta, video, rows[0].clone(), cx)
+        v.play_row(meta, video, (*rows[0]).clone(), cx)
     });
     wait(&mut app, win, "episode 1 decoded", |v| {
         v.output.frame.is_some() && v.output.playback.position_ms > 100
@@ -853,7 +853,7 @@ fn real_desktop_routes() {
             let Page::Streams { meta, video, rows } = v.app().page.clone() else {
                 panic!()
             };
-            v.play_row(meta, video, rows[0].clone(), cx)
+            v.play_row(meta, video, (*rows[0]).clone(), cx)
         });
         wait(app, win, "autoplay first episode actual frames", |v| {
             v.output.frame.is_some() && v.output.playback.position_ms > 100
@@ -2387,7 +2387,7 @@ fn real_desktop_continue_watching() {
         let Page::Streams { meta, video, rows } = v.app().page.clone() else {
             panic!("streams")
         };
-        v.play_row(meta, video, rows[0].clone(), cx);
+        v.play_row(meta, video, (*rows[0]).clone(), cx);
     });
     wait(&mut app, win, "saved position decoded", |v| {
         v.output.frame.is_some() && v.output.playback.position_ms >= 29_000
@@ -2480,7 +2480,7 @@ fn real_desktop_continue_watching() {
         let Page::Streams { meta, video, rows } = v.app().page.clone() else {
             panic!("streams")
         };
-        v.play_row(meta, video, rows[0].clone(), cx);
+        v.play_row(meta, video, (*rows[0]).clone(), cx);
     });
     wait(
         &mut app,
@@ -3003,7 +3003,7 @@ fn real_desktop_floating_video_lifecycle() {
         let Page::Streams { meta, video, rows } = v.app().page.clone() else {
             panic!()
         };
-        v.play_row(meta, video, rows[0].clone(), cx)
+        v.play_row(meta, video, (*rows[0]).clone(), cx)
     });
     wait(&mut app, win, "decoder active in embedded player", |v| {
         v.output.frame.is_some() && v.output.playback.position_ms > 100

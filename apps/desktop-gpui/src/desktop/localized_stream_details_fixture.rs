@@ -97,6 +97,7 @@ fn real_desktop_dutch_details_menu_and_streams_provider_filter() {
                             name: Some("Catalog result title".into()),
                             ..Default::default()
                         })
+                        .map(Arc::new)
                         .collect(),
                 },
                 false,

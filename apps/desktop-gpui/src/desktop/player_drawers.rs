@@ -57,7 +57,7 @@ pub(super) struct Sources {
 }
 impl Sources {
     /// The results under the chosen provider.
-    fn shown(&self) -> Vec<&StreamItem> {
+    fn shown(&self) -> Vec<&Arc<StreamItem>> {
         let groups = self.state.iter().flat_map(|state| &state.groups);
         groups
             .filter(|group| self.filter.as_ref().is_none_or(|filter| *filter == group.id))
@@ -321,7 +321,7 @@ impl Player {
             return;
         };
         let (Some(row), Some(state)) = (
-            sources.shown().get(index).map(|row| (*row).clone()),
+            sources.shown().get(index).map(|row| StreamItem::clone(row)),
             &sources.state,
         ) else {
             return;

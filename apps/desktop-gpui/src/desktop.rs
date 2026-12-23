@@ -206,7 +206,7 @@ enum Page {
     Streams {
         meta: Arc<MetaDetails>,
         video: String,
-        rows: Vec<StreamItem>,
+        rows: Vec<Arc<StreamItem>>,
     },
     Catalog(Arc<Rail>),
     Setting(String),

@@ -261,7 +261,7 @@ impl Player {
         let (meta, video, row) = (meta.clone(), video.to_owned(), row.clone());
         self.app().stream_page.replaced = false;
         self.app().stream_page.goes_on = false;
-        self.play_row(meta, video, row, cx);
+        self.play_row(meta, video, StreamItem::clone(&row), cx);
     }
 
     pub(in crate::desktop) fn play_row(&mut self, m: Arc<MetaDetails>, vid: String, row: StreamItem, cx: &mut Context<Self>) {

@@ -1486,7 +1486,7 @@ pub(super) mod fixture {
                 Page::Streams {
                     meta: meta.clone(),
                     video: meta.id.clone(),
-                    rows: vec![stream.clone()],
+                    rows: vec![stream.clone().into()],
                 },
                 true,
             );

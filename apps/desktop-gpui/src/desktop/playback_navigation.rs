@@ -217,7 +217,7 @@ impl Player {
         content_end_percent(credits, self.output.playback.duration_ms)
     }
 
-    pub(super) fn playback_route(&self) -> Option<(&Arc<MetaDetails>, &str, &[StreamItem])> {
+    pub(super) fn playback_route(&self) -> Option<(&Arc<MetaDetails>, &str, &[Arc<StreamItem>])> {
         let a = self.desktop.as_ref()?;
         a.active.as_ref()?;
         if let Page::Streams { meta, video, rows } = &a.page {

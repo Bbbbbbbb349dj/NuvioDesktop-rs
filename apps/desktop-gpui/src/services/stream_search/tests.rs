@@ -193,7 +193,7 @@ async fn a_title_with_its_own_streams_asks_no_addon() {
             .await
             .rows()
             .into_iter()
-            .filter_map(|row| row.name)
+            .filter_map(|row| row.name.clone())
             .collect::<Vec<_>>()
     };
     assert_eq!(found("own:1:b").await, ["second"]);
@@ -233,7 +233,7 @@ async fn torrents_the_debrid_account_holds_are_shown_and_play_from_its_link() {
     install(&data, &addon, "torrents", "Torrents");
     let meta = movie();
     let rows =
-        |state: &State| -> Vec<String> { state.rows().into_iter().filter_map(|row| row.name).collect() };
+        |state: &State| -> Vec<String> { state.rows().iter().filter_map(|row| row.name.clone()).collect() };
 
     // Without an account nothing is checked or hidden, and a torrent needs the torrent engine.
     let mut search = data.search_streams(&meta, &meta.id, false).await.unwrap();
@@ -421,7 +421,7 @@ fn held_searches_expire_and_give_way_to_a_new_source_setup() {
                 launched.set(launched.get() + 1);
                 publisher.send_modify(|state| {
                     state.groups = vec![Group {
-                        streams: Arc::new(vec![StreamItem::default(); streams]),
+                        streams: shared(vec![StreamItem::default(); streams]),
                         loading: false,
                         ..Group::loading("one", "One")
                     }];

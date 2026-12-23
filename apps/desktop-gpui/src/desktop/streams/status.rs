@@ -243,26 +243,26 @@ impl<T> Clone for RowWitness<T> {
     }
 }
 impl<T: PartialEq> RowWitness<T> {
-    pub(crate) fn new(index: usize, snapshot: T) -> Self {
-        Self {
-            index,
-            expected: std::sync::Arc::new(snapshot),
-        }
+    pub(crate) fn new(index: usize, expected: std::sync::Arc<T>) -> Self {
+        Self { index, expected }
     }
     pub(crate) fn index(&self) -> usize {
         self.index
     }
     pub(crate) fn current<'a>(
         &self,
-        rows: &'a [T],
+        rows: &'a [std::sync::Arc<T>],
         loading: bool,
         menu: Option<usize>,
         require_menu: bool,
-    ) -> Option<&'a T> {
+    ) -> Option<&'a std::sync::Arc<T>> {
         if loading || (require_menu && menu != Some(self.index)) {
             return None;
         }
-        rows.get(self.index).filter(|row| *row == self.expected.as_ref())
+        let same = |row: &&std::sync::Arc<T>| {
+            std::sync::Arc::ptr_eq(row, &self.expected) || ***row == *self.expected
+        };
+        rows.get(self.index).filter(same)
     }
 }
 

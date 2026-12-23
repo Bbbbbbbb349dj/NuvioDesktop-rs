@@ -172,7 +172,7 @@ impl NextEpisode {
 
 /// Built-in Usenet rows stand for releases kept elsewhere; the selector has to know them.
 fn selectable(state: &State) -> Vec<StreamItem> {
-    let mut rows = state.rows();
+    let mut rows = state.copies();
     for row in rows.iter_mut().filter(|row| usenet::Access::is_private_row(row)) {
         row.nzb_url.clone_from(&row.stream_type);
     }
@@ -264,7 +264,9 @@ impl AutoPlay {
             })
         })?;
         // `readyStreams` is the whole list there, and what follows the match is tried after it.
-        Some(Choice::Play(rows[at..].to_vec()))
+        Some(Choice::Play(
+            rows[at..].iter().map(|row| (**row).clone()).collect(),
+        ))
     }
 
     /// `areAutoPlaySourcesLoaded`: every source the choice may come from has answered.
@@ -347,7 +349,7 @@ mod tests {
         Group {
             id: id.into(),
             name: name.into(),
-            streams: Arc::new(streams.iter().map(row).collect()),
+            streams: Arc::new(streams.iter().map(row).map(Arc::new).collect()),
             loading,
             failed: false,
         }
@@ -407,6 +409,7 @@ mod tests {
         for group in &mut state.groups {
             let rows = Arc::make_mut(&mut group.streams);
             for row in rows {
+                let row = Arc::make_mut(row);
                 let name = row.name.clone().unwrap_or_default();
                 if let Some((_, kind)) = names.iter().find(|(label, _)| *label == name) {
                     row.behavior_hints.binge_group = Some((*kind).into());

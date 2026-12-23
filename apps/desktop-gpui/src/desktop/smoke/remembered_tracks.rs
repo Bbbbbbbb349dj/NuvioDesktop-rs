@@ -170,7 +170,7 @@ fn play_variant(app: &mut HeadlessAppContext, win: WindowHandle<Player>, alterna
                     .is_some_and(|url| url.ends_with(if alternate { "/alternate.mp4" } else { "/clip.mp4" }))
             })
             .expect("exact requested variant");
-        v.play_row(meta, video, row, cx);
+        v.play_row(meta, video, (*row).clone(), cx);
     });
 }
 // Embedded track id and language as reported by the running decoder.

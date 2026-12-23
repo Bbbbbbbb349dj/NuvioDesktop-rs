@@ -589,25 +589,25 @@ impl Data {
         if let Some(group) = state.groups.iter_mut().find(usenet)
             && let Some(rows) = self.arranged_usenet(&group.streams)
         {
-            group.streams = Arc::new(rows);
+            group.streams = super::stream_search::shared(rows);
         }
         state
     }
     /// The rows in their new order, unless they are of another search.
-    fn arranged_usenet(&self, rows: &[StreamItem]) -> Option<Vec<StreamItem>> {
+    fn arranged_usenet(&self, rows: &[Arc<StreamItem>]) -> Option<Vec<StreamItem>> {
         let mut entries = self.engines.usenet.entries();
-        let place = |row: &StreamItem| {
+        let place = |row: &Arc<StreamItem>| {
             let mut known = entries.iter();
             known.position(|known| known.display.stream_type == row.stream_type)
         };
         let places = rows.iter().map(place).collect::<Option<Vec<_>>>()?;
         // Badges of the user's own packs are matched after the search, so they come from the rows.
-        let release = |(at, row): (&usize, &StreamItem)| StreamItem {
+        let release = |(at, row): (&usize, &Arc<StreamItem>)| StreamItem {
             badges: row.badges.clone(),
             ..entries[*at].release.clone()
         };
         let releases = places.iter().zip(rows).map(release).collect();
-        let mut left: Vec<Option<(Candidate, &StreamItem)>> = places
+        let mut left: Vec<Option<(Candidate, &Arc<StreamItem>)>> = places
             .iter()
             .zip(rows)
             .map(|(at, row)| Some((entries[*at].clone(), row)))
@@ -621,7 +621,7 @@ impl Data {
             })?;
             let row = StreamItem {
                 badges: release.badges.clone(),
-                ..row.clone()
+                ..StreamItem::clone(row)
             };
             known.release.badges = release.badges;
             arranged.push((known, row));

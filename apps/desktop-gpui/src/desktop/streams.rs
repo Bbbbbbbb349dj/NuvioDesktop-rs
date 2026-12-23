@@ -59,7 +59,7 @@ impl BoundRow {
         meta: &Arc<MetaDetails>,
         video: &str,
         index: usize,
-        stream: &StreamItem,
+        stream: &Arc<StreamItem>,
     ) -> Option<Self> {
         Some(Self {
             route: action_stamp(a, meta, video)?,
@@ -71,7 +71,7 @@ impl BoundRow {
         &self,
         a: &'a Desktop,
         require_menu: bool,
-    ) -> Option<(&'a Arc<MetaDetails>, &'a str, &'a StreamItem)> {
+    ) -> Option<(&'a Arc<MetaDetails>, &'a str, &'a Arc<StreamItem>)> {
         if !route_matches(a, &self.route) {
             return None;
         }
@@ -382,7 +382,7 @@ struct Section {
     sources: Vec<(String, Vec<usize>)>,
 }
 impl Section {
-    fn new(id: String, name: String, loading: bool, rows: &[StreamItem], indices: Vec<usize>) -> Self {
+    fn new(id: String, name: String, loading: bool, rows: &[Arc<StreamItem>], indices: Vec<usize>) -> Self {
         let mut sources: Vec<(String, Vec<usize>)> = Vec::new();
         for index in indices {
             let name = source_name(&rows[index]);
@@ -412,7 +412,7 @@ struct Grouping {
 impl Grouping {
     /// `groups` describes `rows` in the same order. Pages opened with ready results have none, and
     /// their rows are grouped by addon name instead.
-    fn new(rows: &[StreamItem], groups: &[Group]) -> Self {
+    fn new(rows: &[Arc<StreamItem>], groups: &[Group]) -> Self {
         if !groups.is_empty() && groups.iter().map(|group| group.streams.len()).sum::<usize>() == rows.len() {
             let mut start = 0;
             let sections = groups.iter().map(|group| {
@@ -577,7 +577,7 @@ impl Results {
     }
     fn viewport(
         &self,
-        rows: &[StreamItem],
+        rows: &[Arc<StreamItem>],
         described: &[Group],
         filter: Option<&str>,
     ) -> (Rc<Grouping>, Rc<Viewport>) {
@@ -676,7 +676,7 @@ thread_local! {
 pub(super) fn screen(
     m: &Arc<MetaDetails>,
     vid: &str,
-    streams: &[StreamItem],
+    streams: &[Arc<StreamItem>],
     a: &Desktop,
     width: f32,
     height: f32,
@@ -1451,7 +1451,7 @@ impl Desktop {
 
 fn result_row(
     i: usize,
-    stream: &StreamItem,
+    stream: &Arc<StreamItem>,
     m: &Arc<MetaDetails>,
     vid: &str,
     a: &Desktop,
@@ -1598,7 +1598,7 @@ fn stream_grouping_follows_the_search_and_falls_back_to_addon_names() {
     let group = |id: &str, name: &str, streams: Vec<StreamItem>, loading| Group {
         id: id.into(),
         name: name.into(),
-        streams: Arc::new(streams),
+        streams: services::stream_search::shared(streams),
         loading,
         failed: false,
     };
@@ -1642,7 +1642,7 @@ fn stream_grouping_follows_the_search_and_falls_back_to_addon_names() {
     assert_eq!(groups.entries(groups.selected(Some("addon:b"))), [R(1)]);
     assert_eq!(groups.entries(groups.selected(Some("slow"))), []);
 
-    let ready = [row(None, "B"), row(None, "A"), row(None, "B")];
+    let ready = [row(None, "B"), row(None, "A"), row(None, "B")].map(Arc::new);
     let groups = Grouping::new(&ready, &[]);
     assert_eq!(groups.entries(None), [H(0), R(0), R(2), H(1), R(1)]);
     let cache = Results::default();
@@ -1747,6 +1747,7 @@ mod fixture {
                             url: Some(format!("http://127.0.0.1:9/nonexistent/{i}.mp4")),
                             ..Default::default()
                         })
+                        .map(Arc::new)
                         .collect();
                     v.app().navigate(
                         Page::Streams {

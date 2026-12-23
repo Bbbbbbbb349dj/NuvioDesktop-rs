@@ -33,12 +33,20 @@ const COMPLETED_TTL: Duration = Duration::from_secs(15 * 60);
 const MAX_SESSIONS: usize = 12;
 pub(super) const EMBEDDED_GROUP_ID: &str = "embedded";
 
+/// Results in their order. A search says what it has with every answer, so they are shared: some
+/// titles have thousands.
+pub(crate) type Rows = Arc<Vec<Arc<StreamItem>>>;
+/// The results as they are held.
+pub(crate) fn shared(streams: Vec<StreamItem>) -> Rows {
+    Arc::new(streams.into_iter().map(Arc::new).collect())
+}
+
 /// `AddonStreamGroup`: one source and what it has answered so far.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Group {
     pub id: String,
     pub name: String,
-    pub streams: Arc<Vec<StreamItem>>,
+    pub streams: Rows,
     pub loading: bool,
     pub failed: bool,
 }
@@ -90,11 +98,16 @@ impl State {
     pub(crate) fn settled(&self) -> bool {
         self.complete && self.matching == 0
     }
-    pub(crate) fn rows(&self) -> Vec<StreamItem> {
+    pub(crate) fn rows(&self) -> Vec<Arc<StreamItem>> {
         self.groups
             .iter()
             .flat_map(|group| group.streams.iter().cloned())
             .collect()
+    }
+    /// For what chooses among them, which takes them apart.
+    pub(crate) fn copies(&self) -> Vec<StreamItem> {
+        let rows = self.groups.iter().flat_map(|group| group.streams.iter());
+        rows.map(|row| (**row).clone()).collect()
     }
     /// Sources that were asked and could not answer, out of the ones asked.
     pub(crate) fn failures(&self) -> (usize, usize) {
@@ -307,7 +320,7 @@ impl Search {
 
     fn apply(&self, publisher: &Arc<watch::Sender<State>>, answer: Answer) {
         // `presentStreamGroup`: the profile's debrid filters, order and texts.
-        let streams = Arc::new(presentation::apply(answer.streams, &self.debrid));
+        let streams = shared(presentation::apply(answer.streams, &self.debrid));
         let rules = self.badges.clone().filter(|_| !streams.is_empty());
         publisher.send_modify(|state| {
             if let Some(group) = state.groups.iter_mut().find(|group| group.id == answer.id) {
@@ -367,7 +380,13 @@ impl Search {
             .groups
             .iter()
             .find(|known| known.id == group)
-            .map(|known| (*known.streams).clone())
+            .map(|known| {
+                known
+                    .streams
+                    .iter()
+                    .map(|row| (**row).clone())
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default();
         streams.extend(found);
         self.apply(
@@ -490,7 +509,7 @@ impl Search {
 fn match_badges(
     publisher: &watch::Sender<State>,
     group: &str,
-    mut streams: Arc<Vec<StreamItem>>,
+    mut streams: Rows,
     rules: &CompiledBadgeRules,
 ) {
     let filters = rules.filters();
@@ -500,13 +519,19 @@ fn match_badges(
     let part = streams.len().div_ceil(8).max(24);
     for start in (0..streams.len()).step_by(part) {
         let end = (start + part).min(streams.len());
-        let mut next = (*streams).clone();
-        for stream in &mut next[start..end] {
-            let found = matched_badges(stream, &filters);
-            *stream = with_badges(std::mem::take(stream), &found);
+        let mut next = None;
+        for index in start..end {
+            let found = matched_badges(&streams[index], &filters);
+            if !found.is_empty() {
+                let row = with_badges((*streams[index]).clone(), &found);
+                next.get_or_insert_with(|| (*streams).clone())[index] = Arc::new(row);
+            }
         }
-        let next = Arc::new(next);
-        let current = publisher.send_if_modified(|state| {
+        // Without a badge in this part there is nothing new to show.
+        let next = next.map_or_else(|| streams.clone(), Arc::new);
+        let same = Arc::ptr_eq(&next, &streams);
+        let mut current = false;
+        publisher.send_if_modified(|state| {
             let Some(shown) = state.groups.iter_mut().find(|shown| shown.id == group) else {
                 return false;
             };
@@ -515,7 +540,8 @@ fn match_badges(
                 return false;
             }
             shown.streams = next.clone();
-            true
+            current = true;
+            !same
         });
         if !current || publisher.is_closed() {
             return;
@@ -569,7 +595,7 @@ impl Data {
             return Ok(settled(Group {
                 id: first.map(|row| row.addon_id.clone()).unwrap_or_default(),
                 name: first.map(|row| row.addon_name.clone()).unwrap_or_default(),
-                streams: Arc::new(streams),
+                streams: shared(streams),
                 loading: false,
                 failed: false,
             }));
@@ -580,7 +606,7 @@ impl Data {
             return Ok(settled(Group {
                 id: EMBEDDED_GROUP_ID.into(),
                 name: first.addon_name.clone(),
-                streams: Arc::new(embedded),
+                streams: shared(embedded),
                 loading: false,
                 failed: false,
             }));
@@ -670,7 +696,9 @@ impl Data {
                 answered.all(|group| {
                     let usenet = group.id == BUILT_IN_USENET_GROUP_ID;
                     let server = group.id.starts_with("server:");
-                    let known = |row| (!usenet || access.can_play(row)) && (!server || servers.can_play(row));
+                    let known = |row: &Arc<StreamItem>| {
+                        (!usenet || access.can_play(row)) && (!server || servers.can_play(row))
+                    };
                     group.streams.iter().all(known)
                 })
             },
@@ -688,7 +716,7 @@ impl Data {
             .wait_for(|state| state.complete)
             .await
             .map_err(|_| "The stream search was interrupted. Try again.")?;
-        Ok((state.rows(), state.failures().0))
+        Ok((state.copies(), state.failures().0))
     }
 }
 

@@ -114,7 +114,7 @@ fn real_desktop_introdb_catalog_skip() {
                 Page::Streams {
                     meta: meta.clone(),
                     video: video.into(),
-                    rows: vec![row.clone()],
+                    rows: vec![row.clone().into()],
                 },
                 false,
             );

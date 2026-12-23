@@ -340,7 +340,7 @@ pub(in crate::desktop) mod tests {
             let Page::Streams { meta, video, rows } = v.app().page.clone() else {
                 panic!()
             };
-            v.play_row(meta, video, rows[0].clone(), cx);
+            v.play_row(meta, video, (*rows[0]).clone(), cx);
         });
         wait(&mut app, win, "decoded server frames", |v| {
             v.output.frame.is_some() && v.output.playback.position_ms > 0
