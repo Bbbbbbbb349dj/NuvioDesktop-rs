@@ -33,7 +33,7 @@ impl Trouble {
 }
 
 enum Found {
-    Row(StreamItem),
+    Row(Box<StreamItem>),
     Said(String),
     Nothing,
 }
@@ -83,7 +83,7 @@ impl Player {
         let (title, asked) = (meta.clone(), video.clone());
         let found = async move {
             match data.fresh_link(&title, &asked, &row, &opened.url).await {
-                Some(row) => Found::Row(row),
+                Some(row) => Found::Row(Box::new(row)),
                 None => Found::Nothing,
             }
         };
@@ -110,7 +110,7 @@ impl Player {
         );
         let found = async move {
             match data.next_usenet(&row, &url, numbers).await {
-                After::Next => Found::Row(row),
+                After::Next => Found::Row(Box::new(row)),
                 After::Over(why) => Found::Said(why),
                 After::Nothing => Found::Nothing,
             }
@@ -141,7 +141,7 @@ impl Player {
                 a.trouble.looking = None;
                 match found {
                     Found::Row(row) if v.put_first(&row) => v.attempt_auto_stream(None, cx),
-                    Found::Row(row) => v.play_row_at(meta, video, row, at, cx),
+                    Found::Row(row) => v.play_row_at(meta, video, *row, at, cx),
                     Found::Said(why) => {
                         v.clear_auto_stream();
                         v.app().trouble.said = Some(why);
