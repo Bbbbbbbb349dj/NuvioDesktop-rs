@@ -3,10 +3,7 @@
 use super::*;
 use crate::desktop::dialog;
 use crate::locale_format::{Arg, text as pattern};
-use gpui::{
-    AnyElement, ElementId, ObjectFit, StyledImage, canvas, fill as quad, img, linear_color_stop,
-    linear_gradient, rgba,
-};
+use gpui::{AnyElement, ElementId, ObjectFit, StyledImage, img, rgba};
 use nuvio_gpui_tracking::{
     MdbListLibraryListOption,
     mdblist::{self, MdbListAuthUiState, MdbListConnectionMode},
@@ -332,29 +329,6 @@ fn opens(open: Open) -> Run {
     Box::new(move |v, cx| v.open_tracker_dialog(open, cx))
 }
 
-/// `linear-gradient(135deg, from, middle 50%, to)` for a box that is wider than high. GPUI paints
-/// two stops along a direction it bends to the box's shape: the angle and the stops undo the bend,
-/// and the last colour fades in over the first two.
-fn backdrop([from, middle, to]: [u32; 3]) -> impl IntoElement {
-    let paint = move |bounds: gpui::Bounds<gpui::Pixels>, _: (), window: &mut Window, _: &mut gpui::App| {
-        let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        if w <= 0. || h <= 0. {
-            return;
-        }
-        // Just short of the diagonal, so that GPUI measures along the width.
-        let angle = 90. + (w / h * 0.999).atan().to_degrees();
-        let reach = (w + h) / (w * std::f32::consts::SQRT_2) / 2.;
-        let stop = |color: gpui::Rgba, at: f32| linear_color_stop(color, 0.5 + at);
-        let clear = gpui::Rgba { a: 0., ..rgb(to) };
-        for (a, b) in [
-            (stop(rgb(from), -reach), stop(rgb(middle), 0.)),
-            (stop(clear, 0.), stop(rgb(to), reach)),
-        ] {
-            window.paint_quad(quad(bounds, linear_gradient(angle, a, b)).corner_radii(px(19.)));
-        }
-    };
-    canvas(|_, _, _| (), paint).absolute().inset_0()
-}
 /// `TrackingProviderCard`: the brand's gradient with its large mark behind the content.
 fn card(brand: Brand, connected: bool, content: Vec<AnyElement>, cx: &Context<Player>) -> Div {
     let (word, width, height) = brand.word;
@@ -380,7 +354,7 @@ fn card(brand: Brand, connected: bool, content: Vec<AnyElement>, cx: &Context<Pl
         .overflow_hidden()
         .border_1()
         .border_color(rgba(0xffffff33))
-        .child(backdrop(brand.colors))
+        .child(pieces::three_colors(brand.colors, 19., false))
         .child(mark)
         .child(
             stack(14.)
@@ -772,7 +746,7 @@ struct Preference {
     enabled: bool,
     run: Run,
 }
-fn preference(row: Preference, a: &Desktop, cx: &Context<Player>) -> AnyElement {
+fn preference(row: Preference, a: &Desktop, cx: &Context<Player>) -> Stateful<Div> {
     let quiet = rgb(dialog::TEXT_SECONDARY);
     let accent = rgb(shell::colors(a).secondary.to_rgb_u32());
     let words = stack(2.)
@@ -797,7 +771,6 @@ fn preference(row: Preference, a: &Desktop, cx: &Context<Player>) -> AnyElement 
         .items_center()
         .justify_between()
         .gap(px(16.))
-        .rounded(px(24.))
         .border_2()
         .border_color(rgba(0))
         .map(|s| pressable(s, row.enabled, row.run, cx))
@@ -805,29 +778,17 @@ fn preference(row: Preference, a: &Desktop, cx: &Context<Player>) -> AnyElement 
         .when(!row.enabled, |s| s.opacity(0.45))
         .child(words)
         .child(value)
-        .into_any_element()
 }
-fn caption(title: &'static str) -> Div {
-    let title = line(14., 18., title)
-        .px(px(4.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(dialog::TEXT_SECONDARY));
-    stack(10.).w_full().child(title)
-}
-fn group(title: &'static str, rows: Vec<AnyElement>, a: &Desktop) -> Div {
-    let mut body = div()
-        .w_full()
-        .rounded(px(24.))
-        .overflow_hidden()
-        .border_1()
-        .border_color(rgb(0x252525))
-        .bg(rgb(shell::colors(a).background_elevated.to_rgb_u32()));
-    for (i, row) in rows.into_iter().enumerate() {
-        body = body
-            .when(i > 0, |s| s.child(div().h(px(1.)).bg(rgb(0x252525))))
-            .child(row);
-    }
-    caption(title).child(body)
+/// Rows under their label. The outer ones follow the corners of the card, which does not cut them.
+fn group(title: &'static str, rows: Vec<Stateful<Div>>, a: &Desktop) -> Div {
+    let last = rows.len().saturating_sub(1);
+    let rows = rows.into_iter().enumerate().map(|(i, row)| {
+        let row = row
+            .when(i == 0, |row| row.rounded_t(px(23.)))
+            .when(i == last, |row| row.rounded_b(px(23.)));
+        div().when(i > 0, |s| s.child(controls::divider())).child(row)
+    });
+    controls::titled(title).child(controls::group(a).children(rows))
 }
 
 fn name_of<T: PartialEq + Copy>(options: &[Choice<T>], value: T, cx: &gpui::App) -> &'static str {
@@ -919,7 +880,7 @@ pub(super) fn screen(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
     let rows = rows.into_iter().map(|row| preference(row, a, cx)).collect();
     let mut p = p
         .gap(px(24.))
-        .child(caption(say(cx, "settings_tracking_services")).child(cards))
+        .child(controls::titled(say(cx, "settings_tracking_services")).child(cards))
         .child(group(say(cx, "settings_tracking_data_sources"), rows, a));
     if accounts.trakt.mode == TraktConnectionMode::Connected {
         let kept = used.effective_watch_progress_source == ProgressSource::Trakt;
@@ -978,7 +939,7 @@ pub(super) fn screen(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
             ..Default::default()
         };
         let threshold = threshold("mdblist", used.mdblist_watched_threshold_percent, patch, cx);
-        let rows = vec![preference(lists, a, cx), threshold.into_any_element()];
+        let rows = vec![preference(lists, a, cx), threshold];
         p = p.child(group(say(cx, "settings_tracking_mdblist_section"), rows, a));
     }
     if accounts.simkl.auth.mode == SimklConnectionMode::Connected {
@@ -1010,11 +971,7 @@ pub(super) fn screen(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
             name_of(&REWATCHES, used.simkl_rewatch_mode, cx),
             Open::Rewatches,
         );
-        let rows = vec![
-            preference(ids, a, cx),
-            threshold.into_any_element(),
-            preference(rewatches, a, cx),
-        ];
+        let rows = vec![preference(ids, a, cx), threshold, preference(rewatches, a, cx)];
         p = p.child(group(say(cx, "settings_tracking_anime_section"), rows, a));
     }
     p
@@ -1026,7 +983,7 @@ fn threshold(
     percent: i32,
     patch: impl Fn(i32) -> Patch + Copy + 'static,
     cx: &Context<Player>,
-) -> Div {
+) -> Stateful<Div> {
     let step = |id: &'static str, sign: &'static str, next: i32| {
         let change: Run = Box::new(move |v, cx| v.change_tracking(patch(next), cx));
         div()
@@ -1047,6 +1004,7 @@ fn threshold(
     let title = line(15., 22., say(cx, "settings_tracking_completion_title"));
     let text = line(12., 16., say(cx, "settings_tracking_completion_subtitle"));
     div()
+        .id((whose, 2u64))
         .px(px(18.))
         .py(px(12.))
         .flex()

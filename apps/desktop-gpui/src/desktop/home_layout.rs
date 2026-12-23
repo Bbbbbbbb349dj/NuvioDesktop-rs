@@ -1,6 +1,6 @@
 //! Settings → Layout → Home Layout (`HomeLayoutPage.svelte`), over the list of the catalogs that has
 //! a page of its own too.
-use super::controls::{Row, card, divider, fill, group, say, section, titled, words};
+use super::controls::{Row, card, divider, fill, group, line, say, titled, words};
 use super::pieces::{chip, chip_row};
 use super::*;
 use crate::{locale_format::Arg, services::poster::Edit};
@@ -45,37 +45,38 @@ pub(super) fn backgrounds(
     )
 }
 
-pub(super) fn screen(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
+pub(super) fn screen(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
     let Some((settings, shown, hero)) = a.native_settings.home.as_ref() else {
         return p;
     };
-    let hero_title = say(cx, "settings_homescreen_section_hero");
-    if settings.hero_enabled
-        && let Some(data) = a.data.as_ref()
-    {
-        let current = super::super::home::background_mode(&data.poster.home_background_mode);
-        p = p.child(titled(hero_title).child(group(a).child(backgrounds(
-            "home-background",
-            "settings_homescreen_background_mode_description",
-            current,
-            a,
-            cx,
-            |mode, v, cx| v.apply_poster_style(Edit::HomeBackground(mode), cx),
-        ))));
-    }
+    let looks = settings
+        .hero_enabled
+        .then_some(a.data.as_ref())
+        .flatten()
+        .map(|data| {
+            let current = super::super::home::background_mode(&data.poster.home_background_mode);
+            backgrounds(
+                "home-background",
+                "settings_homescreen_background_mode_description",
+                current,
+                a,
+                cx,
+                |mode, v, cx| v.apply_poster_style(Edit::HomeBackground(mode), cx),
+            )
+        });
     let switch = |id: &'static str, title: &str, about: &str, on: bool, change: fn(bool) -> HomeSetting| {
         Row::switch(id, say(cx, title), say(cx, about), on, move |on, v, cx| {
             v.home_setting(change(on), cx)
         })
     };
-    let rows = vec![
-        switch(
-            "home-hero",
-            "settings_homescreen_show_hero",
-            "settings_homescreen_show_hero_description",
-            settings.hero_enabled,
-            HomeSetting::HeroEnabled,
-        ),
+    let hero_row = switch(
+        "home-hero",
+        "settings_homescreen_show_hero",
+        "settings_homescreen_show_hero_description",
+        settings.hero_enabled,
+        HomeSetting::HeroEnabled,
+    );
+    let rows = [
         switch(
             "home-type",
             "layout_catalog_type",
@@ -91,9 +92,17 @@ pub(super) fn screen(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
             HomeSetting::HideUnreleased,
         ),
     ];
-    p.children(catalogs::counted(a, cx))
-        .child(section(hero_title, rows, a, cx))
+    let [kinds, released] = rows;
+    let rows = group(a)
+        .child(line(hero_row, true, false, a, cx))
+        .children(looks.map(|looks| div().child(divider()).child(looks)))
+        .child(divider())
+        .child(line(kinds, false, false, a, cx))
+        .child(divider())
+        .child(line(released, false, true, a, cx));
+    p.child(titled(say(cx, "settings_homescreen_section_hero")).child(rows))
         .children(sources(settings, shown, hero, a, cx))
+        .children(catalogs::counted(a, cx))
         .map(|p| catalogs::listed(p, a, cx))
 }
 

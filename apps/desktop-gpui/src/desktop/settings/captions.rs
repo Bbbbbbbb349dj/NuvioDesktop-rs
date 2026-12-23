@@ -76,7 +76,7 @@ fn slider(
         v.change_caption_look(move |look| change(look, value as i32), cx);
     };
     let shown = move |value: f32, cx: &gpui::App| shown(value as i32, cx);
-    let mut slider = Slider::new(value as f32, range, step as f32, shown, save);
+    let mut slider = Slider::new(value as f32, range, step as f32, shown, save).looks(controls::Look::Titled);
     slider.live = true;
     Row::slider(id, say(cx, title), "", slider)
 }
@@ -298,25 +298,10 @@ fn preview(look: &Look, cx: &gpui::App) -> Div {
         .flex()
         .items_center()
         .justify_center();
-    // Three colours from corner to corner, and GPUI has gradients of two: the second half fades in.
-    let half = |angle: f32, from: gpui::Rgba, to: gpui::Rgba| {
-        gpui::linear_gradient(
-            angle,
-            gpui::linear_color_stop(from, 0.),
-            gpui::linear_color_stop(to, 0.5),
-        )
-    };
-    let lower = div()
-        .absolute()
-        .inset_0()
-        .rounded(px(16.))
-        .bg(half(315., rgb(0x1c2934), rgba(0x53646b00)));
     div()
         .relative()
         .w_full()
-        .rounded(px(16.))
-        .bg(half(135., rgb(0x182a35), rgb(0x53646b)))
-        .child(lower)
+        .child(pieces::three_colors([0x182a35, 0x53646b, 0x1c2934], 16., true))
         .child(
             div()
                 .relative()

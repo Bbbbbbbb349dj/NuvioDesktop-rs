@@ -35,8 +35,8 @@ in `src/desktop/settings/`, `poster_style.rs`, `home_layout.rs` and `meta_layout
   Clearing starts the engine for a moment, and waits until no torrent plays.
 
 The rows that waited for their feature are there now: aligning subtitles and the speech model, NVIDIA's
-enhancements, content warnings, torrents, the app icon, close to the notification area and the sounds of the
-gamepad. Tracking has the rows for rewatches on Simkl.
+enhancements, content warnings, torrents, close to the notification area and the sounds of the gamepad. The
+choice of the app icon is still missing. Tracking has the rows for rewatches on Simkl.
 
 ## Checks
 

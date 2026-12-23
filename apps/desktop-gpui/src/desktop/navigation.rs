@@ -2,6 +2,19 @@
 use super::*;
 
 impl Desktop {
+    /// What the pointer was over is not there any more.
+    fn leave_pointer(&mut self) {
+        self.preview.clear();
+        self.hold = None;
+        self.hovers = Default::default();
+    }
+    /// The new page is drawn for the first time. Until now the pointer still moved over the old one, and
+    /// a poster there would open its preview over this page.
+    pub(super) fn arrive(&mut self) {
+        if std::mem::take(&mut self.unseen) {
+            self.leave_pointer();
+        }
+    }
     pub(super) fn navigate(&mut self, page: Page, push: bool) {
         if !matches!(&page, Page::LibraryExtras(library::Screen::Editor(_))) {
             self.collection_draft = None;
@@ -21,10 +34,9 @@ impl Desktop {
         self.presence.end();
         self.auto_stream = None;
         self.poster_width_options = false;
-        self.preview.clear();
         self.zoom = None;
-        self.hold = None;
-        self.hovers = Default::default();
+        self.leave_pointer();
+        self.unseen = true;
         self.page_mover = Default::default();
         self.dropdown.close();
         self.library_manager = None;

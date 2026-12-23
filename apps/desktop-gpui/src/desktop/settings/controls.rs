@@ -96,6 +96,19 @@ pub(super) struct Slider {
     /// Runs at every step on the way, and not only once the slider is let go.
     pub(super) live: bool,
     pub(super) run: Slide,
+    pub(super) look: Look,
+}
+/// The release has four rows with a slider.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Look {
+    /// Playback: the text under the title, and nothing between them.
+    Plain,
+    /// The same with the value beside both.
+    Beside,
+    /// `SettingsSliderRow`.
+    Titled,
+    /// `HoverPreviewDelayRow`, with Material's own slider.
+    Material,
 }
 impl Slider {
     pub(super) fn new(
@@ -112,7 +125,12 @@ impl Slider {
             shown: Rc::new(shown),
             live: false,
             run: Rc::new(run),
+            look: Look::Plain,
         }
+    }
+    pub(super) fn looks(mut self, look: Look) -> Self {
+        self.look = look;
+        self
     }
     fn part(&self, value: f32) -> f32 {
         let (from, to) = (*self.range.start(), *self.range.end());
@@ -448,6 +466,8 @@ pub(super) enum Track {
     Accent,
     /// Colours along the whole of it, and a light thumb.
     Colors(Vec<gpui::Rgba>),
+    /// Material's `Slider`: a high track in two pieces with a dot at each step, and a thin handle.
+    Material,
 }
 
 /// `NuvioSlider`: a track of 4 px and a thumb of 20 px.
@@ -459,7 +479,8 @@ pub(super) fn bar(
     a: &Desktop,
     cx: &Context<Player>,
 ) -> Div {
-    const THUMB: f32 = 20.;
+    let thumb = if matches!(track, Track::Material) { 4. } else { 20. };
+    let steps = slider.steps();
     let ui = &a.native_settings.controls;
     let accent = rgb(shell::colors(a).secondary.to_rgb_u32());
     let part = slider.part(slider.now(&id, a));
@@ -471,8 +492,8 @@ pub(super) fn bar(
     let (range, step, run) = (slider.range.clone(), slider.step, slider.run.clone());
     let along = slider.live.then(|| slider.run.clone());
     let place = move |bounds: Bounds<Pixels>, x: Pixels| {
-        let width = f32::from(bounds.size.width) - THUMB;
-        (f32::from(x - bounds.left()) - THUMB / 2.) / width.max(1.)
+        let width = f32::from(bounds.size.width) - thumb;
+        (f32::from(x - bounds.left()) - thumb / 2.) / width.max(1.)
     };
     let live = range.clone();
     let bar = canvas(
@@ -512,12 +533,51 @@ pub(super) fn bar(
                 });
             }
             let middle = bounds.center().y;
-            let width = f32::from(bounds.size.width) - THUMB;
+            let width = f32::from(bounds.size.width) - thumb;
             let piece = |from: f32, to: f32| {
-                let origin = point(bounds.left() + px(THUMB / 2. + from), middle - px(2.));
+                let origin = point(bounds.left() + px(thumb / 2. + from), middle - px(2.));
                 Bounds::new(origin, size(px(to - from), px(4.)))
             };
-            let thumb = match track {
+            let color = match track {
+                Track::Material => {
+                    let color =
+                        |on: gpui::Rgba, off: u32| if enabled { on } else { rgba(0xf5f7f8 << 8 | off) };
+                    let (strong, quiet) = (color(accent, 0x61), color(rgb(0x4a4458), 0x1f));
+                    let handle = if dragging { 2. } else { 4. };
+                    let at = width * part;
+                    let (before, after) = (at - handle / 2. - 6., at + handle / 2. + 6.);
+                    let high = |from: f32, to: f32, height: f32| {
+                        let origin = point(bounds.left() + px(thumb / 2. + from), middle - px(height / 2.));
+                        Bounds::new(origin, size(px(to - from), px(height)))
+                    };
+                    let round = |left: f32, right: f32| gpui::Corners {
+                        top_left: px(left),
+                        bottom_left: px(left),
+                        top_right: px(right),
+                        bottom_right: px(right),
+                    };
+                    if before > 0. {
+                        let active = gpui::fill(high(0., before, 16.), strong);
+                        window.paint_quad(active.corner_radii(round(8., 2.)));
+                    }
+                    if after < width {
+                        let rest = gpui::fill(high(after, width, 16.), quiet);
+                        window.paint_quad(rest.corner_radii(round(2., 8.)));
+                    }
+                    let last = steps.round() as usize;
+                    for step in 0..=last {
+                        let share = step as f32 / last.max(1) as f32;
+                        let x = if step == last { width - 8. } else { share * width };
+                        if step == last || x <= before || x >= after {
+                            let dot = if share <= part { quiet } else { strong };
+                            let dot = gpui::fill(high(x - 2., x + 2., 4.), dot);
+                            window.paint_quad(dot.corner_radii(px(2.)));
+                        }
+                    }
+                    let handle = gpui::fill(high(at - handle / 2., at + handle / 2., 44.), strong);
+                    window.paint_quad(handle.corner_radii(px(2.)));
+                    return;
+                }
                 Track::Accent => {
                     let base = if enabled { 0xf5f7f82e } else { 0xf5f7f814 };
                     window.paint_quad(gpui::fill(piece(0., width), rgba(base)).corner_radii(px(2.)));
@@ -543,9 +603,9 @@ pub(super) fn bar(
                     rgb(TEXT)
                 }
             };
-            let origin = point(bounds.left() + px(width * part), middle - px(THUMB / 2.));
-            let thumb = gpui::fill(Bounds::new(origin, size(px(THUMB), px(THUMB))), thumb);
-            window.paint_quad(thumb.corner_radii(px(THUMB / 2.)));
+            let origin = point(bounds.left() + px(width * part), middle - px(thumb / 2.));
+            let round = gpui::fill(Bounds::new(origin, size(px(thumb), px(thumb))), color);
+            window.paint_quad(round.corner_radii(px(thumb / 2.)));
         },
     );
     let press =
@@ -611,13 +671,26 @@ fn slider_row(
     cx: &Context<Player>,
 ) -> AnyElement {
     let shown = (slider.shown)(slider.now(&id, a), cx);
-    // `HoverPreviewDelayRow` has more room than `SettingsSliderRow`, which has no text.
-    let above = if about.is_some() { 12. } else { 8. };
+    let look = slider.look;
+    let (above, gap, track) = match look {
+        Look::Plain | Look::Beside => (8., 0., Track::Accent),
+        Look::Titled => (8., 8., Track::Accent),
+        Look::Material => (12., 8., Track::Material),
+    };
+    let title = match look {
+        Look::Plain | Look::Beside => title.font_weight(FontWeight::NORMAL),
+        Look::Titled => title.lines(16. * dialog::SCALE, 24. * dialog::SCALE),
+        Look::Material => title,
+    };
+    let (beside, about) = match look {
+        Look::Beside => (about, None),
+        _ => (None, about),
+    };
     let head = div()
         .flex()
         .items_center()
         .gap(px(12.))
-        .child(title.flex_1().min_w_0())
+        .child(div().flex_1().min_w_0().child(title).children(beside))
         .child(
             words(14., 20.)
                 .flex_none()
@@ -630,10 +703,10 @@ fn slider_row(
         .py(px(above))
         .flex()
         .flex_col()
-        .gap(px(8.))
+        .gap(px(gap))
         .child(head)
         .children(about)
-        .child(bar(id.clone(), &slider, Track::Accent, enabled, a, cx));
+        .child(bar(id.clone(), &slider, track, enabled, a, cx));
     if !enabled {
         return frame.role(Role::Slider).opacity(0.55).into_any_element();
     }

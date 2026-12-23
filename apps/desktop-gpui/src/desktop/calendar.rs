@@ -1114,7 +1114,8 @@ fn agenda(view: &View<'_, '_>, width: f32, cx: &Context<Player>) -> Div {
         .relative()
         .flex_1()
         .min_h_0()
-        .pt(px(12.))
+        // 12 px, of which each row brings 10: half of the gap is above it.
+        .pt(px(2.))
         .child(list)
         .child(bar)
 }

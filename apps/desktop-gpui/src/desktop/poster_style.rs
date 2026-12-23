@@ -85,7 +85,8 @@ pub(super) fn hover(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         500.,
         delay,
         |value, v, cx| v.apply_poster_style(Edit::Delay(value as i32), cx),
-    );
+    )
+    .looks(controls::Look::Material);
     let behavior = vec![
         Row::switch(
             "preview-enabled",
@@ -109,7 +110,8 @@ pub(super) fn hover(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         1.,
         |value, _| format!("{} s", value.round()),
         |value, v, cx| v.apply_poster_style(Edit::TrailerStart(value.round() as i32), cx),
-    );
+    )
+    .looks(controls::Look::Material);
     let trailer = vec![
         Row::switch(
             "preview-trailer",

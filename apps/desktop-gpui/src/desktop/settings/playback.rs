@@ -1285,7 +1285,8 @@ fn wait_slider(current: i32, cx: &gpui::App) -> Row {
         v.save_settings(vec![(keys::TIMEOUT_SECONDS, Some(at(value).to_string()))], cx);
     };
     let place = STEPS.iter().position(|value| *value == current).unwrap_or(0);
-    let slider = Slider::new(place as f32, 0.0..=(STEPS.len() - 1) as f32, 1., shown, save);
+    let last = (STEPS.len() - 1) as f32;
+    let slider = Slider::new(place as f32, 0.0..=last, 1., shown, save).looks(controls::Look::Beside);
     Row::slider(
         keys::TIMEOUT_SECONDS,
         say(cx, "settings_playback_stream_timeout"),

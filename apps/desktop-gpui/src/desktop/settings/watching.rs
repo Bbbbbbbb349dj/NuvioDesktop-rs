@@ -32,6 +32,7 @@ pub(super) fn screen(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         about: say(&format!("style_{key}_description")),
         chosen: prefs.style == value,
         height: 96.,
+        over: false,
         drawing,
         run: Rc::new(move |v, cx| v.change_continue_watching(Setting::Style(value), cx)),
     };

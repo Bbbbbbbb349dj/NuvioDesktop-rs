@@ -120,6 +120,7 @@ fn episodes(layout: &Layout, a: &Desktop, cx: &Context<Player>) -> Div {
         about: say(cx, &format!("settings_meta_episode_style_{name}_description")),
         chosen: layout.episode_card_style == style,
         height: 148.,
+        over: true,
         drawing,
         run: Rc::new(move |v, cx| v.change_detail_page(Change::EpisodeCardStyle { style }, cx)),
     };
@@ -149,7 +150,13 @@ fn faint(a: &Desktop, alpha: u32) -> gpui::Rgba {
     rgba(shell::colors(a).background_card.to_rgb_u32() << 8 | alpha)
 }
 fn across(a: &Desktop) -> AnyElement {
-    let band = div().absolute().left_0().right_0().bottom_0().h(px(26.));
+    let band = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(px(26.))
+        .rounded_b(px(8.));
     let bar = div().absolute().top(px(6.)).left(px(6.)).w(px(36.)).h(px(1.));
     div()
         .relative()
@@ -178,7 +185,14 @@ fn down(a: &Desktop) -> AnyElement {
         .rounded(px(8.))
         .overflow_hidden()
         .bg(faint(a, 199))
-        .child(div().flex_none().w(px(48.)).h_full().bg(rgba(0x49454fa6)))
+        .child(
+            div()
+                .flex_none()
+                .w(px(48.))
+                .h_full()
+                .rounded_l(px(8.))
+                .bg(rgba(0x49454fa6)),
+        )
         .child(
             div()
                 .flex_1()

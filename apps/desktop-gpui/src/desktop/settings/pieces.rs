@@ -401,6 +401,8 @@ pub(super) struct Sample {
     pub(super) about: &'static str,
     pub(super) chosen: bool,
     pub(super) height: f32,
+    /// The check lies on the drawing, and not above it.
+    pub(super) over: bool,
     pub(super) drawing: AnyElement,
     pub(super) run: Act,
 }
@@ -414,21 +416,25 @@ pub(super) fn samples(all: Vec<Sample>, a: &Desktop, cx: &Context<Player>) -> Di
             about,
             chosen,
             height,
+            over,
             drawing,
             run,
         } = sample;
-        // Its place is there in the others too.
-        let check = div()
-            .w_full()
-            .h(px(28.))
-            .flex()
-            .justify_end()
-            .children(chosen.then(|| {
-                svg()
-                    .path("material:checkCircle")
-                    .size(px(24.))
-                    .text_color(rgb(accent))
-            }));
+        // Above the drawing, its place is there in the others too.
+        let check = || {
+            div()
+                .w_full()
+                .h(px(28.))
+                .flex()
+                .justify_end()
+                .when(over, |check| check.absolute().top_0().right_0())
+                .children(chosen.then(|| {
+                    svg()
+                        .path("material:checkCircle")
+                        .size(px(24.))
+                        .text_color(rgb(accent))
+                }))
+        };
         let option = div()
             .id(id)
             .role(Role::RadioButton)
@@ -450,9 +456,10 @@ pub(super) fn samples(all: Vec<Sample>, a: &Desktop, cx: &Context<Player>) -> Di
             .cursor_pointer()
             .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
             .on_click(cx.listener(move |v, _, _, cx| run(v, cx)))
-            .child(check)
+            .when(!over, |option| option.child(check()))
             .child(
                 div()
+                    .relative()
                     .w_full()
                     .h(px(height))
                     .flex()
@@ -463,9 +470,14 @@ pub(super) fn samples(all: Vec<Sample>, a: &Desktop, cx: &Context<Player>) -> Di
                             .px(px(12.))
                             .py(px(16.))
                             .rounded(px(12.))
-                            .bg(if chosen { rgba(accent << 8 | 26) } else { surface })
+                            .bg(if chosen && !over {
+                                rgba(accent << 8 | 26)
+                            } else {
+                                surface
+                            })
                             .child(drawing),
-                    ),
+                    )
+                    .when(over, |place| place.child(check())),
             )
             .child(
                 words(14., 20.)
@@ -610,4 +622,34 @@ pub(super) fn nothing(title: &'static str, text: &'static str, a: &Desktop) -> D
         .gap(px(8.))
         .child(words(18., 24.).font_weight(FontWeight::SEMIBOLD).child(title))
         .child(words(15., 22.).text_color(rgb(dialog::MUTED)).child(text))
+}
+
+/// `linear-gradient(135deg, …)` of three colours, or `to bottom right` with `corners`, for a box that is
+/// wider than high. GPUI paints two stops along a direction it bends to the box's shape: the angle and
+/// the stops undo the bend, and the last colour fades in over the first two.
+pub(super) fn three_colors([from, middle, to]: [u32; 3], radius: f32, corners: bool) -> gpui::Canvas<()> {
+    let paint = move |bounds: gpui::Bounds<gpui::Pixels>, _: (), window: &mut Window, _: &mut gpui::App| {
+        let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        if w <= 0. || h <= 0. {
+            return;
+        }
+        let (slope, reach) = if corners {
+            // Its middle goes through the other two corners.
+            ((w / h).powi(2), w / w.hypot(h))
+        } else {
+            // Just short of the diagonal, so that GPUI measures along the width.
+            (w / h * 0.999, (w + h) / (w * std::f32::consts::SQRT_2) / 2.)
+        };
+        let angle = 90. + slope.atan().to_degrees();
+        let stop = |color: Rgba, at: f32| gpui::linear_color_stop(color, 0.5 + at);
+        let clear = Rgba { a: 0., ..rgb(to) };
+        for (a, b) in [
+            (stop(rgb(from), -reach), stop(rgb(middle), 0.)),
+            (stop(clear, 0.), stop(rgb(to), reach)),
+        ] {
+            let fill = gpui::linear_gradient(angle, a, b);
+            window.paint_quad(gpui::fill(bounds, fill).corner_radii(px(radius)));
+        }
+    };
+    gpui::canvas(|_, _, _| (), paint).absolute().inset_0()
 }

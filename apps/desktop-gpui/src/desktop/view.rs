@@ -244,6 +244,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     } else {
         shell::colors(state).background.to_rgb_u32()
     };
+    state.arrive();
     state
         .page_fade
         .draw(&state.page, ground, window, cx.reduce_motion());

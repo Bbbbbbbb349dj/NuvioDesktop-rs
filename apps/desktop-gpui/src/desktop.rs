@@ -400,6 +400,8 @@ pub struct Desktop {
     /// The open title's page, the button the pointer rests on, and the sheet that shuffles it.
     details_ui: details::Ui,
     pub(crate) page_fade: page_fade::PageFade,
+    /// The page was changed and not drawn since.
+    unseen: bool,
     titles: Vec<details::kept::Kept>,
     tip: tooltip::Tip,
     shuffle: Option<shuffle::Sheet>,
@@ -527,6 +529,7 @@ impl Desktop {
             hovers: Default::default(),
             details_ui: Default::default(),
             page_fade: Default::default(),
+            unseen: false,
             titles: Vec::new(),
             tip: Default::default(),
             shuffle: None,
