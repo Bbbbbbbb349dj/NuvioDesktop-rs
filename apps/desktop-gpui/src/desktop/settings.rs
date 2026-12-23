@@ -4672,7 +4672,7 @@ pub(super) mod fixture {
                 .iter()
                 .any(|r| r.selected && r.label.contains("Unknown fixture"))
         });
-        show(&mut app);
+        // The panel stays open after a choice.
         tap(&mut app, "Languages", "Off");
         until(&mut app, |v| {
             v.output.playback.subtitle_tracks.iter().all(|r| !r.selected)

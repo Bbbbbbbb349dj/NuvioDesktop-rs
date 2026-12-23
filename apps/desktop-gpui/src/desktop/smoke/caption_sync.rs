@@ -163,7 +163,7 @@ fn real_desktop_local_cc_auto_sync() {
     );
     shot(&mut app, win, &scratch, "local-cc-aligned");
     action(&mut app, win, |v, _| v.local_sync.fixture_pick = Some(invalid));
-    click(&mut app, win, 96., 390.);
+    action(&mut app, win, |v, cx| v.pick_local_sync(cx));
     wait(
         &mut app,
         win,

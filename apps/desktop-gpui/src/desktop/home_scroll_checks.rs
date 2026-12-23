@@ -379,10 +379,10 @@ fn reusable_adapter_crossing_shelves_offsets_and_buttons() {
     app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
         .unwrap();
     app.run_until_parked();
-    // 6*180 + 5*4 gap - 400 viewport, and 2*90 + 800 - 320 height.
+    // 6*180 + 5*4 gap - 400 viewport, and 14 above the first card + 2*90 + 800 - 320 height.
     assert_eq!(
         (a.max_offset().x, b.max_offset().x, page.max_offset().y),
-        (px(700.), px(700.), px(660.))
+        (px(700.), px(700.), px(674.))
     );
     let offsets = || {
         (

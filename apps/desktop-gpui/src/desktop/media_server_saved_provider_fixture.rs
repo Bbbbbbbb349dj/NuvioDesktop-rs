@@ -167,6 +167,21 @@ impl Fixture {
                 }
                 let mut body = vec![0; content_length];
                 reader.read_exact(&mut body).unwrap();
+                // The picture is asked for without the sign-in. Asking with it is refused below.
+                let picture = !plex && target.path() == "/emby/Items/shared-movie/Images/Primary";
+                if picture && !authorized && !mixed {
+                    let mut picture = std::io::Cursor::new(Vec::new());
+                    image::RgbaImage::from_pixel(40, 60, image::Rgba([82, 151, 196, 255]))
+                        .write_to(&mut picture, image::ImageFormat::Png)
+                        .unwrap();
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        picture.get_ref().len()
+                    );
+                    let _ = stream.write_all(picture.get_ref());
+                    continue;
+                }
                 requests2.fetch_add(1, Ordering::Relaxed);
                 let path = target.path();
                 // Emby authenticates metadata with its usual headers and feeds
@@ -250,6 +265,13 @@ impl Fixture {
                         Some(
                             json!({"MediaContainer":{"size":1,"totalSize":1,"Metadata":[plex_row]}}),
                         )
+                    }
+                    // Home asks what was started on the server.
+                    (true, "GET", "/hubs/continueWatching/items") => {
+                        Some(json!({"MediaContainer":{"size":0,"totalSize":0,"Metadata":[]}}))
+                    }
+                    (false, "GET", "/emby/Users/fixture-user/Items/Resume") => {
+                        Some(json!({"Items":[],"TotalRecordCount":0}))
                     }
                     (false, "GET", "/emby/Users/fixture-user/Items") => {
                         Some(json!({"Items":[emby_row],"TotalRecordCount":1}))
@@ -410,7 +432,13 @@ fn real_desktop_saved_plex_emby_scoped_relay_playback_and_back() {
                 Some(if provider == PLEX_ID { "2024" } else { "2025" })
             );
             assert_eq!(m.description.as_deref(), Some("Fixture plot [hidden]"));
-            assert!(m.poster.is_none());
+            // Emby's pictures need no sign-in. An address with the token in it is dropped.
+            assert_eq!(m.poster.is_some(), provider == EMBY_ID);
+            assert!(
+                m.poster
+                    .iter()
+                    .all(|url| url.starts_with(&listener.base) && !url.contains(EMBY_TOKEN))
+            );
             assert!(ServerItemRef::parse(Some(&m.id)).is_some_and(|r| r.connection_id == identity));
         });
         click(&mut app, win, ("details-play", 0));

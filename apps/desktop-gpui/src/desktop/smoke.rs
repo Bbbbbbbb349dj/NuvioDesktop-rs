@@ -581,6 +581,10 @@ fn real_desktop_routes() {
         |v| v.output.subtitle_delay_ms == 100 && v.addon_subtitle_selected(0),
     );
 
+    app.update_window(win.into(), |_, w, cx| {
+        w.dispatch_keystroke(gpui::Keystroke::parse("s").unwrap(), cx);
+    })
+    .unwrap();
     wait(
         &mut app,
         win,
@@ -588,7 +592,8 @@ fn real_desktop_routes() {
         |v| v.panel == Some(crate::Panel::Subtitles),
     );
     shot(&mut app, win, &base, "playing-subtitle-timing");
-    click(&mut app, win, 320., 437.);
+    // Reset, minus and plus stand at the top of the style column.
+    click(&mut app, win, 791., 140.);
     wait(
         &mut app,
         win,
@@ -599,18 +604,18 @@ fn real_desktop_routes() {
                 && v.panel == Some(crate::Panel::Subtitles)
         },
     );
-    click(&mut app, win, 153., 437.);
+    click(&mut app, win, 588., 140.);
     wait(
         &mut app,
         win,
         "minus brings actual captions 100 ms earlier",
         |v| v.output.subtitle_delay_ms == -100,
     );
-    click(&mut app, win, 264., 437.);
+    click(&mut app, win, 728., 140.);
     wait(&mut app, win, "plus brings actual captions 100 ms later", |v| {
         v.output.subtitle_delay_ms == 0
     });
-    click(&mut app, win, 264., 437.);
+    click(&mut app, win, 728., 140.);
     wait(
         &mut app,
         win,
@@ -663,6 +668,8 @@ fn real_desktop_routes() {
         v.output.playback.paused
     });
     let before = action(&mut app, win, |v, _| v.output.playback.position_ms);
+    // The panel stands in its place at once.
+    app.update(|cx| cx.set_reduce_motion(true));
     action(&mut app, win, |v, cx| {
         v.show_playback_sources(cx);
         cx.notify();
@@ -1889,7 +1896,8 @@ fn real_desktop_metadata_credits() {
         },
     );
     shot(&mut app, win, &base, "metadata-person");
-    click(&mut app, win, 128., 445.);
+    // The first credit, right of the biography.
+    click(&mut app, win, 520., 215.);
     wait(
         &mut app,
         win,
@@ -2748,6 +2756,17 @@ fn real_desktop_topbar_breakpoints_and_scoped_navigation() {
         .unwrap();
         app.run_until_parked();
     };
+    let settle = |app: &mut HeadlessAppContext, win: WindowHandle<Player>| {
+        for _ in 0..2 {
+            app.update_window(win.into(), |_, w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+            })
+            .unwrap();
+            app.advance_clock(Duration::from_secs(1));
+            app.run_until_parked();
+        }
+    };
     let ready = |v: &Player| {
         v.desktop
             .as_ref()
@@ -2767,6 +2786,7 @@ fn real_desktop_topbar_breakpoints_and_scoped_navigation() {
         "compact Home topbar expanded under the pointer",
         |v| v.desktop.as_ref().unwrap().topbar_hovered,
     );
+    settle(&mut app, win);
     shot(&mut app, win, &base, "topbar-adaptive-hover-native");
     move_to(&mut app, win, 1000., 92.);
     wait(&mut app, win, "adaptive topbar closed on pointer leave", |v| {
@@ -2799,6 +2819,8 @@ fn real_desktop_topbar_breakpoints_and_scoped_navigation() {
     wait(&mut app, win, "focused Search activated by Enter", |v| {
         matches!(v.desktop.as_ref().unwrap().page, Page::Section(Section::Search))
     });
+    // The labels grow and the pill slides before the tabs stand where they are clicked.
+    settle(&mut app, win);
     click(&mut app, win, 680., 32.);
     wait(&mut app, win, "Settings by native pointer", |v| {
         matches!(v.desktop.as_ref().unwrap().page, Page::Section(Section::Settings))
@@ -2880,6 +2902,7 @@ fn real_desktop_topbar_breakpoints_and_scoped_navigation() {
     wait(&mut app, win, "guest's Expanded style", |v| {
         v.desktop.as_ref().unwrap().appearance.style == NavBarStyle::Expanded
     });
+    settle(&mut app, win);
     app.update_window(win.into(), |_, w, cx| {
         let position = gpui::point(px(680.), px(32.));
         w.simulate_mouse_move(position, cx);
@@ -2896,10 +2919,19 @@ fn real_desktop_topbar_breakpoints_and_scoped_navigation() {
         );
     })
     .unwrap();
+    wait(&mut app, win, "right-click avatar opens the profile popup", |v| {
+        let a = v.desktop.as_ref().unwrap();
+        a.switcher.shows(profile_switcher::Place::TopBar)
+            && a.switcher.profiles.iter().any(|p| p.name == "Top fixture")
+            && a.data.is_some()
+    });
+    settle(&mut app, win);
+    shot(&mut app, win, &base, "topbar-profile-popup-native");
+    click(&mut app, win, 684., 125.);
     wait(
         &mut app,
         win,
-        "right-click avatar opens protected guest profile picker",
+        "Add Profile opens protected guest profile picker",
         |v| {
             matches!(&v.desktop.as_ref().unwrap().page, Page::Profiles(state)
             if state.profiles.iter().any(|p| p.name == "Top fixture"))
