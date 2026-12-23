@@ -20,7 +20,7 @@ Without an argument the normal app opens; **Settings → Player → Open local v
 
 - **Linux** uses GPUI's Wayland and X11 backends. On Ubuntu 24.04 install the following packages. The file picker needs a working desktop portal.
   ```sh
-  sudo apt install build-essential cmake pkg-config libfontconfig1-dev libxkbcommon-x11-dev \
+  sudo apt install build-essential cmake pkg-config libasound2-dev libfontconfig1-dev libxkbcommon-x11-dev \
     libwayland-dev libx11-dev libxcb1-dev libssl-dev libudev-dev libmpv2
   ```
   Use a system with functioning Vulkan or OpenGL drivers.
@@ -29,11 +29,9 @@ Without an argument the normal app opens; **Settings → Player → Open local v
 
 The debug build also accepts `NUVIO_LIBMPV_PATH` pointing to an absolute, trusted libmpv library. The prototype does not download the player, run a separate mpv process or require Node.js.
 
-Physical gamepad input is off by default. On Linux and Windows it can be
-enabled per profile in **Settings → Advanced → Controller Input**. Nuvio
-only acts on the active main window. Keyboard Tab and directional focus
-remain available without opting in. Hardware mappings and playback on
-physical controllers have not been verified by the device-free test suite.
+A gamepad works on Linux and Windows unless it is turned off in the settings, and only
+while the main window is in front. The arrows and Tab lead through the pages too. No real
+gamepad was used in the tests.
 
 ## Controls
 

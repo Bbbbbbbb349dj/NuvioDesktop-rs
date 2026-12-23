@@ -8,7 +8,7 @@ tab reads them; the refresh button reads them again. Nothing is asked for before
 - Without an account a card leads to the integrations. A provider that fails has its own line beside the files of the
   other one.
 - The page filters by provider and type, and searches names. An entry with several files asks which one to play.
-- Only MP4 and MOV files play. The [handoff to the player](../native-m15-integration/README.md) refuses the rest.
+- Every file opens in the player, and goes on where it was left. Nothing else is stored of it.
 - Links, keys and the numbers of the entries are not shown and not stored.
 
 `real_desktop_cloud_library_authenticated_inventory` reads both accounts from a server on this computer. On 2026-12-22

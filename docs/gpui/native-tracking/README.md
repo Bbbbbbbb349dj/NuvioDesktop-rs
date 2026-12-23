@@ -40,10 +40,15 @@ and Usenet (`usenet*.rs`).
   connected services. Simkl asks before a removal that would clear the history and the rating too.
 - Marks of a title, an episode, a season or the ones before go through the source in use. A series is
   marked itself once all its released episodes are, but not before the whole history was read.
-- Nuvio's own lists follow what is watched (`LibraryStatusAutomation`).
+- Nuvio's own lists follow what is watched (`LibraryStatusAutomation`), once the account's library was read.
+- Only what was played counts: a stream that breaks, a source that gives nothing and a seek that never shows a
+  picture end nothing.
 - The title's page has the user's rating with its sheet, the similar titles of the chosen service and
   the ratings of a connected MDBList account.
-- Trakt is asked for news every minute while it keeps the progress. For a profile of an account the
+- Rewatches are kept by Simkl for its Pro and VIP plans (`src/desktop/rewatch.rs`): the question before a title
+  that was finished a while ago, the action and the mark of an episode, `Watch again`, and the card of a run in
+  Continue Watching, whose removal ends it.
+- Trakt keeps a copy of the account here, and reads it again every five minutes or with `Sync now`. For a profile of an account the
   services are read with the account's activity, every 15 minutes and when the window returns.
 - The account sync stays the only part that talks to the Nuvio account.
 
@@ -54,7 +59,6 @@ Sessions, choices and caches are stored where the release stores them, so both a
 - Finding out that the network is back does not read the source again.
 - Addons that ask for library events hear about saved titles, not about watched marks
   (`services/library_events.rs`).
-- The watched threshold is set with two buttons instead of a slider.
 
 ## Checks
 
@@ -70,3 +74,6 @@ of the service, start, pause, seek and stop while playing, closing the window wh
 card as watched, removing one, hiding an MDBList list, choosing lists of Nuvio, Simkl and MDBList for a
 title, rating one, removing one that Simkl had watched and rated, and signing out of Trakt. No real
 service was used.
+
+On 2026-12-23 rewatches were tried the same way: turning them on with a plan that has none and with one that has,
+an episode marked as watched again, and the question before a finished film.

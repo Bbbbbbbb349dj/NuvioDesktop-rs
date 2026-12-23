@@ -31,19 +31,12 @@ in `src/desktop/settings/`, `poster_style.rs`, `home_layout.rs` and `meta_layout
   the external player of Nuvio Compose. Its folder is only read, and nothing is imported while an account is
   signed in. Unlike the release, player settings the older app has nothing for keep their value.
 
-## Not there yet
+- **Torrents** (`playback.rs`, `desktop/torrents.rs`): hiding their numbers, and clearing what their cache holds.
+  Clearing starts the engine for a moment, and waits until no torrent plays.
 
-Rows whose feature the native app does not have are left out instead of doing nothing:
-
-| Row | Waits for |
-| --- | --- |
-| Sync subtitles to audio, speech models | GPA-18 |
-| RTX video enhancement | GPA-15 |
-| Preload the next episode in the player | GPA-49 |
-| Content warnings | GPA-57 |
-| Torrent statistics, clearing the torrent cache | the P2P panel of the player |
-| App icon, close to the tray | GPA-75 |
-| Controller sounds | GPA-68 |
+The rows that waited for their feature are there now: aligning subtitles and the speech model, NVIDIA's
+enhancements, content warnings, torrents, the app icon, close to the notification area and the sounds of the
+gamepad. Tracking has the rows for rewatches on Simkl.
 
 ## Checks
 

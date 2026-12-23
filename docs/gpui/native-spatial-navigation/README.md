@@ -1,47 +1,25 @@
 # Native directional navigation
 
-Registered GPUI controls use their measured visible bounds to choose the next
-focus target in two dimensions. Overlapping rows or columns are preferred to
-diagonal neighbors. The same real focus handles are Tab stops; spatial
-navigation is not a second selection state. Targets outside the painted
-surface are not used, and guarded overlays disable commands on the covered
-route. Returning to a registered route
-can restore the last focused control for the current desktop session.
+The arrows and the gamepad lead through every page, as `desktopSpatialNav.ts` does. Everything that can be pressed
+says where it is while it is drawn (`Reach` in `src/desktop/spatial/draw.rs`), and an arrow goes to the nearest one
+that way. Rows and pages scroll along. The focus is the window's own, so Tab and the arrows share it.
 
-The registered scope includes the side and top navigation buttons, catalog
-cards, Home Continue Watching cards, Details Play and selectable Streams.
-This is not yet a full spatial map of all settings and modal controls.
-No automatic cross-shelf/offscreen scrolling or controller glyph hints are
-claimed.
+| File | Role |
+| --- | --- |
+| `spatial.rs` | what is on the page, the focus of each page, and coming back to it |
+| `spatial/engine.rs` | which one is next |
+| `spatial/draw.rs` | `reach`, `reach_in`, `steer`, and `modal`, which keeps the focus in a dialog |
+| `spatial/input.rs` | the arrows, the gamepad's buttons, Ctrl+Tab, Ctrl+K, Ctrl+B and the menu key |
+| `spatial/hints.rs` | the bar with the buttons of each page, while a gamepad is used |
 
-The front end has a normalized adapter for direction, Accept and Back.
-It uses native window key dispatch after checking current window activation,
-route, editor state, open overlays, and whether the player is active. It
-does not route gamepad commands through text insertion, change keyboard
-Tab handling, or replace any active-player key bindings.
+- A new button takes `.reach(cx)` instead of `.tab_index(0)`, once. A dialog is passed through `modal(…)`.
+- The pointer hides while the arrows lead, and the ring shows only then.
+- In Settings, up and down do not choose another category on the way, unlike the release.
+- Sounds of moving, choosing and going back are the release's (`controller_sound.rs`), and can be turned off.
 
-## Verified locally on Linux
+## The gamepad
 
-`real_desktop_spatial_keyboard_and_controller` used the native GPUI window
-and its actual handles with loopback metadata. Dispatching native arrow-key events
-moved focus horizontally and vertically. A normalized Right event moved focus
-to the next Continue Watching card. Accept opened Details; Back returned to
-the correct card. Native Tab advanced independently. After activating a
-second real GPUI test window, the inactive original rejected controller Back.
-Simulated controller Accept/Right did not reach the password field. The
-extended fixture passed in 2.87 seconds on the offscreen Vulkan renderer.
-
-Run the fixture with `tools/verify-desktop.sh` from the native GPUI workspace.
-This is isolated device-free input and does not demonstrate physical
-controller polling, latency, mapping, or hotplug behavior.
-
-## Optional physical gamepad transport
-
-**Settings → Playback → Gamepad** (also **Advanced → Controller Input**)
-is off by default. It records consent locally
-for the selected profile, outside the cloud settings ownership list. Disabling
-it takes down the worker for the current session immediately and saves the
-off state for the next launch. Linux gilrs and Windows XInput are the existing
+It is on for everyone, with the release's own setting to turn it off. Linux gilrs and Windows XInput are the existing
 drivers, now shared through the GTK-free `nuvio-controller` crate. The existing
 Tauri/Linux wrapper keeps its GTK foreground probe and previous input behavior.
 
@@ -54,8 +32,7 @@ The native shell uses d-pad/left-stick directions, A and B. During playback,
 the existing guarded controls also accept seek, volume, pause, Back, Audio,
 Subtitles, Episodes, and Sources mappings where their UI state permits.
 Editing/credential screens, inactive windows, and detached picture-in-picture
-do not accept shell commands. Analog right-stick scrolling and controller
-glyph hints are not implemented here.
+do not accept shell commands.
 
 Linux packaging declares `libudev1` when the selected ELF links `libudev.so.1`.
 macOS has no physical backend in this repository; the desktop directional
@@ -63,6 +40,12 @@ keyboard controls remain available. No physical device was available on the
 test host. Hardware pairing, device permissions, mapping, hotplug,
 latency, on-device Windows runtime, and physical Linux X11/Wayland behavior
 remain unverified. No fake production devices were used.
+
+## Checks
+
+On 2026-12-23 the Windows app was used with the keyboard and with made-up button presses: rows, the banner, the
+sidebar, a title's page, the episodes, sources, Settings, dialogs and menus. No gamepad was connected. The tests of
+`spatial` cover which control is next. The fixture `real_desktop_spatial_keyboard_and_controller` runs on Linux.
 
 ### Controller transport verification
 

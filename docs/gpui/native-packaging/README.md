@@ -140,6 +140,10 @@ or in a sibling `binaries/` directory. macOS additionally checks the bundle's
 of host binaries or credentials into the bundle. Debug-only `NUVIO_USENET_ENGINE` allows an
 explicit absolute fixture path; it is not a shipping install or a runtime dependency.
 
+Aligning subtitles by speech needs the libraries of sherpa-onnx 1.13.8 in a folder `audiosync-runtime` next to the
+executable: `sherpa-onnx-c-api.dll`, `onnxruntime.dll` and `onnxruntime_providers_shared.dll` on Windows, the same
+libraries as `.so` files on Linux. Without them the settings say so, and the other ways to align still work.
+
 
 ### Frozen Linux M4 audit
 
