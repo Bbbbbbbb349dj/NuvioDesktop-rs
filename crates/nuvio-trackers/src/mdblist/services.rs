@@ -735,6 +735,44 @@ mod tests {
         assert_eq!(sent(&harness)[0].1, "/sync/watched/remove");
     }
 
+    /// GAW-01 (`docs/gpui/audits/2026-12-23-account-writes.md`). Taking one episode off a finished
+    /// series also takes the mark of the series off, and `watched.rs` sends both here.
+    #[tokio::test]
+    #[ignore = "GAW-01: fails until the mark of a series is kept out of the history of MDBList"]
+    async fn one_unmarked_episode_leaves_the_rest_of_its_series_on_mdblist() {
+        let harness = SyncHarness::new();
+        harness.seed(&MdbListSyncSnapshot {
+            watched: (1..=3).map(|number| episode(1, number, TEST_TIME)).collect(),
+            ..harness.snapshot()
+        });
+        harness.repository.ensure_loaded().await.unwrap();
+        for (marked, counts) in [
+            (show_media(Some(1), Some(3)), r#"{"deleted":{"episodes":1}}"#),
+            // `reconcile_series`: the series is no longer finished.
+            (show_media(None, None), r#"{"deleted":{"shows":1}}"#),
+        ] {
+            harness.http.reply(200, counts);
+            let _ = change_history(
+                &harness.repository,
+                harness.http.store.scope(),
+                vec![item(marked)],
+                true,
+                &|| 0,
+            )
+            .await;
+        }
+
+        let whole_shows: Vec<Value> = sent(&harness)
+            .into_iter()
+            .filter(|(_, path, ..)| path == "/sync/watched/remove")
+            .flat_map(|(.., body)| body["shows"].as_array().cloned().unwrap_or_default())
+            .filter(|show| show.get("seasons").is_none())
+            .collect();
+        let kept = harness.repository.current_snapshot().unwrap().watched.len();
+        // Nothing asks MDBList to forget the series, and the other two episodes stay watched.
+        assert_eq!((whole_shows, kept), (Vec::new(), 2));
+    }
+
     #[test]
     fn an_episode_covers_the_playback_with_its_ids_or_its_number() {
         let media = movie(1).media;

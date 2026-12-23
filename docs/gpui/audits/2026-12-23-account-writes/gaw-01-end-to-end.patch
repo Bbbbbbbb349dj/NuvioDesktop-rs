@@ -1,0 +1,117 @@
+diff --git a/apps/desktop-gpui/src/services/tracking_tests.rs b/apps/desktop-gpui/src/services/tracking_tests.rs
+index 3895d251..ca03be3b 100644
+--- a/apps/desktop-gpui/src/services/tracking_tests.rs
++++ b/apps/desktop-gpui/src/services/tracking_tests.rs
+@@ -300,3 +300,98 @@ async fn an_addon_that_follows_the_user_hears_what_is_saved_marked_and_played()
+     tokio::time::sleep(Duration::from_millis(200)).await;
+     assert!(heard.lock().unwrap().is_empty());
+ }
++
++/// GAW-01, from the button to the request. MDBList is a stand-in on this computer.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn gaw_01_what_mdblist_is_asked_to_forget() {
++    use nuvio_core::meta::MetaVideo;
++    use std::{io::Read, sync::Mutex};
++    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
++    // SAFETY: no other test of this run reads it.
++    unsafe { std::env::set_var("GAW_MDBLIST", format!("http://{}", listener.local_addr().unwrap())) };
++    let asked = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
++    let heard = asked.clone();
++    std::thread::spawn(move || {
++        for mut stream in listener.incoming().flatten() {
++            let mut reader = BufReader::new(stream.try_clone().unwrap());
++            let mut line = String::new();
++            reader.read_line(&mut line).unwrap();
++            let path = line.split(' ').nth(1).unwrap().to_owned();
++            let mut length = 0;
++            loop {
++                line.clear();
++                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
++                    break;
++                }
++                if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
++                    length = size.trim().parse().unwrap();
++                }
++            }
++            let mut body = vec![0; length];
++            reader.read_exact(&mut body).unwrap();
++            let body: Value = serde_json::from_slice(&body).unwrap_or_default();
++            let counts = json!({"movies": 0, "shows": 9, "episodes": 9});
++            let answer = if path.starts_with("/sync/watched/remove") {
++                json!({"deleted": counts})
++            } else {
++                json!({"updated": counts})
++            };
++            let status = if body.is_null() { "503 Unavailable" } else { "200 OK" };
++            heard.lock().unwrap().push((path, body));
++            let answer = answer.to_string();
++            let _ = write!(
++                stream,
++                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
++                answer.len()
++            );
++        }
++    });
++    let data = Data::new(Arc::new(Database::open_in_memory().unwrap()), 1, 1).unwrap();
++    let set = |key: &str, value: Value| {
++        let key = profile_setting_key(key, 1);
++        data.db.set_setting(&key, &value.to_string()).unwrap();
++    };
++    set(
++        "mdblist_auth_payload",
++        json!({"tokens": {"accessToken": "made-up", "refreshToken": "made-up",
++            "expiresAtEpochMs": now() + 86_400_000}, "user": {"user_id": 7, "is_supporter": false}}),
++    );
++    let video = |number: i32, released: &str| MetaVideo {
++        id: format!("tt1:1:{number}"),
++        available: true,
++        season: Some(1),
++        episode: Some(number),
++        released: Some(released.into()),
++        ..Default::default()
++    };
++    let mut show = MetaDetails {
++        id: "tt1".into(),
++        kind: "series".into(),
++        name: "Show".into(),
++        videos: vec![video(1, "2020-01-01"), video(2, "2020-01-08"), video(3, "2999-01-01")],
++        ..Default::default()
++    };
++    // What was sent, one line for each request that changes the account.
++    let sent = async || -> Vec<String> {
++        tokio::time::sleep(Duration::from_secs(8)).await;
++        let heard = std::mem::take(&mut *asked.lock().unwrap());
++        let writes = heard.into_iter().filter(|(_, body)| !body.is_null());
++        writes.map(|(path, body)| format!("{path} {body}")).collect()
++    };
++    let forget_the_series = r#"/sync/watched/remove {"shows":[{"ids":{"imdb":"tt1"}}]}"#.to_owned();
++    data.tracking().history_read();
++    assert!(data.toggle_title_watched(&show, None).unwrap().watched);
++    println!("marking the series: {:#?}", sent().await);
++    data.toggle_title_watched(&show, Some(&show.videos[1])).unwrap();
++    let one_taken_off = sent().await;
++    println!("taking one episode off: {one_taken_off:#?}");
++    data.toggle_title_watched(&show, Some(&show.videos[1])).unwrap();
++    println!("marking it again: {:#?}", sent().await);
++    // A new episode airs, and the page of the series is opened. Nothing is pressed.
++    show.videos[2].released = Some("2020-01-15".into());
++    data.tracking().settle_series(&show);
++    let page_opened = sent().await;
++    println!("opening the page: {page_opened:#?}");
++    let asks = [one_taken_off, page_opened].map(|sent| sent.contains(&forget_the_series));
++    assert_eq!(asks, [false, false], "MDBList is asked to forget the whole series");
++}
+diff --git a/crates/nuvio-trackers/src/mdblist/http.rs b/crates/nuvio-trackers/src/mdblist/http.rs
+index e6e65069..a3d58059 100644
+--- a/crates/nuvio-trackers/src/mdblist/http.rs
++++ b/crates/nuvio-trackers/src/mdblist/http.rs
+@@ -29,7 +29,8 @@ impl MdbListConfiguration {
+         Self {
+             client_id: client_id.into(),
+             app_version: app_version.into(),
+-            base_url: MDBLIST_BASE_URL.to_string(),
++            // Only for the proof of GAW-01: a stand-in on this computer.
++            base_url: std::env::var("GAW_MDBLIST").unwrap_or_else(|_| MDBLIST_BASE_URL.to_string()),
+         }
+     }
+ }
