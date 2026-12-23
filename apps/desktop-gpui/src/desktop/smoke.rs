@@ -143,7 +143,11 @@ impl Provider {
                         "HTTP/1.1 {status}\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
                         data.len()
                     );
-                    let _ = conn.write_all(data);
+                    // The player may ask for another place before it has read all of this.
+                    let data = data.to_vec();
+                    std::thread::spawn(move || {
+                        let _ = conn.write_all(&data);
+                    });
                     continue;
                 }
                 let (kind, body) = if path == "/manifest.json" {
