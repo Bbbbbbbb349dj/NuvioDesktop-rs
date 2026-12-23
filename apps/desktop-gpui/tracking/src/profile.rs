@@ -124,6 +124,11 @@ impl Profile {
         let _ = crate::source_coordinator::watch_source_ensure_started(self.app(), self.api()).await;
     }
 
+    /// Lets Continue Watching ask again for the details it keeps (`invalidateMetadata`).
+    pub fn forget_row_details(&self) {
+        crate::watch_progress::clear_enrichment_cache(&self.app, &self.api, self.api.profile());
+    }
+
     pub fn settings(&self) -> TrackingSettings {
         crate::tracking::load_settings(&self.api)
     }

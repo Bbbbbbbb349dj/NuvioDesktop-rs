@@ -33,6 +33,8 @@ pub(super) fn page<'a>(cx: &App, route: &'a str) -> &'a str {
         "P2P streaming" => ("settings_playback_page_p2p", "P2P streaming"),
         "Integrations" => ("compose_settings_page_integrations", "Integrations"),
         super::debrid::ROUTE => ("compose_settings_page_debrid", "Connected Services"),
+        super::metadata::TMDB => ("compose_settings_page_tmdb_enrichment", "TMDB Enrichment"),
+        super::metadata::RATINGS => ("compose_settings_page_mdblist_ratings", "MDBList Ratings"),
         "Tracking" => ("compose_settings_page_tracking", "Tracking"),
         "Media servers" => ("compose_settings_page_media_servers", "Media servers"),
         "Usenet" => ("compose_settings_page_usenet", "Usenet"),

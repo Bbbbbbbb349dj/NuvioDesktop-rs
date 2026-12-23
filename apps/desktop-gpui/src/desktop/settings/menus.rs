@@ -286,14 +286,21 @@ pub(super) fn discovery(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
 pub(super) const RECENT_SEARCHES: &str = "recent_searches_enabled";
 
 pub(super) fn integrations(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    let tmdb = Row::open(
-        "TMDB",
-        say(cx, "compose_settings_page_tmdb_enrichment"),
-        say(cx, "settings_integrations_tmdb_description"),
-        |v, cx| v.open_metadata_preferences(cx),
-    );
     let mut rows = vec![
-        tmdb.logo("rating-tmdb.png"),
+        opens(
+            metadata::TMDB,
+            "compose_settings_page_tmdb_enrichment",
+            "settings_integrations_tmdb_description",
+            cx,
+        )
+        .logo("rating-tmdb.png"),
+        opens(
+            metadata::RATINGS,
+            "compose_settings_page_mdblist_ratings",
+            "settings_integrations_mdblist_description",
+            cx,
+        )
+        .logo("tracking/mdblist.svg"),
         opens(
             debrid::ROUTE,
             "compose_settings_page_debrid",

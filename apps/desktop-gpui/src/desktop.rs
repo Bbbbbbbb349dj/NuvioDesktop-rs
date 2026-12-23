@@ -163,7 +163,6 @@ impl Section {
 #[derive(Clone)]
 enum Page {
     People(Arc<people::BrowsePage>),
-    MetadataPreferences,
     Calendar,
     Starting,
     Party,
@@ -357,7 +356,6 @@ pub struct Desktop {
     profile_hover: Option<i32>,
     download_queue: library::DownloadQueue,
     native_settings: settings::Screen,
-    metadata_preferences: Option<services::people::MetadataPreferences>,
     party: party::Ui,
     playback_navigation: playback_navigation::Navigation,
     preview: poster_preview::Preview,
@@ -453,7 +451,6 @@ impl Desktop {
             media_servers: Default::default(),
             calendar: Default::default(),
             usenet_settings: Default::default(),
-            metadata_preferences: None,
             native_settings: Default::default(),
             party: Default::default(),
             playback_navigation: Default::default(),

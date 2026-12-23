@@ -907,7 +907,7 @@ pub(super) fn outlined(
     let active = a.fields.focus == Some(field);
     let floats = active || !hint.is_empty() || !a.fields.get(field).is_empty();
     // Without a title there is no way to show it either.
-    let secret = field == Field::SettingSecret && !title.is_empty();
+    let secret = matches!(field, Field::SettingSecret | Field::MetadataKey) && !title.is_empty();
     let label = if floats { words(12., 16.) } else { words(15., 22.) };
     let label = label
         .absolute()

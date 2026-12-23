@@ -44,15 +44,6 @@ impl MetadataClient {
     }
 }
 
-/// Display-safe settings. Never hand a stored key to the renderer or include it in Debug output.
-#[derive(Clone, Debug)]
-pub(crate) struct MetadataPreferences {
-    pub enabled: bool,
-    pub has_personal_key: bool,
-    pub has_bundled_key: bool,
-    pub language: String,
-}
-
 fn bundled_key() -> &'static str {
     option_env!("TMDB_API_KEY").unwrap_or_default().trim()
 }
@@ -110,29 +101,16 @@ impl Data {
         Ok((key.to_owned(), language))
     }
 
-    pub(crate) fn metadata_preferences(&self) -> Result<MetadataPreferences> {
-        let current = self.tmdb_settings()?;
-        Ok(MetadataPreferences {
-            enabled: current.enabled,
-            has_personal_key: !current.api_key.is_empty(),
-            has_bundled_key: !bundled_key().is_empty(),
-            language: current.language,
-        })
+    /// `tmdb_settings_get`.
+    pub(crate) fn metadata_preferences(&self) -> Result<TmdbSettings> {
+        self.tmdb_settings()
     }
 
-    pub(crate) fn change_metadata_preferences(
-        &self,
-        patch: TmdbSettingsPatch,
-    ) -> Result<MetadataPreferences> {
+    /// `tmdb_settings_update`. A key TMDB cannot have is kept as it was written, and not sent.
+    pub(crate) fn change_metadata_preferences(&self, patch: TmdbSettingsPatch) -> Result<TmdbSettings> {
         let current = self.tmdb_settings()?;
-        if patch
-            .api_key
-            .as_ref()
-            .is_some_and(|k| !k.is_empty() && !valid_api_key(k))
-        {
-            return Err("Enter a TMDB API key using letters, numbers, dots, underscores or dashes.".into());
-        }
         let writes = patch.writes(&current);
+        let new_key = writes.api_key_changed;
         for (key, value) in writes.writes {
             let scoped = profile_setting_key(key, self.profile);
             if key == API_KEY_KEY && value.is_empty() {
@@ -141,6 +119,9 @@ impl Data {
             } else {
                 self.db.set_setting(&scoped, &value).map_err(err)?;
             }
+        }
+        if new_key {
+            self.tracking().forget_row_details();
         }
         self.metadata_preferences()
     }

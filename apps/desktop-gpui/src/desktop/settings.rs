@@ -34,6 +34,7 @@ mod membership;
 mod menus;
 #[path = "meta_layout.rs"]
 mod meta_layout;
+mod metadata;
 mod outside;
 mod pieces;
 mod playback;
@@ -62,6 +63,7 @@ pub(super) struct Screen {
     pub(super) trackers: trackers::Ui,
     pub(super) controls: controls::Ui,
     debrid: debrid::Ui,
+    metadata: metadata::Ui,
     values: Option<Values>,
     /// How many changes were made to them.
     changes: u64,
@@ -164,8 +166,8 @@ fn category_for(name: &str) -> Category {
         "Integrations"
         | "Tracking"
         | "Plugins"
-        | "TMDB"
-        | "Metadata"
+        | metadata::TMDB
+        | metadata::RATINGS
         | "Usenet"
         | "Usenet sorting"
         | "Usenet statistics"
@@ -545,6 +547,8 @@ pub(super) fn handles(page: &str) -> bool {
             | "Content discovery"
             | "Integrations"
             | debrid::ROUTE
+            | metadata::TMDB
+            | metadata::RATINGS
             | "Plugins"
             | plugin_inventory::preview::ROUTE
             | "Advanced"
@@ -613,6 +617,8 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
         }
         "Tracking" => view.load_trackers(cx),
         debrid::ROUTE => view.load_debrid(cx),
+        metadata::TMDB => metadata::load(view, metadata::TMDB, cx),
+        metadata::RATINGS => metadata::load(view, metadata::RATINGS, cx),
         "Detail Page" => {
             view.job(async move { Ok(data.offers_shuffle()) }, cx, |v, offers, _| {
                 v.app().native_settings.shuffles = Some(offers)
@@ -669,6 +675,8 @@ pub(super) fn reread(view: &mut Player, page: &str, cx: &mut Context<Player>) {
         page if playback::is(page) => playback::load(view, cx),
         "Streams" => badges::load(view, cx),
         debrid::ROUTE => view.read_debrid(cx),
+        metadata::TMDB => metadata::read(view, metadata::TMDB, cx),
+        metadata::RATINGS => metadata::read(view, metadata::RATINGS, cx),
         "Continue Watching" => view.read_for_page(
             here,
             Data::continue_preferences,
@@ -948,6 +956,8 @@ pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context
         plugin_inventory::preview::ROUTE => plugin_inventory::preview::screen(p, a, cx),
         "Integrations" => menus::integrations(p, a, cx),
         debrid::ROUTE => debrid::screen(p, a, cx),
+        metadata::TMDB => metadata::tmdb(p, a, cx),
+        metadata::RATINGS => metadata::ratings(p, a, cx),
         "About" => menus::about(p, a, cx),
         "Supporters & contributors" => membership::view(p, a, cx),
         "Licenses & attributions" => attributions::screen(p, a, cx),

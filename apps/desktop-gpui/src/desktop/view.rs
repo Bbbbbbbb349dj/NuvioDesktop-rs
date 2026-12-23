@@ -283,7 +283,6 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         Page::Starting => super::startup::screen(a, cx),
         Page::Auth => super::auth::render(a, width, height, cx),
         Page::People(page) => super::people::render(page, a, (width, height), window, cx),
-        Page::MetadataPreferences => super::people::preferences(a, cx),
         Page::Profiles(s) => super::profile_picker::render(s, a, window, cx),
         Page::EditProfile(d) => super::profile_editor::view(d, a, width, window, cx),
         Page::TrackingConsent(m, checked) => super::account_view::consent(m, *checked, cx),

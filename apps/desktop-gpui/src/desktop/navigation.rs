@@ -54,9 +54,7 @@ impl Desktop {
             self.home.continue_resume = None;
         }
         self.cancel();
-        if !matches!(page, Page::MetadataPreferences) {
-            self.fields.metadata_key.clear();
-        }
+        self.fields.metadata_key.clear();
         if !matches!(&page,Page::Setting(name) if name=="Media servers") {
             self.fields.server_address.clear();
             self.fields.server_username.clear();

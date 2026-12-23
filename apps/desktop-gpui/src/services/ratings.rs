@@ -32,6 +32,16 @@ pub(crate) struct TitleRatings {
 }
 
 impl Data {
+    pub(crate) fn rating_settings(&self) -> MdbListSettings {
+        self.tracking().ratings_settings()
+    }
+    /// `mdblist_settings_update`, with the changes named as there.
+    pub(crate) fn change_rating_settings(&self, patch: serde_json::Value) -> super::Result<MdbListSettings> {
+        let patch = serde_json::from_value(patch).map_err(super::err)?;
+        // It asks nobody and only stores what changed.
+        futures::executor::block_on(self.tracking().change_ratings_settings(patch))
+    }
+
     pub(crate) async fn title_ratings(&self, m: &MetaDetails) -> TitleRatings {
         let tracking = self.tracking();
         if !tracking.ratings_settings().is_active() {
@@ -98,6 +108,22 @@ impl Data {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn changes_are_named_and_checked_as_in_the_release() {
+        use serde_json::json;
+        let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
+        let data = Data::new(db, 1, 1).unwrap();
+        let change = |patch| data.change_rating_settings(patch).unwrap();
+        assert!(change(json!({ "enabled": true })).enabled);
+        assert!(!change(json!({ "provider": ["trakt", false] })).use_trakt);
+        assert_eq!(
+            change(json!({ "moveRatingProvider": ["trakt", "imdb"] })).rating_order[0],
+            "trakt"
+        );
+        let last = change(json!({ "apiKey": " made-up " }));
+        assert!(last.is_active() && last.api_key == "made-up" && !last.use_trakt);
+        assert_eq!(data.rating_settings(), last);
+    }
     #[test]
     fn the_banner_shows_ratings_only_with_a_key_and_its_own_switch() {
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());

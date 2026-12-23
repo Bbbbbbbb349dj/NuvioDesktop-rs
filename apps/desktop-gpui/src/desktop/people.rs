@@ -1,17 +1,11 @@
 //! Native people, credits, production companies, networks and related collections.
-use super::{
-    view::{button, col, heading, input, muted, row},
-    *,
-};
-use gpui::{Div, px};
+use super::*;
+use gpui::Div;
 use std::rc::Rc;
 mod credits;
 mod entity;
 mod person_screen;
-use nuvio_metadata::tmdb::{
-    TmdbSettingsPatch,
-    metadata::{PersonDetail, TmdbEntityBrowseData, TmdbEntityKind},
-};
+use nuvio_metadata::tmdb::metadata::{PersonDetail, TmdbEntityBrowseData, TmdbEntityKind};
 
 #[derive(Clone)]
 pub(super) enum Query {
@@ -251,121 +245,8 @@ impl Player {
     }
 
     pub(super) fn open_metadata_preferences(&mut self, cx: &mut Context<Self>) {
-        let Some(data) = self.app().data.clone() else {
-            return;
-        };
-        let a = self.app();
-        a.metadata_preferences = None;
-        a.fields.metadata_key.clear();
-        a.navigate(Page::MetadataPreferences, true);
-        self.job(async move { data.metadata_preferences() }, cx, |v, prefs, cx| {
-            v.app().metadata_preferences = Some(prefs);
-            cx.notify()
-        });
+        self.open_setting("TMDB", cx);
     }
-    fn apply_metadata_patch(&mut self, patch: TmdbSettingsPatch, cx: &mut Context<Self>) {
-        let a = self.app();
-        let Some(data) = a.data.clone() else { return };
-        if !matches!(a.page, Page::MetadataPreferences) || a.loading {
-            return;
-        }
-        self.job(
-            async move { data.change_metadata_preferences(patch) },
-            cx,
-            |v, prefs, cx| {
-                v.app().metadata_preferences = Some(prefs);
-                cx.notify()
-            },
-        );
-    }
-    pub(super) fn save_metadata_key(&mut self, cx: &mut Context<Self>) {
-        let a = self.app();
-        let value = std::mem::take(&mut a.fields.metadata_key);
-        if value.trim().is_empty() {
-            return;
-        }
-        a.fields.focus = None;
-        self.apply_metadata_patch(
-            TmdbSettingsPatch {
-                api_key: Some(value.trim().to_owned()),
-                ..Default::default()
-            },
-            cx,
-        );
-    }
-}
-
-pub(super) fn preferences(a: &Desktop, cx: &Context<Player>) -> Div {
-    let mut surface = col()
-        .max_w(px(680.))
-        .gap_4()
-        .child(heading("TMDB Enrichment"))
-        .child(muted(
-            "Use TMDB for cast, credits, company and network pages, recommendations and artwork.",
-        ));
-    if let Some(prefs) = &a.metadata_preferences {
-        let enabled = prefs.enabled;
-        surface = surface
-            .child(button(
-                "tmdb-enable",
-                if enabled {
-                    "TMDB enrichment: On"
-                } else {
-                    "TMDB enrichment: Off"
-                },
-                cx,
-                move |v, cx| {
-                    v.apply_metadata_patch(
-                        TmdbSettingsPatch {
-                            enabled: Some(!enabled),
-                            ..Default::default()
-                        },
-                        cx,
-                    )
-                },
-            ))
-            .child(muted(format!(
-                "Metadata language: {}",
-                if prefs.language.is_empty() {
-                    "Default"
-                } else {
-                    &prefs.language
-                }
-            )))
-            .child(muted(if prefs.has_personal_key {
-                "A personal key is saved for this profile."
-            } else if prefs.has_bundled_key {
-                "Using the bundled TMDB key."
-            } else {
-                "No TMDB API key is configured."
-            }));
-        surface = surface
-            .child(input(
-                Field::MetadataKey,
-                "tmdb-secret",
-                "Personal TMDB API key",
-                a,
-                cx,
-            ))
-            .child(
-                row()
-                    .child(button("tmdb-save", "Save key", cx, |v, cx| {
-                        v.save_metadata_key(cx)
-                    }))
-                    .when(prefs.has_personal_key, |r| {
-                        r.child(button("tmdb-clear", "Remove personal key", cx, |v, cx| {
-                            v.apply_metadata_patch(
-                                TmdbSettingsPatch {
-                                    api_key: Some(String::new()),
-                                    ..Default::default()
-                                },
-                                cx,
-                            )
-                        }))
-                    }),
-            );
-    }
-    surface
 }
 
 pub(super) fn render(

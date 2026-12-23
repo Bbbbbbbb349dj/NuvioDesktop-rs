@@ -1867,7 +1867,7 @@ fn real_desktop_metadata_credits() {
             ..Default::default()
         })
         .unwrap();
-    assert!(prefs.enabled && prefs.has_personal_key);
+    assert!(prefs.enabled && !prefs.api_key.is_empty());
     action(&mut app, win, |v, cx| v.back_screen(cx));
     action(&mut app, win, person);
     wait(

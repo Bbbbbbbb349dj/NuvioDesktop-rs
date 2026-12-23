@@ -5,6 +5,50 @@ use super::*;
 use gpui::{AnyElement, Rgba, rgba, svg};
 use std::rc::Rc;
 
+/// Material's filled `Button`.
+pub(super) fn pill(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    a: &Desktop,
+    cx: &Context<Player>,
+    run: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+) -> Stateful<Div> {
+    let label = label.into();
+    let colors = shell::colors(a);
+    let (fill, ink) = if enabled {
+        (
+            rgb(colors.secondary.to_rgb_u32()),
+            rgb(colors.on_secondary.to_rgb_u32()),
+        )
+    } else {
+        (rgba(0xf5f7f81f), rgba(0xf5f7f861))
+    };
+    words(14., 20.)
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .flex_none()
+        .h(px(40.))
+        .px(px(22.))
+        .flex()
+        .items_center()
+        .rounded(px(20.))
+        .border_2()
+        .border_color(rgba(0))
+        .bg(fill)
+        .text_color(ink)
+        .font_weight(FontWeight::SEMIBOLD)
+        .when(enabled, |s| {
+            s.tab_index(0)
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.92))
+                .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
+                .on_click(cx.listener(move |v, _, _, cx| run(v, cx)))
+        })
+        .child(label)
+}
+
 /// `NuvioChip`: one of a few choices, 48 px high for the pointer.
 pub(super) fn chip(
     id: impl Into<ElementId>,
