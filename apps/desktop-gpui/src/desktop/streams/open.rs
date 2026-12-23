@@ -478,6 +478,7 @@ impl Player {
                 v.app().playback_navigation.preferences = navigation;
                 if v.commands.is_some() {
                     v.find_segments(&s, start, fraction, cx);
+                    v.pick_shuffled_next(cx);
                     if !automatic {
                         v.app().home.continue_resume = None;
                     }

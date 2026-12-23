@@ -31,6 +31,8 @@ pub(super) struct State {
     run: Option<Run>,
     /// When playback closes if nobody answers.
     question: Option<(Instant, Task<()>)>,
+    /// What comes next while the series is shuffled.
+    shuffled: Option<Option<String>>,
 }
 struct Run {
     /// Started by the card and not by the user: leaving the end of the episode stops it.
@@ -55,7 +57,10 @@ pub(super) struct BingeRun {
 pub(super) fn has_aired(video: &MetaVideo, now: i64) -> bool {
     is_episode_release_aired(video.released.as_deref(), now).unwrap_or(true)
 }
-pub(super) fn next_episode<'a>(meta: &'a MetaDetails, current: &str) -> Option<&'a MetaVideo> {
+fn next_episode<'a>(meta: &'a MetaDetails, current: &str, state: &State) -> Option<&'a MetaVideo> {
+    if let Some(next) = &state.shuffled {
+        return meta.videos.iter().find(|v| Some(&v.id) == next.as_ref());
+    }
     let current = meta.videos.iter().find(|v| v.id == current)?;
     resolve_next_episode(&meta.videos, current.season, current.episode)
 }
@@ -79,6 +84,30 @@ enum Next {
 impl Player {
     fn next_state(&self) -> Option<&State> {
         Some(&self.desktop.as_ref()?.playback_navigation.next)
+    }
+
+    /// Picks what comes after an episode that was just opened, while its series is shuffled.
+    pub(super) fn pick_shuffled_next(&mut self, cx: &mut Context<Self>) {
+        let Some((meta, current, _)) = self.playback_route() else {
+            return;
+        };
+        let (meta, video) = (meta.clone(), current.to_owned());
+        let Some(data) = self.app().data.clone() else { return };
+        let (playing, episode) = (meta.clone(), video.clone());
+        let pick = rt().spawn_blocking(move || data.shuffled_next(&playing, &episode));
+        cx.spawn(async move |this, cx| {
+            let Ok(next) = pick.await else { return };
+            let _ = this.update(cx, |v, cx| {
+                let still = |(shown, current, _): (&Arc<MetaDetails>, &str, _)| {
+                    Arc::ptr_eq(shown, &meta) && current == video
+                };
+                if v.commands.is_some() && v.playback_route().is_some_and(still) {
+                    v.app().playback_navigation.next.shuffled = next;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn reset_auto_next(&mut self) {
@@ -201,7 +230,7 @@ impl Player {
         let Some((meta, current, _)) = self.playback_route() else {
             return;
         };
-        let Some(next) = next_episode(meta, current) else {
+        let Some(next) = next_episode(meta, current, state) else {
             return;
         };
         let aired = has_aired(next, now_epoch_ms());
@@ -270,7 +299,8 @@ impl Player {
     /// `nextEpisodePlayable`.
     pub(crate) fn next_episode_ready(&self) -> bool {
         self.playback_route()
-            .and_then(|(meta, current, _)| next_episode(meta, current))
+            .zip(self.next_state())
+            .and_then(|((meta, current, _), state)| next_episode(meta, current, state))
             .is_some_and(|next| has_aired(next, now_epoch_ms()))
     }
 
@@ -288,10 +318,11 @@ impl Player {
     }
 
     fn start_next_episode(&mut self, automatic: bool, cx: &mut Context<Self>) {
-        let Some((meta, current, _)) = self.playback_route() else {
+        let Some(((meta, current, _), state)) = self.playback_route().zip(self.next_state()) else {
             return;
         };
-        let Some(next) = next_episode(meta, current).filter(|next| has_aired(next, now_epoch_ms())) else {
+        let next = next_episode(meta, current, state);
+        let Some(next) = next.filter(|next| has_aired(next, now_epoch_ms())) else {
             return;
         };
         let (meta, video) = (meta.clone(), next.id.clone());
@@ -422,7 +453,7 @@ impl Player {
             return None;
         }
         let (meta, current, _) = self.playback_route()?;
-        let next = next_episode(meta, current)?;
+        let next = next_episode(meta, current, state)?;
         let aired = has_aired(next, now_epoch_ms());
         let text = |key, fallback: &'static str| SharedString::from(crate::locale::tr(cx, key, fallback));
         let status = if let Some((due, _)) = &state.question {
@@ -619,9 +650,16 @@ mod tests {
             videos: vec![video("s2", 2, 1), video("s1e2", 1, 2), video("s1e1", 1, 1)],
             ..Default::default()
         };
-        assert_eq!(next_episode(&meta, "s1e1").unwrap().id, "s1e2");
-        assert_eq!(next_episode(&meta, "s1e2").unwrap().id, "s2");
-        assert!(next_episode(&meta, "s2").is_none());
-        assert!(next_episode(&meta, "gone").is_none());
+        let mut state = State::default();
+        let next = |current: &str| next_episode(&meta, current, &State::default());
+        assert_eq!(next("s1e1").unwrap().id, "s1e2");
+        assert_eq!(next("s1e2").unwrap().id, "s2");
+        assert!(next("s2").is_none());
+        assert!(next("gone").is_none());
+        // A shuffled series goes on wherever it was sent to.
+        state.shuffled = Some(Some("s1e1".into()));
+        assert_eq!(next_episode(&meta, "s2", &state).unwrap().id, "s1e1");
+        state.shuffled = Some(None);
+        assert!(next_episode(&meta, "s1e1", &state).is_none());
     }
 }

@@ -7,8 +7,8 @@ use nuvio_trackers::{
     WatchProgressEntry, WatchedState,
     primary_action::SeriesPrimaryAction,
     shuffle::{
-        EpisodeShuffleSettings, RandomEpisodePicker, shuffle_episode_progress, shuffle_primary_action,
-        watched_shuffle_episodes,
+        EpisodeShuffleSettings, RandomEpisodePicker, ShuffleSurface, shuffle_episode_progress,
+        shuffle_primary_action, watched_shuffle_episodes,
     },
 };
 use std::sync::{
@@ -110,6 +110,39 @@ impl Data {
         self.tracking().with_shuffled(|picks| {
             shuffle_primary_action(m, self.profile, settings, entries, watched, visit, picks)
         })
+    }
+
+    /// The episode after this one while the series is shuffled, or `None` in it once there is no
+    /// other. A series that is not shuffled has no answer.
+    pub(crate) fn shuffled_next(&self, m: &MetaDetails, video: &str) -> Option<Option<String>> {
+        let settings = self.shuffle_settings(m)?;
+        if !settings.enabled {
+            let surface = ShuffleSurface::Playback;
+            self.tracking()
+                .with_shuffled(|picks| picks.clear_selection(self.profile, &m.id, surface));
+            return None;
+        }
+        let current = m.videos.iter().find(|episode| episode.id == video)?;
+        let seen = self.shown_history().ok()?;
+        let watched = watched_shuffle_episodes(&m.videos, |v| {
+            seen.is_watched(&m.id, &m.kind, v.season, v.episode)
+        });
+        let progress = shuffle_episode_progress(&m.id, &self.shown_progress().ok()?);
+        let next = self.tracking().with_shuffled(|picks| {
+            picks.select(
+                self.profile,
+                &m.id,
+                &m.videos,
+                settings.include_watched,
+                &watched,
+                &progress,
+                ShuffleSurface::Playback,
+                current.season.zip(current.episode),
+                0,
+                None,
+            )
+        });
+        Some(next.map(|episode| episode.id))
     }
 
     /// The episodes the sheet can pick from.
@@ -219,5 +252,15 @@ mod tests {
         let picks: std::collections::HashSet<_> =
             (0..4).map(|_| offer.pick(true).unwrap().video.id).collect();
         assert_eq!(picks.len(), 4);
+        // Playback goes on with another one, and says so again when asked twice.
+        let next = data.shuffled_next(&series, "tt1:1:2").unwrap().unwrap();
+        assert_ne!(next, "tt1:1:2");
+        assert_eq!(data.shuffled_next(&series, "tt1:1:2").unwrap().unwrap(), next);
+        let off = EpisodeShuffleSettings {
+            enabled: false,
+            ..on
+        };
+        data.save_shuffle("tt2", off).unwrap();
+        assert_eq!(data.shuffled_next(&series, "tt1:1:2"), None);
     }
 }
