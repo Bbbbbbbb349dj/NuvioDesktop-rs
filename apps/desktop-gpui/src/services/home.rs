@@ -304,7 +304,7 @@ pub(crate) mod fixture {
     use super::*;
     use std::{
         io::{BufRead, BufReader, Write},
-        net::TcpListener,
+        net::{TcpListener, TcpStream},
         sync::{Arc, mpsc},
         time::{Duration, Instant},
     };
@@ -329,39 +329,51 @@ pub(crate) mod fixture {
         let name = label.to_owned();
         std::thread::spawn(move || {
             let start = Instant::now();
-            let (mut client, _) = loop {
-                match l.accept() {
-                    Ok(session) => break session,
+            let client = loop {
+                let client = match l.accept() {
+                    Ok((client, _)) => client,
                     Err(_) if start.elapsed() < Duration::from_secs(8) => {
-                        std::thread::sleep(Duration::from_millis(8))
+                        std::thread::sleep(Duration::from_millis(8));
+                        continue;
                     }
                     Err(_) => return,
+                };
+                client.set_nonblocking(false).unwrap();
+                client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut reader = BufReader::new(&client);
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    return;
                 }
+                let asked = line.clone();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                }
+                // The profile reads its addons again when it opens, which can come first.
+                if asked.starts_with("GET /manifest.json") {
+                    answer(&client, &manifest);
+                    continue;
+                }
+                assert!(asked.starts_with("GET /catalog/movie/featured.json"), "{asked}");
+                break client;
             };
-            client.set_nonblocking(false).unwrap();
-            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            let mut reader = BufReader::new(&client);
-            let mut line = String::new();
-            if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                return;
-            }
-            assert!(line.starts_with("GET /catalog/movie/featured.json"), "{line}");
-            loop {
-                line.clear();
-                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
-                    break;
-                }
-            }
             if let Some(wait) = slow {
                 let _ = wait.recv_timeout(Duration::from_secs(8));
             }
             let body=serde_json::json!({"metas":[{"id":format!("tt-{name}"),"type":"movie","name":name},{"id":"tomorrow","type":"movie","name":"Unreleased","released":"2099-12-01T12:00:00Z"}]}).to_string();
-            let _ = write!(
-                client,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
+            answer(&client, &body);
         })
+    }
+
+    fn answer(mut client: &TcpStream, body: &str) {
+        let _ = write!(
+            client,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
     }
 
     fn requests(plan: HomeSpec) -> Vec<Request> {
