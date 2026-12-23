@@ -180,13 +180,13 @@ pub(super) fn layout(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         Row::open(
             "navigation-layout",
             say(cx, "settings_appearance_desktop_navigation"),
-            a.appearance.layout.label(),
+            say(cx, layout_name(a.appearance.layout)),
             |v, cx| v.ask_setting(navigation_layouts, cx),
         ),
         Row::open(
             "navigation-style",
             say(cx, style_title(a)),
-            a.appearance.style.label(),
+            say(cx, style_name(a.appearance.style)),
             |v, cx| v.ask_setting(navigation_styles, cx),
         ),
     ];
@@ -216,9 +216,24 @@ fn style_title(a: &Desktop) -> &'static str {
         DesktopNavigationLayout::TopBar => "settings_appearance_top_bar_style",
     }
 }
+fn layout_name(layout: DesktopNavigationLayout) -> &'static str {
+    match layout {
+        DesktopNavigationLayout::Sidebar => "settings_appearance_desktop_navigation_sidebar",
+        DesktopNavigationLayout::TopBar => "settings_appearance_desktop_navigation_top_bar",
+    }
+}
+fn style_name(style: NavBarStyle) -> &'static str {
+    match style {
+        NavBarStyle::Adaptive => "settings_nav_bar_style_adaptive",
+        NavBarStyle::Expanded => "settings_nav_bar_style_expanded",
+        NavBarStyle::Compact => "settings_nav_bar_style_compact",
+        NavBarStyle::Classic => "settings_nav_bar_style_classic",
+    }
+}
 fn navigation_layouts(a: &Desktop, cx: &Context<Player>) -> Dialog {
     let pick = |layout: DesktopNavigationLayout| {
-        Pick::new(layout.label(), a.appearance.layout == layout, move |v, cx| {
+        let name = say(cx, layout_name(layout));
+        Pick::new(name, a.appearance.layout == layout, move |v, cx| {
             v.set_appearance("desktop_navigation_layout", layout.name(), cx)
         })
     };
@@ -232,7 +247,8 @@ fn navigation_layouts(a: &Desktop, cx: &Context<Player>) -> Dialog {
 }
 fn navigation_styles(a: &Desktop, cx: &Context<Player>) -> Dialog {
     let pick = |style: NavBarStyle| {
-        Pick::new(style.label(), a.appearance.style == style, move |v, cx| {
+        let name = say(cx, style_name(style));
+        Pick::new(name, a.appearance.style == style, move |v, cx| {
             v.set_appearance("nav_bar_style", style.key(), cx)
         })
     };

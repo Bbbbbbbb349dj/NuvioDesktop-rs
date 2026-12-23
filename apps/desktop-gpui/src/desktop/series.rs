@@ -338,7 +338,8 @@ fn card(
                 .child(overview.clone()),
         );
     }
-    let date = ep.released.as_deref().and_then(formatted_date);
+    let date = ep.released.as_deref().filter(|raw| !raw.trim().is_empty());
+    let date = date.map(|raw| crate::locale_format::release_date(cx, raw));
     let runtime = ep.runtime.filter(|m| *m > 0).map(|m| format!("{m}m"));
     let rating = ep
         .rating
@@ -560,7 +561,7 @@ pub(super) fn render(a: &Desktop, m: &Arc<MetaDetails>, width: f32, pad: f32, cx
         return col()
             .px(px(pad))
             .child(crate::locale::tr(cx, "compose_player_episodes", "Episodes"))
-            .child("The provider did not supply episode numbers.");
+            .child(crate::locale::resource(cx, "details_series_missing_numbers", ""));
     };
     let inner = width - pad * 2.;
     let list = a.data.as_ref().is_some_and(|d| {

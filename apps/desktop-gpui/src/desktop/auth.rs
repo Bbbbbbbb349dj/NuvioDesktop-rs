@@ -151,7 +151,7 @@ fn link_control(a: &Desktop, scale: f32, height: f32, cx: &Context<Player>) -> D
             .child(gap(8.))
             .child(control(
                 "device-link-cancel",
-                "Cancel",
+                crate::locale::tr(cx, "action_cancel", "Cancel"),
                 (height, scale),
                 false,
                 true,
@@ -216,7 +216,7 @@ fn link_control(a: &Desktop, scale: f32, height: f32, cx: &Context<Player>) -> D
                     }) {
                         crate::locale::tr(cx, "compose_auth_link_open", "Open nuvio.tv/link")
                     } else {
-                        "Open verification link"
+                        crate::locale::tr(cx, "settings_debrid_device_auth_open", "Open link")
                     },
                     (height, scale),
                     true,
@@ -365,9 +365,9 @@ fn auth_field(
     if password {
         let revealed = d.auth_ui.revealed;
         let label = if revealed {
-            "Hide password"
+            crate::locale::tr(cx, "settings_hide_secret", "Hide")
         } else {
-            "Show password"
+            crate::locale::tr(cx, "settings_show_secret", "Show")
         };
         field = field.child(
             box_row()
@@ -519,7 +519,7 @@ pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>)
                     div()
                         .id("auth-terms")
                         .role(Role::Button)
-                        .aria_label("Read Nuvio Terms")
+                        .aria_label(crate::locale::tr(cx, "compose_auth_terms_link", "Terms"))
                         .tab_index(0)
                         .cursor_pointer()
                         .child(line(
