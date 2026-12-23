@@ -5,10 +5,7 @@ use super::{
 };
 use crate::services::settings::{StreamAppearance, StreamBadgePlacement};
 use crate::services::stream_search::{Group, State};
-use gpui::{
-    AnimationExt, Div, FontWeight, ObjectFit, Role, SharedString, div, linear_color_stop, linear_gradient,
-    px, rgb, rgba,
-};
+use gpui::{AnimationExt, Div, FontWeight, ObjectFit, Role, SharedString, div, px, rgb, rgba};
 use nuvio_engines::usenet::streams::BUILT_IN_USENET_GROUP_ID;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -252,32 +249,15 @@ pub(super) fn opening_scene(
                 .size_full(),
         );
         // 30, 60, 80 and 90 % black at 0, 35, 70 and 100 %.
-        for (top, share, from, to) in [
-            (0., 0.35, 0x4d, 0x99),
-            (0.35, 0.35, 0x99, 0xcc),
-            (0.7, 0.3, 0xcc, 0xe6),
-        ] {
-            scene = scene.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .w_full()
-                    .top(gpui::relative(top))
-                    .h(gpui::relative(share))
-                    .bg(linear_gradient(
-                        180.,
-                        linear_color_stop(rgba(from), 0.),
-                        linear_color_stop(rgba(to), 1.),
-                    )),
-            );
-        }
+        let stops = [(0., 0.3), (0.35, 0.6), (0.7, 0.8), (1., 0.9)];
+        scene = scene.child(shade::down(0, &stops, 0.));
     }
     let still = cx.reduce_motion();
     let (wide, tall) = ((width - 48.).min(320.), (height * 0.4).min(180.));
     let logo = images.zip(m.logo.as_ref()).map(|(cache, url)| {
         let logo = || {
             a.artwork
-                .fitted(cache.clone(), url.clone(), 640, 0., ObjectFit::Contain)
+                .middle_logo(cache.clone(), url.clone(), 640)
                 .w(px(wide))
                 .h(px(tall))
         };
@@ -718,7 +698,7 @@ pub(super) fn screen(
         {
             identity = identity.child(
                 a.artwork
-                    .fitted(cache.clone(), url.clone(), 560, 0., ObjectFit::Contain)
+                    .middle_logo(cache.clone(), url.clone(), 560)
                     .w(px((side - 48.) * 0.8))
                     .h(px(120.)),
             )
@@ -793,7 +773,7 @@ pub(super) fn screen(
             {
                 movie.child(
                     a.artwork
-                        .fitted(cache.clone(), url.clone(), 560, 0., ObjectFit::Contain)
+                        .middle_logo(cache.clone(), url.clone(), 560)
                         .w(px(width * 0.85))
                         .h(px(80.)),
                 )

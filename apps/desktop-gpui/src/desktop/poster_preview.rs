@@ -6,10 +6,7 @@ use super::{
     *,
 };
 use crate::locale::tr;
-use gpui::{
-    Bounds, Div, FontWeight, ObjectFit, Pixels, Role, Stateful, canvas, div, linear_color_stop,
-    linear_gradient, px, rgb, rgba,
-};
+use gpui::{Bounds, Div, FontWeight, ObjectFit, Pixels, Role, Stateful, canvas, div, px, rgb};
 use nuvio_core::ui_text::marker;
 use std::{cell::Cell, rc::Rc};
 #[derive(Default)]
@@ -363,38 +360,16 @@ pub(super) fn overlay(
             div().absolute().inset_0().opacity(share).child(frame)
         }));
     }
-    // GPUI gradients take two stops. Join two bands at the same opacity so
-    // the artwork stays visible through the top 57%, then fades behind text.
-    let fade = |from: u32, to: u32| {
-        linear_gradient(
-            180.,
-            linear_color_stop(rgba(shade << 8 | from), 0.),
-            linear_color_stop(rgba(shade << 8 | to), 1.),
-        )
-    };
-    art = art
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top_0()
-                .h(gpui::relative(0.57))
-                .bg(fade(0, 0x14)),
-        )
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .h(gpui::relative(0.43))
-                .bg(fade(0x14, 0xee)),
-        );
+    // The picture stays clear down to 57 %, then fades behind the text.
+    art = art.child(super::shade::down(
+        shade,
+        &[(0., 0.), (0.57, 0.078), (1., 0.933)],
+        0.,
+    ));
     if let Some((cache, url)) = data.images.as_ref().zip(m.logo.as_ref()) {
         art = art.child(
             a.artwork
-                .fitted(cache.clone(), url.clone(), 360, 0., ObjectFit::Contain)
+                .middle_logo(cache.clone(), url.clone(), 360)
                 .absolute()
                 .left(px(18.))
                 .bottom(px(14.))

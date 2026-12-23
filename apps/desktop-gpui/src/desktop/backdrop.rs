@@ -1,9 +1,7 @@
 //! The pictures behind Home and a title's page (`HeroArtwork.kt`, `ArtworkBackdrop.kt`): how they
 //! fade into the page, and the blurred copy the Cinematic mode puts behind everything.
 use super::{Desktop, hero_placeholder::shared_edge};
-use gpui::{
-    Canvas, Div, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, relative, rgba,
-};
+use gpui::{Canvas, Div, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, rgba};
 
 /// Where the Cinematic background starts to take the picture over, out of its height.
 const FEATHER: f32 = 0.58;
@@ -137,18 +135,7 @@ pub(super) fn blurred(a: &Desktop, base: u32, pictures: &[(&String, f32)]) -> Di
             layer = layer.child(picture.opacity(*alpha));
         }
     }
-    let shade = |from: f32, to: f32| {
-        linear_gradient(
-            180.,
-            linear_color_stop(rgba((from * 255.) as u32), 0.),
-            linear_color_stop(rgba((to * 255.) as u32), 1.),
-        )
-    };
-    let upper = div().absolute().top_0().left_0().w_full().h(relative(0.55));
-    let lower = div().absolute().bottom_0().left_0().w_full().h(relative(0.45));
-    layer
-        .child(upper.bg(shade(0.34, 0.48)))
-        .child(lower.bg(shade(0.48, 0.64)))
+    layer.child(super::shade::down(0, &[(0., 0.34), (0.55, 0.48), (1., 0.64)], 0.))
 }
 
 #[cfg(test)]

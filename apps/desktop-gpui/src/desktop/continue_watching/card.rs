@@ -5,8 +5,8 @@ use super::{
     text::{self, Tone},
 };
 use gpui::{
-    AnyElement, Bounds, Div, FontWeight, ObjectFit, Pixels, Role, SharedString, Stateful, div,
-    linear_color_stop, linear_gradient, prelude::*, px, relative, rgb, rgba, svg,
+    AnyElement, Bounds, Div, FontWeight, ObjectFit, Pixels, Role, SharedString, Stateful, div, prelude::*,
+    px, relative, rgb, rgba, svg,
 };
 use nuvio_net::ImageCache;
 use nuvio_trackers::preferences::SectionStyle;
@@ -261,48 +261,25 @@ impl Face {
     }
 
     /// The card at this size; everything on it grows with it.
-    fn draw(&self, width: f32, height: f32) -> Vec<AnyElement> {
+    fn draw(&self, width: f32) -> Vec<AnyElement> {
         let scale = width / self.width.max(1.);
         match self.style {
-            SectionStyle::Card => self.card(height, scale),
+            SectionStyle::Card => self.card(scale),
             SectionStyle::Wide => self.wide(scale),
             SectionStyle::Poster => self.poster(scale),
         }
     }
 
-    /// From 45 % of the height: clear, 70 % after three fifths of the way, then 95 %.
-    fn fade(&self, height: f32, scale: f32) -> [AnyElement; 2] {
-        let shade = |alpha: f32| rgba(self.ground << 8 | (alpha * 255.) as u32);
-        let (top, all) = (height * 0.45, height * 0.55);
-        [
-            (top, all * 0.6, 0., 0.7, false),
-            (top + all * 0.6, all * 0.4, 0.7, 0.95, true),
-        ]
-        .map(|(from, length, a, b, last)| {
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px(from))
-                .h(px(length))
-                .when(last, |part| part.rounded_b(px(self.radius * scale)))
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(shade(a), 0.),
-                    linear_color_stop(shade(b), 1.),
-                ))
-                .into_any_element()
-        })
-    }
-
-    fn card(&self, height: f32, scale: f32) -> Vec<AnyElement> {
+    fn card(&self, scale: f32) -> Vec<AnyElement> {
         let m = self.metrics;
         let mut parts: Vec<AnyElement> = Vec::new();
         if let Some(picture) = &self.picture {
             let corners = px(self.radius * scale).into();
-            let place = div().absolute().inset_0().child(picture.draw(corners));
-            parts.push(place.into_any_element());
-            parts.extend(self.fade(height, scale));
+            // It ends a pixel before the shade over it, or its edge shows below that.
+            let place = div().absolute().inset_0().bottom(px(1.));
+            parts.push(place.child(picture.draw(corners)).into_any_element());
+            let stops = [(0.45, 0.), (0.78, 0.7), (1., 0.95)];
+            parts.push(shade::down(self.ground, &stops, self.radius * scale).into_any_element());
         }
         parts.extend(self.shuffle(m.inset, scale));
         let line = |size: f32, height: f32, weight, color: gpui::Rgba, text: String| {
@@ -584,7 +561,7 @@ pub(super) fn card(
         .overflow_hidden()
         .bg(rgb(face.surface))
         .when(lifted, |tile| tile.opacity(0.))
-        .children(face.draw(width * scale, height * scale))
+        .children(face.draw(width * scale))
         .child(
             a.spatial
                 .ring(key.clone(), radius, palette.focus_ring.to_rgb_u32()),
@@ -653,7 +630,7 @@ pub(super) fn card(
                 radius,
                 art: picture.clone(),
                 fills: false,
-                cover: Rc::new(move |w, h| face.draw(w, h)),
+                cover: Rc::new(move |w, _| face.draw(w)),
             };
             v.open_continue_actions((*pressed).clone(), source, cx);
         },

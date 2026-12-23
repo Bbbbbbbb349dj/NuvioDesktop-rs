@@ -15,7 +15,7 @@ use crate::{
     locale_format::{Arg, text},
     services::library::{NO_ADDON, source_catalog},
 };
-use gpui::{ElementId, linear_color_stop, linear_gradient, relative, rgba};
+use gpui::{ElementId, rgba};
 use nuvio_core::{
     collections::{CollectionSource, CollectionSourceError, TmdbCollectionMediaType},
     meta::MetaPreview,
@@ -487,20 +487,17 @@ fn backdrop(folder: &Folder, a: &Desktop) -> Option<Div> {
         .spoiler_panel(cache, folder.cover.clone()?, 384, 0.)
         .size_full();
     let ground = shell::colors(a).background.to_rgb_u32();
-    let shade = |from: f32, to: f32| {
-        let tone = |part: f32| rgba(ground << 8 | (part * 255.) as u32);
-        let (from, to) = (tone(from), tone(to));
-        linear_gradient(180., linear_color_stop(from, 0.), linear_color_stop(to, 1.))
-    };
-    let part = || div().absolute().left_0().w_full();
     Some(
         div()
             .absolute()
             .inset_0()
             .overflow_hidden()
             .child(div().absolute().inset_0().opacity(0.72).child(picture))
-            .child(part().top_0().h(relative(0.42)).bg(shade(0.5, 0.72)))
-            .child(part().bottom_0().h(relative(0.58)).bg(shade(0.72, 0.88))),
+            .child(super::super::shade::down(
+                ground,
+                &[(0., 0.5), (0.42, 0.72), (1., 0.88)],
+                0.,
+            )),
     )
 }
 

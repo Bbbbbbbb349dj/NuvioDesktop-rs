@@ -8,10 +8,7 @@ use super::super::{
 use super::{BrowsePage, Query, Status};
 use crate::locale::tr;
 use crate::locale_format::{Arg, text};
-use gpui::{
-    Div, FontWeight, ObjectFit, Role, ScrollHandle, canvas, div, linear_color_stop, linear_gradient, px,
-    relative, rgb, rgba,
-};
+use gpui::{Div, FontWeight, ObjectFit, Role, ScrollHandle, canvas, div, px, rgb, rgba};
 use nuvio_metadata::tmdb::metadata::{
     TmdbEntityBrowseData, TmdbEntityHeader, TmdbEntityKind, TmdbEntityMediaType, TmdbEntityRail,
     TmdbEntityRailType,
@@ -441,33 +438,9 @@ pub(super) fn render(
         let picture = a.artwork.panel(cache.clone(), url, 768, 0.).size_full();
         div().absolute().inset_0().opacity(0.1).child(picture)
     });
-    let veil = |from: u32, to: u32| {
-        linear_gradient(
-            180.,
-            linear_color_stop(rgba(ground << 8 | from), 0.),
-            linear_color_stop(rgba(ground << 8 | to), 1.),
-        )
-    };
     let page = page
         .children(faint)
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .w_full()
-                .h(relative(0.3))
-                .bg(veil(179, 242)),
-        )
-        .child(
-            div()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .w_full()
-                .h(relative(0.7))
-                .bg(veil(242, 255)),
-        );
+        .child(shade::down(ground, &[(0., 0.7), (0.3, 0.95), (1., 1.)], 0.));
     let tone = || scrollbar::Tone::themed(a);
     let empty = || {
         words(15., 22.)

@@ -5,8 +5,7 @@ use super::{
     *,
 };
 use gpui::{
-    Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Role, ScrollHandle, div, linear_color_stop,
-    linear_gradient, point, px, rgb, rgba,
+    Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Role, ScrollHandle, div, point, px, rgb, rgba,
 };
 use nuvio_core::meta::MetaVideo;
 use std::collections::BTreeSet;
@@ -207,30 +206,9 @@ fn art(a: &Desktop, url: Option<&str>, width: f32, height: f32, radius: f32, blu
     )
 }
 
-fn fade(height: f32, radius: f32) -> Div {
-    let mut gradient = div().absolute().inset_0();
-    for (from, to, start, end) in [
-        (0.42, 0.56, 0, 51),
-        (0.56, 0.70, 51, 115),
-        (0.70, 0.84, 115, 173),
-        (0.84, 1., 173, 235),
-    ] {
-        gradient = gradient.child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px((height * from).round()))
-                .h(px((height * to).round() - (height * from).round()))
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(rgba(start), 0.),
-                    linear_color_stop(rgba(end), 1.),
-                ))
-                .when(to >= 1., |piece| piece.rounded_b(px(radius))),
-        );
-    }
-    gradient
+fn fade(radius: f32) -> Div {
+    let stops = [(0.42, 0.), (0.56, 0.2), (0.7, 0.45), (0.84, 0.68), (1., 0.92)];
+    shade::down(0, &stops, radius)
 }
 
 fn card(
@@ -369,7 +347,7 @@ fn card(
                 .h(px(s.h))
                 .overflow_hidden()
                 .child(image)
-                .when(!list, |el| el.child(fade(s.h, r))),
+                .when(!list, |el| el.child(fade(r))),
         )
         .child(copy);
     if list && (ep.season.is_some() || ep.episode.is_some()) {
@@ -504,7 +482,7 @@ fn card(
         move |v, bounds, cx| {
             let (artwork, name) = (artwork.clone(), name.clone());
             let image = cache.clone().zip(picture.clone());
-            let cover = move |width: f32, height: f32| {
+            let cover = move |width: f32, _: f32| {
                 let scale = width / w;
                 let image = image.clone().map(|(cache, url)| {
                     let radius = r * scale;
@@ -527,7 +505,7 @@ fn card(
                     .line_clamp(2)
                     .child(name.clone());
                 let mut parts: Vec<_> = image.into_iter().collect();
-                parts.push(fade(height, r * scale).into_any_element());
+                parts.push(fade(r * scale).into_any_element());
                 parts.push(caption.into_any_element());
                 parts
             };
@@ -663,7 +641,7 @@ pub(super) fn render(a: &Desktop, m: &Arc<MetaDetails>, width: f32, pad: f32, cx
                     .rounded(px(poster_r))
                     .overflow_hidden()
                     .child(art(a, season_image(m, n), poster_w, poster_h, poster_r, false))
-                    .child(fade(poster_h, poster_r))
+                    .child(fade(poster_r))
                     .child(
                         div()
                             .absolute()

@@ -105,6 +105,7 @@ mod rewatch;
 mod scrollbar;
 mod series;
 mod settings;
+mod shade;
 mod shell;
 mod shuffle;
 mod skip_segments;

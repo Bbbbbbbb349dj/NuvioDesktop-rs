@@ -376,20 +376,6 @@ impl View<'_, '_> {
         let (grown, growing) = a.hovers.share(&key, self.cx);
         let more = |edge: f32| px(-edge * poster_card::GROWTH * grown / 2.);
         let back = shell::colors(a).background.to_rgb_u32();
-        let shade = |from: f32, to: f32, start: u32, end: u32| {
-            let shade = div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(gpui::relative(from))
-                .h(gpui::relative(to - from))
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(rgba(back << 8 | start), 0.),
-                    linear_color_stop(rgba(back << 8 | end), 1.),
-                ));
-            shade.when(to >= 1., |shade| shade.rounded_b(px(radius)))
-        };
         let title = entry.episode.title.as_deref().map(str::trim);
         let title = title.filter(|title| !title.is_empty()).map(|title| {
             words(12., 16.)
@@ -429,8 +415,7 @@ impl View<'_, '_> {
             .rounded(px(radius))
             .bg(rgb(self.ground()))
             .children(art.map(|art| art.absolute().inset_0().size_full()))
-            .child(shade(0.45, 0.78, 0, 179))
-            .child(shade(0.78, 1., 179, 242))
+            .child(shade::down(back, &[(0.45, 0.), (0.78, 0.7), (1., 0.95)], radius))
             .children(poster_card::depth(a, radius, depth))
             .child(copy)
             .children(
