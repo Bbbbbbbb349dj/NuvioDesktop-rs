@@ -945,6 +945,10 @@ fn play(
     let on_card = surface.is_none() && crate::shared_video::wanted();
     #[cfg(not(target_os = "linux"))]
     let on_card = false;
+    #[cfg(target_os = "linux")]
+    if on_card {
+        profile.unified_memory_gpu = crate::shared_video::integrated();
+    }
     if on_card {
         profile.shader_cache_dir = crate::services::shader_cache();
         // As the release has them on Linux.

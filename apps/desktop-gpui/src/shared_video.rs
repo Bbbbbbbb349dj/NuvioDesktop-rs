@@ -245,6 +245,12 @@ pub(crate) fn wanted() -> bool {
         && card().is_some()
 }
 
+/// Whether the graphics card shares the processor's memory, as Intel's do. libmpv's best filters are too
+/// much for most of those, and 4K then loses frames.
+pub(crate) fn integrated() -> bool {
+    shared_picture::graphics_card().is_some_and(|card| card.integrated)
+}
+
 /// An OpenGL context, current on the thread that made it until it is dropped.
 struct Context {
     card: &'static Card,

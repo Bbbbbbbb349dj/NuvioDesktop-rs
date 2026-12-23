@@ -21,6 +21,8 @@ pub struct GraphicsCard {
     pub pci: String,
     /// Only Vulkan takes pictures from outside.
     pub vulkan: bool,
+    /// It shares the processor's memory.
+    pub integrated: bool,
 }
 
 /// Memory of one plane, as `EGL_MESA_image_dma_buf_export` describes it.
@@ -95,6 +97,7 @@ pub(crate) fn uses(info: &wgpu::AdapterInfo) {
     *card().lock() = Some(GraphicsCard {
         pci: info.device_pci_bus_id.to_ascii_lowercase(),
         vulkan: info.backend == wgpu::Backend::Vulkan && info.device_type != wgpu::DeviceType::Cpu,
+        integrated: info.device_type == wgpu::DeviceType::IntegratedGpu,
     });
 }
 
