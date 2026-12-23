@@ -199,6 +199,8 @@ struct State {
     /// What had the focus on the pages before.
     before: VecDeque<(String, Key)>,
     restore: Option<(Key, Instant)>,
+    /// It was asked to go there, so it leaves what has the focus now.
+    asked: bool,
     seed: Option<Instant>,
     /// Last focused first, for the rows they are in.
     recent: VecDeque<Key>,
@@ -610,6 +612,7 @@ impl Spatial {
             }
             let kept = state.before.iter().find(|(page, _)| *page == state.scope);
             state.restore = kept.map(|(_, key)| (key.clone(), Instant::now()));
+            state.asked = false;
             state.seed = Some(Instant::now());
             state.content = None;
             state.chosen = None;
@@ -1046,8 +1049,11 @@ impl Spatial {
         state.before.push_front((scope, Key::Named(id)));
     }
 
+    /// Moves the focus to something that may only be drawn after this, like a row out of sight.
     pub(super) fn reveal_focus(&self, id: String) {
-        self.0.borrow_mut().restore = Some((Key::Named(id), Instant::now()));
+        let mut state = self.0.borrow_mut();
+        state.restore = Some((Key::Named(id), Instant::now()));
+        state.asked = true;
     }
 
     /// The focus of what is being drawn under `key`.
@@ -1080,13 +1086,14 @@ impl Spatial {
                     return;
                 }
                 state.restore = None;
+                let asked = std::mem::take(&mut state.asked);
                 let (registry, scope) = (spatial.clone(), state.scope.clone());
                 window.defer(cx, move |window, cx| {
                     let state = registry.0.borrow();
                     // Not over a dialog, nor over what took the focus meanwhile.
                     let free = state.scope == scope
                         && state.fence.is_none()
-                        && state.chosen(window).is_none_or(Stop::on_rail);
+                        && (asked || state.chosen(window).is_none_or(Stop::on_rail));
                     drop(state);
                     if free && window.is_window_active() {
                         focus.focus(window, cx);
