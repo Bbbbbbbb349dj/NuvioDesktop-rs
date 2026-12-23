@@ -56,6 +56,7 @@ fallback! {
     external_player "../../../desktop/src-tauri/src/external_player.rs",
     library_membership "../../../desktop/src-tauri/src/library_membership.rs",
     library_status "../../../desktop/src-tauri/src/library_status.rs",
+    logging "../../../desktop/src-tauri/src/logging.rs",
     mdblist "../../../desktop/src-tauri/src/mdblist.rs",
     mdblist_library "../../../desktop/src-tauri/src/mdblist_library.rs",
     mdblist_ratings "../../../desktop/src-tauri/src/mdblist_ratings.rs",
@@ -515,12 +516,5 @@ pub(crate) mod notifications {
     pub(crate) fn alerts_enabled(api: &crate::api::ApiState) -> bool {
         let saved = api.get_setting("episode_release_alerts_enabled").ok().flatten();
         saved.is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
-    }
-}
-
-pub(crate) mod logging {
-    pub(crate) fn uptime_ms() -> u128 {
-        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        START.get_or_init(std::time::Instant::now).elapsed().as_millis()
     }
 }

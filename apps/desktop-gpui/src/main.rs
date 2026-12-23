@@ -78,6 +78,8 @@ fn main() -> std::process::ExitCode {
         if !instance::claim(&root, link.as_deref(), Box::new(woken)) {
             return std::process::ExitCode::SUCCESS;
         }
+        // The release's own log, with its folder and what it leaves out.
+        nuvio_gpui_tracking::logging::init();
     }
 
     let failed = std::sync::Arc::new(StartupStatus::default());

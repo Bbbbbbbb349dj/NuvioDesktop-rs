@@ -21,6 +21,7 @@ nuvio-player = { path = "../../../crates/nuvio-player", default-features = false
 nuvio-storage = { path = "../../../crates/nuvio-storage" }
 nuvio-sync = { path = "../../../crates/nuvio-sync" }
 nuvio-trackers = { path = "../../../crates/nuvio-trackers" }
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 futures = "0.3"
 indexmap = "2"
