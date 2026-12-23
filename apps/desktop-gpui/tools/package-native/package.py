@@ -134,13 +134,15 @@ WINDOWS_INBOX = frozenset("""
     advapi32 avicap32 avrt bcrypt bcryptprimitives cabinet cfgmgr32 clbcatq comctl32
     comdlg32 combase credui crypt32 cryptnet cryptui d2d1 d3d9 d3d11 d3d12
     d3dcompiler_47 dbghelp dcomp dnsapi dsound dwmapi dwrite dxcore dxgi
-    gdi32 gdi32full hid imm32 iphlpapi kernel32 kernelbase ksuser mf
+    gdi32 gdi32full hid icuuc imm32 iphlpapi kernel32 kernelbase ksuser mf
     mfplat mfreadwrite mmdevapi mpr msvcrt mswsock ncrypt netapi32
     normaliz ntdll ole32 oleacc oleaut32 opengl32 powrprof propsys psapi
     rasapi32 rpcrt4 secur32 setupapi shcore shell32 shlwapi sspicli
-    ucrtbase user32 userenv usp10 uxtheme version windowscodecs winhttp wininet winmm
+    uiautomationcore ucrtbase user32 userenv usp10 uxtheme version windowscodecs winhttp wininet winmm
     winspool wintrust wldap32 ws2_32 wsock32 wtsapi32
 """.split())
+# Loaded when they are first used, and only by what the app never asks for: VapourSynth scripts in libmpv.
+OPTIONAL_DELAYED = frozenset({"vsscript.dll"})
 WINDOWS_API_SET = re.compile(r"(?:api|ext)-ms-win-[a-z0-9-]+-l[0-9]+-[0-9]+-[0-9]+\.dll")
 DLL_NAME = re.compile(r"[a-z0-9][a-z0-9._+-]{0,122}\.dll")
 
@@ -151,7 +153,9 @@ def windows_inbox_import(name):
 
 
 def pe_imports(path):
-    """Read PE32+ normal and RVA-based delay-load module names without loading any PE."""
+    """Read PE32+ normal and RVA-based delay-load module names without loading any PE.
+
+    Leaves out the delay-loaded ones that are optional."""
     with path.open("rb") as stream:
         file_size = path.stat().st_size
 
@@ -236,21 +240,106 @@ def pe_imports(path):
                     break
                 if index == 13 and u32(descriptor, 0) != 1:
                     raise bad("unsupported delay import attributes (expected RVAs)")
-                imports.add(dll_at(u32(descriptor, name_offset)))
+                name = dll_at(u32(descriptor, name_offset))
+                if index != 13 or name not in OPTIONAL_DELAYED:
+                    imports.add(name)
             else:
                 raise bad("descriptor terminator missing")
         return imports
 
 
-def validate_windows_imports(binary, runtime):
+def validate_windows_imports(binaries, runtime):
     """Every selected non-inbox import must be adjacent; never discover or copy extra DLLs."""
-    provided = {name for name, _ in runtime}
+    provided = set(runtime)
     if inbox := sorted(name for name in provided if windows_inbox_import(name)):
         raise ValueError(f"Do not bundle Windows inbox/API-set DLL names: {', '.join(inbox)}")
-    for image in [binary, *(path for _, path in runtime)]:
+    for image in [*binaries, *runtime.values()]:
         missing = sorted(name for name in pe_imports(image) if not windows_inbox_import(name) and name not in provided)
         if missing:
             raise ValueError(f"{image.name} requires unstaged Windows DLL(s): {', '.join(missing)}")
+
+
+def windows_libraries(given, machine):
+    """The selected DLLs by their lower-case names, all of the program's architecture."""
+    found = {}
+    for path in given:
+        src = artifact(path)
+        lower = src.name.lower()
+        if DLL_NAME.fullmatch(lower) is None or lower in found or pe_machine(src, True) != machine:
+            raise ValueError(f"Wrong-architecture, unsafe or duplicate DLL: {src.name}")
+        found[lower] = src
+    return found
+
+
+def windows_engines(given, machine):
+    """The torrent engine and the Usenet engine, which the app looks for in `binaries`."""
+    kinds = {"nuvio_engine.dll": True, "nuvio-usenet.exe": False}
+    found = {}
+    for path in given:
+        src = artifact(path)
+        if src.name not in kinds or src.name in found or pe_machine(src, kinds[src.name]) != machine:
+            raise ValueError(f"Not one of the app's engines, or for another architecture: {src.name}")
+        found[src.name] = src
+    return found
+
+
+def licenses_tree(root):
+    """The files of a folder of licenses, by their path in it."""
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError(f"Expected a folder of licenses: {root}")
+    found = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_dir() and not path.is_symlink():
+            continue
+        inside = path.relative_to(root)
+        if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", part) for part in inside.parts):
+            raise ValueError(f"Unsafe name of a license: {inside.name}")
+        found[inside.as_posix()] = artifact(path)
+    return found
+
+
+def plain_bitmap(width, height, color):
+    """A bitmap of one color, 0xRRGGBB, for the side of the installer's last page."""
+    row = color.to_bytes(3, "little") * width
+    pixels = (row + bytes(-len(row) % 4)) * height
+    info = struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, len(pixels), 2835, 2835, 0, 0)
+    return struct.pack("<2sIHHI", b"BM", 14 + len(info) + len(pixels), 0, 0, 14 + len(info)) + info + pixels
+
+
+def windows_payload_script(payload):
+    """The lines that install and remove the files: each one is named, and no folder is removed with
+    anything else in it."""
+    folders = {}
+    for name in payload:
+        folder, _, _ = name.rpartition("/")
+        folders.setdefault(folder.replace("/", "\\"), []).append(name.replace("/", "\\"))
+    installs, removals = [], []
+    for folder, files in folders.items():
+        place = f"$INSTDIR\\{folder}" if folder else "$INSTDIR"
+        installs.append(f'  SetOutPath "{place}"')
+        installs += [f'  File "{path}"' for path in files]
+        removals += [f'  Delete "$INSTDIR\\{path}"' for path in files]
+    every = set()
+    for folder in filter(None, folders):
+        parts = folder.split("\\")
+        every.update("\\".join(parts[:end]) for end in range(1, len(parts) + 1))
+    deepest_first = sorted(every, key=lambda folder: (-folder.count("\\"), folder))
+    removals += [f'  RMDir "$INSTDIR\\{folder}"' for folder in deepest_first]
+    return "\n".join(installs), "\n".join(removals)
+
+
+def windows_quit_first(label):
+    """A running program keeps its file, also when it only waits next to the clock."""
+    return f"""  IfFileExists "$INSTDIR\\nuvio-gpui.exe" 0 {label}_closed
+  ClearErrors
+  FileOpen $1 "$INSTDIR\\nuvio-gpui.exe" a
+  IfErrors 0 {label}_free
+  MessageBox MB_ICONSTOP "{NAME} is running. Quit it first, also from its icon next to the clock." /SD IDOK
+  SetErrorLevel 3
+  Abort
+{label}_free:
+  FileClose $1
+{label}_closed:"""
 
 
 def windows(a, stage, target):
@@ -259,34 +348,31 @@ def windows(a, stage, target):
     arch = {0x8664: "x64", 0xaa64: "arm64"}.get(machine)
     if not arch:
         raise ValueError("Windows artifacts must target x64 or arm64.")
-    known = set()
-    runtime = []
     if not a.runtime or not a.runtime_license:
         raise ValueError("Explicit Windows libmpv DLL(s) and their runtime notices are required.")
-    for given in a.runtime:
-        src = artifact(given)
-        lower = src.name.lower()
-        if DLL_NAME.fullmatch(lower) is None or lower in known or pe_machine(src, True) != machine:
-            raise ValueError(f"Wrong-architecture, unsafe or duplicate DLL: {src.name}")
-        known.add(lower)
-        runtime.append((lower, src))
-    if len({"libmpv-2.dll", "mpv-2.dll"} & known) != 1:
+    runtime = windows_libraries(a.runtime, machine)
+    if len({"libmpv-2.dll", "mpv-2.dll"} & runtime.keys()) != 1:
         raise ValueError("Select exactly one adjacent libmpv-2.dll or mpv-2.dll.")
+    speech = windows_libraries(a.speech_runtime, machine)
+    engines = windows_engines(a.engine, machine)
     notices = artifact(a.runtime_license)
-    # Check the explicit transitive closure before staging files or starting NSIS.
-    validate_windows_imports(binary, runtime)
-    put(binary, stage / "nuvio-gpui.exe", 0o755)
-    put(ROOT / "LICENSE", stage / "LICENSE.txt")
-    put(ICONS / "icon.ico", stage / "icon.ico")
-    files = ["nuvio-gpui.exe", "LICENSE.txt", "icon.ico"]
-    for lower, src in sorted(runtime):
-        put(src, stage / lower)
-        files.append(lower)
-    put(notices, stage / "RuntimeNotices.txt")
-    files.append("RuntimeNotices.txt")
-    # Files are deliberately enumerated. Never include a directory or recursively delete one.
-    installs = "\n".join(f'  File "{name}"' for name in files)
-    removals = "\n".join(f'  Delete "$INSTDIR\\{name}"' for name in files)
+    # Check the explicit transitive closure before staging files or starting NSIS. Each folder has to
+    # have what its own files need.
+    validate_windows_imports([binary], runtime)
+    validate_windows_imports(engines.values(), {})
+    validate_windows_imports([], speech)
+    payload = {"nuvio-gpui.exe": binary, "LICENSE.txt": ROOT / "LICENSE", "icon.ico": ICONS / "icon.ico"}
+    payload.update(sorted(runtime.items()))
+    payload["RuntimeNotices.txt"] = notices
+    payload.update((f"binaries/{name}", src) for name, src in sorted(engines.items()))
+    payload.update((f"audiosync-runtime/{name}", src) for name, src in sorted(speech.items()))
+    if a.licenses:
+        payload.update((f"licenses/{name}", src) for name, src in licenses_tree(a.licenses).items())
+    for name, src in payload.items():
+        put(src, stage / name, 0o755 if name.endswith(".exe") else 0o644)
+    installs, removals = windows_payload_script(payload)
+    size = sum(src.stat().st_size for src in payload.values()) // 1024
+    runs = {"x64": "${RunningX64}", "arm64": "${IsNativeARM64}"}[arch]
     command = r'$\"$INSTDIR\nuvio-gpui.exe$\" --open-uri $\"%1$\"'
     sep = chr(92)
     uninstall_key = sep.join(("Software", "Microsoft", "Windows", "CurrentVersion", "Uninstall", APP))
@@ -304,36 +390,74 @@ SectionEnd
   StrCmp $0 "{command}" 0 +2
   DeleteRegKey HKCU "Software\\Classes\\{SCHEME}"
 """
+    # There is nothing to choose without it.
+    choices = "!insertmacro MUI_PAGE_COMPONENTS\n" if a.enable_protocol else ""
     script = f'''Unicode true
+SetCompressor /SOLID lzma
+ManifestDPIAware true
+!include MUI2.nsh
+!include x64.nsh
+!include WinVer.nsh
 Name "{NAME}"
 OutFile "NuvioGPUI-Setup.exe"
-Icon "icon.ico"
+BrandingText "{NAME} {VERSION}"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\\Programs\\NuvioGPUI"
-Page directory
-Page components
-Page instfiles
-UninstPage uninstConfirm
-UninstPage instfiles
+InstallDirRegKey HKCU "{uninstall_key}" "InstallLocation"
+!define MUI_ICON "icon.ico"
+!define MUI_UNICON "icon.ico"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "side.bmp"
+!insertmacro MUI_PAGE_DIRECTORY
+{choices}!insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_RUN "$INSTDIR\\nuvio-gpui.exe"
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+Function .onInit
+  ${{If}} ${{AtLeastWin10}}
+  ${{AndIf}} {runs}
+    Return
+  ${{EndIf}}
+  MessageBox MB_ICONSTOP "{NAME} needs Windows 10 or later for {arch}." /SD IDOK
+  Abort
+FunctionEnd
 Section "{NAME}" Core
   SectionIn RO
-  IfFileExists "$INSTDIR{sep}*.*" 0 +3
-  MessageBox MB_ICONSTOP "Choose a new folder. Uninstall any previous Nuvio GPUI build first." /SD IDOK
+  IfFileExists "$INSTDIR{sep}*.*" 0 fresh
+  ReadRegStr $0 HKCU "{uninstall_key}" "InstallLocation"
+  StrCmp $0 "$INSTDIR" 0 foreign
+  IfFileExists "$INSTDIR\\Uninstall.exe" before
+foreign:
+  MessageBox MB_ICONSTOP "Choose a new folder. There is something else in this one." /SD IDOK
+  SetErrorLevel 2
   Abort
-  SetOutPath "$INSTDIR"
+before:
+{windows_quit_first("core")}
+  ; The version before takes its own files away. Settings are kept elsewhere.
+  ExecWait '"$INSTDIR\\Uninstall.exe" /S _?=$INSTDIR'
+  Delete "$INSTDIR\\Uninstall.exe"
+fresh:
 {installs}
+  SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\\Uninstall.exe"
   WriteRegStr HKCU "{uninstall_key}" "DisplayName" "{NAME}"
   WriteRegStr HKCU "{uninstall_key}" "DisplayVersion" "{VERSION}"
+  WriteRegStr HKCU "{uninstall_key}" "DisplayIcon" "$INSTDIR\\icon.ico"
   WriteRegStr HKCU "{uninstall_key}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "{uninstall_key}" "UninstallString" "{uninstall_cmd}"
+  WriteRegStr HKCU "{uninstall_key}" "QuietUninstallString" "{uninstall_cmd} /S"
+  WriteRegDWORD HKCU "{uninstall_key}" "EstimatedSize" {size}
+  WriteRegDWORD HKCU "{uninstall_key}" "NoModify" 1
+  WriteRegDWORD HKCU "{uninstall_key}" "NoRepair" 1
   CreateShortcut "$SMPROGRAMS\\Nuvio GPUI.lnk" "$INSTDIR\\nuvio-gpui.exe" "" "$INSTDIR\\icon.ico"
 SectionEnd
 {protocol}
 Section "Uninstall"
+{windows_quit_first("gone")}
 {protocol_cleanup}
   ReadRegStr $0 HKCU "{uninstall_key}" "InstallLocation"
-  StrCmp $0 "$INSTDIR" 0 +2
+  StrCmp $0 "$INSTDIR" 0 +3
   DeleteRegKey HKCU "{uninstall_key}"
   Delete "$SMPROGRAMS\\Nuvio GPUI.lnk"
 {removals}
@@ -341,6 +465,7 @@ Section "Uninstall"
   RMDir "$INSTDIR"
 SectionEnd
 '''
+    (stage / "side.bmp").write_bytes(plain_bitmap(164, 314, 0x0D0D0D))
     write(stage / "installer.nsi", script)
     run(a.makensis, "installer.nsi", cwd=stage)
     dest = target / f"NuvioGPUI-{VERSION}-{arch}-Setup.exe"
@@ -431,6 +556,12 @@ def main():
     parser.add_argument("--maintainer", default="Local Nuvio GPUI Build <local@invalid.example>")
     parser.add_argument("--runtime", action="append", type=Path, default=[])
     parser.add_argument("--runtime-license", type=Path)
+    parser.add_argument("--engine", action="append", type=Path, default=[],
+                        help="Windows: nuvio_engine.dll or nuvio-usenet.exe, for the folder binaries.")
+    parser.add_argument("--speech-runtime", action="append", type=Path, default=[],
+                        help="Windows: a DLL of sherpa-onnx, for the folder audiosync-runtime.")
+    parser.add_argument("--licenses", type=Path,
+                        help="Windows: a folder with the licenses of what is included.")
     parser.add_argument("--enable-protocol", action="store_true")
     parser.add_argument("--makensis", default="makensis")
     parser.add_argument("--bundle-only", action="store_true")
@@ -440,6 +571,8 @@ def main():
             raise ValueError("Invalid maintainer field.")
         if a.platform != "macos" and a.bundle_only:
             raise ValueError("--bundle-only is macOS-only.")
+        if a.platform != "windows" and (a.engine or a.speech_runtime or a.licenses):
+            raise ValueError("--engine, --speech-runtime and --licenses are for Windows.")
         if a.platform == "linux" and (a.runtime or a.runtime_license):
             raise ValueError("Linux supplies the runtime exclusively through package dependencies.")
         binary = artifact(a.binary)

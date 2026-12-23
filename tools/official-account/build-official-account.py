@@ -66,7 +66,9 @@ def receive():
     return extract(raw)
 
 
-def main():
+def main(profile="release"):
+    if profile not in ("release","dist"):
+        raise Refused("unknown build profile")
     if os.name!="nt" or os.environ.get("GITHUB_REPOSITORY")!="haaihond/nuvio-gpui" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted" or os.environ.get("RUNNER_OS")!="Windows":
         raise Refused("requires designated disposable Windows runner")
     if any(os.environ.get(name) for name in ("SUPABASE_URL","SUPABASE_ANON_KEY","SUPABASE_FALLBACK_URL")):
@@ -81,8 +83,8 @@ def main():
     env.update(SUPABASE_URL=url,SUPABASE_ANON_KEY=key,SUPABASE_FALLBACK_URL="")
     # Do not place public config in runner files, GitHub env, workflow outputs,
     # command line or logs. It enters the reviewed compiler process only.
-    subprocess.run(["cargo","build","--frozen","--release","--target","x86_64-pc-windows-msvc","--bin","nuvio-gpui"],env=env,check=True)
-    src=target/"x86_64-pc-windows-msvc"/"release"/"nuvio-gpui.exe"
+    subprocess.run(["cargo","build","--frozen","--profile",profile,"--target","x86_64-pc-windows-msvc","--bin","nuvio-gpui"],env=env,check=True)
+    src=target/"x86_64-pc-windows-msvc"/profile/"nuvio-gpui.exe"
     # Prove this compiled release contains the two explicitly approved public values.
     binary_bytes=src.read_bytes()
     if url.encode("ascii") not in binary_bytes or key.encode("ascii") not in binary_bytes:
@@ -96,7 +98,7 @@ def main():
 
 if __name__=="__main__":
     try:
-        main()
+        main(*sys.argv[1:2])
     except Refused as e:
         print("Official public config refused: "+str(e),file=sys.stderr)
         sys.exit(2)

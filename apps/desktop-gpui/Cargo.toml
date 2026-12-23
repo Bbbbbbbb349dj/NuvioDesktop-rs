@@ -99,6 +99,8 @@ gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 
 [build-dependencies]
 serde_json = "1"
+# Puts the C++ runtime into the program: a new Windows does not have it. The Tauri build does the same.
+static_vcruntime = "3"
 winresource = "0.1"
 
 [dev-dependencies]

@@ -23,8 +23,18 @@ fn windows_resources() {
     }
 }
 
+/// The program brings the C++ runtime along when it is built for others. Windows has the rest of what it
+/// needs, but `vcruntime140.dll` only comes with other programs.
+fn windows_runtime() {
+    let is = |name: &str, value: &str| env::var(name).as_deref() == Ok(value);
+    if is("CARGO_CFG_TARGET_ENV", "msvc") && is("PROFILE", "release") {
+        static_vcruntime::metabuild();
+    }
+}
+
 fn main() {
     windows_resources();
+    windows_runtime();
     // Build scripts can be reused by Cargo across worktrees. Read resources from the
     // crate being built at execution time, not the crate which compiled this helper.
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"));

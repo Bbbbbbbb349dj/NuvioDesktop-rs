@@ -1,5 +1,7 @@
 # Two Windows development builds
 
+A complete installer is made another way: [packaging](native-packaging/README.md).
+
 The normal build has **no account backend** and opens the local profile directly. No sign-in UI can be enabled in that binary by changing an environment variable or deleting local data.
 
 The separately named `nuvio-gpui-account-enabled.exe` is a private development build **configured for Nuvio’s documented public client API**; it is not an official Nuvio distribution. The [operator’s published server API](https://nuvio.tv/docs/server-api) supports email/password sign-in with a client publishable key. This workflow pins the [operator’s public example](https://github.com/NuvioMedia/self-host/blob/30f156807ae77b2aec80b091b0d513841a25ab91/.env.example), independently checks its blob identity, selects only the two explicit public fields and refuses any other origin or key class. Public client values are visible to anyone holding the binary. Never use a secret/service-role key, user token or password as build input.
