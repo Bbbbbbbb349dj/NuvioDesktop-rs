@@ -1034,13 +1034,10 @@ pub(super) fn view(
     let head = library::screen_header(title, None, a, window, cx);
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     let head = {
-        let back = div()
-            .id("back-mark")
-            .absolute()
-            .left(px(16.))
-            .top(px(10.))
-            .size(px(48.));
-        head.relative().child(marked(back, "Cancel local profile", local))
+        // `marked` makes its control relative, so the place comes from around it.
+        let back = marked(div().id("back-mark").size_full(), "Cancel local profile", local);
+        let place = div().absolute().left(px(16.)).top(px(10.)).size(px(48.));
+        head.relative().child(place.child(back))
     };
     div()
         .size_full()
