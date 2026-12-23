@@ -121,6 +121,7 @@ mod text_field;
 mod toast;
 mod tooltip;
 mod topbar;
+pub(crate) mod torrents;
 mod trailer;
 mod view;
 mod zoom_menu;
@@ -349,6 +350,8 @@ pub struct Desktop {
     panes: scrollbar::Panes,
     stream_results: streams::Results,
     stream_groups: Vec<services::stream_search::Group>,
+    /// What the torrent engine does.
+    pub(crate) torrents: torrents::Torrents,
     /// "Start a rewatch?" is open.
     rewatch: Option<gpui::FocusHandle>,
     stream_search: Option<gpui::Task<()>>,
@@ -491,6 +494,7 @@ impl Desktop {
             panes: Default::default(),
             stream_results: Default::default(),
             stream_groups: Vec::new(),
+            torrents: Default::default(),
             rewatch: None,
             stream_search: None,
             stream_fetch: Default::default(),

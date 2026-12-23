@@ -81,6 +81,7 @@ impl Player {
         let Some(data) = self.app().data.clone() else {
             return;
         };
+        self.follow_torrents(cx);
         let guest = self.cloud().is_none();
         let opening = Arc::downgrade(&data.db);
         let mut events = data.tracking_events();

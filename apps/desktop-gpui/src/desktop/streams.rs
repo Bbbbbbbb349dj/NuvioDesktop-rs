@@ -6,7 +6,8 @@ use super::{
 use crate::services::settings::{StreamAppearance, StreamBadgePlacement};
 use crate::services::stream_search::{Group, State};
 use gpui::{
-    AnimationExt, Div, FontWeight, ObjectFit, Role, div, linear_color_stop, linear_gradient, px, rgb, rgba,
+    AnimationExt, Div, FontWeight, ObjectFit, Role, SharedString, div, linear_color_stop, linear_gradient,
+    px, rgb, rgba,
 };
 use nuvio_engines::usenet::streams::BUILT_IN_USENET_GROUP_ID;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
@@ -182,12 +183,12 @@ pub(super) enum Opening {
 }
 impl Opening {
     /// `None` for a link that plays as it is.
-    pub(super) fn of(row: &StreamItem) -> Option<Self> {
+    pub(super) fn of(row: &StreamItem, data: &Data) -> Option<Self> {
         if services::network_source(row).is_some() {
             None
         } else if services::usenet::Access::is_private_row(row) {
             Some(Self::Usenet)
-        } else if row.is_addon_debrid_candidate() {
+        } else if data.asks_debrid(row) {
             Some(Self::Debrid)
         } else {
             Some(Self::Engine)
@@ -196,20 +197,29 @@ impl Opening {
 }
 
 /// `streamLoadingMessage`: the screen covers the list while a match is looked for or prepared.
-fn opening_message(a: &Desktop) -> Option<(&'static str, &'static str)> {
-    let preparing = ("player_loading_preparing", "Preparing stream…");
+fn opening_message(a: &Desktop, cx: &gpui::App) -> Option<SharedString> {
+    let say = |key, english| Some(crate::locale::tr(cx, key, english).into());
+    let preparing = || {
+        let torrent = super::torrents::opening(a, None, cx).and_then(|(said, _)| said);
+        torrent
+            .map(SharedString::from)
+            .or_else(|| say("player_loading_preparing", "Preparing stream…"))
+    };
     if let Some(step) = a.stream_page.step.filter(|_| a.loading) {
-        return Some((step, "Loading subtitles from addons…"));
+        return say(step, "Loading subtitles from addons…");
     }
     match (a.stream_opening.filter(|_| a.loading), &a.auto_stream) {
-        (Some(Opening::Debrid), _) => Some(("debrid_resolving_stream", "Resolving debrid stream")),
-        (Some(Opening::Usenet), _) => Some(("usenet_opening", "Opening Usenet stream…")),
-        (Some(Opening::Engine), _) => Some(preparing),
-        (None, Some(run)) if run.opening() => Some(preparing),
-        (None, Some(_)) => Some(("streams_finding_source", "Finding stream source")),
+        (Some(Opening::Debrid), _) => say("debrid_resolving_stream", "Resolving debrid stream"),
+        (Some(Opening::Usenet), _) => say("usenet_opening", "Opening Usenet stream…"),
+        (Some(Opening::Engine), _) => preparing(),
+        (None, Some(run)) if run.opening() => preparing(),
+        (None, Some(_)) => say("streams_finding_source", "Finding stream source"),
         (None, None) => None,
     }
 }
+
+/// How much of a logo shows before the stream has come in.
+const LOGO_WAITS: f32 = 0.18;
 
 /// `OpeningOverlay` as `StreamLoadingScreen` shows it: the artwork under a black gradient and the
 /// title's logo or name, pulsing, with the status below. The page's own Back button stays on top.
@@ -219,7 +229,8 @@ pub(super) fn opening_scene(
     m: &MetaDetails,
     a: &Desktop,
     (width, height): (f32, f32),
-    message: Option<(&'static str, &'static str)>,
+    message: Option<SharedString>,
+    progress: Option<f32>,
     entering: bool,
     cx: &Context<Player>,
 ) -> Div {
@@ -260,12 +271,31 @@ pub(super) fn opening_scene(
         }
     }
     let still = cx.reduce_motion();
-    let logo = images.zip(m.logo.as_ref()).map(|(cache, url)| {
-        a.artwork
-            .fitted(cache.clone(), url.clone(), 640, 0., ObjectFit::Contain)
-            .size_full()
-    });
     let (wide, tall) = ((width - 48.).min(320.), (height * 0.4).min(180.));
+    let logo = images.zip(m.logo.as_ref()).map(|(cache, url)| {
+        let logo = || {
+            a.artwork
+                .fitted(cache.clone(), url.clone(), 640, 0., ObjectFit::Contain)
+                .w(px(wide))
+                .h(px(tall))
+        };
+        let Some(progress) = progress else {
+            return div().child(logo());
+        };
+        // The logo fills from the left as the stream comes in.
+        let filled = div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .h_full()
+            .w(px(wide * progress))
+            .overflow_hidden()
+            .child(logo());
+        div()
+            .relative()
+            .child(div().opacity(LOGO_WAITS).child(logo()))
+            .child(filled)
+    });
     let named = logo.is_none();
     let art = div()
         .flex()
@@ -321,7 +351,13 @@ pub(super) fn opening_scene(
                     .line_height(px(16.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgba(0xffffffb8))
-                    .children(message.map(|(key, fallback)| crate::locale::tr(cx, key, fallback))),
+                    .flex_col()
+                    .justify_center()
+                    .children(message)
+                    .children(progress.filter(|_| named).map(|progress| {
+                        let accent = rgb(shell::colors(a).secondary.to_rgb_u32());
+                        super::torrents::bar(240., 4., progress, accent).mt(px(10.))
+                    })),
             ),
     )
 }
@@ -651,8 +687,8 @@ pub(super) fn screen(
         status::Layout::Compact { hero_height } => (true, 0., hero_height),
         status::Layout::Wide { pane_left } => (false, pane_left, 0.),
     };
-    if let Some(message) = opening_message(a) {
-        return opening_scene(m, a, (width, height), Some(message), true, cx);
+    if let Some(message) = opening_message(a, cx) {
+        return opening_scene(m, a, (width, height), Some(message), None, true, cx);
     }
     let mut scene = div()
         .relative()

@@ -1101,7 +1101,10 @@ impl Render for Player {
             })
             .when(
                 self.output.playback.loading && self.panel.is_none() && !self.playback_panel_open(),
-                |root| root.child(self.buffering(width, cx)),
+                |root| {
+                    let note = self.rebuffering().map(crate::desktop::torrents::rebuffer_note);
+                    root.child(self.buffering(width, cx)).children(note)
+                },
             );
         let party_pill = (self.pip.is_none()
             && self.panel.is_none()

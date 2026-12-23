@@ -156,14 +156,13 @@ impl Data {
     }
 
     /// Whether some engine or account of this profile can open the result.
+    /// A debrid account opens the result, and not the torrent engine.
+    pub(crate) fn asks_debrid(&self, row: &StreamItem) -> bool {
+        row.behavior_hints.clear_keys.is_none()
+            && DirectDebridPlaybackResolver::should_resolve_to_playable_stream(&self.debrid.current(), row)
+    }
     pub(crate) fn can_play(&self, row: &StreamItem) -> bool {
-        self.engines.can_play(row)
-            || super::downloads::is_local(row)
-            || (row.behavior_hints.clear_keys.is_none()
-                && DirectDebridPlaybackResolver::should_resolve_to_playable_stream(
-                    &self.debrid.current(),
-                    row,
-                ))
+        self.engines.can_play(row) || super::downloads::is_local(row) || self.asks_debrid(row)
     }
 
     /// `resolveToPlayableStream`: the result with the account's own link, or the result itself

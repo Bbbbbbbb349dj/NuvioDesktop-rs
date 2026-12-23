@@ -27,6 +27,7 @@ const DOWNMIX: &str = "downmix_enabled";
 const DOWNMIX_CHANNELS: &str = "audio_output_channels";
 const DOWNMIX_VOLUME: &str = "maintain_original_audio_on_downmix";
 pub(super) const P2P: &str = "p2p_enabled";
+const HIDE_TORRENT_STATS: &str = "hide_torrent_stats";
 const TORRENT_PROFILE: &str = "torrent_profile";
 const TORRENT_CACHE: &str = "cache_size";
 /// `audiosync.rs`.
@@ -92,7 +93,7 @@ pub(super) const KEYS: &[&str] = &[
     P2P,
     "enable_upload",
     "p2p_enable_upload",
-    "hide_torrent_stats",
+    HIDE_TORRENT_STATS,
     "p2p_hide_torrent_stats",
     TORRENT_PROFILE,
     "p2p_torrent_profile",
@@ -1146,6 +1147,12 @@ impl Sheet<'_, '_> {
         );
         let rows = vec![
             allow.enabled(there || saved.p2p_enabled),
+            self.switch(
+                HIDE_TORRENT_STATS,
+                "settings_p2p_hide_stats_title",
+                "settings_p2p_hide_stats_subtitle",
+                false,
+            ),
             self.choose(
                 TORRENT_PROFILE,
                 "settings_p2p_profile_title",
@@ -1162,8 +1169,40 @@ impl Sheet<'_, '_> {
                 |name| described(name).filter(|_| name == IN_MEMORY),
                 |size| cache_name(size).into(),
             ),
+            self.clear_torrents(there, saved.p2p_enabled),
         ];
         self.section("settings_playback_section_p2p", rows)
+    }
+
+    fn clear_torrents(&self, there: bool, on: bool) -> Row {
+        let torrents = &self.a.torrents;
+        let (now, cache) = (&torrents.now.state, &torrents.now.cache);
+        let playing = *now != nuvio_engines::p2p::P2pStreamingState::Idle;
+        // Clearing starts the engine, which on Linux waits for the user to want it.
+        let offered = there && (on || !cfg!(target_os = "linux"));
+        let sized = |key: &str, bytes: u64| {
+            let size = crate::desktop::torrents::size(bytes);
+            fill(self.cx, key, &[Arg::Text(&size)])
+        };
+        let about = if !offered {
+            String::new()
+        } else if cache.is_clearing {
+            say(self.cx, "settings_p2p_clear_cache_clearing").into()
+        } else if playing {
+            say(self.cx, "settings_p2p_clear_cache_playback_active").into()
+        } else {
+            match torrents.cleared {
+                Some(None) => say(self.cx, "settings_p2p_clear_cache_failed").into(),
+                Some(Some(bytes)) => sized("settings_p2p_clear_cache_done", bytes),
+                None if !cache.has_measurement => {
+                    say(self.cx, "settings_p2p_clear_cache_usage_pending").into()
+                }
+                None => sized("settings_p2p_clear_cache_usage", cache.used_bytes),
+            }
+        };
+        let title = say(self.cx, "settings_p2p_clear_cache_title");
+        Row::open("torrent-cache", title, about, |v, cx| v.clear_torrent_cache(cx))
+            .enabled(offered && !cache.is_clearing && !playing)
     }
 }
 

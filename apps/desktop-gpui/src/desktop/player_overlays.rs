@@ -57,15 +57,18 @@ impl Player {
     /// Covers the player until its first picture. `None` for a file without a title.
     pub(crate) fn opening_overlay(&self, width: f32, height: f32, cx: &Context<Self>) -> Option<Div> {
         let playing = self.playing()?;
-        let message = self
-            .interface
-            .loading_status
-            .then_some(("player_loading_starting", "Starting stream…"));
+        let torrent = super::torrents::opening(playing.app, Some(&self.output.playback), cx);
+        let (said, progress) = torrent.unwrap_or_default();
+        let message = self.interface.loading_status.then(|| match said {
+            Some(said) => said.into(),
+            None => crate::locale::tr(cx, "player_loading_starting", "Starting stream…").into(),
+        });
         Some(streams::opening_scene(
             playing.meta,
             playing.app,
             (width, height),
             message,
+            progress,
             false,
             cx,
         ))

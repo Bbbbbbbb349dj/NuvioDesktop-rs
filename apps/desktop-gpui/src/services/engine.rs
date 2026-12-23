@@ -10,12 +10,15 @@ use nuvio_engines::p2p::{
     playback::{self, PlaybackLease},
 };
 use nuvio_storage::{Database, profile_setting_key};
+pub(crate) use playback::Activity;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Default)]
 pub struct EngineAccess {
     library: Option<PathBuf>,
     enabled: bool,
+    /// What the torrent engine does.
+    pub(crate) torrents: playback::Told,
     pub(crate) usenet: super::usenet::Access,
     pub(crate) servers: super::media_servers::Access,
 }
@@ -24,6 +27,7 @@ impl EngineAccess {
         Self {
             library: engine_library(),
             enabled: stored(db, profile).p2p_enabled,
+            torrents: Default::default(),
             usenet: super::usenet::Access::detect(db, profile),
             servers: Default::default(),
         }
@@ -159,6 +163,25 @@ impl Data {
         if !settings.p2p_enabled {
             return Err("Torrent playback is disabled for this profile.".into());
         }
+        let paths = self.torrent_paths(library)?;
+        let lease = playback::start(paths, settings, request, self.engines.torrents.clone())
+            .await
+            .map_err(|error| error.to_string())?;
+        // Never attach an addon's request headers to an engine capability URL.
+        Ok(Prepared {
+            url: lease.url().to_owned(),
+            file: None,
+            headers: vec![],
+            torrent: Some(lease),
+            usenet: None,
+            server: None,
+            link,
+        })
+    }
+}
+
+impl Data {
+    fn torrent_paths(&self, library: PathBuf) -> Result<playback::Paths> {
         let cache = dirs::cache_dir().ok_or("The app cache directory is unavailable.")?;
         let account = self
             .db
@@ -172,27 +195,24 @@ impl Data {
             .join("gpui-p2p")
             .join(account)
             .join(format!("profile-{}", self.profile));
-        let lease = playback::start(
-            playback::Paths {
-                library,
-                state: folder.join("state"),
-                cache: folder.join("cache"),
-            },
-            settings,
-            request,
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-        // Never attach an addon's request headers to an engine capability URL.
-        Ok(Prepared {
-            url: lease.url().to_owned(),
-            file: None,
-            headers: vec![],
-            torrent: Some(lease),
-            usenet: None,
-            server: None,
-            link,
+        Ok(playback::Paths {
+            library,
+            state: folder.join("state"),
+            cache: folder.join("cache"),
         })
+    }
+    /// `p2pClearCache`: how much the torrents' cache let go of.
+    pub(crate) async fn clear_torrent_cache(&self) -> Result<u64> {
+        let library = self.engines.library.clone();
+        let paths = self.torrent_paths(library.ok_or("The torrent engine is not installed.")?)?;
+        let settings = stored(&self.db, self.profile);
+        playback::clear_cache(paths, settings, self.engines.torrents.clone())
+            .await
+            .map_err(|error| error.to_string())
+    }
+    /// The user does not want to see what torrents do.
+    pub(crate) fn hides_torrent_stats(&self) -> bool {
+        stored(&self.db, self.profile).hide_torrent_stats
     }
 }
 

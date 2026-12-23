@@ -124,7 +124,8 @@ pub(super) fn overlay(a: &Desktop) -> Option<AnyElement> {
 
 /// The running action's indicator in the middle of the window, once it takes a moment.
 pub(super) fn busy(a: &Desktop) -> Option<Div> {
-    (a.loading && !shows_progress(a)).then(|| {
+    // A question it waits for is over it.
+    (a.loading && a.rewatch.is_none() && !shows_progress(a)).then(|| {
         div()
             .absolute()
             .inset_0()

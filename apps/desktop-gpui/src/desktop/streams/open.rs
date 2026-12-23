@@ -364,7 +364,7 @@ impl Player {
             ..Default::default()
         };
         let title = m.name.clone();
-        let opening = streams::Opening::of(&row);
+        let opening = streams::Opening::of(&row, &d);
         let played = row.clone();
         let preparing_from_streams = matches!(&self.app().page, Page::Streams {meta, video, ..}
             if meta.id == m.id && meta.kind == m.kind && *video == vid);
