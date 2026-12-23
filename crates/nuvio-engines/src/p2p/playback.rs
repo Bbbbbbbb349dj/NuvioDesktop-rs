@@ -373,6 +373,12 @@ impl Drop for Reading {
 pub struct Download {
     lease: PlaybackLease,
     reads: Arc<OnceLock<(Arc<Session>, String)>>,
+    hash: String,
+}
+/// Whether this torrent is being watched. Its downloads wait until it is closed.
+pub fn plays(info_hash: &str) -> bool {
+    let hash = canonical_p2p_info_hash(info_hash).ok();
+    hash.is_some() && lock(&OPEN).playing == hash
 }
 impl Download {
     pub fn url(&self) -> &str {
@@ -387,6 +393,18 @@ impl Download {
             seeds: stats.connected_seeds,
         })
     }
+    /// Another engine takes its place when the settings change, and this file ends there.
+    pub fn is_open(&self) -> bool {
+        let open = lock(&OPEN);
+        let now = open.session.as_ref();
+        self.reads
+            .get()
+            .zip(now)
+            .is_some_and(|((session, _), now)| Arc::ptr_eq(session, now))
+    }
+    pub fn plays(&self) -> bool {
+        lock(&OPEN).playing.as_ref() == Some(&self.hash)
+    }
 }
 
 /// `openDownloadStream`. A torrent that plays is not downloaded until it is closed.
@@ -399,7 +417,7 @@ pub async fn download(
     while lock(&OPEN).playing.as_ref() == Some(&torrent.hash) {
         tokio::time::sleep(TURN).await;
     }
-    let reads = Arc::new(OnceLock::new());
+    let (reads, hash) = (Arc::new(OnceLock::new()), torrent.hash.clone());
     let reading = reads.clone();
     let prepare = move |cancelled: &AtomicBool| {
         let cancelled = || cancelled.load(Ordering::Acquire);
@@ -420,7 +438,7 @@ pub async fn download(
         ))
     };
     let lease = start_worker(prepare, PLAYBACK_PREPARATION_LIMIT).await?;
-    Ok(Download { lease, reads })
+    Ok(Download { lease, reads, hash })
 }
 
 fn open_engine(paths: &Paths, settings: &P2pSettings) -> Result<P2pEngineHandle, Error> {

@@ -348,7 +348,18 @@ impl View<'_, '_> {
     fn active(&self, item: &DownloadItem, of_series: bool) -> Stateful<Div> {
         let cx = self.cx;
         let failed = item.status == DownloadStatus::Failed;
-        let status = active_status(item, self.a.download_queue.speed(item), cx);
+        let torrent = self.a.download_queue.torrent(item);
+        // It stands still for as long as the same torrent is being watched.
+        let watched = torrent == Some(Torrent::Playing) && item.status == DownloadStatus::Downloading;
+        let status = if watched {
+            let still = DownloadItem {
+                status: DownloadStatus::Paused,
+                ..item.clone()
+            };
+            active_status(&still, None, cx)
+        } else {
+            active_status(item, self.a.download_queue.speed(item), cx)
+        };
         let (title, label) = if of_series {
             (episode_title(item, cx), None)
         } else {
@@ -359,9 +370,9 @@ impl View<'_, '_> {
             .children(label.map(|label| small(label, 0xb9bec6)))
             .child(small(status, if failed { DANGER } else { dialog::MUTED }))
             .when(
-                item.torrent_source.is_some() && item.status == DownloadStatus::Downloading,
+                item.torrent_source.is_some() && item.status == DownloadStatus::Downloading && !watched,
                 |lines| {
-                    let torrent = torrent_status(self.a.download_queue.torrent(item), cx);
+                    let torrent = torrent_status(torrent, cx);
                     lines.child(small(torrent, dialog::MUTED))
                 },
             );

@@ -73,6 +73,8 @@ pub(crate) struct Seen {
 pub(crate) enum Torrent {
     /// Another file of it goes first.
     Waiting,
+    /// It is being watched, and goes on when that is over.
+    Playing,
     From(Peers),
 }
 
@@ -377,15 +379,27 @@ impl Downloads {
         let partial = self.0.root.join(format!("{}.part", item.file_name));
         loop {
             let before = partial_length(&partial);
+            let waits = async {
+                loop {
+                    if nuvio_engines::p2p::playback::plays(&torrent.info_hash) {
+                        self.torrent_is(&item.id, Some(Torrent::Playing));
+                    }
+                    tokio::time::sleep(PEERS).await;
+                }
+            };
             let file = tokio::select! {
                 biased;
                 () = pause.requested() => return Err(TransferError::Paused),
                 file = self.0.data.open_torrent(torrent) => file.map_err(TransferError::Fatal)?,
+                () = waits => unreachable!(),
             };
+            // Until its engine is no longer the one in use.
             let looks = async {
-                loop {
+                while file.is_open() {
                     let asked = file.clone();
-                    if let Ok(Some(peers)) = tokio::task::spawn_blocking(move || asked.peers()).await {
+                    if file.plays() {
+                        self.torrent_is(&item.id, Some(Torrent::Playing));
+                    } else if let Ok(Some(peers)) = tokio::task::spawn_blocking(move || asked.peers()).await {
                         self.torrent_is(&item.id, Some(Torrent::From(peers)));
                     }
                     tokio::time::sleep(PEERS).await;
@@ -393,7 +407,10 @@ impl Downloads {
             };
             let ended = tokio::select! {
                 ended = self.transfer(item, Some(file.url()), pause) => ended,
-                () = looks => unreachable!(),
+                () = looks => {
+                    self.torrent_is(&item.id, None);
+                    continue;
+                }
             };
             match ended {
                 Err(TransferError::Paused) => return Err(TransferError::Paused),

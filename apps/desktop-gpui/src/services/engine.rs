@@ -36,6 +36,14 @@ pub(crate) type MadeUp = Arc<dyn Fn(&DownloadTorrentSource) -> Result<Arc<dyn To
 pub(crate) trait TorrentFile: Send + Sync {
     fn url(&self) -> &str;
     fn peers(&self) -> Option<Peers>;
+    /// The engine that serves it is still the one in use.
+    fn is_open(&self) -> bool {
+        true
+    }
+    /// The same torrent is being watched, which goes first.
+    fn plays(&self) -> bool {
+        false
+    }
 }
 impl TorrentFile for playback::Download {
     fn url(&self) -> &str {
@@ -43,6 +51,12 @@ impl TorrentFile for playback::Download {
     }
     fn peers(&self) -> Option<Peers> {
         self.peers()
+    }
+    fn is_open(&self) -> bool {
+        self.is_open()
+    }
+    fn plays(&self) -> bool {
+        self.plays()
     }
 }
 impl EngineAccess {
