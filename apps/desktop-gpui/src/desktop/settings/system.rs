@@ -187,6 +187,7 @@ pub(super) fn advanced(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         a,
         cx,
     ))
+    .child(older::section(a, cx))
 }
 
 impl Player {

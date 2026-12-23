@@ -34,6 +34,7 @@ mod menus;
 #[path = "meta_layout.rs"]
 mod meta_layout;
 mod metadata;
+mod older;
 mod outside;
 mod pieces;
 mod playback;
@@ -59,6 +60,7 @@ pub(super) struct Screen {
     pub(super) addons: addons::Ui,
     pub(super) stream_appearance: Option<StreamAppearance>,
     watching_cleared: bool,
+    older: older::Ui,
     discord_allowed: Option<bool>,
     pub(super) trackers: trackers::Ui,
     pub(super) controls: controls::Ui,
@@ -609,6 +611,7 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
         }
         "Advanced" => {
             a.native_settings.watching_cleared = false;
+            a.native_settings.older.opened();
             a.native_settings.discord_allowed = None;
             view.job(
                 async move {
