@@ -95,6 +95,7 @@ pub(super) struct PageState {
     provider: Option<String>,
     /// The result the player has open, or had last.
     pub(super) playing: Option<StreamItem>,
+    pub(super) opened: Option<failed_source::Opened>,
     pub(super) badges: player_badges::PlayerBadges,
     /// Playback started by itself, so Back from it does not stop at the list.
     replaced: bool,

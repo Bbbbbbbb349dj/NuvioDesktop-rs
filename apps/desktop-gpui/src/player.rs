@@ -3,6 +3,7 @@
 mod frame_delivery;
 #[cfg(any(windows, test))]
 mod runtime_discovery;
+mod user_agent;
 pub use frame_delivery::Receiver as OutputReceiver;
 use frame_delivery::{Delivery, Policy};
 
@@ -20,6 +21,7 @@ use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use nuvio_core::{PlayerInitConfig, PlayerPlaybackSnapshot};
 use nuvio_gpui_tracking::{SubtitlePanel, Subtitles};
+use nuvio_player::mpv_errors::{MpvErrorLog, mpv_http_status_code};
 use nuvio_player::mpv_ffi::{self, MPV_END_FILE_REASON_ERROR, MpvEvent};
 use nuvio_player::mpv_session::{MpvOptionsProfile, MpvSession, SoftwareRenderer};
 use nuvio_player::{chapters, next_episode::SkipInterval, skip_sources::chapter_skip_intervals};
@@ -345,6 +347,8 @@ pub struct Output {
     pub surface: Option<[i32; 2]>,
     pub playback: Arc<PlayerPlaybackSnapshot>,
     pub error: Option<&'static str>,
+    /// Why the source ended, when it is the source that failed.
+    pub broken: Option<Arc<Broken>>,
     pub video: Arc<video_diagnostics::VideoDiagnostics>,
     /// What the badges are matched against.
     pub media: Arc<nuvio_core::player_media_info::PlayerMediaInfo>,
@@ -352,6 +356,13 @@ pub struct Output {
     pub video_bitrate: Option<i32>,
     pub skip_intervals: Arc<[SkipInterval]>,
     pub chapters: Arc<[chapters::PlayerChapter]>,
+}
+
+/// What libmpv said of a source it gave up on. No address is in it.
+#[derive(Debug, PartialEq)]
+pub struct Broken {
+    pub code: i32,
+    pub log: Option<String>,
 }
 
 impl Output {
@@ -786,9 +797,23 @@ fn open_with_delivery(
     ))
 }
 
+/// How many of libmpv's lines are read once a source ended.
+const MOST_LINES: usize = 500;
+fn note(log: &mut MpvErrorLog, event: &MpvEvent) {
+    if let MpvEvent::LogMessage {
+        prefix,
+        text,
+        log_level,
+        ..
+    } = event
+    {
+        log.on_log(prefix, *log_level, text.trim_end());
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn play(
-    cfg: PlayerInitConfig,
+    mut cfg: PlayerInitConfig,
     mut track_preferences: Option<TrackPreferences>,
     // Released after the session, which draws into it.
     surface: Option<Arc<VideoSurface>>,
@@ -856,6 +881,7 @@ fn play(
     } else if without_hwdec {
         profile.extra_options.push(("hwdec".into(), "no".into()));
     }
+    let mut asked = user_agent::Asked::of(&mut cfg);
     let session = match &surface {
         Some(surface) => MpvSession::prepare_window(api, surface.id(), &cfg, &profile),
         None => MpvSession::prepare_render(api, &cfg, &profile),
@@ -992,6 +1018,7 @@ fn play(
             let mut base_speed = None;
             let mut active_hold = 0;
             let mut resize_mode = None;
+            let mut log = MpvErrorLog::default();
             loop {
                 // Bound a drain so sustained input cannot starve the decoder event loop.
                 for _ in 0..16 {
@@ -1072,6 +1099,7 @@ fn play(
                     return Ok(());
                 };
                 session.handle_event(&event);
+                note(&mut log, &event);
                 if matches!(event, MpvEvent::FileLoaded) {
                     if let Some(prefs) = track_preferences.as_ref() {
                         if subtitles.is_none() {
@@ -1109,8 +1137,29 @@ fn play(
                     MpvEvent::Shutdown => return Err("The player shut down."),
                     MpvEvent::EndFile {
                         reason: MPV_END_FILE_REASON_ERROR,
-                        ..
-                    } => return Err("Could not play this file or stream."),
+                        error: code,
+                    } => {
+                        // What it says of it comes after the end itself.
+                        for _ in 0..MOST_LINES {
+                            match session.wait_event(0.) {
+                                None | Some(MpvEvent::None) => break,
+                                Some(event) => note(&mut log, &event),
+                            }
+                        }
+                        let status = mpv_http_status_code(log.log_line());
+                        if let Some(asked) = &mut asked
+                            && asked.turned_away(status, &mut cfg)
+                        {
+                            let at = session.position_ms().max(cfg.initial_position_ms);
+                            log.clear();
+                            session.set_headers(&cfg.header_lines);
+                            session.load_source(&cfg.source_url, at, cfg.initial_progress_fraction);
+                            continue;
+                        }
+                        let log = log.log_line().map(str::to_owned);
+                        output.send_modify(|out| out.broken = Some(Arc::new(Broken { code, log })));
+                        return Err("Could not play this file or stream.");
+                    }
                     MpvEvent::VideoReconfig | MpvEvent::FileLoaded => {
                         let (w, h) = session.video_size();
                         display_size = [w, h];
@@ -1126,6 +1175,9 @@ fn play(
                         });
                     }
                     MpvEvent::PlaybackRestart => {
+                        if let Some(asked) = &mut asked {
+                            asked.plays(&cfg);
+                        }
                         if diagnostics {
                             eprintln!(
                                 "Playback at {} ms, source {:?}, hwdec-current={}",

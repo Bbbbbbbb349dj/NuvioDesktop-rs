@@ -5,6 +5,7 @@ use nuvio_core::{
     downloads::DownloadTorrentSource,
     paths::{HostOs, app_dir},
     streams::{StreamItem, sanitize_playback_headers},
+    ui_text::marker_with,
 };
 use nuvio_engines::p2p::{
     P2pSettings, P2pStreamRequest, canonical_p2p_info_hash,
@@ -190,7 +191,7 @@ impl Data {
         let paths = self.torrent_paths(library)?;
         let lease = playback::start(paths, settings, request, self.engines.torrents.clone())
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| marker_with("player_error_failed_start_torrent", &[&error.to_string()]))?;
         // Never attach an addon's request headers to an engine capability URL.
         Ok(Prepared {
             url: lease.url().to_owned(),

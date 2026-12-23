@@ -120,6 +120,19 @@ impl Player {
         }
     }
 
+    pub(super) fn opens_kept_link(&mut self) -> bool {
+        self.app().auto_stream.as_ref().is_some_and(|run| run.kept)
+    }
+    /// The start that is under way opens this next. `false` when there is none.
+    pub(super) fn put_first(&mut self, row: &StreamItem) -> bool {
+        let Some(run) = self.app().auto_stream.as_mut() else {
+            return false;
+        };
+        run.kept = false;
+        run.rows.push_front(row.clone());
+        true
+    }
+
     /// P2P was allowed for the torrent this start was waiting on.
     pub(super) fn retry_auto_stream(&mut self, row: StreamItem, cx: &mut Context<Self>) {
         if let Some(run) = self.app().auto_stream.as_mut() {
@@ -196,7 +209,7 @@ impl Player {
             return;
         }
         let Some(row) = run.rows.pop_front() else {
-            self.app().notice = failure;
+            self.app().notice = failure.map(|why| crate::locale_format::message(cx, &why));
             cx.notify();
             return;
         };

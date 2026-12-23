@@ -29,6 +29,7 @@ mod drag_scroll;
 mod dropdown;
 mod edit;
 mod external_player;
+mod failed_source;
 mod fling;
 mod focus;
 mod hero_fade;
@@ -353,6 +354,7 @@ pub struct Desktop {
     stream_groups: Vec<services::stream_search::Group>,
     /// What the torrent engine does.
     pub(crate) torrents: torrents::Torrents,
+    pub(crate) trouble: failed_source::Trouble,
     /// "Start a rewatch?" is open.
     rewatch: Option<gpui::FocusHandle>,
     stream_search: Option<gpui::Task<()>>,
@@ -496,6 +498,7 @@ impl Desktop {
             stream_results: Default::default(),
             stream_groups: Vec::new(),
             torrents: Default::default(),
+            trouble: Default::default(),
             rewatch: None,
             stream_search: None,
             stream_fetch: Default::default(),
@@ -672,7 +675,7 @@ impl Player {
                 a.job = None;
                 match out {
                     Ok(Ok(value)) => done(v, value, cx),
-                    Ok(Err(e)) => a.notice = Some(e),
+                    Ok(Err(e)) => a.notice = Some(crate::locale_format::message(cx, &e)),
                     Err(_) => a.notice = Some("The operation was interrupted. Try again.".into()),
                 }
                 cx.notify();

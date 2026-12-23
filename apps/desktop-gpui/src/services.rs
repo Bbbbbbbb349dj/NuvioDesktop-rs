@@ -13,6 +13,7 @@ pub(crate) mod details;
 pub(crate) mod downloads;
 pub(crate) mod engine;
 pub(crate) mod external_player;
+pub(crate) mod fresh_link;
 pub(crate) mod home;
 pub(crate) mod last_link;
 pub(crate) mod library;

@@ -1078,6 +1078,14 @@ impl MpvSession {
         });
     }
 
+    /// What the next [`Self::load_source`] sends with its requests.
+    pub fn set_headers(&self, lines: &[String]) {
+        let lines = escape_header_lines(lines);
+        self.with(|handle| {
+            let _ = handle.set_property_string("http-header-fields", &lines);
+        });
+    }
+
     /// `loadfile` for a player that opened without a source, at `start_ms` or else at
     /// `start_fraction` of the duration.
     pub fn load_source(&self, url: &str, start_ms: i64, start_fraction: Option<f32>) {

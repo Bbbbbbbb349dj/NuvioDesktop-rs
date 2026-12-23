@@ -449,10 +449,18 @@ impl Player {
                             return;
                         }
                         Err(error) => {
-                            v.app().notice = Some(error);
+                            v.app().notice = Some(crate::locale_format::message(cx, &error));
                             return;
                         }
                     };
+                let own_link = prepared.file.is_none()
+                    && prepared.torrent.is_none()
+                    && prepared.usenet.is_none()
+                    && prepared.server.is_none();
+                let opened = own_link.then(|| failed_source::Opened {
+                    url: prepared.url.clone(),
+                    kept: automatic && v.opens_kept_link(),
+                });
                 // The host's own stream is not this profile's to come back to.
                 let shared = v.app().party.is_shared(&played);
                 if let Some(link) = prepared.link.clone().filter(|_| !shared) {
@@ -504,6 +512,7 @@ impl Player {
                 let a = v.app();
                 a.stream_page.replaced |= auto_stream.as_ref().is_some_and(|run| run.replaces);
                 a.stream_page.playing = Some(played);
+                a.stream_page.opened = opened;
                 a.auto_stream = auto_stream;
                 if automatic && v.commands.is_none() {
                     v.attempt_auto_stream(None, cx);

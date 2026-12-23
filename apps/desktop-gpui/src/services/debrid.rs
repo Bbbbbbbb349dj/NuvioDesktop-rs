@@ -1,7 +1,7 @@
 //! Debrid accounts behind stream results: which torrents the account already holds, and the link
 //! a chosen result plays from. Keys and links stay in this module and the player, never in the UI.
 use super::{Data, Result};
-use nuvio_core::streams::StreamItem;
+use nuvio_core::{streams::StreamItem, ui_text::marker};
 use nuvio_engines::debrid::{
     direct_resolver::{DirectDebridPlayableResult, DirectDebridPlaybackResolver},
     provider_apis::DebridProviderApis,
@@ -173,18 +173,35 @@ impl Data {
         season: Option<i32>,
         episode: Option<i32>,
     ) -> Result<StreamItem> {
+        self.resolve(row, season, episode, false).await
+    }
+    /// The same without what was answered before.
+    pub(super) async fn resolve_debrid_again(
+        &self,
+        row: &StreamItem,
+        season: Option<i32>,
+        episode: Option<i32>,
+    ) -> Result<StreamItem> {
+        self.resolve(row, season, episode, true).await
+    }
+    async fn resolve(
+        &self,
+        row: &StreamItem,
+        season: Option<i32>,
+        episode: Option<i32>,
+        again: bool,
+    ) -> Result<StreamItem> {
         let settings = self.debrid_settings();
         let result = self
             .debrid
             .resolver
-            .resolve_to_playable_stream(&settings, row, season, episode, false)
+            .resolve_to_playable_stream(&settings, row, season, episode, again)
             .await;
         match result {
             DirectDebridPlayableResult::Success { stream } => Ok(*stream),
-            other => Err(other
-                .toast_message()
-                .unwrap_or("The debrid service could not open this result.")
-                .into()),
+            other => Err(marker(
+                other.toast_message_key().unwrap_or("debrid_resolve_failed"),
+            )),
         }
     }
 }

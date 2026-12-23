@@ -159,7 +159,34 @@ pub struct Opened {
     pub current: StreamItem,
 }
 
+/// What follows a release that broke while it played.
+pub enum Broke {
+    /// Where the next one is.
+    Next(String),
+    Over(OpenFailure),
+    Nothing,
+}
+
 impl Usenet<'_> {
+    /// `usenet_after_error`: the engine says why, and the automatic choice that played it goes on.
+    pub async fn broke(&self, url: &str, (season, episode): (Option<i32>, Option<i32>)) -> Broke {
+        let why = platform::probe_failure_kind(url).await;
+        if let Some(platform) = platform::shared() {
+            platform.on_playback_failure(url, why.as_deref());
+        }
+        if why.is_none() {
+            return Broke::Nothing;
+        }
+        let app = &shared().app;
+        match platform::next_release_after_playback_failure(app, &self.0.api, url, season, episode).await {
+            platform::PlayerFallback::Next(next) => match next.url {
+                Some(url) => Broke::Next(url),
+                None => Broke::Nothing,
+            },
+            platform::PlayerFallback::Exhausted(failure) => Broke::Over(failure),
+            platform::PlayerFallback::NotApplicable => Broke::Nothing,
+        }
+    }
     fn shell(&self) -> crate::State<'static, Shell> {
         shared().app.state()
     }

@@ -510,7 +510,10 @@ impl Player {
             self.close_pip(cx);
         }
         self.record_snapshot(false);
-        self.observe_auto_stream(cx);
+        if !self.observe_failure(cx) {
+            self.observe_auto_stream(cx);
+            self.forget_failed_link();
+        }
         self.party_snapshot();
         self.update_auto_next(cx);
         self.match_player_badges(cx);
@@ -530,6 +533,9 @@ impl Player {
         self.normal_player_departure();
         self.record_snapshot(true);
         self.clear_auto_stream();
+        if let Some(a) = self.desktop.as_mut() {
+            a.trouble.over();
+        }
         self.clear_party_media(cx);
         self.reset_auto_next();
         self.local_sync.cancel();

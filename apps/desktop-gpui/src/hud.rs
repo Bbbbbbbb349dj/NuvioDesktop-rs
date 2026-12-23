@@ -236,7 +236,7 @@ impl Player {
     // controls.css: playback-error, playback-error-content, -title, -message, -action.
     // The full-window surface is modal; a stale frame may remain dimly visible,
     // just as it does behind the release overlay. Never show the original locator.
-    fn playback_error(&self, message: &'static str, width: f32, cx: &Context<Self>) -> Div {
+    fn playback_error(&self, message: String, width: f32, cx: &Context<Self>) -> Div {
         let heading = (width * 0.04).clamp(32., 42.);
         let available = (width - 64.).max(0.);
         let back = crate::locale::tr(cx, "compose_player_go_back", "Go back");
@@ -973,9 +973,7 @@ impl Render for Player {
             nuvio_core::ResizeMode::Zoom | nuvio_core::ResizeMode::Fill => ObjectFit::Cover,
             nuvio_core::ResizeMode::Stretch => ObjectFit::Fill,
         };
-        if let Some(message) = self.output.error
-            && !detached
-        {
+        if !detached && let Some(message) = self.failure(cx) {
             return root
                 .when_some(self.output.frame.clone(), |root, frame| {
                     root.child(img(frame).absolute().size_full().object_fit(fit))

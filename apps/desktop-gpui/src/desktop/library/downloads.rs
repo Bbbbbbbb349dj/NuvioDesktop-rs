@@ -236,7 +236,7 @@ impl Player {
             let _ = this.update(cx, |v, cx| {
                 let said = match added {
                     Ok(added) => said(added, cx).to_owned(),
-                    Err(why) => why,
+                    Err(why) => crate::locale_format::message(cx, &why),
                 };
                 v.app().notify(said);
                 cx.notify();

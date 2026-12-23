@@ -181,6 +181,18 @@ mod tests {
             serde_json::from_slice(&std::fs::read(english).unwrap()).unwrap();
         let mut source = String::new();
         sources(&root.join("src"), &mut source);
+        // What the shared code says names its texts as well (`nuvio_core::ui_text`).
+        let mut shared = Vec::new();
+        for entry in std::fs::read_dir(root.join("../../crates")).unwrap() {
+            let mut code = String::new();
+            sources(&entry.unwrap().path().join("src"), &mut code);
+            shared.push(code);
+        }
+        for name in ["usenet_platform.rs", "servers.rs", "party.rs"] {
+            let file = root.join("../desktop/src-tauri/src").join(name);
+            shared.push(std::fs::read_to_string(file).unwrap());
+        }
+        source.extend(shared);
         let missing: std::collections::BTreeSet<_> = source
             .split('"')
             .filter(|word| word.contains('_'))

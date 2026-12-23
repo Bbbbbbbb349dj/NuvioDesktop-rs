@@ -24,7 +24,7 @@ mod schedule;
 pub use schedule::Schedule;
 mod news;
 pub use news::{
-    FallbackReason, OpenFailure, Opened, TunePhase, TuneProgress, Usenet, end_usenet, install_usenet,
+    Broke, FallbackReason, OpenFailure, Opened, TunePhase, TuneProgress, Usenet, end_usenet, install_usenet,
     release_usenet, stop_tuning, tuning, usenet_in_front, usenet_plays,
 };
 mod plugin;

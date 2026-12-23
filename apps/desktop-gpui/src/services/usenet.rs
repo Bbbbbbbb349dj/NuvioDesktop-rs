@@ -19,7 +19,7 @@ use nuvio_engines::usenet::{
     service::UsenetGroup,
     streams::{BUILT_IN_USENET_GROUP_ID, BUILT_IN_USENET_GROUP_NAME, can_search},
 };
-use nuvio_gpui_tracking::{FallbackReason, OpenFailure};
+use nuvio_gpui_tracking::{Broke, FallbackReason, OpenFailure};
 use nuvio_storage::Database;
 use std::{
     collections::VecDeque,
@@ -44,6 +44,17 @@ pub struct Access {
     ready: Arc<AtomicBool>,
     /// What is said while the next release is tried.
     attempt: Arc<Mutex<Option<String>>>,
+    /// Opened in the place of a release that broke, for the row that played it.
+    next: Arc<Mutex<Option<(StreamItem, Lease)>>>,
+}
+/// What there is after a release that broke while it played.
+pub(crate) enum After {
+    /// The next one is open, and the same row plays it.
+    Next,
+    /// No other one opened.
+    Over(String),
+    /// It is not one of an automatic choice, or its engine does not give up on it.
+    Nothing,
 }
 
 #[derive(Clone)]
@@ -450,6 +461,10 @@ impl Data {
         if !access.installed() {
             return Err("The Usenet engine is not installed.".into());
         }
+        let next = access.next.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some((_, lease)) = next.filter(|(of, _)| of.stream_type == row.stream_type) {
+            return Ok(lease);
+        }
         let config = sources(self)?
             .filter(|c| c.ready() && c.first_use_accepted)
             .ok_or("Configure an enabled Usenet provider and indexer for this profile first.")?;
@@ -477,6 +492,28 @@ impl Data {
             return Err("The Usenet engine did not provide a valid local playback route.".into());
         }
         Ok(lease)
+    }
+
+    /// `usenet_after_error`: asks the engine why `url` broke, and opens the release after it.
+    pub(crate) async fn next_usenet(
+        &self,
+        row: &StreamItem,
+        url: &str,
+        numbers: (Option<i32>, Option<i32>),
+    ) -> After {
+        match self.tracking().usenet().broke(url, numbers).await {
+            Broke::Next(url) => {
+                let lease = Lease { url };
+                if !engine_urls::is_session(&lease.url) {
+                    return After::Nothing;
+                }
+                let next = &self.engines.usenet.next;
+                *next.lock().unwrap_or_else(PoisonError::into_inner) = Some((row.clone(), lease));
+                After::Next
+            }
+            Broke::Over(failure) => After::Over(failure_text(&failure)),
+            Broke::Nothing => After::Nothing,
+        }
     }
 
     /// `usenetPrefetchFirst`: opens the first listed release ahead, where the user wants that, so
