@@ -88,6 +88,10 @@ inherits = "release"
 codegen-units = 1
 lto = "thin"
 strip = "debuginfo"
+# The app is by far the largest crate, and in one piece only one core works on it for most of the build.
+# In four it does the same work per frame.
+[profile.dist.package.nuvio-gpui]
+codegen-units = 4
 
 # GPUI 0.3 draws behind the child windows of its window on Windows. The player needs the opposite:
 # `vendor/gpui_renderer_d3d11/README.md`.

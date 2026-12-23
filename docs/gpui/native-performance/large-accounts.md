@@ -69,3 +69,7 @@ Measured and left as it is:
 - `lto = "thin"` with one codegen unit, as the release is built: 11 % less time per frame and an
   executable 8 % smaller, for a build of 10 minutes instead of 4. It is the profile `dist`
   (`cargo build --profile dist --locked`), for builds that are given to others.
+- The app itself in several pieces, which took one core 8 of those 10 minutes: 3.5 minutes in four
+  pieces and 5 in sixteen on a busier computer. Main thread for 10 s of scrolling, eight times each:
+  2,252 ms in one piece, 2,211 in four, 2,338 in sixteen. **Four are kept.** The crates it depends on take
+  3 of the 10 minutes, so a cache of them saves less than that.
