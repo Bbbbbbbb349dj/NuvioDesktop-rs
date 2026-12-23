@@ -995,6 +995,46 @@ mod profiles {
         assert_eq!(profiles[0]["name"], "Profile 1");
     }
 
+    /// The list was read when the app started. Another device renamed one profile since, and deleted
+    /// another.
+    #[tokio::test]
+    #[ignore = "GAW-08: the list read at the start replaces the one of the account"]
+    async fn editing_a_profile_leaves_what_another_device_did_to_the_others() {
+        let server = MockServer::start().await;
+        let accounts = accounts(&server);
+        login(&server, &accounts, false).await;
+        let pull = || Mock::given(method("POST")).and(path("/rest/v1/rpc/sync_pull_profiles"));
+        let profiles = [1, 2, 3].map(|index| remote_profile(index, false, "a"));
+        pull()
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!(profiles)))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        accounts.pull_profiles().await.unwrap();
+        let mut renamed = remote_profile(2, false, "b");
+        renamed["name"] = json!("Renamed elsewhere");
+        let now = json!([remote_profile(1, false, "a"), renamed]);
+        pull()
+            .respond_with(ResponseTemplate::new(200).set_body_json(now))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/rest/v1/rpc/sync_push_profiles"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        accounts.save_profile(draft(Some(1), "Mine")).await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let push = requests
+            .iter()
+            .find(|request| request.url.path().ends_with("sync_push_profiles"))
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&push.body).unwrap();
+        let sent = body["p_profiles"].as_array().unwrap().iter();
+        let names: Vec<_> = sent.map(|profile| profile["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Mine", "Renamed elsewhere"]);
+    }
+
     #[tokio::test]
     async fn online_unlock_caches_the_pin_for_offline_use_until_the_profile_changes() {
         let server = MockServer::start().await;
