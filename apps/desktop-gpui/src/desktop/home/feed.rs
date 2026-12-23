@@ -281,21 +281,19 @@ impl Player {
         let a = self.app();
         let Some(data) = a.data.clone() else { return };
         let home = &mut a.home;
-        let mut collections: Vec<_> = a
-            .home_collections
-            .iter()
-            .filter(|c| !c.folders.is_empty())
-            .cloned()
-            .collect();
-        let place = |c: &nuvio_core::collections::Collection| {
+        let filled = a.home_collections.iter().filter(|c| !c.folders.is_empty());
+        let mut collections: Vec<_> = filled.collect();
+        let place = |c: &&nuvio_core::collections::Collection| {
             let key = format!("collection_{}", c.id);
             home.catalog_order
                 .iter()
                 .position(|k| *k == key)
                 .unwrap_or(usize::MAX)
         };
-        collections.sort_by_key(place);
-        if collections.is_empty() {
+        collections.sort_by_cached_key(place);
+        // An account can have thousands of sources, so what is known goes by the few that count.
+        let sources = services::home::hero_sources(collections.into_iter());
+        if sources.is_empty() {
             home.feed.from_collections = None;
             self.set_home_slides(Vec::new(), cx);
             return;
@@ -303,7 +301,7 @@ impl Player {
         let key = format!(
             "{}|{}",
             home.settings.hide_unreleased_content,
-            serde_json::to_string(&collections).unwrap_or_default()
+            serde_json::to_string(&sources).unwrap_or_default()
         );
         if let Some((known, items)) = &home.feed.from_collections
             && *known == key
@@ -315,7 +313,7 @@ impl Player {
         home.feed.from_collections = Some((key.clone(), Vec::new()));
         self.set_home_slides(Vec::new(), cx);
         let settings = self.app().home.settings.clone();
-        let work = rt().spawn(data.collection_hero(collections, settings));
+        let work = rt().spawn(data.collection_hero(sources, settings));
         cx.spawn(async move |this, cx| {
             let items = work.await.unwrap_or_default();
             let _ = this.update(cx, |v, cx| {

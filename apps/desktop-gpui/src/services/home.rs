@@ -2,7 +2,10 @@
 use super::{Catalog, Data, Rail, Result, err, now, settings};
 use futures::{StreamExt, stream};
 use nuvio_core::{
-    collections::Collection, home_catalog::HomeCatalogSettings, meta::MetaPreview, poster::PosterCardStyle,
+    collections::{Collection, CollectionSource},
+    home_catalog::HomeCatalogSettings,
+    meta::MetaPreview,
+    poster::PosterCardStyle,
 };
 use std::{collections::HashSet, hash::Hasher, sync::Arc};
 use tokio::sync::mpsc::Sender;
@@ -112,6 +115,15 @@ pub(crate) fn custom_title(rail: &Rail, s: &HomeCatalogSettings) -> Option<Strin
     let title = s.items.iter().find(|p| p.key == key)?.custom_title.trim();
     (!title.is_empty()).then(|| title.to_owned())
 }
+/// The first few sources of these collections, which the featured titles come from.
+pub(crate) fn hero_sources<'a>(collections: impl Iterator<Item = &'a Collection>) -> Vec<CollectionSource> {
+    collections
+        .flat_map(|collection| &collection.folders)
+        .flat_map(|folder| folder.resolved_sources())
+        .take(COLLECTION_SOURCE_LIMIT)
+        .collect()
+}
+
 impl Data {
     pub(crate) fn home_trailer_links(&self) -> Result<bool> {
         let v = self
@@ -258,15 +270,9 @@ impl Data {
     /// Featured titles from the collections, for a Home whose own catalogs offer none.
     pub(crate) async fn collection_hero(
         self,
-        collections: Vec<Collection>,
+        sources: Vec<CollectionSource>,
         settings: HomeCatalogSettings,
     ) -> Vec<MetaPreview> {
-        let sources: Vec<_> = collections
-            .iter()
-            .flat_map(|collection| &collection.folders)
-            .flat_map(|folder| folder.resolved_sources())
-            .take(COLLECTION_SOURCE_LIMIT)
-            .collect();
         let results = stream::iter(sources.into_iter().map(|source| {
             let (d, settings) = (&self, &settings);
             async move {
@@ -437,7 +443,8 @@ pub(crate) mod fixture {
         let spec = data.native_home_spec().unwrap();
         assert!(spec.definitions.is_empty());
         assert_eq!(spec.collections.len(), 1);
-        let items = data.collection_hero(spec.collections, spec.settings).await;
+        let sources = hero_sources(spec.collections.iter());
+        let items = data.collection_hero(sources, spec.settings).await;
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].name, "Collection artwork");
         reply.join().unwrap();
