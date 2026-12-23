@@ -584,7 +584,7 @@ impl Player {
 
     /// Tells the room where the player is. It looks four times a second.
     pub(crate) fn party_snapshot(&mut self) {
-        let snapshot = (*self.output.playback).clone();
+        let snapshot = self.output.playback.clone();
         let picture = self.output.picture().is_some();
         let failed = self.output.error.is_some();
         let Some(party) = self.desktop.as_mut().map(|a| &mut a.party) else {

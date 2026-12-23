@@ -109,7 +109,7 @@ mod player_host {
             let playing = lock(&self.playing);
             playing
                 .as_ref()
-                .map(|playing| (playing.snapshot.clone(), playing.loaded))
+                .map(|playing| ((*playing.snapshot).clone(), playing.loaded))
         }
         pub fn party_current_media(&self) -> Option<PartyMedia> {
             lock(&self.playing).as_ref()?.media.clone()

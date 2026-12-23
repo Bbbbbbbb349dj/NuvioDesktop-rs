@@ -557,8 +557,63 @@ pub struct MpvSession {
     subtitle: Mutex<SubtitleState>,
     audio_error_seen: AtomicBool,
     played: Mutex<PlayedPosition>,
+    tracks: Mutex<TrackList>,
     /// `PlayerInitConfig::trusted_unc_roots` (fix review RSEC-01).
     trusted_unc_roots: Vec<String>,
+}
+
+/// What `track-list` said last, and the tracks in it.
+#[derive(Default)]
+struct TrackList {
+    said: String,
+    audio: Vec<MpvTrack>,
+    subtitles: Vec<MpvTrack>,
+}
+
+/// A track as mpv lists it. It leaves out what it does not know.
+#[derive(Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+struct ListedTrack {
+    #[serde(rename = "type")]
+    kind: String,
+    id: i64,
+    title: String,
+    lang: String,
+    codec: String,
+    decoder_desc: String,
+    demux_channels: String,
+    demux_channel_count: i64,
+    selected: bool,
+    forced: bool,
+    external: bool,
+}
+
+/// The tracks of one kind, in their order.
+fn labelled(kind: &str, listed: &[ListedTrack]) -> Vec<MpvTrack> {
+    let mine = listed.iter().filter(|track| track.kind == kind);
+    let track = |(index, track): (i32, &ListedTrack)| {
+        let (language, codec) = (track.lang.trim(), track.codec.trim());
+        MpvTrack {
+            index,
+            id: track.id.to_string(),
+            label: format_track_title(
+                kind,
+                index,
+                track.title.trim(),
+                language,
+                codec,
+                track.decoder_desc.trim(),
+                track.demux_channels.trim(),
+                track.demux_channel_count,
+            ),
+            language: language.to_owned(),
+            codec: codec.to_owned(),
+            selected: track.selected,
+            forced: track.forced,
+            external: track.external,
+        }
+    };
+    (0..).zip(mine).map(track).collect()
 }
 
 impl std::fmt::Debug for MpvSession {
@@ -670,6 +725,7 @@ impl MpvSession {
             played: Mutex::new(PlayedPosition::starting_at(seconds_to_ms(
                 cfg.start_seconds().unwrap_or(0.0),
             ))),
+            tracks: Mutex::default(),
             trusted_unc_roots: cfg.trusted_unc_roots.clone(),
         })
     }
@@ -1038,44 +1094,48 @@ impl MpvSession {
 
     /// Tracks of `kind` (`"audio"` or `"sub"`), labelled like the native bridge.
     pub fn tracks(&self, kind: &str) -> Vec<MpvTrack> {
-        let count = self.i64_or("track-list/count", 0);
-        let mut tracks = Vec::new();
-        let mut logical = 0i32;
-        for index in 0..count.max(0) {
-            let prefix = format!("track-list/{index}");
-            if self.string_or(&format!("{prefix}/type"), "") != kind {
-                continue;
-            }
-            let field = |name: &str| self.string_or(&format!("{prefix}/{name}"), "").trim().to_string();
-            let id = self.i64_or(&format!("{prefix}/id"), i64::from(logical) + 1);
-            let title = field("title");
-            let language = field("lang");
-            let codec = field("codec");
-            let decoder = field("decoder-desc");
-            let channels = field("demux-channels");
-            let channel_count = self.i64_or(&format!("{prefix}/demux-channel-count"), 0);
-            tracks.push(MpvTrack {
-                index: logical,
-                id: id.to_string(),
-                label: format_track_title(
-                    kind,
-                    logical,
-                    &title,
-                    &language,
-                    &codec,
-                    &decoder,
-                    &channels,
-                    channel_count,
-                ),
-                language,
-                codec,
-                selected: self.flag_or(&format!("{prefix}/selected"), false),
-                forced: self.flag_or(&format!("{prefix}/forced"), false),
-                external: self.flag_or(&format!("{prefix}/external"), false),
-            });
-            logical += 1;
+        let (audio, subtitles) = self.all_tracks();
+        if kind == "audio" { audio } else { subtitles }
+    }
+
+    /// The audio and the subtitle tracks. Hosts ask four times a second, and each property waits for
+    /// the player: the whole list is one of them, and is only taken apart when it says something new.
+    fn all_tracks(&self) -> (Vec<MpvTrack>, Vec<MpvTrack>) {
+        let said = self.string_or("track-list", "");
+        let mut known = lock(&self.tracks);
+        if known.said != said {
+            let listed = serde_json::from_str(&said).unwrap_or_else(|_| self.listed_tracks());
+            *known = TrackList {
+                audio: labelled("audio", &listed),
+                subtitles: labelled("sub", &listed),
+                said,
+            };
         }
-        tracks
+        (known.audio.clone(), known.subtitles.clone())
+    }
+
+    /// The list one property at a time, for when it cannot be read as a whole.
+    fn listed_tracks(&self) -> Vec<ListedTrack> {
+        let count = self.i64_or("track-list/count", 0);
+        let track = |index: i64| {
+            let text = |name: &str| self.string_or(&format!("track-list/{index}/{name}"), "");
+            let number = |name: &str| self.i64_or(&format!("track-list/{index}/{name}"), 0);
+            let flag = |name: &str| self.flag_or(&format!("track-list/{index}/{name}"), false);
+            ListedTrack {
+                kind: text("type"),
+                id: number("id"),
+                title: text("title"),
+                lang: text("lang"),
+                codec: text("codec"),
+                decoder_desc: text("decoder-desc"),
+                demux_channels: text("demux-channels"),
+                demux_channel_count: number("demux-channel-count"),
+                selected: flag("selected"),
+                forced: flag("forced"),
+                external: flag("external"),
+            }
+        };
+        (0..count.max(0)).map(track).collect()
     }
 
     pub fn snapshot(&self) -> PlayerPlaybackSnapshot {
@@ -1087,6 +1147,7 @@ impl MpvSession {
             let played = lock(&self.played);
             (played.has_played, played.unlanded_seek_from_ms())
         };
+        let (audio_tracks, subtitle_tracks) = self.all_tracks();
         PlayerPlaybackSnapshot {
             duration_ms: self.duration_ms(),
             position_ms,
@@ -1098,8 +1159,8 @@ impl MpvSession {
             loading: self.is_loading(),
             ended,
             speed: self.speed() as f32,
-            audio_tracks: self.tracks("audio"),
-            subtitle_tracks: self.tracks("sub"),
+            audio_tracks,
+            subtitle_tracks,
         }
     }
 
@@ -1328,6 +1389,27 @@ mod tests {
             controls_page_url: "http://127.0.0.1:1/controls.html".into(),
             ..PlayerInitConfig::default()
         }
+    }
+
+    #[test]
+    fn a_track_list_is_read_as_a_whole() {
+        let listed: Vec<ListedTrack> = serde_json::from_str(
+            r#"[{"id":1,"type":"video","codec":"h264","demux-fps":30.000000,"metadata":{"DURATION":"1"}},
+                {"id":1,"type":"audio","title":" Commentary ","lang":"eng","codec":"ac3","selected":true,
+                 "decoder-desc":"ATSC A/52A (AC-3)","demux-channels":"5.1(side)","demux-channel-count":6},
+                {"id":1,"type":"sub","codec":"subrip","external":false},
+                {"id":2,"type":"sub","lang":"por","codec":"ass","forced":true,"external":true}]"#,
+        )
+        .unwrap();
+        let [audio] = &labelled("audio", &listed)[..] else {
+            panic!("one audio track");
+        };
+        assert_eq!((audio.index, audio.id.as_str(), audio.selected), (0, "1", true));
+        assert_eq!(audio.label, "Commentary (5.1(side), AC-3)");
+        let subtitles = labelled("sub", &listed);
+        assert_eq!(subtitles[0].label, "Subtitle 1");
+        assert_eq!((subtitles[1].index, subtitles[1].id.as_str()), (1, "2"));
+        assert!(subtitles[1].forced && subtitles[1].external && !subtitles[1].selected);
     }
 
     #[test]

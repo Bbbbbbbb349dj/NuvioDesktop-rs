@@ -30,7 +30,7 @@ pub struct Account {
 /// What the player has open.
 #[derive(Clone)]
 pub struct Playing {
-    pub snapshot: PlayerPlaybackSnapshot,
+    pub snapshot: Arc<PlayerPlaybackSnapshot>,
     /// It played before, so waiting is buffering and not the start.
     pub loaded: bool,
     pub media: Option<PartyMedia>,
