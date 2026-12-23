@@ -96,7 +96,7 @@ impl Player {
     }
 }
 
-fn numbers(seeds: u32, peers: u32, cx: &App) -> String {
+pub(super) fn from_whom(seeds: u32, peers: u32, cx: &App) -> String {
     let count = |count: u32| Arg::Number(i32::try_from(count).unwrap_or(i32::MAX));
     let key = "player_torrent_peer_info";
     text(cx, key, "%1$d seeds · %2$d peers", &[count(seeds), count(peers)])
@@ -127,7 +127,7 @@ pub(super) fn opening(
             if hidden {
                 return Some((Some(phase), None));
             }
-            let (from, speed) = (numbers(*seeds, *peers, cx), format_p2p_speed(*download_speed));
+            let (from, speed) = (from_whom(*seeds, *peers, cx), format_p2p_speed(*download_speed));
             let key = "player_torrent_connecting_status";
             let parts = [Arg::Text(&phase), Arg::Text(&from), Arg::Text(&speed)];
             Some((Some(text(cx, key, "%1$s · %2$s · %3$s", &parts)), None))
@@ -144,7 +144,7 @@ pub(super) fn opening(
             let progress = progress(ahead, *downloaded_bytes, *delivered_bytes);
             let said = (!hidden).then(|| {
                 let there = format_p2p_megabytes((*downloaded_bytes).max(*delivered_bytes));
-                let (from, speed) = (numbers(*seeds, *peers, cx), format_p2p_speed(*download_speed));
+                let (from, speed) = (from_whom(*seeds, *peers, cx), format_p2p_speed(*download_speed));
                 let parts = [Arg::Text(&there), Arg::Text(&from), Arg::Text(&speed)];
                 let key = "player_torrent_loading_status";
                 text(cx, key, "%1$s downloaded · %2$s · %3$s", &parts)

@@ -114,6 +114,10 @@ impl TransferPause {
     pub fn request(&self) {
         self.0.notify_one();
     }
+    /// For what goes before the request of the transfer.
+    pub async fn requested(&self) {
+        self.0.notified().await
+    }
 }
 async fn pause_requested(pause: Option<&TransferPause>) {
     if let Some(pause) = pause {

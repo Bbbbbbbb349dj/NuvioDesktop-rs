@@ -5,7 +5,7 @@ use crate::{
     locale::tr,
     services::{
         self, Data, Result,
-        downloads::{self, Downloads, Seen},
+        downloads::{self, Downloads, Seen, Torrent},
     },
 };
 use gpui::FocusHandle;
@@ -30,6 +30,7 @@ pub(in crate::desktop) struct DownloadQueue {
     pub(super) loaded: bool,
     seen: HashMap<String, Seen>,
     speeds: HashMap<String, Speed>,
+    torrents: HashMap<String, Torrent>,
     /// A download finished since the downloads were looked at.
     pub(super) unseen: bool,
     /// The one whose actions are open, and the one that is about to be deleted.
@@ -57,6 +58,10 @@ impl DownloadQueue {
     pub(super) fn speed(&self, item: &DownloadItem) -> Option<i64> {
         let speed = self.speeds.get(&item.id)?.per_second;
         speed.filter(|speed| *speed > 0)
+    }
+
+    pub(super) fn torrent(&self, item: &DownloadItem) -> Option<Torrent> {
+        self.torrents.get(&item.id).copied()
     }
 
     /// `applyItems`.
@@ -116,7 +121,8 @@ pub(in crate::desktop) fn stream_download_offered(stream: &StreamItem, a: &Deskt
         return stream.behavior_hints.clear_keys.is_none()
             && servers.is_some_and(|servers| servers.can_play(stream));
     }
-    downloads::link(stream).is_ok()
+    // One that cannot be downloaded says why.
+    true
 }
 
 impl Player {
@@ -158,6 +164,7 @@ impl Player {
                     }
                     if let Ok(Ok((items, seen))) = read {
                         queue.show(items, seen, shown);
+                        queue.torrents = followed.torrents();
                         cx.notify();
                     }
                     true

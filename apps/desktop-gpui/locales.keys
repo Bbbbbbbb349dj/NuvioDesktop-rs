@@ -2821,3 +2821,5 @@ settings_p2p_clear_cache_usage
 settings_p2p_clear_cache_usage_pending
 settings_p2p_hide_stats_subtitle
 settings_p2p_hide_stats_title
+downloads_torrent_waiting
+player_torrent_connecting_peers

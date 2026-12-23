@@ -2,12 +2,13 @@
 //! shell keeps its existing cache/reuse policy and shares settings and route validation.
 use super::{
     DEFAULT_P2P_TRACKERS, EngineApi, EngineEvent, EngineEventType, EngineSetup, P2pCacheState,
-    P2pEngineHandle, P2pSettings, P2pStreamRequest, P2pStreamingState, build_p2p_magnet_uri,
-    is_loopback_playback_route,
+    P2pEngineHandle, P2pSettings, P2pStreamMode, P2pStreamRequest, P2pStreamingState, PreparedStream,
+    build_p2p_magnet_uri, canonical_p2p_info_hash, is_loopback_playback_route,
 };
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Arc, Mutex, OnceLock, PoisonError,
+    Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError,
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
@@ -17,8 +18,7 @@ use tokio::sync::{Semaphore, oneshot, watch};
 
 const PLAYBACK_PREPARATION_LIMIT: Duration = Duration::from_secs(60);
 const MEMORY_ONLY_CAPACITY: u64 = 256 * 1024 * 1024;
-// Native clients use one movie route at a time; don't let two engine instances race the
-// same account cache after a source switch. The permit is held until worker teardown.
+// Native clients use one movie route at a time. The permit is held until worker teardown.
 static MOVIE_ROUTE: Semaphore = Semaphore::const_new(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +84,7 @@ impl PlaybackLease {
     }
 }
 
+#[derive(PartialEq)]
 pub struct Paths {
     /// Client-selected installed engine library, never an addon field or stream URL.
     pub library: PathBuf,
@@ -152,12 +153,125 @@ fn private_dir(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub async fn start(
+/// The engine that is open. What plays and what downloads share it: two of them would race for the
+/// same cache. It closes with the last who uses it.
+struct Session {
     paths: Paths,
     settings: P2pSettings,
-    request: P2pStreamRequest,
-    told: Told,
-) -> Result<PlaybackLease, Error> {
+    engine: Arc<P2pEngineHandle>,
+    /// The engine answers only the last who asks for a torrent, so they ask one after the other.
+    turns: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+}
+struct Open {
+    session: Option<Arc<Session>>,
+    users: usize,
+    /// The torrent that plays.
+    playing: Option<String>,
+}
+static OPEN: Mutex<Open> = Mutex::new(Open {
+    session: None,
+    users: 0,
+    playing: None,
+});
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct User(Arc<Session>);
+impl Drop for User {
+    fn drop(&mut self) {
+        let mut open = lock(&OPEN);
+        // One that was opened with other settings has taken its place.
+        if !open.session.as_ref().is_some_and(|now| Arc::ptr_eq(now, &self.0)) {
+            return;
+        }
+        open.users -= 1;
+        if open.users == 0 {
+            open.session = None;
+            // Whoever comes next waits until the cache is let go of.
+            self.0.engine.shutdown();
+        }
+    }
+}
+
+/// `ensureEngine`: the open engine, or a new one when the settings are not the same anymore.
+fn enter(paths: Paths, settings: P2pSettings) -> Result<User, Error> {
+    let mut open = lock(&OPEN);
+    if let Some(session) = open.session.clone() {
+        if session.serves(&paths, &settings) {
+            open.users += 1;
+            return Ok(User(session));
+        }
+        (open.session, open.users) = (None, 0);
+        session.engine.shutdown();
+    }
+    let engine = Arc::new(open_engine(&paths, &settings)?);
+    let session = Arc::new(Session {
+        paths,
+        settings,
+        engine,
+        turns: Mutex::default(),
+    });
+    (open.session, open.users) = (Some(session.clone()), 1);
+    Ok(User(session))
+}
+
+impl Session {
+    fn serves(&self, paths: &Paths, settings: &P2pSettings) -> bool {
+        let of = |settings: &P2pSettings| {
+            (
+                settings.enable_upload,
+                settings.torrent_profile,
+                settings.cache_size,
+            )
+        };
+        self.paths == *paths && of(&self.settings) == of(settings)
+    }
+
+    fn prepare(
+        &self,
+        torrent: &Torrent,
+        mode: P2pStreamMode,
+        cancelled: &dyn Fn() -> bool,
+        phase: &dyn Fn(&'static str),
+    ) -> Result<PreparedStream, Error> {
+        phase("add_magnet");
+        let turn = lock(&self.turns).entry(torrent.hash.clone()).or_default().clone();
+        let _turn = loop {
+            match turn.try_lock() {
+                Ok(turn) => break turn,
+                Err(TryLockError::Poisoned(turn)) => break turn.into_inner(),
+                Err(TryLockError::WouldBlock) if cancelled() => return Err(Error::PreparationFailed),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(TURN),
+            }
+        };
+        let id = self
+            .engine
+            .add_magnet(&torrent.magnet, cancelled)
+            .map_err(|_| Error::PreparationFailed)?;
+        phase("prepare_stream");
+        self.engine
+            .prepare_stream_mode(&id, torrent.file, torrent.name.as_deref(), mode, cancelled)
+            .map_err(|_| Error::PreparationFailed)
+    }
+    /// Others go on with the engine. When nobody does, it closes with everything that is open in it.
+    fn leave(&self, stream: &str) {
+        if lock(&OPEN).users > 1 {
+            let _ = self.engine.stop_stream(stream);
+        }
+    }
+}
+/// How often it is seen whether it is one's turn.
+const TURN: Duration = Duration::from_millis(50);
+
+/// What is asked of the engine.
+struct Torrent {
+    hash: String,
+    magnet: String,
+    file: Option<u32>,
+    name: Option<String>,
+}
+fn torrent(paths: &Paths, settings: &P2pSettings, request: P2pStreamRequest) -> Result<Torrent, Error> {
     if !settings.p2p_enabled {
         return Err(Error::Disabled);
     }
@@ -175,7 +289,35 @@ pub async fn start(
                     && u.fragment().is_none()
             })
     }));
-    let magnet = build_p2p_magnet_uri(&request.info_hash, &trackers).map_err(|_| Error::InvalidRequest)?;
+    Ok(Torrent {
+        hash: canonical_p2p_info_hash(&request.info_hash).map_err(|_| Error::InvalidRequest)?,
+        magnet: build_p2p_magnet_uri(&request.info_hash, &trackers).map_err(|_| Error::InvalidRequest)?,
+        file: request.file_idx,
+        name: request.filename,
+    })
+}
+
+/// What plays, until it is let go of.
+struct Playing {
+    user: User,
+    stream: Option<String>,
+}
+impl Drop for Playing {
+    fn drop(&mut self) {
+        if let Some(stream) = &self.stream {
+            self.user.0.leave(stream);
+        }
+        lock(&OPEN).playing = None;
+    }
+}
+
+pub async fn start(
+    paths: Paths,
+    settings: P2pSettings,
+    request: P2pStreamRequest,
+    told: Told,
+) -> Result<PlaybackLease, Error> {
+    let torrent = torrent(&paths, &settings, request)?;
     let begun = std::time::Instant::now();
     let permit = tokio::time::timeout(PLAYBACK_PREPARATION_LIMIT, MOVIE_ROUTE.acquire())
         .await
@@ -188,34 +330,97 @@ pub async fn start(
                 return Err(Error::PreparationFailed);
             }
             told.send_modify(|told| told.state = connecting("starting_engine", 0, 0, 0, 0));
-            let engine = Arc::new(open_engine(&paths, &settings).inspect_err(|_| {
+            let user = enter(paths, settings).inspect_err(|_| {
                 told.send_modify(|told| told.state = P2pStreamingState::Idle);
-            })?);
-            let watching = Watching::start(engine.clone(), told);
-            watching.phase("add_magnet");
-            let torrent = engine
-                .add_magnet(&magnet, &cancelled)
-                .map_err(|_| Error::PreparationFailed)?;
-            watching.phase("prepare_stream");
-            let stream = engine
-                .prepare_stream(
-                    &torrent,
-                    request.file_idx,
-                    request.filename.as_deref(),
-                    &cancelled,
-                )
-                .map_err(|_| Error::PreparationFailed)?;
+            })?;
+            let session = user.0.clone();
+            lock(&OPEN).playing = Some(torrent.hash.clone());
+            let mut playing = Playing { user, stream: None };
+            let watching = Watching::start(session.engine.clone(), told);
+            let stream = session.prepare(&torrent, P2pStreamMode::Playback, &cancelled, &|phase| {
+                watching.phase(phase)
+            })?;
+            playing.stream = Some(stream.stream_id.clone());
             watching.opened(Route {
-                torrent,
+                torrent: stream.torrent_id,
                 stream: stream.stream_id,
                 url: stream.local_url.clone(),
             });
             // The last look at the engine comes before it closes.
-            Ok((stream.local_url, (watching, engine, permit)))
+            Ok((stream.local_url, (watching, playing, permit)))
         },
         PLAYBACK_PREPARATION_LIMIT.saturating_sub(begun.elapsed()),
     )
     .await
+}
+
+/// Who a torrent is downloaded from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Peers {
+    pub peers: u32,
+    pub seeds: u32,
+}
+struct Reading {
+    user: User,
+    stream: String,
+}
+impl Drop for Reading {
+    fn drop(&mut self) {
+        self.user.0.leave(&self.stream);
+    }
+}
+/// A file of a torrent that is read from its start to its end, for as long as this is there.
+pub struct Download {
+    lease: PlaybackLease,
+    reads: Arc<OnceLock<(Arc<Session>, String)>>,
+}
+impl Download {
+    pub fn url(&self) -> &str {
+        self.lease.url()
+    }
+    /// Asks the engine, so not on the thread of an interface.
+    pub fn peers(&self) -> Option<Peers> {
+        let (session, stream) = self.reads.get()?;
+        let stats = session.engine.stream_stats(stream).ok()?;
+        Some(Peers {
+            peers: stats.connected_peers,
+            seeds: stats.connected_seeds,
+        })
+    }
+}
+
+/// `openDownloadStream`. A torrent that plays is not downloaded until it is closed.
+pub async fn download(
+    paths: Paths,
+    settings: P2pSettings,
+    request: P2pStreamRequest,
+) -> Result<Download, Error> {
+    let torrent = torrent(&paths, &settings, request)?;
+    while lock(&OPEN).playing.as_ref() == Some(&torrent.hash) {
+        tokio::time::sleep(TURN).await;
+    }
+    let reads = Arc::new(OnceLock::new());
+    let reading = reads.clone();
+    let prepare = move |cancelled: &AtomicBool| {
+        let cancelled = || cancelled.load(Ordering::Acquire);
+        if cancelled() {
+            return Err(Error::PreparationFailed);
+        }
+        let user = enter(paths, settings)?;
+        let session = user.0.clone();
+        let stream = session.prepare(&torrent, P2pStreamMode::Download, &cancelled, &|_| ())?;
+        let _ = reading.set((session, stream.stream_id.clone()));
+        let stream_id = stream.stream_id;
+        Ok((
+            stream.local_url,
+            Reading {
+                user,
+                stream: stream_id,
+            },
+        ))
+    };
+    let lease = start_worker(prepare, PLAYBACK_PREPARATION_LIMIT).await?;
+    Ok(Download { lease, reads })
 }
 
 fn open_engine(paths: &Paths, settings: &P2pSettings) -> Result<P2pEngineHandle, Error> {
@@ -243,11 +448,15 @@ pub async fn clear_cache(paths: Paths, settings: P2pSettings, told: Told) -> Res
         return Err(Error::EngineUnavailable);
     }
     let permit = MOVIE_ROUTE.try_acquire().map_err(|_| Error::InUse)?;
+    if lock(&OPEN).session.is_some() {
+        return Err(Error::InUse);
+    }
     told.send_modify(|told| told.cache.is_clearing = true);
     let telling = told.clone();
     let cleared = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let engine = open_engine(&paths, &settings)?;
+        let user = enter(paths, settings)?;
+        let engine = &user.0.engine;
         let before = engine.stats();
         engine
             .reclaim_disk_cache(0)
@@ -316,7 +525,7 @@ impl Watching {
         }
     }
     fn phase(&self, phase: &'static str) {
-        *self.shared.phase.lock().unwrap_or_else(PoisonError::into_inner) = phase;
+        *lock(&self.shared.phase) = phase;
         self.wake();
     }
     fn opened(&self, route: Route) {
@@ -352,7 +561,7 @@ fn watch(engine: &P2pEngineHandle, shared: &Shared, events: &mpsc::Receiver<Engi
         let all = engine.stats();
         let state = match route {
             None => {
-                let phase = *shared.phase.lock().unwrap_or_else(PoisonError::into_inner);
+                let phase = *lock(&shared.phase);
                 connecting(phase, all.download_speed, all.upload_speed, all.peers, all.seeds)
             }
             Some(route) => {

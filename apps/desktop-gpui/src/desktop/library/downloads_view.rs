@@ -9,7 +9,7 @@ use crate::{
     },
     locale::tr,
     locale_format::{Arg, plural, text},
-    services::own_posters::Screen,
+    services::{downloads::Torrent, own_posters::Screen},
 };
 use gpui::{
     AnyElement, Div, FontWeight, PathBuilder, SharedString, Stateful, canvas, div, linear_color_stop,
@@ -113,6 +113,22 @@ fn active_status(item: &DownloadItem, speed: Option<i64>, cx: &gpui::App) -> Str
     };
     let left = (total - item.downloaded_bytes).max(0).saturating_mul(1_000) / speed;
     joined([Some(share), Some(pace), Some(time_left(left, cx))])
+}
+
+/// `downloadTorrentStatusText`.
+fn torrent_status(torrent: Option<Torrent>, cx: &gpui::App) -> String {
+    match torrent {
+        Some(Torrent::Waiting) => tr(
+            cx,
+            "downloads_torrent_waiting",
+            "Waiting for another download from this torrent",
+        )
+        .into(),
+        Some(Torrent::From(who)) if who.peers > 0 => {
+            crate::desktop::torrents::from_whom(who.seeds, who.peers, cx)
+        }
+        _ => tr(cx, "player_torrent_connecting_peers", "Connecting to peers…").into(),
+    }
 }
 
 /// `downloadWatchStatusText`.
@@ -341,7 +357,14 @@ impl View<'_, '_> {
         let lines = div()
             .child(name(title))
             .children(label.map(|label| small(label, 0xb9bec6)))
-            .child(small(status, if failed { DANGER } else { dialog::MUTED }));
+            .child(small(status, if failed { DANGER } else { dialog::MUTED }))
+            .when(
+                item.torrent_source.is_some() && item.status == DownloadStatus::Downloading,
+                |lines| {
+                    let torrent = torrent_status(self.a.download_queue.torrent(item), cx);
+                    lines.child(small(torrent, dialog::MUTED))
+                },
+            );
         let (glyph, label) = turn(item.status, cx);
         let content = if failed {
             icon(glyph, 24., DANGER).into_any_element()

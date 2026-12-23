@@ -1,19 +1,22 @@
 //! Offline downloads (`DownloadsRepository`). The database keeps each profile's list; what is
 //! transferred now lasts as long as the profile is open.
 use super::{
-    Data, Result, err,
+    Data, Result,
+    engine::{Peers, torrent_source},
+    err,
     media_servers::{Access, OriginalDownload},
     now,
 };
 use nuvio_core::{
     downloads::{
-        DownloadEnqueueResult as Added, DownloadItem, DownloadStatus, StoredDownloadsPayload,
-        build_file_name, next_download_id, sanitize_request_headers, sanitize_response_headers,
-        validate_download_stream,
+        DownloadEnqueueResult as Added, DownloadItem, DownloadStatus, DownloadTorrentSource,
+        StoredDownloadsPayload, build_file_name, next_download_id, sanitize_request_headers,
+        sanitize_response_headers, validate_download_stream,
     },
     meta::MetaDetails,
     streams::StreamItem,
 };
+use nuvio_engines::p2p::build_p2p_magnet_uri;
 use nuvio_net::{
     media_download::{
         ProgressCallback, TransferError, TransferOptions, TransferPause, TransferResult, guarded_client,
@@ -28,9 +31,12 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 use tokio::{sync::watch, task::JoinHandle};
 
+/// How often the engine is asked who a torrent comes from.
+const PEERS: Duration = Duration::from_secs(1);
 /// `MAX_DOWNLOAD_ATTEMPTS`.
 const ATTEMPTS: u32 = 3;
 const NO_LINK: &str = "The link of this download was not kept. Download the title again to replace it.";
@@ -41,10 +47,12 @@ pub(crate) fn folder() -> Result<PathBuf> {
     Ok(super::app_data_root()?.join("downloads"))
 }
 
+const NO_TORRENTS: &str = "Turn on P2P streaming in settings to download torrents";
+
 /// The link of a source that can be downloaded.
-pub(crate) fn link(row: &StreamItem) -> std::result::Result<String, Added> {
+fn link(row: &StreamItem) -> std::result::Result<String, Added> {
     let link = validate_download_stream(
-        row.direct_playback_url(),
+        row.playable_direct_url(),
         row.behavior_hints.clear_keys.as_deref(),
     )?;
     let plain = url::Url::parse(&link)
@@ -60,6 +68,14 @@ pub(crate) struct Seen {
     pub(crate) left_ms: i64,
 }
 
+/// What the engine says of a torrent that downloads (`DownloadTorrentStatsStore`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Torrent {
+    /// Another file of it goes first.
+    Waiting,
+    From(Peers),
+}
+
 struct Running {
     task: JoinHandle<()>,
     pause: TransferPause,
@@ -72,6 +88,9 @@ struct Shared {
     /// The originals of media servers that were opened. Their address is not stored: it is only
     /// good for as long as the app runs.
     originals: Mutex<HashMap<String, OriginalDownload>>,
+    torrents: Mutex<HashMap<String, Torrent>>,
+    /// Files of the same torrent are downloaded one after the other.
+    turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     news: watch::Sender<()>,
 }
 
@@ -100,6 +119,8 @@ impl Downloads {
             root,
             running: Default::default(),
             originals: Default::default(),
+            torrents: Default::default(),
+            turns: Default::default(),
             news: watch::channel(()).0,
         }))
     }
@@ -128,6 +149,20 @@ impl Downloads {
             }
         }
         Ok(items)
+    }
+    pub(crate) fn torrents(&self) -> HashMap<String, Torrent> {
+        lock(&self.0.torrents).clone()
+    }
+    fn torrent_is(&self, id: &str, now: Option<Torrent>) {
+        let mut torrents = lock(&self.0.torrents);
+        let before = match now {
+            Some(now) => torrents.insert(id.into(), now),
+            None => torrents.remove(id),
+        };
+        drop(torrents);
+        if before != now {
+            self.tell();
+        }
     }
     fn item(&self, id: &str) -> Option<DownloadItem> {
         self.items().ok()?.into_iter().find(|item| item.id == id)
@@ -192,21 +227,41 @@ impl Downloads {
         } else {
             None
         };
+        // A torrent of a debrid account is a file there.
+        let resolved = match original {
+            Some(_) => row.clone(),
+            None => {
+                let episode = title.videos.iter().find(|episode| episode.id == video);
+                let (season, number) = (episode.and_then(|e| e.season), episode.and_then(|e| e.episode));
+                data.resolve_debrid(row, season, number).await?
+            }
+        };
+        let row = &resolved;
         // What the server's file is opened with is good for this run only, and is not stored.
-        let link = match original {
-            Some(_) => String::new(),
-            None => match link(row) {
-                Ok(link) => link,
-                Err(refused) => return Ok(refused),
+        let (link, torrent) = match (&original, link(row)) {
+            (Some(_), _) => (String::new(), None),
+            (None, Ok(link)) => (link, None),
+            (None, Err(refused)) => match torrent_source(row) {
+                Some(_) if !data.allows_torrents() => return Ok(Added::P2pDisabled),
+                Some(torrent) => {
+                    let magnet = build_p2p_magnet_uri(&torrent.info_hash, &torrent.trackers);
+                    (magnet.map_err(err)?, Some(torrent))
+                }
+                None => return Ok(refused),
             },
         };
-        if original.is_none() {
+        if original.is_none() && torrent.is_none() {
             check(&data.download_guard(), &link)?;
         }
         static ORDINAL: AtomicU64 = AtomicU64::new(1);
         let started = now();
         let id = next_download_id(started, ORDINAL.fetch_add(1, Ordering::Relaxed));
-        let item = new_item(id, started, title, video, row, link, original.as_ref());
+        let source = Source {
+            link,
+            original: original.as_ref(),
+            torrent,
+        };
+        let item = new_item(id, started, title, video, row, source);
         let key = item.logical_content_key();
         let earlier = self
             .items()?
@@ -246,7 +301,10 @@ impl Downloads {
         let id = &item.id;
         let mut attempt = 1;
         let ended = loop {
-            let ended = self.fetch(&item, original.as_ref(), &pause).await;
+            let ended = match &item.torrent_source {
+                Some(torrent) => self.fetch_torrent(&item, torrent, &pause).await,
+                None => self.fetch(&item, original.as_ref(), &pause).await,
+            };
             match ended {
                 Err(TransferError::Fatal(_) | TransferError::Transient(_)) if attempt < ATTEMPTS => {
                     attempt += 1;
@@ -284,26 +342,108 @@ impl Downloads {
         self.tell();
     }
 
+    /// `transferFromTorrentStream`: goes on for as long as the torrent brings something.
+    async fn fetch_torrent(
+        &self,
+        item: &DownloadItem,
+        torrent: &DownloadTorrentSource,
+        pause: &TransferPause,
+    ) -> std::result::Result<TransferResult, TransferError> {
+        /// Nothing is said of it anymore when it ends, however that happens.
+        struct Said<'a>(&'a Downloads, &'a str);
+        impl Drop for Said<'_> {
+            fn drop(&mut self) {
+                self.0.torrent_is(self.1, None);
+            }
+        }
+        let _said = Said(self, &item.id);
+        let turn = lock(&self.0.turns)
+            .entry(torrent.info_hash.clone())
+            .or_default()
+            .clone();
+        let _turn = match turn.clone().try_lock_owned() {
+            Ok(turn) => turn,
+            Err(_) => {
+                self.torrent_is(&item.id, Some(Torrent::Waiting));
+                let turn = tokio::select! {
+                    biased;
+                    () = pause.requested() => return Err(TransferError::Paused),
+                    turn = turn.lock_owned() => turn,
+                };
+                self.torrent_is(&item.id, None);
+                turn
+            }
+        };
+        let partial = self.0.root.join(format!("{}.part", item.file_name));
+        loop {
+            let before = partial_length(&partial);
+            let file = tokio::select! {
+                biased;
+                () = pause.requested() => return Err(TransferError::Paused),
+                file = self.0.data.open_torrent(torrent) => file.map_err(TransferError::Fatal)?,
+            };
+            let looks = async {
+                loop {
+                    let asked = file.clone();
+                    if let Ok(Some(peers)) = tokio::task::spawn_blocking(move || asked.peers()).await {
+                        self.torrent_is(&item.id, Some(Torrent::From(peers)));
+                    }
+                    tokio::time::sleep(PEERS).await;
+                }
+            };
+            let ended = tokio::select! {
+                ended = self.transfer(item, Some(file.url()), pause) => ended,
+                () = looks => unreachable!(),
+            };
+            match ended {
+                Err(TransferError::Paused) => return Err(TransferError::Paused),
+                Err(why) if partial_length(&partial) <= before => return Err(why),
+                Err(_) => {}
+                done => return done,
+            }
+        }
+    }
+
     async fn fetch(
         &self,
         item: &DownloadItem,
         original: Option<&OriginalDownload>,
         pause: &TransferPause,
     ) -> std::result::Result<TransferResult, TransferError> {
-        let guard = match original {
+        let mut revoked = original.map(|original| original.revoked.clone());
+        let gone = async {
+            match &mut revoked {
+                Some(revoked) => drop(revoked.changed().await),
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            () = gone => Err(TransferError::Paused),
+            ended = self.transfer(item, original.map(|original| original.lease.url()), pause) => ended,
+        }
+    }
+
+    /// `own` is where the app itself serves the file.
+    async fn transfer(
+        &self,
+        item: &DownloadItem,
+        own: Option<&str>,
+        pause: &TransferPause,
+    ) -> std::result::Result<TransferResult, TransferError> {
+        let mut item = item.clone();
+        let guard = match own {
             // The only address on this device that may be read is the one of this very file.
-            Some(original) => {
-                let own = original.lease.url().to_owned();
+            Some(own) => {
+                item.source_url = own.into();
+                item.source_headers = Default::default();
+                let own = own.to_owned();
                 LocalTargetGuard::with_source(Arc::new(move || vec![own.clone()]))
             }
             None => self.0.data.download_guard(),
         };
-        let mut item = item.clone();
-        if let Some(original) = original {
-            item.source_url = original.lease.url().into();
-        }
         check(&guard, &item.source_url).map_err(TransferError::Fatal)?;
-        let client = guarded_client(&guard, original.is_some())?;
+        let client = guarded_client(&guard, own.is_some())?;
         let (me, id) = (self.clone(), item.id.clone());
         let progress: ProgressCallback = Arc::new(move |bytes, total| {
             let _ = me.change(&id, |item| {
@@ -314,26 +454,16 @@ impl Downloads {
                 }
             });
         });
-        let mut revoked = original.map(|original| original.revoked.clone());
-        let gone = async {
-            match &mut revoked {
-                Some(revoked) => drop(revoked.changed().await),
-                None => std::future::pending().await,
-            }
-        };
         let options = TransferOptions::default();
-        tokio::select! {
-            biased;
-            () = gone => Err(TransferError::Paused),
-            ended = transfer_item_controlled(
-                &client,
-                &self.0.root,
-                &item,
-                Some(&progress),
-                options,
-                Some(pause),
-            ) => ended,
-        }
+        transfer_item_controlled(
+            &client,
+            &self.0.root,
+            &item,
+            Some(&progress),
+            options,
+            Some(pause),
+        )
+        .await
     }
 
     /// Ends a transfer and waits until it has let go of its file.
@@ -369,7 +499,9 @@ impl Downloads {
         self.stop(id).await;
         let original = if nuvio_core::library::is_server_item_id(Some(&item.parent_meta_id)) {
             Some(self.original(&item).await?)
-        } else if item.source_url.is_empty() || item.torrent_source.is_some() {
+        } else if item.torrent_source.is_some() && !self.0.data.allows_torrents() {
+            return Err(NO_TORRENTS.into());
+        } else if item.source_url.is_empty() && item.torrent_source.is_none() {
             return Err(NO_LINK.into());
         } else {
             None
@@ -474,15 +606,26 @@ fn check(guard: &LocalTargetGuard, link: &str) -> Result<()> {
     checked.map_err(|_| "The download target is not trusted.".into())
 }
 
+/// Where a download comes from.
+struct Source<'a> {
+    link: String,
+    original: Option<&'a OriginalDownload>,
+    torrent: Option<DownloadTorrentSource>,
+}
+
 fn new_item(
     id: String,
     started: i64,
     title: &MetaDetails,
     video: &str,
     row: &StreamItem,
-    link: String,
-    original: Option<&OriginalDownload>,
+    source: Source,
 ) -> DownloadItem {
+    let Source {
+        link,
+        original,
+        torrent,
+    } = source;
     let episode = title.videos.iter().find(|episode| episode.id == video);
     let headers = row.behavior_hints.proxy_headers.as_ref();
     let season = episode.and_then(|episode| episode.season);
@@ -501,7 +644,10 @@ fn new_item(
         number,
         name.as_deref(),
         &label,
-        &link,
+        torrent
+            .as_ref()
+            .and_then(|torrent| torrent.filename.as_deref())
+            .unwrap_or(&link),
         hint.as_deref(),
         &id,
     );
@@ -531,6 +677,7 @@ fn new_item(
             headers.and_then(|headers| headers.response.as_ref()),
         ),
         source_url: link,
+        torrent_source: torrent,
         source_subtitles: row.external_subtitles.clone(),
         file_name,
         status: DownloadStatus::Downloading,
@@ -661,7 +808,12 @@ mod tests {
                     let from = head.split_once("range: bytes=").map_or(0, |(_, rest)| {
                         rest.split('-').next().unwrap().parse::<usize>().unwrap()
                     });
+                    let gone = from > 0 && head.starts_with("get /once ");
                     seen.lock().unwrap().push(head);
+                    if gone {
+                        let _ = write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+                        continue;
+                    }
                     let size = VIDEO.len();
                     let range = match from {
                         0 => "HTTP/1.1 200 OK\r\n".to_owned(),
@@ -804,6 +956,100 @@ mod tests {
         other.remove(&items[0].id).await.unwrap();
         assert_eq!(downloads.items().unwrap().len(), 2);
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_torrent_goes_on_where_it_broke_off_and_its_files_take_turns() {
+        use super::super::engine::TorrentFile;
+        /// What the engine serves, and how much of it is open.
+        struct File(String, Arc<AtomicU64>);
+        impl TorrentFile for File {
+            fn url(&self) -> &str {
+                &self.0
+            }
+            fn peers(&self) -> Option<Peers> {
+                Some(Peers { peers: 3, seeds: 2 })
+            }
+        }
+        impl Drop for File {
+            fn drop(&mut self) {
+                self.1.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let provider = Provider::serve(6);
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
+        let mut data = profile(&db, 1, &provider);
+        let open = Arc::new(AtomicU64::new(0));
+        let asked: Arc<Mutex<Vec<Option<i32>>>> = Default::default();
+        let (counted, noted, base) = (open.clone(), asked.clone(), provider.base.clone());
+        data.engines.made_up_torrents = Some(Arc::new(move |source| {
+            assert_eq!(source.info_hash, "a".repeat(40));
+            assert_eq!(counted.fetch_add(1, Ordering::SeqCst), 0, "one at a time");
+            let mut asked = lock(&noted);
+            // The first route is gone when it is asked for the rest.
+            let route = if asked.is_empty() { "once" } else { "stream" };
+            asked.push(source.file_idx);
+            Ok(Arc::new(File(format!("{base}/{route}"), counted.clone())))
+        }));
+        let downloads = Downloads::open(data, root.into());
+        let row = |file: i32| StreamItem {
+            info_hash: Some("A".repeat(40)),
+            file_idx: Some(file),
+            behavior_hints: StreamBehaviorHints {
+                filename: Some(format!("Film.{file}.mkv")),
+                ..provider.row().behavior_hints
+            },
+            ..Default::default()
+        };
+        let add = async |id: &str, file| downloads.add(&film(id), id, &row(file)).await;
+        assert_eq!(add("tt1", 0).await, Ok(Added::P2pDisabled));
+        let choice = nuvio_storage::profile_setting_key("p2p_enabled", 1);
+        db.set_setting(&choice, "true").unwrap();
+        assert_eq!(add("tt1", 0).await, Ok(Added::Started));
+        let first = downloads.items().unwrap()[0].clone();
+        assert!(first.source_url.starts_with("magnet:?") && first.file_name.ends_with(".mkv"));
+        let has = |item: &DownloadItem, bytes| {
+            let partial = root.join(format!("{}.part", item.file_name));
+            move |_: &[DownloadItem]| partial_length(&partial) == bytes
+        };
+        until(&downloads, has(&first, 6)).await;
+        assert_eq!(add("tt2", 1).await, Ok(Added::Started));
+        let second = downloads.items().unwrap()[0].clone();
+        until(&downloads, |_| downloads.torrents().len() == 2).await;
+        let from = Torrent::From(Peers { peers: 3, seeds: 2 });
+        let torrents = downloads.torrents();
+        assert_eq!(
+            (torrents[&first.id], torrents[&second.id]),
+            (from, Torrent::Waiting)
+        );
+
+        // The one that waits is stopped, and goes on when it is allowed to.
+        downloads.pause(&second.id).await;
+        assert_eq!(downloads.torrents().len(), 1);
+        db.set_setting(&choice, "false").unwrap();
+        assert_eq!(downloads.resume(&second.id).await, Err(NO_TORRENTS.into()));
+        db.set_setting(&choice, "true").unwrap();
+        downloads.resume(&second.id).await.unwrap();
+
+        for item in [&first, &second] {
+            until(&downloads, has(item, 6)).await;
+            drop(provider.open.lock().unwrap().drain(..));
+            until(&downloads, |items| {
+                items
+                    .iter()
+                    .any(|now| now.id == item.id && now.status == DownloadStatus::Completed)
+            })
+            .await;
+            assert_eq!(std::fs::read(root.join(&item.file_name)).unwrap(), VIDEO);
+        }
+        until(&downloads, |_| downloads.torrents().is_empty()).await;
+        assert_eq!(open.load(Ordering::SeqCst), 0);
+        assert_eq!(*lock(&asked), [Some(0), Some(0), Some(1)]);
+        // What an addon asks to be sent with its own links does not go to the engine.
+        let requests = provider.requests.lock().unwrap().clone();
+        assert!(requests.iter().all(|head| !head.contains("authorization")));
     }
 
     #[tokio::test]
