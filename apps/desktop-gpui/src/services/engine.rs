@@ -47,11 +47,10 @@ impl EngineAccess {
         self.torrent_enabled() && request(row).is_some()
     }
     pub fn can_play(&self, row: &StreamItem) -> bool {
-        row.behavior_hints.clear_keys.is_none()
-            && (network_source(row).is_some()
-                || self.can_torrent(row)
-                || self.usenet.can_play(row)
-                || self.servers.can_play(row))
+        // libmpv decrypts what it opens by its address (ClearKey), and nothing else.
+        network_source(row).is_some()
+            || row.behavior_hints.clear_keys.is_none()
+                && (self.can_torrent(row) || self.usenet.can_play(row) || self.servers.can_play(row))
     }
 }
 
@@ -94,9 +93,6 @@ impl Data {
         season: Option<i32>,
         episode: Option<i32>,
     ) -> Result<Prepared> {
-        if row.behavior_hints.clear_keys.is_some() {
-            return Err("Protected playback is not available in this frontend yet.".into());
-        }
         if let Some(file) = self.local_playback(row) {
             let file = file?;
             return Ok(Prepared {

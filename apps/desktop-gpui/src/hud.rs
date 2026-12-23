@@ -321,6 +321,13 @@ impl Player {
                     "icon-flag",
                 ))
             })
+            .when(self.pip.is_none() && self.can_leave_for_other_player(), |row| {
+                let label = crate::locale::tr(cx, "streams_open_external_player", "Open in external player");
+                row.child(circle(
+                    button("external", label, cx, |v, _, cx| v.leave_for_other_player(cx)),
+                    "icon-external",
+                ))
+            })
             // The opening screen keeps only the two after it.
             .when(self.output.picture().is_some() || self.pip.is_some(), |row| {
                 let label = crate::locale::tr(cx, "compose_player_picture_in_picture", "Picture in picture");
@@ -354,6 +361,23 @@ impl Player {
             })
     }
 
+    /// `bufferingStatus`, a little above the middle.
+    fn buffering(&self, width: f32, cx: &Context<Self>) -> Div {
+        let (lift, size) = match width {
+            w if w >= 1440. => (24., 44.),
+            w if w >= 1024. => (18., 42.),
+            w if w >= 768. => (14., 38.),
+            _ => (10., 34.),
+        };
+        let color = rgb(Ink::of(cx).accent);
+        row()
+            .absolute()
+            .inset_0()
+            .justify_center()
+            .pb(px(2. * lift))
+            .child(crate::desktop::loading_indicator(color, "buffering", size))
+    }
+
     fn play_button(&self) -> (&'static str, &'static str) {
         let state = &self.output.playback;
         if state.paused || state.ended {
@@ -375,7 +399,8 @@ impl Player {
                 .w(relative(fraction(ms)))
                 .rounded_tl(px(5.))
                 .rounded_bl(px(5.))
-                .when(fraction(ms) >= 1., |fill| fill.rounded_full())
+                // GPUI does not clip it to the corners of the track.
+                .when(fraction(ms) >= 0.996, |fill| fill.rounded_full())
                 .bg(color)
         };
         div()
@@ -892,6 +917,9 @@ impl Render for Player {
             // render the app shell or share the decoder viewport with it.
             return div().id("retiring-floating-video").size_full().bg(rgb(0x000000));
         }
+        if is_main {
+            self.leave_floating(cx);
+        }
         let detached = is_main && self.pip.is_some();
         // The picture lies under the window: nothing may be painted where it shows.
         let through = self.surface.is_some()
@@ -999,26 +1027,6 @@ impl Render for Player {
             .when_some(self.output.frame.clone(), |root, frame| {
                 root.child(img(frame).absolute().size_full().object_fit(fit))
             })
-            .when(!picture && self.interface.loading_overlay, |root| {
-                let mut loading = div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .text_sm();
-                if self.output.playback.loading {
-                    loading = loading.child(icon("nav-refresh", 20.));
-                    if self.interface.loading_status {
-                        loading = loading.child("Opening video…");
-                    }
-                } else {
-                    loading = loading.child("No video");
-                }
-                root.child(loading)
-            })
             .child(
                 div()
                     .id("backdrop")
@@ -1076,6 +1084,14 @@ impl Render for Player {
             )
         });
         let transport = visible && !self.playback_panel_open() && !self.still_watching_open();
+        let root = root
+            .when(self.pip.is_none(), |root| {
+                root.children(self.content_warnings(m.pad, m.bottom, cx))
+            })
+            .when(
+                self.output.playback.loading && self.panel.is_none() && !self.playback_panel_open(),
+                |root| root.child(self.buffering(width, cx)),
+            );
         let party_pill = (transport && self.panel.is_none())
             .then(|| self.party_pill(width, cx))
             .flatten();

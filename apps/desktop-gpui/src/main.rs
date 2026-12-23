@@ -751,6 +751,17 @@ impl Player {
         });
     }
 
+    /// The floating window waits for the next video, and goes when none is coming.
+    fn leave_floating(&mut self, cx: &mut Context<Self>) {
+        let opening = self
+            .desktop
+            .as_ref()
+            .is_some_and(desktop::Desktop::opens_something);
+        if self.pip.is_some() && self.commands.is_none() && self.output.error.is_none() && !opening {
+            self.close_pip(cx);
+        }
+    }
+
     fn is_floating(&self) -> bool {
         self.pip.is_some()
     }

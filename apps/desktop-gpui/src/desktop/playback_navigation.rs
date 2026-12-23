@@ -95,6 +95,7 @@ impl Desktop {
 #[derive(Default)]
 pub(super) struct Navigation {
     pub(super) preferences: Preferences,
+    pub(super) guide: super::player_details::Guide,
     pub(super) panel: Option<super::player_drawers::Drawer>,
     pub(super) next: super::next_episode::State,
     pub(super) binge: Option<super::next_episode::BingeRun>,
@@ -206,9 +207,13 @@ impl Player {
         Cow::Owned(merge_skip_intervals(known, chapters, movie))
     }
 
+    pub(super) fn credits_start(&self) -> Option<f64> {
+        credits_start_seconds(&self.marked_parts())
+    }
+
     /// `currentContentEndPercent`: from the credits of what is playing, with skipping off too.
     pub(super) fn content_end_percent(&self) -> Option<f64> {
-        let credits = credits_start_seconds(&self.marked_parts());
+        let credits = self.credits_start();
         content_end_percent(credits, self.output.playback.duration_ms)
     }
 

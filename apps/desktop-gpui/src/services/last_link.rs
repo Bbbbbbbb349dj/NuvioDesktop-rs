@@ -46,7 +46,7 @@ impl Data {
         }
         entry
             // A release from the built-in search needs its indexer data, which is not kept here.
-            .filter(|entry| entry.nzb_url.is_none() && entry.clear_keys.is_none())
+            .filter(|entry| entry.nzb_url.is_none())
             .map(restore)
     }
 
@@ -174,6 +174,7 @@ fn restore(link: CachedStreamLink) -> StreamItem {
             video_hash: link.video_hash,
             video_size: link.video_size,
             filename: link.filename,
+            clear_keys: link.clear_keys.filter(|_| direct),
             proxy_headers: direct.then(|| StreamProxyHeaders {
                 request: headers(link.request_headers),
                 response: headers(link.response_headers),

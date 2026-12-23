@@ -28,79 +28,6 @@ impl Player {
         )
     }
 
-    fn info(&self) -> Div {
-        use crate::player::video_diagnostics::Decoder;
-        let video = &self.output.video;
-        let decode = match &video.decoder {
-            Decoder::Unknown => "Unknown".into(),
-            Decoder::Software => "Software".into(),
-            Decoder::Hardware(name) => format!("Hardware reported ({name})"),
-        };
-        let dims = video.decoded_size.map(|[w, h]| format!("{w} × {h}"));
-        let field = |key: &'static str, value: Option<&str>| {
-            div()
-                .min_w_0()
-                .flex()
-                .gap_2()
-                .flex_wrap()
-                .child(div().text_color(rgba(0xffffff99)).child(key))
-                .child(div().child(value.unwrap_or("Unknown").to_owned()))
-        };
-        let heading = |label: &'static str| {
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .mb(px(4.))
-                .text_color(rgba(0xffffff80))
-                .child(label)
-        };
-        div()
-            .absolute()
-            .left(px(44.))
-            .right(px(44.))
-            .bottom(px(20.))
-            .text_size(px(16.))
-            .line_height(px(20.))
-            .child(heading("VIDEO"))
-            .child(field("Codec", video.codec.as_deref()))
-            .child(field("Decoded resolution", dims.as_deref()))
-            .child(field("Video decoding", Some(&decode)))
-            .child(field("Decoded pixel format", video.pixel_format.as_deref()))
-            .when_some(video.hardware_pixel_format.as_deref(), |v, format| {
-                v.child(field("Hardware pixel format", Some(format)))
-            })
-            .child(
-                row()
-                    .gap_4()
-                    .flex_wrap()
-                    .child(field("Transfer", video.transfer.as_deref()))
-                    .child(field("Primaries", video.primaries.as_deref()))
-                    .child(field("Matrix", video.matrix.as_deref()))
-                    .child(field("Range", video.range.as_deref())),
-            )
-            .child(
-                div()
-                    .mt(px(6.))
-                    .text_size(px(13.))
-                    .text_color(rgba(0xffffffb0))
-                    .child("Color values are reported by mpv and may be inferred."),
-            )
-            .child(div().text_size(px(13.)).text_color(rgba(0xffffffb0)).child(
-                "Presentation: software frame conversion and GPUI atlas upload. Display HDR: not verified.",
-            ))
-            .when(
-                video.audio_codec.is_some() || video.audio_channels.is_some(),
-                |panel| {
-                    let channels = video.audio_channels.map(|n| n.to_string());
-                    panel
-                        .child(div().mt(px(10.)).child(heading("AUDIO")))
-                        .child(field("Codec", video.audio_codec.as_deref()))
-                        .child(field("Channels", channels.as_deref()))
-                },
-            )
-    }
-
     pub(super) fn choices(&self, panel: Panel, width: f32, height: f32, cx: &Context<Self>) -> Stateful<Div> {
         let info = panel == Panel::Info;
         let overlay = div()
@@ -125,7 +52,17 @@ impl Player {
                 cx.stop_propagation();
             }));
         if info {
-            return overlay.child(self.info());
+            return overlay.child(
+                div()
+                    .id("stream-details")
+                    .absolute()
+                    .left(px(44.))
+                    .bottom(px(20.))
+                    .max_w(px((width - 88.).max(0.)))
+                    .max_h(px((height - 40.).max(0.)))
+                    .overflow_y_scroll()
+                    .child(self.stream_details(cx)),
+            );
         }
         if panel == Panel::Chapters {
             return overlay.child(self.chapters(width, cx));

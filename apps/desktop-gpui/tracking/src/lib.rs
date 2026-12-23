@@ -156,6 +156,25 @@ pub(crate) mod api {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
     }
+    /// `resolveParentalGuideImdbId`: from the title's or the video's id, its details or TMDB.
+    pub(crate) async fn parental_guide_imdb_id(
+        state: &ApiState,
+        kind: &str,
+        parent_meta_id: &str,
+        video_id: &str,
+    ) -> Option<String> {
+        use nuvio_metadata::parental_guide::{extract_imdb_id, extract_tmdb_id};
+        if let Some(imdb_id) = extract_imdb_id(parent_meta_id).or_else(|| extract_imdb_id(video_id)) {
+            return Some(imdb_id);
+        }
+        if let Some(imdb_id) = playing_meta_imdb_id(state, kind, parent_meta_id).await {
+            return Some(imdb_id);
+        }
+        let tmdb_id = extract_tmdb_id(parent_meta_id).or_else(|| extract_tmdb_id(video_id))?;
+        let settings = crate::tmdb::load(state);
+        let api_key = settings.effective_api_key(crate::tmdb::bundled_api_key());
+        state.tmdb.ids().tmdb_to_imdb(api_key, tmdb_id, kind).await
+    }
     /// The IMDb id the details of a title name, for one whose own id is another service's.
     pub(crate) async fn playing_meta_imdb_id(
         state: &ApiState,

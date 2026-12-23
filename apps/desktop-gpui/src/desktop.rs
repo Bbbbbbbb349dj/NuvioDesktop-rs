@@ -53,6 +53,16 @@ mod party;
 pub(crate) use party::PlaybackDock;
 pub(crate) use playback_navigation::Prompts;
 
+impl Desktop {
+    /// Something was asked for, and what comes of it may be a video.
+    pub(crate) fn opens_something(&self) -> bool {
+        self.loading || self.auto_stream.is_some()
+    }
+}
+
+pub(crate) fn loading_indicator(color: gpui::Rgba, id: &'static str, size: f32) -> gpui::Div {
+    toast::indicator_in(color, id, size, Duration::ZERO)
+}
 pub(crate) fn palette_of(a: &Desktop) -> &nuvio_core::theme::ThemePalette {
     shell::colors(a)
 }
@@ -68,6 +78,7 @@ pub(crate) fn accent_colors(a: &Desktop) -> (u32, u32, u32) {
 mod people;
 pub(crate) mod playback_navigation;
 pub(crate) mod playback_subtitles;
+mod player_details;
 mod player_drawers;
 mod poster_actions;
 mod poster_card;
@@ -441,6 +452,8 @@ struct ActivePlayback {
     pub(super) _torrent: Option<nuvio_engines::p2p::playback::PlaybackLease>,
     pub(super) usenet: Option<services::usenet::Lease>,
     usenet_started: bool,
+    /// What another player would go on with.
+    elsewhere: Option<services::external_player::ExternalPlaybackRequest>,
     _server: Option<nuvio_engines::servers::relay::Lease>,
     writer: tokio::task::JoinHandle<()>,
     sink: tokio::sync::watch::Sender<Option<services::tracking::Look>>,

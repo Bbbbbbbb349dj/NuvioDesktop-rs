@@ -229,6 +229,29 @@ impl Profile {
         );
         intervals.await
     }
+    /// What the title is to be warned of (`load_parental_guide`).
+    pub async fn content_warnings(
+        &self,
+        playing: &WatchProgressPlaybackSession,
+    ) -> Vec<nuvio_metadata::parental_guide::ParentalWarning> {
+        use nuvio_metadata::parental_guide as guide;
+        let kind = if playing.content_type.trim().is_empty() {
+            &playing.parent_meta_type
+        } else {
+            &playing.content_type
+        };
+        let title = playing.parent_meta_id.trim();
+        let Some(imdb) = crate::api::parental_guide_imdb_id(&self.api, kind, title, &playing.video_id).await
+        else {
+            return Vec::new();
+        };
+        let base = crate::build_env::runtime_override("PARENTAL_GUIDE_API_BASE")
+            .map(|base| base.trim().to_owned())
+            .filter(|base| !base.is_empty());
+        let base = base.unwrap_or_else(|| guide::PARENTAL_GUIDE_BASE_URL.to_owned());
+        let found = guide::fetch_parental_guide(self.api.addon_client().http(), &base, &imdb).await;
+        found.unwrap_or_default()
+    }
     /// Whether IntroDB knows this key.
     pub async fn introdb_knows(&self, key: &str) -> bool {
         crate::skip_segments::verify_introdb_api_key(&self.api, key).await

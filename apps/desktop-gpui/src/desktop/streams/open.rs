@@ -295,11 +295,6 @@ impl Player {
         // Another source for what already plays here stays here, and so does a download.
         let may_leave = self.commands.is_none() && !services::downloads::is_local(&row);
         let Some(d) = self.app().data.clone() else { return };
-        if row.behavior_hints.clear_keys.is_some() {
-            self.app().notice = Some("Protected playback is not available in this frontend yet.".into());
-            cx.notify();
-            return;
-        }
         if !d.can_play(&row) && d.engines.needs_consent(&row) {
             self.ask_p2p(
                 streams::Consent {
@@ -331,7 +326,7 @@ impl Player {
         if services::network_source(&row).is_none()
             && self.app().active.as_ref().is_some_and(|p| p._torrent.is_some())
         {
-            self.stop(cx);
+            self.end_playback(cx);
         }
         let saved_resume = self.app().home.continue_resume.clone().filter(|resume| {
             position.is_none() && resume.profile == d.profile && resume.parent == m.id && resume.video == vid
@@ -395,10 +390,23 @@ impl Player {
                         )
                         .await?;
                     let start = position.unwrap_or(resume.position_ms.unwrap_or_default());
-                    let outside = if may_leave {
-                        d.open_outside(&row, &prepared, &s, start, asked).await
-                    } else {
+                    let request = if services::downloads::is_local(&row) {
                         None
+                    } else {
+                        d.outside_request(&row, &prepared, &s).await
+                    };
+                    let (request, by_itself) = request.unzip();
+                    let leaves = match asked {
+                        Some(which) => which == services::external_player::Which::Outside,
+                        None => by_itself == Some(true),
+                    };
+                    let outside = match request.clone().filter(|_| may_leave && leaves) {
+                        Some(mut request) => {
+                            request.resume_position_ms = start;
+                            request.force_external = asked.is_some();
+                            Some(d.go_outside(request).await)
+                        }
+                        None => None,
                     };
                     let tracking = outside.is_none().then(|| d.watch_playback(&s));
                     let presence_allowed = discord::allowed(&d).unwrap_or(false);
@@ -408,7 +416,7 @@ impl Player {
                         resume,
                         prefs,
                         prepared,
-                        (outside, tracking),
+                        (outside, tracking, request),
                         presence_allowed,
                     ))
                 }
@@ -417,17 +425,18 @@ impl Player {
             },
             cx,
             move |v, setup, cx| {
-                let (d, s, resume, prefs, prepared, (outside, tracking), presence_allowed) = match setup {
-                    Ok(value) => value,
-                    Err(error) if automatic => {
-                        v.attempt_auto_stream(Some(error), cx);
-                        return;
-                    }
-                    Err(error) => {
-                        v.app().notice = Some(error);
-                        return;
-                    }
-                };
+                let (d, s, resume, prefs, prepared, (outside, tracking, elsewhere), presence_allowed) =
+                    match setup {
+                        Ok(value) => value,
+                        Err(error) if automatic => {
+                            v.attempt_auto_stream(Some(error), cx);
+                            return;
+                        }
+                        Err(error) => {
+                            v.app().notice = Some(error);
+                            return;
+                        }
+                    };
                 if let Some(link) = prepared.link.clone() {
                     d.keep_link(&m, &vid, link);
                 }
@@ -457,6 +466,10 @@ impl Player {
                     ..prepared.file.unwrap_or_default()
                 };
                 prefs.configure(&mut config);
+                let keys = played.behavior_hints.clear_keys.as_deref();
+                if let Some(keys) = keys.filter(|keys| !keys.trim().is_empty()) {
+                    config.lavf_options = Some(nuvio_player::mpv_session::clear_key_lavf_options(keys));
+                }
                 let subtitles = d.play_subtitles(&config, Some((&s, &played)));
                 v.open_config_with_tracks(
                     config,
@@ -480,6 +493,7 @@ impl Player {
                 v.app().playback_navigation.preferences = navigation;
                 if v.commands.is_some() {
                     v.find_segments(&s, start, fraction, cx);
+                    v.find_warnings(&s, cx);
                     v.pick_shuffled_next(cx);
                     if !automatic {
                         v.app().home.continue_resume = None;
@@ -524,6 +538,7 @@ impl Player {
                         _torrent: prepared.torrent,
                         usenet: prepared.usenet,
                         usenet_started: false,
+                        elsewhere,
                         _server: prepared.server,
                         writer,
                         sink: tx,

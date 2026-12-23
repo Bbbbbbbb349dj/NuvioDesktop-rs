@@ -278,7 +278,7 @@ impl Player {
             return;
         };
         // Sends the final progress and queues the end of the old session.
-        self.stop(cx);
+        self.end_playback(cx);
         let a = self.app();
         a.navigate(
             Page::Streams {

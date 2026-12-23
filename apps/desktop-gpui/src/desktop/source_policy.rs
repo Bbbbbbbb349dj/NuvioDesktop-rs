@@ -189,7 +189,7 @@ impl Player {
         if self.commands.is_some() || self.output.error.is_some() {
             // A failed automatic startup must not write progress.
             let active = self.app().active.take();
-            self.stop(cx);
+            self.end_playback(cx);
             drop(active);
         }
         if run.rows.is_empty() && run.choosing {

@@ -323,15 +323,28 @@ impl Player {
             async move {
                 futures::future::join_all(writes).await;
                 let (path, session) = open.playback(&id)?;
-                let cfg = download_config(&path, &downloads::folder()?, d.resume(&session)?)?;
+                let mut cfg = download_config(&path, &downloads::folder()?, d.resume(&session)?)?;
+                let prefs = d.native_playback_settings()?;
+                prefs.configure(&mut cfg);
                 let tracking = d.watch_playback(&session);
-                Ok((d, session, cfg, tracking))
+                Ok((d, session, cfg, prefs, tracking))
             },
             cx,
-            |v, (d, s, cfg, tracking), cx| {
+            |v, (d, s, cfg, prefs, tracking), cx| {
                 let title = s.title.clone();
-                v.open_config(cfg, title, cx);
+                let navigation = crate::desktop::playback_navigation::Preferences::from(&prefs);
+                let (interface, resize_mode) = (prefs.interface, prefs.resize_mode);
+                let start = (cfg.initial_position_ms, cfg.initial_progress_fraction);
+                let subtitles = d.play_subtitles(&cfg, Some((&s, &StreamItem::default())));
+                let tracks = crate::player::TrackPreferences::from_profile(prefs)
+                    .with_subtitles(subtitles)
+                    .with_video_delay(d.db.clone(), d.profile, &s.video_id);
+                v.open_config_with_tracks(cfg, title, tracks, resize_mode, cx);
+                v.interface = interface;
+                v.app().playback_navigation.preferences = navigation;
                 if v.commands.is_some() {
+                    v.find_segments(&s, start.0, start.1, cx);
+                    v.find_warnings(&s, cx);
                     let (tx, mut rx) = tokio::sync::watch::channel(None);
                     let writer = rt().spawn(async move {
                         while rx.changed().await.is_ok() {
@@ -352,6 +365,7 @@ impl Player {
                         _torrent: None,
                         usenet: None,
                         usenet_started: false,
+                        elsewhere: None,
                         _server: None,
                     });
                 }

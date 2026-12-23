@@ -37,6 +37,7 @@ pub(super) const KEYS: &[&str] = &[
     service::LOADING_OVERLAY,
     service::LOADING_STATUS,
     service::PAUSE_OVERLAY,
+    service::CONTENT_WARNINGS,
     service::CHAPTERS,
     service::CHAPTER_TITLE,
     service::HOLD_ENABLED,
@@ -344,6 +345,12 @@ impl Sheet<'_, '_> {
                 "settings_playback_pause_overlay",
                 "settings_playback_pause_overlay_description",
                 defaults.pause_overlay,
+            ),
+            self.switch(
+                service::CONTENT_WARNINGS,
+                "settings_playback_parental_guide",
+                "settings_playback_parental_guide_description",
+                defaults.content_warnings,
             ),
             self.switch(
                 service::HOLD_ENABLED,

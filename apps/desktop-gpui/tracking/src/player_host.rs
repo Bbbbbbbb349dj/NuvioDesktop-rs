@@ -136,6 +136,9 @@ pub struct SubtitlePanel {
     pub selected_subtitle_language_key: String,
     pub is_loading_addon_subtitles: bool,
     pub has_selected_addon_subtitle: bool,
+    /// The add-on subtitle on screen, its name and language.
+    #[serde(skip)]
+    pub selected_addon: Option<(String, String)>,
     /// Names the `autosync_status_*` text, or is empty.
     #[serde(rename = "subtitleSyncState")]
     pub sync: String,
@@ -223,6 +226,11 @@ impl Profile {
 }
 
 impl Profile {
+    /// The add-on subtitles of what plays, for another player to go on with: the one on screen, or
+    /// those in the preferred languages.
+    pub fn playing_subtitles(&self) -> Vec<crate::external_player::SubtitleInput> {
+        self.app.state::<PlayerHost>().external_subtitle_inputs()
+    }
     /// The speech model as it is now (`audiosync_state_get`).
     pub fn speech_model(&self) -> SpeechModelState {
         let state = crate::audiosync::audiosync_state_get(self.api(), self.app.state());
@@ -288,6 +296,7 @@ impl Subtitles {
         let fields = lock(&host.controls).subtitle_fields.clone();
         let mut panel: SubtitlePanel = serde_json::from_value(fields.into()).unwrap_or_default();
         panel.captured_ms = panel.captured_ms.filter(|at| *at >= 0);
+        panel.selected_addon = host.selected_addon_subtitle();
         panel
     }
 
@@ -328,9 +337,5 @@ impl Subtitles {
             host.cancel_alignment();
             host.apply_line(index);
         }
-    }
-    /// The add-on subtitle on screen, its name and language.
-    pub fn selected_addon(&self) -> Option<(String, String)> {
-        self.host()?.selected_addon_subtitle()
     }
 }

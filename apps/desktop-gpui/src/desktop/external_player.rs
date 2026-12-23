@@ -36,6 +36,50 @@ impl Player {
         self.app().stream_page.asked = None;
     }
 
+    /// `showExternalPlayer`: another player can go on with what plays, unless a party watches it.
+    pub(crate) fn can_leave_for_other_player(&self) -> bool {
+        let active = self.desktop.as_ref().and_then(|a| a.active.as_ref());
+        !self.party_room_active() && active.is_some_and(|active| active.elsewhere.is_some())
+    }
+
+    /// Goes on in the other player from here, and closes this one once it has the stream.
+    pub(crate) fn leave_for_other_player(&mut self, cx: &mut Context<Self>) {
+        let playback = &self.output.playback;
+        let (position, duration) = (playback.position_ms.max(0), playback.duration_ms);
+        let credits = self.credits_start();
+        let a = self.app();
+        let Some((data, request)) = a
+            .data
+            .clone()
+            .zip(a.active.as_ref().and_then(|active| active.elsewhere.clone()))
+        else {
+            return;
+        };
+        let request = services::external_player::ExternalPlaybackRequest {
+            resume_position_ms: position,
+            duration_ms: (duration > 0).then_some(duration),
+            content_end_seconds: credits,
+            ..request
+        };
+        let work = rt().spawn(async move { data.go_on_outside(request).await });
+        cx.spawn(async move |this, cx| {
+            let opened = work.await.unwrap_or(Opened::Failed);
+            let _ = this.update(cx, |v, cx| {
+                if opened == Opened::Opened {
+                    // The engine serves the stream for as long as this is kept.
+                    let active = v.app().active.as_mut();
+                    let lease = active.and_then(|active| active.usenet.take());
+                    v.dismiss_player(cx);
+                    v.app().external_lease = lease;
+                } else {
+                    let failed = crate::locale::resource(cx, "external_player_failed", "");
+                    v.toast(failed, None, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The other player was asked to open the stream.
     pub(super) fn opened_outside(
         &mut self,

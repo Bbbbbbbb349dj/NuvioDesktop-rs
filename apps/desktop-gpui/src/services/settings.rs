@@ -19,6 +19,7 @@ pub(crate) struct PlaybackInterface {
     pub loading_overlay: bool,
     pub loading_status: bool,
     pub pause_overlay: bool,
+    pub content_warnings: bool,
     pub chapter_title: bool,
     pub hold_speed_enabled: bool,
     pub hold_speed: f32,
@@ -30,6 +31,7 @@ impl Default for PlaybackInterface {
             loading_overlay: defaults.show_loading_overlay,
             loading_status: defaults.show_player_loading_status,
             pause_overlay: defaults.pause_overlay_enabled,
+            content_warnings: defaults.show_parental_guide,
             chapter_title: defaults.chapter_title_enabled,
             hold_speed_enabled: defaults.hold_to_speed_enabled,
             hold_speed: defaults.hold_to_speed_value,
@@ -131,6 +133,7 @@ pub(crate) const SUBTITLE_USE_FORCED: &str = "subtitle_use_forced_subtitles";
 pub(crate) const SUBTITLE_SHOW_PREFERRED: &str = "subtitle_show_only_preferred_languages";
 pub(crate) const SUBTITLE: &str = "preferred_subtitle_language";
 pub(crate) const SUBTITLE_SECONDARY: &str = "secondary_preferred_subtitle_language";
+pub(crate) const CONTENT_WARNINGS: &str = "show_parental_guide";
 pub(crate) const SKIP_INTRO: &str = "skip_intro_enabled";
 pub(crate) const AUTO_SKIP: &str = "auto_skip_segment_types";
 pub(crate) const ANIME_SKIP: &str = "animeskip_enabled";
@@ -318,6 +321,7 @@ impl Data {
                 loading_overlay: flag(LOADING_OVERLAY, interface.loading_overlay)?,
                 loading_status: flag(LOADING_STATUS, interface.loading_status)?,
                 pause_overlay: flag(PAUSE_OVERLAY, interface.pause_overlay)?,
+                content_warnings: flag(CONTENT_WARNINGS, interface.content_warnings)?,
                 chapter_title: flag(CHAPTER_TITLE, interface.chapter_title)?,
                 hold_speed_enabled: flag(HOLD_ENABLED, interface.hold_speed_enabled)?,
                 hold_speed: number(self.preference(HOLD_VALUE)?, interface.hold_speed).clamp(1., 4.),

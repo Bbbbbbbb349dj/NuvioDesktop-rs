@@ -348,6 +348,8 @@ pub struct Output {
     pub video: Arc<video_diagnostics::VideoDiagnostics>,
     /// What the badges are matched against.
     pub media: Arc<nuvio_core::player_media_info::PlayerMediaInfo>,
+    /// It never stands still, and no badge says it.
+    pub video_bitrate: Option<i32>,
     pub skip_intervals: Arc<[SkipInterval]>,
     pub chapters: Arc<[chapters::PlayerChapter]>,
 }
@@ -1150,10 +1152,10 @@ fn play(
                     let mut media = nuvio_core::player_media_info::mpv_media_info(|property| {
                         Some(session.string_or(property, "")).filter(|value| !value.is_empty())
                     });
-                    // It never stands still, and no badge says it.
-                    media.video_bitrate = None;
+                    let bitrate = media.video_bitrate.take();
                     output.send_if_modified(|out| {
-                        let same = *out.media == media;
+                        let same = *out.media == media && out.video_bitrate == bitrate;
+                        out.video_bitrate = bitrate;
                         if !same {
                             out.media = Arc::new(media);
                         }
@@ -1268,7 +1270,14 @@ fn play(
         result
     });
     // Whatever else still knows the session finds it closed.
-    session.terminate(Duration::from_secs(3));
+    let ending = Instant::now();
+    let ended = session.terminate(Duration::from_secs(3));
+    if diagnostics {
+        eprintln!(
+            "Session closed: {ended} after {} ms",
+            ending.elapsed().as_millis()
+        );
+    }
     result
 }
 

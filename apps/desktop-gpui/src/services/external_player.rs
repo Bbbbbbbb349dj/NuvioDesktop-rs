@@ -2,9 +2,9 @@
 //! is the release's own code (`nuvio-gpui-tracking`); this file decides when a stream goes to one.
 use super::{Data, Result, engine::Prepared, setting_values::Values};
 use nuvio_core::streams::{StreamItem, sanitize_playback_headers};
-use nuvio_gpui_tracking::external_player::{self as release, ExternalPlaybackRequest};
+use nuvio_gpui_tracking::external_player as release;
 pub(crate) use nuvio_gpui_tracking::external_player::{
-    ExternalPlayerApp as App, ExternalPlayerOpenResult as Opened,
+    ExternalPlaybackRequest, ExternalPlayerApp as App, ExternalPlayerOpenResult as Opened,
 };
 use nuvio_trackers::WatchProgressPlaybackSession;
 use std::{collections::HashMap, path::PathBuf};
@@ -79,31 +79,29 @@ impl Data {
         added.ok().flatten()
     }
 
-    /// Opens what was prepared in the other player, or returns `None` when Nuvio is to play it.
-    pub(crate) async fn open_outside(
+    /// What the other player would be given of what was prepared, and whether streams go there by
+    /// themselves. `None` when only Nuvio can play it.
+    pub(crate) async fn outside_request(
         &self,
         row: &StreamItem,
         prepared: &Prepared,
         session: &WatchProgressPlaybackSession,
-        position_ms: i64,
-        asked: Option<Which>,
-    ) -> Option<Opened> {
+    ) -> Option<(ExternalPlaybackRequest, bool)> {
         // Torrents and media servers play through Nuvio itself.
-        if asked == Some(Which::Here) || prepared.torrent.is_some() || prepared.server.is_some() {
+        if prepared.torrent.is_some() || prepared.server.is_some() {
             return None;
         }
         let data = self.clone();
         let preference = tokio::task::spawn_blocking(move || data.external_preference());
         let preference = preference.await.ok()?.ok()?;
         let app = preference.app.as_ref()?;
-        let wanted = preference.on || asked == Some(Which::Outside);
         // The link that was found has headers of its own.
         let split = |line: &String| {
             let (name, value) = line.split_once(':')?;
             Some((name.trim().to_owned(), value.trim().to_owned()))
         };
         let headers: HashMap<_, _> = prepared.headers.iter().filter_map(split).collect();
-        if !wanted || row.behavior_hints.clear_keys.is_some() || !app.accepts_headers(&headers) {
+        if row.behavior_hints.clear_keys.is_some() || !app.accepts_headers(&headers) {
             return None;
         }
         let request = ExternalPlaybackRequest {
@@ -111,7 +109,7 @@ impl Data {
             title: session.title.clone(),
             stream_title: row.name.clone().or_else(|| row.title.clone()),
             source_headers: headers,
-            resume_position_ms: position_ms,
+            resume_position_ms: 0,
             subtitles: None,
             season: session.season_number,
             episode: session.episode_number,
@@ -121,11 +119,27 @@ impl Data {
             duration_ms: None,
             playback_session: Some(session.clone()),
             behavior_hints: Some(row.behavior_hints.clone()),
-            force_external: asked == Some(Which::Outside),
+            force_external: false,
         };
+        Some((request, preference.on))
+    }
+
+    pub(crate) async fn go_outside(&self, request: ExternalPlaybackRequest) -> Opened {
         let profile = self.tracking();
         let opened = release::external_player_open(profile.app(), profile.api(), request).await;
-        Some(opened.unwrap_or(Opened::Failed))
+        opened.unwrap_or(Opened::Failed)
+    }
+
+    /// Goes on in the other player with what plays here (`open_in_external_player`).
+    pub(crate) async fn go_on_outside(&self, mut request: ExternalPlaybackRequest) -> Opened {
+        let data = self.clone();
+        let preference = tokio::task::spawn_blocking(move || data.external_preference()).await;
+        if preference.is_ok_and(|preference| preference.is_ok_and(|preference| preference.subtitles)) {
+            let subtitles = self.tracking().playing_subtitles();
+            request.subtitles = (!subtitles.is_empty()).then_some(subtitles);
+        }
+        request.force_external = true;
+        self.go_outside(request).await
     }
 }
 
