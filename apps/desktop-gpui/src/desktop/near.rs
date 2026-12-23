@@ -1,7 +1,12 @@
 //! What stands near the window. Home, Search and Library can have dozens of rows with hundreds of
 //! cards each, of which only those are drawn; room of the same size stands for the others.
 use gpui::{Canvas, Div, ScrollHandle, canvas, div, prelude::*, px};
-use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    ops::Range,
+    rc::Rc,
+};
 
 /// How far beyond the window's edge cards and rows are drawn: about four posters, or two rows. The
 /// release keeps 360 dp ahead of the page (`LazyLayoutCacheWindow`); the arrows need the next row too.
@@ -87,16 +92,13 @@ impl Rows {
             known.look = look;
             known.heights.clear();
         }
-        let height = f32::from(page.bounds().size.height);
-        let at = -f32::from(page.offset().y);
-        let ahead = ahead.unwrap_or(at);
         Walk {
             rows: self.clone(),
             page: page.clone(),
             at: known.top,
             gap,
             first: true,
-            near: at.min(ahead) - BEYOND..at.max(ahead) + height + BEYOND,
+            near: near(page, ahead),
             heights: std::mem::take(&mut known.heights),
         }
     }
@@ -139,27 +141,98 @@ impl Rows {
         .absolute()
         .inset_0()
     }
-    /// Learns where the rows begin, and draws again with that when it is somewhere else.
     fn begin(&self, page: ScrollHandle) -> Canvas<()> {
         let rows = self.clone();
-        canvas(
-            |_, _, _| (),
-            move |bounds, (), window, _| {
-                let top = f32::from(bounds.origin.y - page.bounds().origin.y - page.offset().y);
-                let before = std::mem::replace(&mut rows.0.borrow_mut().top, top);
-                if (before - top).abs() > 1. {
-                    window.request_animation_frame();
-                }
-            },
-        )
-        .absolute()
-        .inset_0()
+        begin(page, move |top| {
+            std::mem::replace(&mut rows.0.borrow_mut().top, top)
+        })
+    }
+}
+
+/// The part of a page that is drawn.
+fn near(page: &ScrollHandle, ahead: Option<f32>) -> Range<f32> {
+    let height = f32::from(page.bounds().size.height);
+    let at = -f32::from(page.offset().y);
+    let ahead = ahead.unwrap_or(at);
+    at.min(ahead) - BEYOND..at.max(ahead) + height + BEYOND
+}
+
+/// Learns where the element it fills begins on its page, and draws again with that when it is
+/// somewhere else. `learn` gives back what was known.
+fn begin(page: ScrollHandle, learn: impl Fn(f32) -> f32 + 'static) -> Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let top = f32::from(bounds.origin.y - page.bounds().origin.y - page.offset().y);
+            if (learn(top) - top).abs() > 1. {
+                window.request_animation_frame();
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Lines of one height under each other, by where the first one begins on the page.
+#[derive(Clone, Default)]
+pub(super) struct Lines(Rc<Cell<f32>>);
+
+impl Lines {
+    /// `count` lines that are `height` tall and `gap` apart, of which only those near the window are
+    /// drawn.
+    pub(super) fn draw(
+        &self,
+        (page, ahead): (&ScrollHandle, Option<f32>),
+        (height, gap): (f32, f32),
+        count: usize,
+        line: impl FnMut(usize) -> Div,
+    ) -> Div {
+        let shown = self.shown(near(page, ahead), height + gap, count);
+        let room = |lines: usize| div().flex_none().h(px(lines as f32 * (height + gap)));
+        let top = self.0.clone();
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(room(shown.start))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(gap))
+                    .children(shown.clone().map(line)),
+            )
+            // What follows the last line drawn has a gap before each, like the lines themselves.
+            .child(room(count - shown.end))
+            .child(begin(page.clone(), move |now| top.replace(now)))
+    }
+    fn shown(&self, near: Range<f32>, stride: f32, count: usize) -> Range<usize> {
+        let line = |at: f32| ((at - self.0.get()) / stride).max(0.) as usize;
+        let end = (line(near.end) + 1).min(count);
+        line(near.start).min(end)..end
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_list_draws_the_lines_near_the_window_only() {
+        let lines = Lines::default();
+        lines.0.set(1_000.);
+        let shown = |at: f32| lines.shown(at - BEYOND..at + 700. + BEYOND, 216., 1_200);
+        // It begins below the window, is all around it, and ends above it.
+        assert_eq!(shown(-5_000.), 0..1);
+        assert_eq!(shown(0.), 0..3);
+        assert_eq!(shown(100_000.), 454..466);
+        let end = shown(1_000. + 1_200. * 216. - 700.);
+        assert_eq!(end.end, 1_200);
+        assert!(end.len() < 9);
+        assert_eq!(lines.shown(0.0..1_450., 216., 0), 0..0);
+        // A shorter season than the one that was scrolled to.
+        assert_eq!(lines.shown(50_000.0..52_000., 216., 10), 10..10);
+    }
 
     #[test]
     fn a_row_draws_the_cards_near_the_window_only() {

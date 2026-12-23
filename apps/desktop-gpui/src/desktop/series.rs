@@ -20,6 +20,7 @@ pub(super) struct Ui {
     pub(super) rail: ScrollHandle,
     pub(super) reveal_target: std::cell::Cell<bool>,
     pub(super) season_menu: Option<season_actions::Open>,
+    lines: super::near::Lines,
 }
 
 fn normalized(season: Option<i32>) -> i32 {
@@ -715,11 +716,10 @@ pub(super) fn render(a: &Desktop, m: &Arc<MetaDetails>, width: f32, pad: f32, cx
     }
     let episodes = episodes(m, season);
     if list {
-        let mut rows = col().id("series-episode-list").w_full().px(px(pad)).gap(px(16.));
-        for (i, ep) in episodes.into_iter().enumerate() {
-            rows = rows.child(card(a, m, ep, (s, Some(inner)), i, cx));
-        }
-        return div().child(body.child(rows));
+        let page = (&a.series_ui.page_scroll, a.spatial.page_ahead());
+        let line = |i: usize| card(a, m, episodes[i], (s, Some(inner)), i, cx);
+        let rows = a.series_ui.lines.draw(page, (s.h, 16.), episodes.len(), line);
+        return div().child(body.child(rows.id("series-episode-list").w_full().px(px(pad))));
     }
     let count = episodes.len();
     let stride = s.w + s.gap;
