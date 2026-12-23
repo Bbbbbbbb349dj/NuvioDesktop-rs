@@ -744,6 +744,38 @@ pub fn open_config_with_tracks(
     open_with_delivery(cfg, tracks, surface, Policy::Bounded)
 }
 
+/// The players whose threads have not ended.
+#[cfg(target_os = "linux")]
+static RUNNING: (Mutex<usize>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
+
+#[cfg(target_os = "linux")]
+struct Running;
+
+#[cfg(target_os = "linux")]
+impl Running {
+    fn new() -> Self {
+        *RUNNING.0.lock().unwrap() += 1;
+        Self
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Running {
+    fn drop(&mut self) {
+        *RUNNING.0.lock().unwrap() -= 1;
+        RUNNING.1.notify_all();
+    }
+}
+
+/// Waits for the players that were closed. At the process's end libEGL unloads its driver, which
+/// a video thread may still be using.
+#[cfg(target_os = "linux")]
+pub fn settle() {
+    let running = RUNNING.0.lock().unwrap();
+    let limit = Duration::from_secs(3);
+    let _ = RUNNING.1.wait_timeout_while(running, limit, |count| *count > 0);
+}
+
 fn open_with_delivery(
     cfg: PlayerInitConfig,
     tracks: Option<TrackPreferences>,
@@ -767,9 +799,13 @@ fn open_with_delivery(
         output: updates,
         delivery: delivery.clone(),
     };
+    #[cfg(target_os = "linux")]
+    let running = Running::new();
     thread::Builder::new()
         .name("nuvio-mpv-client".into())
         .spawn(move || {
+            #[cfg(target_os = "linux")]
+            let _running = running;
             if let Err(message) = play(
                 cfg,
                 tracks,

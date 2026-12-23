@@ -131,6 +131,8 @@ fn main() -> std::process::ExitCode {
         .detach();
         cx.activate(true);
     });
+    #[cfg(target_os = "linux")]
+    player::settle();
     desktop::settle_accounts();
     failed.exit_code()
 }
