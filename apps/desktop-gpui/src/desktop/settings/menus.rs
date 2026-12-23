@@ -292,7 +292,15 @@ pub(super) fn integrations(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         say(cx, "settings_integrations_tmdb_description"),
         |v, cx| v.open_metadata_preferences(cx),
     );
-    let mut rows = vec![tmdb.logo("rating-tmdb.png")];
+    let mut rows = vec![
+        tmdb.logo("rating-tmdb.png"),
+        opens(
+            debrid::ROUTE,
+            "compose_settings_page_debrid",
+            "settings_integrations_debrid_description",
+            cx,
+        ),
+    ];
     if a.data
         .as_ref()
         .is_some_and(|data| data.engines.usenet.installed())

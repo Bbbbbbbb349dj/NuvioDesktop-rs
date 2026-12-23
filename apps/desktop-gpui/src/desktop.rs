@@ -89,6 +89,7 @@ mod state_card;
 mod streams;
 mod stretch;
 mod submit_segment;
+mod text_area;
 mod text_field;
 mod toast;
 mod tooltip;
@@ -191,6 +192,8 @@ enum Field {
     UsenetSecret,
     SettingText,
     SettingSecret,
+    /// The same text over several lines.
+    SettingArea,
     SettingsSearch,
     HomeDisplayName,
     CloudLibrarySearch,
@@ -236,6 +239,7 @@ struct Fields {
     segment_end: String,
     reversed: bool,
     layout: std::rc::Rc<std::cell::RefCell<Option<text_field::Layout>>>,
+    area: text_area::Scroll,
     selection: std::ops::Range<usize>,
     marked: Option<std::ops::Range<usize>>,
     focus: Option<Field>,
@@ -260,7 +264,7 @@ impl Fields {
     fn get(&self, f: Field) -> &str {
         match f {
             Field::UsenetValue | Field::UsenetSecret => &self.usenet_value,
-            Field::SettingText | Field::SettingSecret => &self.setting_value,
+            Field::SettingText | Field::SettingSecret | Field::SettingArea => &self.setting_value,
             Field::ServerAddress => &self.server_address,
             Field::ServerUsername => &self.server_username,
             Field::ServerPassword => &self.server_password,
@@ -288,7 +292,7 @@ impl Fields {
     fn get_mut(&mut self, f: Field) -> &mut String {
         match f {
             Field::UsenetValue | Field::UsenetSecret => &mut self.usenet_value,
-            Field::SettingText | Field::SettingSecret => &mut self.setting_value,
+            Field::SettingText | Field::SettingSecret | Field::SettingArea => &mut self.setting_value,
             Field::ServerAddress => &mut self.server_address,
             Field::ServerUsername => &mut self.server_username,
             Field::ServerPassword => &mut self.server_password,
@@ -868,7 +872,7 @@ impl Player {
             Field::Search => self.on_query_edit(cx),
             Field::HomeDisplayName => self.catalog_name_edited(cx),
             Field::ThemeColor => self.theme_color_edited(cx),
-            Field::SettingText | Field::SettingSecret => self.setting_text_edited(),
+            Field::SettingText | Field::SettingSecret | Field::SettingArea => self.setting_text_edited(),
             _ => {}
         }
     }
@@ -1073,7 +1077,7 @@ impl Player {
                     Field::ServerUsername => self.app().fields.focus_on(Field::ServerPassword),
                     Field::ServerPassword => self.connect_media_server(cx),
                     Field::UsenetValue | Field::UsenetSecret => self.apply_usenet_field(cx),
-                    Field::SettingText | Field::SettingSecret => self.submit_setting(cx),
+                    Field::SettingText | Field::SettingSecret | Field::SettingArea => self.submit_setting(cx),
                     Field::PartyCode | Field::PartyMessage => self.party_submit(cx),
                     // These are written over the player, which has keys of its own.
                     Field::PlaybackPartyMessage | Field::SegmentStart | Field::SegmentEnd => {}

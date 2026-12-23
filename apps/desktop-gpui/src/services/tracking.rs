@@ -20,6 +20,8 @@ pub(crate) enum Event {
     Accounts,
     /// The user's own ratings are different.
     Ratings,
+    /// The debrid accounts, their settings or a sign-in are different.
+    Debrid,
     /// What another player waits for before it opens a stream.
     Step(Option<&'static str>),
     /// The dates of the calendar are being read, or some are there. The flag says that it is done.
@@ -50,6 +52,9 @@ impl Host for Bridge {
         Box::pin(async move { data.meta(&kind, &id).await })
     }
     fn event(&self, name: &str, payload: serde_json::Value) {
+        if name == "debrid-changed" {
+            self.data.debrid.changed(&payload);
+        }
         let Some(event) = event(name, &payload) else {
             return;
         };
@@ -89,6 +94,7 @@ fn event(name: &str, payload: &serde_json::Value) -> Option<Event> {
             return Some(Event::Accounts);
         }
         "tracking-ratings" => return Some(Event::Ratings),
+        "debrid-changed" => return Some(Event::Debrid),
         "external-player-overlay" => {
             let step = payload
                 .as_str()

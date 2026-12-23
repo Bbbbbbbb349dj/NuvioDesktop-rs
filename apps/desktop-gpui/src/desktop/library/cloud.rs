@@ -333,7 +333,7 @@ fn padded(card: Div) -> Div {
 }
 
 pub(super) fn view(view: &View, a: &Desktop, cx: &Context<Player>) -> Div {
-    let settings = |v: &mut Player, cx: &mut Context<Player>| v.open_setting("Integrations", cx);
+    let settings = |v: &mut Player, cx: &mut Context<Player>| v.open_setting("Connected services", cx);
     match view.availability {
         None => return page().children(skeleton(a, cx)),
         Some(Availability::Disabled) => {

@@ -7,9 +7,16 @@ use nuvio_engines::debrid::{
     provider_apis::DebridProviderApis,
     settings::{DebridSettings, DebridSettingsRepository, DebridSettingsStore},
 };
+pub(crate) use nuvio_gpui_tracking::debrid::{
+    DebridProviderStatus as Provider, DebridSettingsChange as Change,
+};
+use nuvio_gpui_tracking::{
+    Manager,
+    debrid::{self as release, DebridSettingsView as View, DebridShell},
+};
 use nuvio_net::{HttpClient, NetConfig, NetError};
 use std::{
-    sync::{Arc, PoisonError, RwLock},
+    sync::{Arc, Mutex, PoisonError, RwLock},
     time::Duration,
 };
 
@@ -22,6 +29,30 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) struct Debrid {
     resolver: Arc<DirectDebridPlaybackResolver>,
     current: Arc<RwLock<Arc<DebridSettings>>>,
+    sign_in: Arc<Mutex<Option<SignIn>>>,
+}
+
+/// What the dialog of a sign-in with a code shows (`DebridDeviceAuthUiState`).
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SignIn {
+    pub(crate) provider_id: String,
+    pub(crate) is_starting: bool,
+    pub(crate) is_polling: bool,
+    pub(crate) user_code: Option<String>,
+    pub(crate) verification_url: Option<String>,
+    pub(crate) friendly_verification_url: Option<String>,
+    /// The name of a text between two marks, or a sentence of the service.
+    pub(crate) status_message: Option<String>,
+    pub(crate) status_is_error: bool,
+    /// The service answered with a token.
+    pub(crate) connected: bool,
+}
+
+/// What the settings page shows: everything but the keys themselves.
+pub(crate) struct Accounts {
+    pub(crate) view: View,
+    pub(crate) sign_in: Option<SignIn>,
 }
 
 impl Debrid {
@@ -34,11 +65,20 @@ impl Debrid {
         Self {
             resolver: Arc::new(DirectDebridPlaybackResolver::new(Arc::new(apis))),
             current: Default::default(),
+            sign_in: Arc::default(),
         }
     }
 
     pub(super) fn apis(&self) -> &DebridProviderApis {
         self.resolver.apis()
+    }
+
+    /// The settings or the accounts are different (`debrid-changed`).
+    pub(super) fn changed(&self, payload: &serde_json::Value) {
+        self.resolver.clear();
+        let sign_in = payload.get("deviceAuth").cloned();
+        let sign_in = sign_in.and_then(|state| serde_json::from_value(state).ok());
+        *self.sign_in.lock().unwrap_or_else(PoisonError::into_inner) = sign_in;
     }
 
     fn current(&self) -> Arc<DebridSettings> {
@@ -58,6 +98,49 @@ impl DebridSettingsStore for SavedSettings<'_> {
     }
     fn set(&self, _: &str, _: &str) {}
     fn remove(&self, _: &str) {}
+}
+
+/// The settings page. Changes are the release's own code (`nuvio-gpui-tracking`), which tells of them
+/// with `debrid-changed`; reading for the page never writes.
+impl Data {
+    pub(crate) fn debrid_accounts(&self) -> Accounts {
+        let sign_in = self.debrid.sign_in.lock();
+        Accounts {
+            view: View::from(&*self.debrid_settings()),
+            sign_in: sign_in.unwrap_or_else(PoisonError::into_inner).clone(),
+        }
+    }
+    pub(crate) async fn change_debrid(&self, change: Change) -> Result<()> {
+        let (app, api) = (self.tracking().app(), self.tracking().api());
+        let shell = app.clone();
+        release::debrid_settings_update(app, api, shell.state::<DebridShell>(), change).await?;
+        Ok(())
+    }
+    /// Checks the key with its service and keeps it. An empty one takes the account away.
+    pub(crate) async fn set_debrid_key(&self, provider: String, key: String) -> Result<()> {
+        let (app, api) = (self.tracking().app(), self.tracking().api());
+        let shell = app.clone();
+        release::debrid_set_api_key(app, api, shell.state::<DebridShell>(), provider, key).await?;
+        Ok(())
+    }
+    pub(crate) async fn begin_debrid_sign_in(&self, provider: String, again: bool) -> Result<()> {
+        let (app, api) = (self.tracking().app(), self.tracking().api());
+        let shell = app.clone();
+        release::debrid_device_auth_open(app, api, shell.state::<DebridShell>(), provider, again).await?;
+        Ok(())
+    }
+    /// Stops asking the service. The code stays valid, and opening the dialog again goes on with it.
+    pub(crate) fn leave_debrid_sign_in(&self) {
+        let app = self.tracking().app();
+        let shell = app.clone();
+        let _ = release::debrid_device_auth_close(app, shell.state(), shell.state::<DebridShell>());
+    }
+    pub(crate) fn disconnect_debrid(&self, provider: String) -> Result<()> {
+        let (app, api) = (self.tracking().app(), self.tracking().api());
+        let shell = app.clone();
+        release::debrid_disconnect(app, api, shell.state::<DebridShell>(), provider)?;
+        Ok(())
+    }
 }
 
 impl Data {

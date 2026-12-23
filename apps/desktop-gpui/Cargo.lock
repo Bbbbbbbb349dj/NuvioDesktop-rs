@@ -4595,6 +4595,7 @@ dependencies = [
  "log",
  "nuvio-addons",
  "nuvio-core",
+ "nuvio-engines",
  "nuvio-gpui-tracking-macros",
  "nuvio-metadata",
  "nuvio-net",

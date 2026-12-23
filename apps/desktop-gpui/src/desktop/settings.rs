@@ -24,6 +24,7 @@ mod captions;
 pub(super) mod cards;
 mod catalogs;
 pub(super) mod controls;
+mod debrid;
 #[path = "home_layout.rs"]
 mod home_layout;
 mod labels;
@@ -60,6 +61,7 @@ pub(super) struct Screen {
     discord_allowed: Option<bool>,
     pub(super) trackers: trackers::Ui,
     pub(super) controls: controls::Ui,
+    debrid: debrid::Ui,
     values: Option<Values>,
     /// How many changes were made to them.
     changes: u64,
@@ -159,8 +161,16 @@ fn category_for(name: &str) -> Category {
         | "Layout"
         | "Home Layout"
         | "Continue Watching" => Category::Look,
-        "Integrations" | "Tracking" | "Plugins" | "TMDB" | "Metadata" | "Usenet" | "Usenet sorting"
-        | "Usenet statistics" | "Usenet diagnostics" | "Debrid" => Category::Services,
+        "Integrations"
+        | "Tracking"
+        | "Plugins"
+        | "TMDB"
+        | "Metadata"
+        | "Usenet"
+        | "Usenet sorting"
+        | "Usenet statistics"
+        | "Usenet diagnostics"
+        | debrid::ROUTE => Category::Services,
         "About" | "Advanced" | "Gamepad" | "Licenses & attributions" | "Supporters & contributors" => {
             Category::System
         }
@@ -534,6 +544,7 @@ pub(super) fn handles(page: &str) -> bool {
             | "Skip segments"
             | "Content discovery"
             | "Integrations"
+            | debrid::ROUTE
             | "Plugins"
             | plugin_inventory::preview::ROUTE
             | "Advanced"
@@ -601,6 +612,7 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
             });
         }
         "Tracking" => view.load_trackers(cx),
+        debrid::ROUTE => view.load_debrid(cx),
         "Detail Page" => {
             view.job(async move { Ok(data.offers_shuffle()) }, cx, |v, offers, _| {
                 v.app().native_settings.shuffles = Some(offers)
@@ -656,6 +668,7 @@ pub(super) fn reread(view: &mut Player, page: &str, cx: &mut Context<Player>) {
         "Content discovery" => playback::load(view, cx),
         page if playback::is(page) => playback::load(view, cx),
         "Streams" => badges::load(view, cx),
+        debrid::ROUTE => view.read_debrid(cx),
         "Continue Watching" => view.read_for_page(
             here,
             Data::continue_preferences,
@@ -934,6 +947,7 @@ pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context
         "Plugins" => plugin_inventory::screen(p, a, cx),
         plugin_inventory::preview::ROUTE => plugin_inventory::preview::screen(p, a, cx),
         "Integrations" => menus::integrations(p, a, cx),
+        debrid::ROUTE => debrid::screen(p, a, cx),
         "About" => menus::about(p, a, cx),
         "Supporters & contributors" => membership::view(p, a, cx),
         "Licenses & attributions" => attributions::screen(p, a, cx),

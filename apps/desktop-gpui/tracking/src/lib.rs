@@ -36,6 +36,7 @@ macro_rules! fallback {
 }
 fallback! {
     calendar "../../../desktop/src-tauri/src/calendar.rs",
+    debrid "../../../desktop/src-tauri/src/debrid.rs",
     external_player "../../../desktop/src-tauri/src/external_player.rs",
     library_membership "../../../desktop/src-tauri/src/library_membership.rs",
     library_status "../../../desktop/src-tauri/src/library_status.rs",
@@ -166,6 +167,15 @@ pub(crate) mod api {
             .database()
             .load_library(state.profile())
             .map_err(|error| error.to_string())
+    }
+}
+
+pub(crate) mod cloud {
+    /// The native account sync finds changes by itself (`services/sync.rs`).
+    #[derive(Default)]
+    pub(crate) struct CloudSync;
+    impl CloudSync {
+        pub(crate) fn changed(&self, _: &crate::AppHandle, _: crate::api::Change) {}
     }
 }
 

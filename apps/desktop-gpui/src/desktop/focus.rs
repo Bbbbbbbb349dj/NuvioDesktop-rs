@@ -19,6 +19,7 @@ impl Inputs {
             Field::UsenetSecret,
             Field::SettingText,
             Field::SettingSecret,
+            Field::SettingArea,
             Field::SettingsSearch,
             Field::HomeDisplayName,
             Field::CloudLibrarySearch,

@@ -130,7 +130,7 @@ impl Player {
         for event in news {
             match event {
                 Event::Changed(more) => changed = changed.and(*more),
-                Event::Accounts | Event::Ratings | Event::Step(_) | Event::Calendar(_) => {}
+                Event::Accounts | Event::Ratings | Event::Debrid | Event::Step(_) | Event::Calendar(_) => {}
             }
         }
         if changed.library
@@ -144,6 +144,9 @@ impl Player {
         }
         if open && news.contains(&Event::Accounts) {
             self.read_trackers(cx);
+        }
+        if open && news.contains(&Event::Debrid) {
+            self.read_debrid(cx);
         }
         if open && (news.contains(&Event::Accounts) || news.contains(&Event::Ratings)) {
             self.read_title_again(cx);

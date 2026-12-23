@@ -32,6 +32,7 @@ pub(super) fn page<'a>(cx: &App, route: &'a str) -> &'a str {
         "Up Next" => ("settings_playback_page_up_next", "Up Next"),
         "P2P streaming" => ("settings_playback_page_p2p", "P2P streaming"),
         "Integrations" => ("compose_settings_page_integrations", "Integrations"),
+        super::debrid::ROUTE => ("compose_settings_page_debrid", "Connected Services"),
         "Tracking" => ("compose_settings_page_tracking", "Tracking"),
         "Media servers" => ("compose_settings_page_media_servers", "Media servers"),
         "Usenet" => ("compose_settings_page_usenet", "Usenet"),

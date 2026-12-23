@@ -8,15 +8,56 @@ use gpui::{
     UnderlineStyle, canvas, div, fill, point, px, rgb, size,
 };
 use std::{cell::RefCell, ops::Range, rc::Rc};
+/// Where the letters of the field that is written in are.
 #[derive(Clone)]
 pub(super) struct Layout {
     field: Field,
+    shape: Shape,
+}
+#[derive(Clone)]
+enum Shape {
+    Line(Rc<Line>),
+    Area(text_area::Lines),
+}
+impl Layout {
+    pub(super) fn area(field: Field, lines: text_area::Lines) -> Self {
+        let shape = Shape::Area(lines);
+        Self { field, shape }
+    }
+    pub(super) fn range(&self, f: Field, r: Range<usize>) -> Option<Bounds<Pixels>> {
+        if self.field != f {
+            return None;
+        }
+        match &self.shape {
+            Shape::Line(line) => Some(line.range(r)),
+            Shape::Area(lines) => lines.range(r),
+        }
+    }
+    pub(super) fn index(&self, f: Field, p: Point<Pixels>) -> Option<usize> {
+        if self.field != f {
+            return None;
+        }
+        Some(match &self.shape {
+            Shape::Line(line) => line.index(p),
+            Shape::Area(lines) => lines.index(p),
+        })
+    }
+    /// The place a line over or under `from`.
+    pub(super) fn beside(&self, f: Field, from: usize, up: bool) -> Option<usize> {
+        match &self.shape {
+            Shape::Area(lines) if self.field == f => lines.beside(from, up),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone)]
+struct Line {
     line: ShapedLine,
     origin: Point<Pixels>,
     height: Pixels,
     empty: bool,
 }
-impl Layout {
+impl Line {
     fn byte(&self, u: usize) -> usize {
         if self.empty {
             0
@@ -24,28 +65,51 @@ impl Layout {
             normalized(self.line.text.as_ref(), u..u).0.start
         }
     }
-    pub(super) fn range(&self, f: Field, r: Range<usize>) -> Option<Bounds<Pixels>> {
-        if self.field != f {
-            return None;
-        }
+    fn range(&self, r: Range<usize>) -> Bounds<Pixels> {
         let (x1, x2) = (
             self.line.x_for_index(self.byte(r.start)),
             self.line.x_for_index(self.byte(r.end)),
         );
-        Some(Bounds::new(
+        Bounds::new(
             point(self.origin.x + x1.min(x2), self.origin.y),
             size((x2 - x1).abs().max(px(1.)), self.height),
-        ))
+        )
     }
-    pub(super) fn index(&self, f: Field, p: Point<Pixels>) -> Option<usize> {
-        if self.field != f {
-            return None;
-        }
+    fn index(&self, p: Point<Pixels>) -> usize {
         if self.empty {
-            return Some(0);
+            return 0;
         }
         let i = self.line.closest_index_for_x(p.x - self.origin.x);
-        Some(self.line.text[..i].encode_utf16().count())
+        self.line.text[..i].encode_utf16().count()
+    }
+}
+/// The focus of a field, and whether it is asked for.
+pub(super) fn input_focus(f: Field, a: &Desktop) -> (Option<gpui::FocusHandle>, Rc<std::cell::Cell<bool>>) {
+    let own = a.input_handles.as_ref().and_then(|handles| handles.handle(f));
+    (
+        own.or_else(|| a.input_focus.clone()),
+        a.fields.pending_focus.clone(),
+    )
+}
+/// Gives the focus to the field once it was asked for and is on screen.
+pub(super) fn take_focus(
+    f: Field,
+    asked: &std::cell::Cell<bool>,
+    focus: Option<&gpui::FocusHandle>,
+    entity: &gpui::Entity<Player>,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    if asked.replace(false)
+        && let Some(focus) = focus.filter(|focus| !focus.is_focused(window)).cloned()
+    {
+        let entity = entity.clone();
+        window.defer(cx, move |window, cx| {
+            let wanted = |a: &Desktop| a.focus_request_is_current(f);
+            if entity.read(cx).desktop.as_ref().is_some_and(wanted) {
+                focus.focus(window, cx);
+            }
+        });
     }
 }
 pub(super) fn input(
@@ -98,10 +162,9 @@ fn styled_input(
     };
     let entity = cx.entity();
     let input_handle = a.input_handles.as_ref().and_then(|h| h.handle(f));
-    let focus = input_handle.clone().or_else(|| a.input_focus.clone());
-    let request_focus = a.fields.pending_focus.clone();
+    let (focus, request_focus) = input_focus(f, a);
     let live = a.fields.layout.clone();
-    let local = Rc::new(RefCell::new(None::<Layout>));
+    let local = Rc::new(RefCell::new(None::<Line>));
     let draw = local.clone();
     let mouse = local.clone();
     let line = canvas(
@@ -164,8 +227,7 @@ fn styled_input(
             } else {
                 px(0.)
             };
-            let layout = Layout {
-                field: f,
+            let layout = Line {
                 origin: point(
                     bounds.left() - scroll,
                     bounds.top() + (bounds.size.height - line_height) * 0.5,
@@ -175,11 +237,8 @@ fn styled_input(
                 empty,
             };
             w.with_content_mask(Some(ContentMask { bounds }), |w| {
-                if active
-                    && !selected.is_empty()
-                    && let Some(box_) = layout.range(f, selected.clone())
-                {
-                    w.paint_quad(fill(box_, rgb(0x4c5369)))
+                if active && !selected.is_empty() {
+                    w.paint_quad(fill(layout.range(selected.clone()), rgb(0x4c5369)))
                 }
                 let _ = layout
                     .line
@@ -188,24 +247,16 @@ fn styled_input(
                     && selected.is_empty()
                     && let Some(handle) = &focus
                     && handle.is_focused(w)
-                    && let Some(box_) = layout.range(f, cursor..cursor)
                 {
-                    w.paint_quad(fill(box_, rgb(0xf5f5f5)))
+                    w.paint_quad(fill(layout.range(cursor..cursor), rgb(0xf5f5f5)))
                 }
             });
             if active {
-                if request_focus.replace(false)
-                    && let Some(h) = focus.as_ref().filter(|h| !h.is_focused(w))
-                {
-                    let h = h.clone();
-                    let entity = entity.clone();
-                    w.defer(cx, move |w, cx| {
-                        if entity.read(cx).desktop.as_ref().is_some_and(|a| a.focus_request_is_current(f)) {
-                            h.focus(w, cx);
-                        }
-                    });
-                }
-                *live.borrow_mut() = Some(layout.clone());
+                take_focus(f, &request_focus, focus.as_ref(), &entity, w, cx);
+                *live.borrow_mut() = Some(Layout {
+                    field: f,
+                    shape: Shape::Line(Rc::new(layout.clone())),
+                });
                 if let Some(handle) = &focus {
                     w.handle_input(handle, gpui::ElementInputHandler::new(bounds, entity.clone()), cx)
                 }
@@ -247,11 +298,7 @@ fn styled_input(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |v, e: &gpui::MouseDownEvent, w, cx| {
-                let new = mouse
-                    .borrow()
-                    .as_ref()
-                    .and_then(|l| l.index(f, e.position))
-                    .unwrap_or(0);
+                let new = mouse.borrow().as_ref().map_or(0, |l| l.index(e.position));
                 let fields = &mut v.app().fields;
                 if fields.focus != Some(f) {
                     fields.focus_on(f)
@@ -268,7 +315,7 @@ fn styled_input(
         .on_mouse_move(cx.listener(move |v, e: &gpui::MouseMoveEvent, _, cx| {
             if e.pressed_button == Some(MouseButton::Left)
                 && v.app().fields.focus == Some(f)
-                && let Some(i) = local.borrow().as_ref().and_then(|l| l.index(f, e.position))
+                && let Some(i) = local.borrow().as_ref().map(|l| l.index(e.position))
             {
                 v.app().fields.pointer(f, i, true);
                 cx.notify()
