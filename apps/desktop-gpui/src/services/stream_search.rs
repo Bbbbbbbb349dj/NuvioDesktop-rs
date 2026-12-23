@@ -79,6 +79,13 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// What is shown of a search that may be over.
+    pub(crate) fn of(groups: Vec<Group>) -> Self {
+        Self {
+            groups,
+            ..Self::default()
+        }
+    }
     /// Nothing about this search will change any more.
     pub(crate) fn settled(&self) -> bool {
         self.complete && self.matching == 0

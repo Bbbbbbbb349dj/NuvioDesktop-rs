@@ -356,6 +356,7 @@ impl Player {
             self.pick_next_episode_source(video, cx);
             return;
         };
+        let arranger = data.clone();
         let task = cx.spawn(async move |this, cx| {
             let search = {
                 let (meta, video) = (meta.clone(), video.clone());
@@ -367,7 +368,7 @@ impl Player {
                     let mut delay = policy.delay().map(timer);
                     let mut limit = timer(policy.delay().unwrap_or_default() + SEARCH_LIMIT);
                     loop {
-                        let state = search.borrow_and_update().clone();
+                        let state = arranger.with_outcomes(&search.borrow_and_update());
                         let choice = policy.decide(&state, delay.is_none());
                         match choice {
                             Choice::Play(rows) => break Found::Sources(Box::new(state), rows),
@@ -390,7 +391,7 @@ impl Player {
                             Next::Results => {}
                             Next::Compared => delay = None,
                             Next::Over => {
-                                let state = search.borrow().clone();
+                                let state = arranger.with_outcomes(&search.borrow());
                                 break match policy.decide_now(&state) {
                                     Choice::Play(rows) => Found::Sources(Box::new(state), rows),
                                     _ => Found::Nothing,

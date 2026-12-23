@@ -8,6 +8,7 @@ use crate::services::stream_search::{Group, State};
 use gpui::{
     AnimationExt, Div, FontWeight, ObjectFit, Role, div, linear_color_stop, linear_gradient, px, rgb, rgba,
 };
+use nuvio_engines::usenet::streams::BUILT_IN_USENET_GROUP_ID;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 mod actions;
@@ -1233,6 +1234,42 @@ pub(super) fn same_result(left: &StreamItem, right: &StreamItem) -> bool {
         && left.url == right.url
         && left.info_hash == right.info_hash
         && left.file_idx == right.file_idx
+}
+
+/// Who opens a release ahead.
+pub(super) const AHEAD: &str = "streams";
+/// The built-in search has answered, so its first release is known.
+fn usenet_answered(state: &State) -> bool {
+    let usenet = |group: &&Group| group.id == BUILT_IN_USENET_GROUP_ID;
+    let usenet = state.groups.iter().find(usenet);
+    usenet.is_some_and(|group| !group.loading && !group.streams.is_empty())
+}
+async fn open_ahead(data: Data, meta: Arc<MetaDetails>, video: String) {
+    let episode = meta.videos.iter().find(|episode| episode.id == video);
+    let numbers = (episode.and_then(|e| e.season), episode.and_then(|e| e.episode));
+    data.open_usenet_ahead(AHEAD, &meta.id, &video, numbers).await;
+}
+
+impl Player {
+    /// A release played or failed: the lists on screen say so, and put it where it belongs.
+    pub(super) fn show_outcomes(&mut self, cx: &mut Context<Self>) {
+        self.arrange_drawer(cx);
+        let window = self.main_window;
+        cx.spawn(async move |this, cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                this.update(cx, |v, cx| {
+                    let Some(a) = v.desktop.as_mut() else { return };
+                    if matches!(a.page, Page::Streams { .. }) && !a.stream_groups.is_empty() {
+                        let Some(data) = &a.data else { return };
+                        let state = data.with_outcomes(&State::of(a.stream_groups.clone()));
+                        a.show_streams(&state, window);
+                        cx.notify();
+                    }
+                })
+            });
+        })
+        .detach();
+    }
 }
 
 impl Desktop {

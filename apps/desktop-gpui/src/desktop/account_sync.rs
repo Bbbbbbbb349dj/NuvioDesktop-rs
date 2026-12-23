@@ -115,8 +115,10 @@ impl Player {
                         if let Some(a) = v.desktop.as_mut() {
                             let usenet = a.data.as_ref().map(|data| &data.engines.usenet);
                             let said = usenet.and_then(|usenet| usenet.attempt());
-                            if let Some(said) = said.filter(|_| event == Event::Attempt) {
-                                a.notify(said);
+                            match said.filter(|_| event == Event::Attempt) {
+                                Some(said) if v.commands.is_some() => v.toast(said, None, cx),
+                                Some(said) => a.notify(said),
+                                None => {}
                             }
                             cx.notify();
                         }
@@ -195,6 +197,7 @@ impl Player {
                 | Event::Plugins
                 | Event::Tuning
                 | Event::Usenet
+                | Event::Outcomes
                 | Event::Ratings
                 | Event::Speech
                 | Event::Debrid
@@ -223,6 +226,9 @@ impl Player {
         }
         if open && news.contains(&Event::Usenet) {
             self.usenet_news(cx);
+        }
+        if open && news.contains(&Event::Outcomes) {
+            self.show_outcomes(cx);
         }
         if open && (news.contains(&Event::Accounts) || news.contains(&Event::Ratings)) {
             self.read_title_again(cx);

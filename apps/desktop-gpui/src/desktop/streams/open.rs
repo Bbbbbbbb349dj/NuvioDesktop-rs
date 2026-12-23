@@ -102,6 +102,8 @@ impl Player {
         use services::stream_policy::Choice;
         let window = self.main_window;
         let target = (Arc::downgrade(&m), video.clone(), Arc::downgrade(&d.db));
+        // The first release opens once per search while the list is read.
+        let mut ahead = Some((d.clone(), m.clone(), video.clone()));
         let resume = d
             .resume_point(&m, &video)
             .map(|point| streams::Resume::new(point, self.app().home.continue_resume.as_ref(), &m, &video));
@@ -110,6 +112,7 @@ impl Player {
             page.provider = resume.as_ref().and_then(|resume| resume.provider.clone());
         }
         page.resume = resume;
+        let arranger = d.clone();
         let search = {
             rt().spawn(async move {
                 let appearance = Some(d.stream_appearance());
@@ -150,15 +153,23 @@ impl Player {
                 .and_then(|(_, policy)| policy.timer())
                 .map(|wait| cx.background_executor().timer(wait));
             let complete = loop {
-                let state = search.borrow_and_update().clone();
+                let state = arranger.with_outcomes(&search.borrow_and_update());
                 let shown = window.update(cx, |_, window, cx| {
                     this.update(cx, |v, cx| {
                         if !on_screen(v) {
                             return false;
                         }
+                        let idle = v.commands.is_none();
                         let a = v.app();
                         a.native_settings.stream_appearance = appearance;
                         a.show_streams(&state, window);
+                        if idle
+                            && !a.opens_something()
+                            && streams::usenet_answered(&state)
+                            && let Some((data, meta, video)) = ahead.take()
+                        {
+                            rt().spawn(async move { streams::open_ahead(data, meta, video).await });
+                        }
                         cx.notify();
                         true
                     })

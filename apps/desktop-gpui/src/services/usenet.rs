@@ -2,7 +2,10 @@
 //! (`nuvio-gpui-tracking`); this file keeps what they found for the results on screen. Newznab
 //! URLs, provider credentials and the engine's address never become UI data or an addon-supplied
 //! playback directive.
-use super::{Data, Result, err};
+use super::{
+    Data, Result, err,
+    stream_search::{Group, State},
+};
 use crate::locale_format::{Arg, spoken, spoken_text};
 use nuvio_core::{
     meta::MetaDetails,
@@ -43,12 +46,25 @@ pub struct Access {
     attempt: Arc<Mutex<Option<String>>>,
 }
 
+#[derive(Clone)]
 struct Candidate {
     display: StreamItem,
     media: String,
     video: String,
     config: Arc<UsenetSourceConfiguration>,
     release: StreamItem,
+}
+impl Candidate {
+    /// `row` stands for it. Its badges may have changed since: they are matched and arranged later.
+    fn is(&self, row: &StreamItem) -> bool {
+        let badges = self.display.badges.clone();
+        self.display.stream_type == row.stream_type
+            && self.display
+                == StreamItem {
+                    badges,
+                    ..row.clone()
+                }
+    }
 }
 
 /// The built-in search for one title, with the sources it was set up with.
@@ -224,7 +240,7 @@ impl Access {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     pub fn can_play(&self, row: &StreamItem) -> bool {
-        self.engine.is_some() && Self::is_private_row(row) && self.entries().iter().any(|e| &e.display == row)
+        self.engine.is_some() && Self::is_private_row(row) && self.entries().iter().any(|e| e.is(row))
     }
     pub fn is_private_row(row: &StreamItem) -> bool {
         row.addon_id == BUILT_IN_USENET_GROUP_ID
@@ -296,7 +312,7 @@ impl Access {
         self.entries()
             .iter()
             .find(|candidate| {
-                &candidate.display == row
+                candidate.is(row)
                     && candidate.media == media
                     && candidate.video == video
                     && candidate.config.as_ref() == config
@@ -465,10 +481,6 @@ impl Data {
 
     /// `usenetPrefetchFirst`: opens the first listed release ahead, where the user wants that, so
     /// that playing it starts at once. `screen` names who shows them.
-    #[expect(
-        dead_code,
-        reason = "for the list of results, which starts its first release ahead"
-    )]
     pub(crate) async fn open_usenet_ahead(
         &self,
         screen: &str,
@@ -481,44 +493,62 @@ impl Data {
             self.tracking().usenet().open_ahead(screen, shown, numbers).await;
         }
     }
-    #[expect(
-        dead_code,
-        reason = "for the list of results, which starts its first release ahead"
-    )]
     pub(crate) async fn forget_usenet_ahead(&self, screen: &str) {
         self.tracking().usenet().forget_ahead(screen).await;
     }
-    /// The results labelled and ordered again by how their releases went. Those of another search
-    /// stay as they are.
-    #[expect(
-        dead_code,
-        reason = "for the list of results, once a release played or failed"
-    )]
-    pub(crate) fn arranged_usenet(&self, rows: &[StreamItem]) -> Vec<StreamItem> {
-        let mut entries = self.engines.usenet.entries();
-        let known = |row: &StreamItem| {
-            entries
-                .iter()
-                .position(|known| known.display.stream_type == row.stream_type)
-        };
-        let Some(places) = rows.iter().map(known).collect::<Option<Vec<_>>>() else {
-            return rows.to_vec();
-        };
-        let releases = places.iter().map(|at| entries[*at].release.clone()).collect();
-        let arranged = self.tracking().usenet().arrange(releases);
-        let mut shown = Vec::with_capacity(rows.len());
-        for release in arranged {
-            let at = places.iter().find(|at| {
-                let known = &entries[**at].release;
-                known.nzb_url == release.nzb_url && known.title == release.title
-            });
-            if let Some(at) = at.copied() {
-                entries[at].display.badges.clone_from(&release.badges);
-                entries[at].release = release;
-                shown.push(entries[at].display.clone());
-            }
+    /// What a search found, with its releases labelled and ordered by how they went.
+    pub(crate) fn with_outcomes(&self, state: &State) -> State {
+        let mut state = state.clone();
+        let usenet = |group: &&mut Group| group.id == BUILT_IN_USENET_GROUP_ID && !group.streams.is_empty();
+        if let Some(group) = state.groups.iter_mut().find(usenet)
+            && let Some(rows) = self.arranged_usenet(&group.streams)
+        {
+            group.streams = Arc::new(rows);
         }
-        shown
+        state
+    }
+    /// The rows in their new order, unless they are of another search.
+    fn arranged_usenet(&self, rows: &[StreamItem]) -> Option<Vec<StreamItem>> {
+        let mut entries = self.engines.usenet.entries();
+        let place = |row: &StreamItem| {
+            let mut known = entries.iter();
+            known.position(|known| known.display.stream_type == row.stream_type)
+        };
+        let places = rows.iter().map(place).collect::<Option<Vec<_>>>()?;
+        // Badges of the user's own packs are matched after the search, so they come from the rows.
+        let release = |(at, row): (&usize, &StreamItem)| StreamItem {
+            badges: row.badges.clone(),
+            ..entries[*at].release.clone()
+        };
+        let releases = places.iter().zip(rows).map(release).collect();
+        let mut left: Vec<Option<(Candidate, &StreamItem)>> = places
+            .iter()
+            .zip(rows)
+            .map(|(at, row)| Some((entries[*at].clone(), row)))
+            .collect();
+        let mut arranged = Vec::with_capacity(rows.len());
+        for release in self.tracking().usenet().arrange(releases) {
+            let (mut known, row) = left.iter_mut().find_map(|known| {
+                known.take_if(|(known, _)| {
+                    known.release.nzb_url == release.nzb_url && known.release.title == release.title
+                })
+            })?;
+            let row = StreamItem {
+                badges: release.badges.clone(),
+                ..row.clone()
+            };
+            known.release.badges = release.badges;
+            arranged.push((known, row));
+        }
+        // The next one to try is the next one in the list.
+        let mut slots = places;
+        slots.sort_unstable();
+        let mut shown = Vec::with_capacity(rows.len());
+        for (slot, (known, row)) in slots.into_iter().zip(arranged) {
+            entries[slot] = known;
+            shown.push(row);
+        }
+        Some(shown)
     }
 }
 
@@ -558,6 +588,10 @@ mod tests {
                 .take_for_playback(&display, "tt02", "tt02", &config)
                 .is_err()
         );
+        // Badges come after the search, from the user's packs and from how a release went.
+        let mut marked = display.clone();
+        marked.badges.push(nuvio_core::badges::StreamBadge::default());
+        assert!(access.can_play(&marked));
         let mut forged = display.clone();
         forged.nzb_servers.push("nntp://fake.invalid".into());
         assert!(

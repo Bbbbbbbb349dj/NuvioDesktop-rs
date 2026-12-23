@@ -30,6 +30,8 @@ pub(crate) enum Event {
     Tuning,
     /// The Usenet statistics, the limits of its indexers or the last start are different.
     Usenet,
+    /// A Usenet release played, or failed for good.
+    Outcomes,
     /// Something could not be done, by the name of its text.
     Toast(&'static str),
     /// What another player waits for before it opens a stream.
@@ -110,6 +112,7 @@ fn event(name: &str, payload: &serde_json::Value) -> Option<Event> {
         "plugins-state" => return Some(Event::Plugins),
         "usenet-tune-progress" => return Some(Event::Tuning),
         "usenet-stats" | "usenet-indexer-status" | "usenet-startup-report" => return Some(Event::Usenet),
+        "usenet-outcomes" => return Some(Event::Outcomes),
         "servers-toast" => {
             const FAILED: &str = "servers_watched_failed";
             return (payload.as_str() == Some(FAILED)).then_some(Event::Toast(FAILED));

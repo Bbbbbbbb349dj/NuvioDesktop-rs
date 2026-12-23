@@ -11,6 +11,11 @@ impl Desktop {
             self.party.leave_page();
             self.fields.party_code.clear();
         }
+        if matches!(self.page, Page::Streams { .. })
+            && let Some(data) = self.data.clone()
+        {
+            rt().spawn(async move { data.forget_usenet_ahead(streams::AHEAD).await });
+        }
         self.native_settings.home_display_editor = None;
         self.fields.home_display_name.clear();
         self.presence.end();

@@ -194,6 +194,20 @@ impl Player {
         }
     }
 
+    /// A release played or failed: the list of the open panel says so.
+    pub(super) fn arrange_drawer(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = self.desktop.as_mut() else { return };
+        let Some(data) = &a.data else { return };
+        if let Some(Drawer::Sources(sources)) = &mut a.playback_navigation.panel
+            && let Some(state) = &sources.state
+        {
+            sources.state = Some(data.with_outcomes(state));
+            let count = sources.shown().len();
+            sources.rows.update(count);
+            cx.notify();
+        }
+    }
+
     /// Joins the search for the video, or uses what it already found.
     fn search_drawer_sources(
         &mut self,
@@ -209,6 +223,7 @@ impl Player {
         let Some(data) = self.app().data.clone() else {
             return;
         };
+        let arranger = data.clone();
         let search = {
             let video = video.clone();
             rt().spawn(async move { data.search_streams(&meta, &video, again).await })
@@ -236,7 +251,7 @@ impl Player {
                 Err(_) => return,
             };
             loop {
-                let state = search.borrow_and_update().clone();
+                let state = arranger.with_outcomes(&search.borrow_and_update());
                 let shown = update(cx, &|sources| {
                     sources.state = Some(state.clone());
                     let count = sources.shown().len();
