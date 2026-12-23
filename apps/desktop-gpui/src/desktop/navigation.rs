@@ -14,9 +14,6 @@ impl Desktop {
         if matches!(self.page, Page::Party) && !matches!(page, Page::Party) {
             self.fields.party_code.clear();
         }
-        if !matches!(&page,Page::Setting(name) if name=="Supporters & contributors") {
-            self.native_settings.membership = Default::default();
-        }
         self.native_settings.home_display_editor = None;
         self.fields.home_display_name.clear();
         self.presence.end();

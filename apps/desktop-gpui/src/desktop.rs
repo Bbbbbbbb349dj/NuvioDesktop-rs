@@ -44,6 +44,7 @@ mod links;
 mod localized_stream_details_fixture;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod media_servers;
+mod member_badge;
 mod motion;
 mod navigation;
 mod next_episode;

@@ -142,6 +142,34 @@ impl Player {
         .detach();
     }
 
+    /// Asks what the membership includes now, and every quarter of an hour (`ensureStarted`).
+    pub(super) fn follow_membership(&mut self, cx: &mut Context<Self>) {
+        const AGAIN: Duration = Duration::from_secs(15 * 60);
+        let Some(accounts) = self.cloud() else { return };
+        let Some(data) = self.app().data.clone() else {
+            return;
+        };
+        // The check does not keep the profile open.
+        let opening = Arc::downgrade(&data.db);
+        drop(data);
+        cx.spawn(async move |this, cx| {
+            loop {
+                let accounts = accounts.clone();
+                let open = this.update(cx, |v, _| {
+                    let data = v.desktop.as_ref().and_then(|a| a.data.clone());
+                    data.filter(|data| Weak::ptr_eq(&Arc::downgrade(&data.db), &opening))
+                });
+                let Ok(Some(data)) = open else { return };
+                let asked = rt().spawn(async move { data.verify_membership(&accounts, false).await });
+                if asked.await.unwrap_or(false) {
+                    let _ = this.update(cx, |v, cx| v.membership_changed(cx));
+                }
+                cx.background_executor().timer(AGAIN).await;
+            }
+        })
+        .detach();
+    }
+
     /// Reads the service that keeps the progress, if another one did until now (`HomeScreen`,
     /// `TrackingSettingsPage`).
     pub(super) fn follow_tracking_source(&mut self) {

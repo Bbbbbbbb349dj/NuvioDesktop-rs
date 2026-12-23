@@ -110,7 +110,10 @@ pub(super) fn category(category: Category, a: &Desktop, cx: &Context<Player>) ->
 }
 
 /// `settingsFooterContent`: the brand, the credits and the version.
-pub(super) fn footer(cx: &gpui::App) -> Div {
+fn tier(a: &Desktop) -> Option<nuvio_sync::membership::MemberTier> {
+    a.data.as_ref()?.member_access().tier
+}
+pub(super) fn footer(a: &Desktop, cx: &gpui::App) -> Div {
     let small = || {
         words(12., 16.)
             .text_color(rgb(dialog::MUTED))
@@ -122,7 +125,14 @@ pub(super) fn footer(cx: &gpui::App) -> Div {
         .flex()
         .flex_col()
         .items_center()
-        .child(gpui::img("brand-mark.png").h(px(30.)).mb(px(10.)))
+        .child(
+            div()
+                .mb(px(10.))
+                .flex()
+                .items_center()
+                .child(gpui::img("brand-mark.png").h(px(30.)))
+                .children(member_badge::beside_name(tier(a), 30., cx)),
+        )
         .child(small().child(say(cx, "compose_about_made_with")))
         .child(small().child(concat!("Version ", env!("CARGO_PKG_VERSION"))))
 }
@@ -336,7 +346,7 @@ pub(super) fn about(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
     );
     let rows = vec![
         opens(
-            "Supporters & contributors",
+            supporters::ROUTE,
             "compose_settings_page_supporters_contributors",
             "about_supporters_contributors_subtitle",
             cx,
@@ -358,5 +368,5 @@ pub(super) fn about(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         cx,
     ))
     .children(release_check::rows(a, cx))
-    .child(footer(cx))
+    .child(footer(a, cx))
 }

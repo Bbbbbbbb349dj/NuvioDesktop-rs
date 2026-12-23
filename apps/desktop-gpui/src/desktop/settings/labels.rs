@@ -45,7 +45,7 @@ pub(super) fn page<'a>(cx: &App, route: &'a str) -> &'a str {
         super::usenet::DIAGNOSTICS => ("compose_settings_page_usenet_diagnostics", "Usenet diagnostics"),
         "Advanced" => ("compose_settings_page_advanced", "Advanced"),
         "About" => ("compose_settings_category_about", "About"),
-        "Supporters & contributors" => (
+        super::supporters::ROUTE => (
             "compose_settings_page_supporters_contributors",
             "Supporters & contributors",
         ),

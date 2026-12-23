@@ -1,7 +1,7 @@
 //! Native Settings routes. Actions are limited to preferences consumed by this client and
 //! account operations backed by the existing isolated Rust repositories.
 use super::{
-    view::{button, col, heading, muted, row},
+    view::{col, muted, row},
     *,
 };
 use crate::services::{
@@ -30,8 +30,6 @@ mod debrid;
 mod home_layout;
 mod labels;
 mod look;
-#[path = "membership.rs"]
-mod membership;
 mod menus;
 #[path = "meta_layout.rs"]
 mod meta_layout;
@@ -46,6 +44,7 @@ mod saved;
 mod search;
 pub(super) mod servers;
 mod sign_in;
+pub(super) mod supporters;
 mod system;
 pub(super) mod trackers;
 pub(super) mod usenet;
@@ -90,7 +89,7 @@ pub(super) struct Screen {
     pub(super) home_display_editor: Option<String>,
     continue_prefs: Option<nuvio_trackers::preferences::ContinueWatchingPreferences>,
     account: Option<(User, bool)>,
-    pub(super) membership: crate::services::membership::Summary,
+    pub(super) supporters: supporters::Ui,
 }
 
 impl Screen {
@@ -165,9 +164,7 @@ fn category_for(name: &str) -> Category {
         "Integrations" | "Tracking" | metadata::TMDB | metadata::RATINGS | usenet::ALL | debrid::ROUTE => {
             Category::Services
         }
-        "About" | "Advanced" | "Gamepad" | "Licenses & attributions" | "Supporters & contributors" => {
-            Category::System
-        }
+        "About" | "Advanced" | "Gamepad" | "Licenses & attributions" | supporters::ROUTE => Category::System,
         _ => Category::Watch,
     }
 }
@@ -542,7 +539,7 @@ pub(super) fn handles(page: &str) -> bool {
             | "Advanced"
             | "About"
             | "Licenses & attributions"
-            | "Supporters & contributors"
+            | supporters::ROUTE
     )
 }
 
@@ -599,6 +596,7 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
             });
         }
         "Tracking" => view.load_trackers(cx),
+        supporters::ROUTE => supporters::load(view, cx),
         debrid::ROUTE => view.load_debrid(cx),
         servers::ALL | servers::ONE => view.load_servers(cx),
         page if usenet::is(page) => usenet::load(view, page, cx),
@@ -870,12 +868,12 @@ pub(super) fn root(a: &Desktop, available_width: f32, cx: &Context<Player>) -> D
     } else if wide {
         body = body
             .child(menus::category(a.native_settings.category, a, cx))
-            .child(menus::footer(cx));
+            .child(menus::footer(a, cx));
     } else {
         for (category, _, _) in CATEGORIES {
             body = body.child(menus::category(category, a, cx));
         }
-        body = body.child(menus::footer(cx));
+        body = body.child(menus::footer(a, cx));
     }
     col().w_full().gap(px(18.)).child(head).child(body)
 }
@@ -932,7 +930,7 @@ pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context
         metadata::TMDB => metadata::tmdb(p, a, cx),
         metadata::RATINGS => metadata::ratings(p, a, cx),
         "About" => menus::about(p, a, cx),
-        "Supporters & contributors" => membership::view(p, a, cx),
+        supporters::ROUTE => supporters::screen(p, a, cx),
         "Licenses & attributions" => attributions::screen(p, a, cx),
 
         _ => p,
@@ -2753,7 +2751,8 @@ pub(super) mod fixture {
         assert_eq!(
             service::ThemeProfile::load(&data.db, data.profile)
                 .unwrap()
-                .custom_color(),
+                .custom
+                .second,
             0x123abc
         );
         // Keep the compact capture in the same default palette as the packaged reference.

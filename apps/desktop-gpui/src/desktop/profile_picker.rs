@@ -278,7 +278,17 @@ pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Co
         .when(!tablet, |p| {
             p.min_h_full().justify_start().pt(px(60.)).pb(px(32.))
         })
-        .child(crate::assets::brand_lockup(148., if tablet { 42. } else { 34. }))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .child(crate::assets::brand_lockup(148., if tablet { 42. } else { 34. }))
+                .children(member_badge::beside_name(
+                    a.looks.tier,
+                    if tablet { 42. } else { 34. },
+                    cx,
+                )),
+        )
         .child(div().h(px(if tablet { 22. } else { 18. })).flex_none())
         .child(
             text(

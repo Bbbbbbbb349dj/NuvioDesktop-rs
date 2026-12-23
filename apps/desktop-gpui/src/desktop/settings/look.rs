@@ -1,10 +1,13 @@
 //! Settings → Appearance (`AppearancePage.svelte`): the themes, the editor of the user's own colour,
 //! AMOLED black and the language of the app.
 use super::controls::{
-    Dialog, Pick, Row, Slider, Track, bar, group, one_of, say, section, slides, titled, words,
+    Dialog, Pick, Row, Slider, Track, bar, fill, group, one_of, say, section, slides, titled, words,
 };
 use super::*;
-use crate::locale::{Locale, OPTIONS};
+use crate::{
+    locale::{Locale, OPTIONS},
+    locale_format::Arg,
+};
 use gpui::{Rgba, linear_color_stop, linear_gradient, rgba};
 use nuvio_core::theme::{
     AppTheme, CustomThemeColors, ThemePalette, format_hex_color, palette_for, parse_hex_color,
@@ -51,6 +54,25 @@ impl Hsv {
 #[derive(Default)]
 pub(super) struct Ui {
     draft: Hsv,
+    /// The colours of the theme that is being made. With only one, it is the second.
+    colors: [u32; 3],
+    /// It has three of them, which is for members.
+    gradient: bool,
+    /// The one that the sliders change.
+    slot: usize,
+}
+impl Ui {
+    fn place(&self) -> usize {
+        if self.gradient { self.slot } else { 1 }
+    }
+    fn chosen(&self) -> CustomThemeColors {
+        let [first, second, third] = self.colors;
+        if self.gradient {
+            CustomThemeColors { first, second, third }
+        } else {
+            CustomThemeColors::solid(second)
+        }
+    }
 }
 
 const SWATCHES: [u32; 9] = [
@@ -121,9 +143,8 @@ fn painted(swatch: Div, stops: &[Rgba]) -> Div {
 /// `AppearanceThemePicker`: up to four columns of at least 92 px.
 fn themes(theme: &service::ThemeProfile, width: f32, cx: &Context<Player>) -> Div {
     let columns = ((width - 40. + 16.) / (92. + 16.)).floor().clamp(1., 4.);
-    let own = CustomThemeColors::solid(theme.custom_color());
     let chip = |(i, option): (usize, AppTheme)| {
-        let palette = palette_for(option, &own);
+        let palette = palette_for(option, &theme.custom);
         let current = option == theme.selected;
         let custom = option == AppTheme::Custom;
         let name = theme_name(option, cx);
@@ -271,14 +292,31 @@ impl Player {
     fn edit_own_theme(&mut self, cx: &mut Context<Self>) {
         let a = self.app();
         let Some(data) = a.data.as_ref() else { return };
-        let color = data.theme.custom_color();
-        a.native_settings.look.draft = Hsv::of(color);
+        let (own, member) = (data.theme.custom, supporters::gradients(&data.member_access()));
+        let gradient = member && !own.is_solid();
+        let colors = own.colors();
+        let color = colors[usize::from(!gradient)];
+        a.native_settings.look = Ui {
+            draft: Hsv::of(color),
+            colors,
+            gradient,
+            slot: 0,
+        };
         *a.fields.get_mut(Field::ThemeColor) = format_hex_color(color);
         self.ask_setting(editor, cx);
     }
+    /// Another colour of the theme for the sliders, or one colour instead of three.
+    fn draft_slot(&mut self, gradient: bool, slot: usize, cx: &mut Context<Self>) {
+        let look = &mut self.app().native_settings.look;
+        (look.gradient, look.slot) = (gradient, slot);
+        let color = look.colors[look.place()];
+        self.draft_theme(Hsv::of(color), color, cx);
+    }
     fn draft_theme(&mut self, draft: Hsv, color: u32, cx: &mut Context<Self>) {
         let a = self.app();
-        a.native_settings.look.draft = draft;
+        let look = &mut a.native_settings.look;
+        look.draft = draft;
+        look.colors[look.place()] = color;
         *a.fields.get_mut(Field::ThemeColor) = format_hex_color(color);
         cx.notify();
     }
@@ -286,18 +324,21 @@ impl Player {
     pub(in crate::desktop) fn theme_color_edited(&mut self, cx: &mut Context<Self>) {
         let a = self.app();
         if let Some(color) = parse_hex_color(a.fields.get(Field::ThemeColor)) {
-            a.native_settings.look.draft = Hsv::of(color);
+            let look = &mut a.native_settings.look;
+            look.draft = Hsv::of(color);
+            look.colors[look.place()] = color;
         }
         cx.notify();
     }
     pub(in crate::desktop) fn save_theme_color(&mut self, cx: &mut Context<Self>) {
         let a = self.app();
         let color = parse_hex_color(a.fields.get(Field::ThemeColor));
-        let (Some(color), Some(data), false) = (color, a.data.clone(), a.loading) else {
+        let (Some(_), Some(data), false) = (color, a.data.clone(), a.loading) else {
             return;
         };
+        let colors = a.native_settings.look.chosen();
         self.job(
-            async move { data.set_native_custom_theme(color) },
+            async move { data.set_native_custom_theme(colors) },
             cx,
             |v, theme, cx| {
                 if let Some(data) = v.app().data.as_mut() {
@@ -314,11 +355,110 @@ fn mixed(color: u32, part: f32, base: u32) -> Rgba {
     rgb(tint(base, color, part))
 }
 
+/// Three colours or one.
+fn modes(gradient: bool, a: &Desktop, cx: &Context<Player>) -> Div {
+    let accent = shell::colors(a).secondary.to_rgb_u32();
+    let mode = |id: &'static str, key: &str, chosen: bool, three: bool| {
+        let label = say(cx, key);
+        words(14., 20.)
+            .id(id)
+            .role(Role::RadioButton)
+            .aria_label(label)
+            .aria_selected(chosen)
+            .h(px(32.))
+            .px(px(13.))
+            .flex()
+            .items_center()
+            .rounded(px(8.))
+            .border_1()
+            .font_weight(FontWeight::MEDIUM)
+            .map(|s| {
+                if chosen {
+                    s.border_color(rgba(0)).bg(rgba(accent << 8 | 56))
+                } else {
+                    s.border_color(rgb(0x252a2a))
+                        .text_color(rgb(dialog::TEXT_SECONDARY))
+                }
+            })
+            .tab_index(0)
+            .cursor_pointer()
+            .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
+            .on_click(cx.listener(move |v, _, _, cx| v.draft_slot(three, 0, cx)))
+            .child(label)
+    };
+    div()
+        .flex()
+        .gap(px(8.))
+        .child(mode(
+            "theme-gradient",
+            "custom_theme_mode_gradient",
+            gradient,
+            true,
+        ))
+        .child(mode("theme-solid", "custom_theme_mode_solid", !gradient, false))
+}
+/// The three colours, of which one is changed.
+fn slots(look: &Ui, _: &Desktop, cx: &Context<Player>) -> Div {
+    let slot = |(i, color): (usize, u32)| {
+        let chosen = look.slot == i;
+        let name = fill(cx, "custom_theme_color_number", &[Arg::Number(i as i32 + 1)]);
+        let edge = if chosen { rgb(dialog::TEXT) } else { rgb(0x252a2a) };
+        div()
+            .id(("theme-slot", i))
+            .role(Role::RadioButton)
+            .aria_label(format!("{name}: {}", format_hex_color(color)))
+            .aria_selected(chosen)
+            .flex_1()
+            .min_w_0()
+            .map(|s| {
+                if chosen {
+                    s.border_2().p(px(7.))
+                } else {
+                    s.border_1().p(px(8.))
+                }
+            })
+            .border_color(edge)
+            .rounded(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .text_center()
+            .tab_index(0)
+            .cursor_pointer()
+            .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
+            .on_click(cx.listener(move |v, _, _, cx| v.draft_slot(true, i, cx)))
+            .child(div().h(px(32.)).rounded(px(8.)).bg(rgb(color)))
+            .child(words(12., 16.).font_weight(FontWeight::MEDIUM).child(name))
+            .child(
+                words(11., 16.)
+                    .text_color(rgb(dialog::TEXT_SECONDARY))
+                    .child(format_hex_color(color)),
+            )
+    };
+    div()
+        .flex()
+        .gap(px(8.))
+        .children(look.colors.into_iter().enumerate().map(slot))
+}
+
 fn editor(a: &Desktop, cx: &Context<Player>) -> Dialog {
     let typed = parse_hex_color(a.fields.get(Field::ThemeColor));
     let draft = a.native_settings.look.draft;
     let color = typed.unwrap_or_else(|| draft.rgb());
-    let title = say(cx, "custom_theme_solid_title");
+    let look = &a.native_settings.look;
+    let member = a.data.as_ref().map(|data| data.member_access());
+    let member = member.is_some_and(|access| supporters::gradients(&access));
+    let (title, about) = if look.gradient {
+        ("custom_theme_title", "custom_theme_subtitle")
+    } else {
+        ("custom_theme_solid_title", "custom_theme_solid_subtitle")
+    };
+    let title = say(cx, title);
+    let accents: Vec<_> = if look.gradient {
+        look.colors.map(rgb).to_vec()
+    } else {
+        vec![rgb(color)]
+    };
     let strong = |size: f32, height: f32| words(size, height).font_weight(FontWeight::SEMIBOLD);
     let preview = div()
         .flex_none()
@@ -333,7 +473,7 @@ fn editor(a: &Desktop, cx: &Context<Player>) -> Dialog {
                 .text_color(rgb(dialog::TEXT_SECONDARY))
                 .child(say(cx, "custom_theme_preview")),
         )
-        .child(div().h(px(32.)).rounded_full().bg(rgb(color)))
+        .child(painted(div().relative().h(px(32.)).rounded_full(), &accents))
         .child(
             strong(16., 20.)
                 .p(px(12.))
@@ -537,12 +677,14 @@ fn editor(a: &Desktop, cx: &Context<Player>) -> Dialog {
         .flex_col()
         .gap(px(16.))
         .child(strong(18., 24.).child(title))
+        .children(member.then(|| modes(look.gradient, a, cx)))
         .child(
             words(14., 20.)
                 .text_color(rgb(dialog::TEXT_SECONDARY))
-                .child(say(cx, "custom_theme_solid_subtitle")),
+                .child(say(cx, about)),
         )
         .child(preview)
+        .children(look.gradient.then(|| slots(look, a, cx)))
         .child(picker)
         .child(fields);
     let actions = div()
