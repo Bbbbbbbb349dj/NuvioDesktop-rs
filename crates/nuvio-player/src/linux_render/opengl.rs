@@ -273,6 +273,8 @@ fn native_display(display: &gdk::Display) -> Option<(RenderDisplay, NonNull<std:
         RenderDisplay::Wayland => {
             unsafe { gdk_wayland_sys::gdk_wayland_display_get_wl_display(display.as_ptr().cast()) }.cast()
         }
+        // Only the shared pictures of the GPUI app use it; GDK never names it.
+        RenderDisplay::Drm => return None,
     };
     let native = NonNull::new(pointer);
     if native.is_none() {
