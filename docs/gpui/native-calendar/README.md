@@ -12,7 +12,10 @@ compiled in the `tracking` crate).
 - The Notifications page (Settings → System) exists in this app only. Notices are shown while the app is open;
   the setting for notices of the system is left as it is.
 
-The dates are not exchanged with the account, and the month stays open on a narrow window.
+- The dates another device already read come from the account, and those read here go to it
+  ([account sync](../native-account-sync/README.md)).
+
+The month stays open on a narrow window.
 
 On 2026-12-22 the Windows app was used with loopback addons: month, day and agenda in the wide and the
 compact layout, the empty and the loading state, and Portuguese. The tall layout was not seen.

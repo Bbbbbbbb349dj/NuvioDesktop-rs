@@ -8,12 +8,14 @@ starts it with the profile and shows what it brings.
 | --- | --- | --- |
 | Settings (`settings_blob.rs` keys) | when the profile opens | each changed setting |
 | Service keys (TMDB, MDBList, debrid, AnimeSkip, IntroDB) | when the profile opens | each changed key |
+| Addons: address, order, name, on or off | when the profile opens | what was changed here, over the newest list |
 | Library | when the profile opens, then with the activity | pending rows |
 | Progress, watched history | when the profile opens, then with the activity | rows changed or removed here |
 | Home layout | when the profile opens | order, names, hidden rows and the two switches |
 | Collections | when the profile opens | the list |
 | Plugin repositories | when the profile opens | the ones added or removed here, over the newest list |
 | Media servers, with the sign-in of each | when the profile opens | the list, once one is added, changed or removed |
+| Dates of the calendar | before the addons are asked for dates | the series whose dates were read here |
 
 The activity is read every 15 minutes, and 2.5 seconds after the window returns if it was not read in
 the last two minutes. Changes are looked for every half second and sent once a turn passes without a
@@ -21,8 +23,18 @@ new one. A failed exchange is tried again after 15 seconds, then after twice as 
 15 minutes. Leaving the profile, signing out or closing the app sends what is left, for 3 seconds at
 most.
 
-Not part of it yet: addons and calendar series. The code and the settings of plugins stay on this
-computer, as in the release.
+The code and the settings of plugins stay on this computer, as in the release.
+
+**Addons.** The account has their addresses, and every computer reads the manifests itself, in the
+background: Home fills up as each one answers. The manifests of all addons that are on are read again when
+a profile opens (`AddonRepository.initialize`), which also gets those that did not answer the last time.
+A profile that uses the addons of the first profile reads that list and never sends one. An addon that
+wants to follow what is watched is installed like the others, but it is told nothing by this app until it
+is added here (`services/library_events.rs`).
+
+**Calendar.** `calendar.rs` of the fallback app does its own exchange, between what it reads and what it
+asks, so it is not a part of `services/sync/`. It is the only included module that gets the account, and
+only while the sync of the open profile runs (`Shell::accounts` in `tracking/src/host.rs`).
 
 ## What keeps the account safe
 
@@ -35,6 +47,11 @@ computer, as in the release.
   the edit goes over it: values this app does not know, and changes from another device, stay. The
   release sends its last known copy instead. A change made elsewhere between that read and the send can
   still be lost; that window is one request long.
+- **Addons that never got to the account are kept.** The release takes the account's list as it is, so an
+  addon that was added while the account could not be reached is lost at the next start. Here the ones the
+  account had are remembered, by fingerprint because an address can hold a key, and the others are sent.
+  An account without addons does not empty a computer that never exchanged any. Every other change made
+  while the account could not be reached gives way to the account's list, as in the release.
 - **Media servers follow the release instead.** Their list carries the sign-ins, and the release's own
   code joins two lists and knows which servers were already exchanged. A change made here is sent
   without reading the list again, so of two changes made at the same time the last one stays. When the
@@ -62,6 +79,12 @@ saved right before closing was sent, a change made while the server was down was
 and an empty second profile sent nothing. On 2026-12-23 a made-up media server of the account appeared on
 Home by itself with its sign-in, and a changed switch and its removal reached the account. No real account
 was used.
+
+The addons and the calendar were tried the same day on an empty computer: the account's three addons were
+there after opening the profile, with the names and the order of the account, Home filled up from them, and
+the calendar had a date from the account next to one read here, which reached the account. An addon was then
+switched off here after another device had moved them and added one: the account and this computer ended with
+both changes, and the open page showed them. After a restart nothing was sent.
 
 ## Separate registered add-on test (not a passing result)
 
