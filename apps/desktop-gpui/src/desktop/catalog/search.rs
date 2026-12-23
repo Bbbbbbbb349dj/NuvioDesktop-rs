@@ -52,6 +52,7 @@ pub(super) struct Search {
     run: u64,
     task: Option<tokio::task::AbortHandle>,
     shelves: home_scroll::HomeScroll,
+    heights: near::Rows,
     title: Cell<Option<motion::Glide>>,
 }
 impl Search {
@@ -596,7 +597,8 @@ fn header(a: &Desktop, window: &Window, cx: &Context<Player>) -> Div {
 fn results(a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
     let search = &a.discovery.search;
     let pad = home::padding(width);
-    let mut list = div().flex().flex_col().gap(px(12.));
+    const GAP: f32 = 12.;
+    let mut list = div().flex().flex_col().gap(px(GAP));
     let waiting = search.asked.as_deref() != Some(a.fields.search.trim());
     if waiting || (!search.finds() && search.completion.is_none()) {
         for _ in 0..2 {
@@ -624,8 +626,13 @@ fn results(a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
     let servers = servers.map(|rail| (rail, rail.catalog.entry.name.clone()));
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     let first = search.rows.iter().flatten().count();
+    let mut walk = search
+        .heights
+        .walk(&a.search_scroll, poster_shelf::measures(a), GAP);
     for (n, (rail, title)) in own.chain(servers).enumerate() {
-        let row = poster_shelf::found(rail, n, title, room, a, cx);
+        let row = walk.row((Arc::as_ptr(rail) as usize, usize::MAX), || {
+            Some(poster_shelf::found(rail, n, title, room, a, cx))
+        });
         #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
         let row = if n == first {
             let look = poster_shelf::look(a);
@@ -635,12 +642,11 @@ fn results(a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
                     gpui::size(px(look.width), px(look.height)),
                 )))
             };
-            row.relative()
-                .child(gpui::canvas(|_, _, _| (), mark).absolute().inset_0())
+            row.map(|row| row.child(gpui::canvas(|_, _, _| (), mark).absolute().inset_0()))
         } else {
             row
         };
-        list = list.child(row);
+        list = list.children(row);
     }
     if search.loading {
         list = list.child(home::skeleton_row(a, width, pad, cx));

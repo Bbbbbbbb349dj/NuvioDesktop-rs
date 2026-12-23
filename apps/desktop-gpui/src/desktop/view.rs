@@ -311,7 +311,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                         );
                         p = col()
                             .when(hero.is_none() && sidebar, |p| p.pt(px(10.)))
-                            .gap(px(super::near::ROWS_GAP))
+                            .gap(px(super::home::ROWS_GAP))
                             .when_some(hero, |p, hero| p.child(hero))
                     }
 

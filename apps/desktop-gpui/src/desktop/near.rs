@@ -1,14 +1,11 @@
-//! What stands near the window. Home can have dozens of rows with hundreds of cards each, of which
-//! only those are drawn; room of the same size stands for the others.
+//! What stands near the window. Home, Search and Library can have dozens of rows with hundreds of
+//! cards each, of which only those are drawn; room of the same size stands for the others.
 use gpui::{Canvas, Div, ScrollHandle, canvas, div, prelude::*, px};
 use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
 
 /// How far beyond the window's edge cards and rows are drawn: about four posters, or two rows. The
 /// release keeps 360 dp ahead of the page (`LazyLayoutCacheWindow`); the arrows need the next row too.
 const BEYOND: f32 = 750.;
-/// Between the rows of Home.
-pub(super) const ROWS_GAP: f32 = 18.;
-
 /// The cards of a row that are drawn, and the room before and after them.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Part {
@@ -47,19 +44,23 @@ pub(super) fn cards(
     part
 }
 
-/// A row of Home, by where its content is kept: other content has another place.
+/// A row, by where its content is kept: other content has another place.
 pub(super) type RowKey = (usize, usize);
+
+/// What the height of every row depends on: the width of the posters, whether they are wide and whether
+/// they have no names.
+pub(super) type Look = (i32, bool, bool);
 
 #[derive(Default)]
 struct Known {
     /// Where the first row begins on the page.
     top: f32,
     /// What the heights below were measured with.
-    look: (i32, bool, bool),
+    look: Look,
     heights: HashMap<RowKey, f32>,
 }
 
-/// How tall the rows of Home are, once they were drawn.
+/// How tall the rows of a page are, once they were drawn.
 #[derive(Clone, Default)]
 pub(super) struct Rows(Rc<RefCell<Known>>);
 
@@ -67,8 +68,9 @@ pub(super) struct Rows(Rc<RefCell<Known>>);
 pub(super) struct Walk {
     rows: Rows,
     page: ScrollHandle,
-    /// Where the next row begins.
+    /// Where the next row begins, and the room between two.
     at: f32,
+    gap: f32,
     first: bool,
     /// The part of the page that is drawn.
     near: Range<f32>,
@@ -77,8 +79,8 @@ pub(super) struct Walk {
 }
 
 impl Rows {
-    /// `look` is what every row's height depends on.
-    pub(super) fn walk(&self, page: &ScrollHandle, look: (i32, bool, bool)) -> Walk {
+    /// Goes down the rows of a page that are `gap` apart.
+    pub(super) fn walk(&self, page: &ScrollHandle, look: Look, gap: f32) -> Walk {
         let mut known = self.0.borrow_mut();
         if known.look != look {
             known.look = look;
@@ -90,6 +92,7 @@ impl Rows {
             rows: self.clone(),
             page: page.clone(),
             at: known.top,
+            gap,
             first: true,
             near: at - BEYOND..at + height + BEYOND,
             heights: std::mem::take(&mut known.heights),
@@ -109,7 +112,7 @@ impl Walk {
             }
             None => draw()?.child(self.rows.measure(key, known)),
         };
-        self.at += known.unwrap_or(0.) + ROWS_GAP;
+        self.at += known.unwrap_or(0.) + self.gap;
         if std::mem::take(&mut self.first) {
             return Some(row.relative().child(self.rows.begin(self.page.clone())));
         }
@@ -195,7 +198,7 @@ mod tests {
         rows.0.borrow_mut().top = 700.;
         rows.0.borrow_mut().heights = (0..10).map(|n| ((n, 0), 400.)).collect();
         let drawn = |look| {
-            let mut walk = rows.walk(&page, look);
+            let mut walk = rows.walk(&page, look, 18.);
             let mut drawn = Vec::new();
             for n in 0..10 {
                 walk.row((n, 0), || {

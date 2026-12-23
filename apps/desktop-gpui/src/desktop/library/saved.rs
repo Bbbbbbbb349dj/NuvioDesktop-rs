@@ -21,6 +21,8 @@ use std::{collections::HashMap, rc::Rc};
 /// `LIBRARY_SECTION_PREVIEW_LIMIT`.
 const PREVIEW: usize = 18;
 pub(super) const PAD: f32 = 16.;
+/// Between the parts of the page.
+const GAP: f32 = 12.;
 const PREFS: &str = "nuvio.libraryDisplaySettings";
 /// The addon id of a catalog that shows one of the library's lists.
 const SOURCE: &str = "nuvio:library";
@@ -108,6 +110,7 @@ pub(in crate::desktop) struct Display {
     /// The list each title of Nuvio's own library is in, by its type and id.
     own: HashMap<(String, String), Arc<str>>,
     rows: Rc<poster_grid::Rows>,
+    heights: near::Rows,
     pub(super) scrolls: HomeScroll,
     /// The last write of the settings, which the next one waits for.
     saving: Option<tokio::task::JoinHandle<()>>,
@@ -605,7 +608,7 @@ pub(in crate::desktop) fn render(
     cx: &Context<Player>,
 ) -> Div {
     let scroll = &a.library_scroll;
-    let list = div().flex().flex_col().gap(px(12.)).pt(px(12.)).pb(px(18.));
+    let list = div().flex().flex_col().gap(px(GAP)).pt(px(12.)).pb(px(18.));
     let list = match a.library_display.tab {
         Tab::Saved => list.children(titles(a, width, height, cx)),
         Tab::Cloud => list.child(cloud::view(&a.library_display.cloud_view, a, cx)),
@@ -739,6 +742,9 @@ fn titles(a: &Desktop, width: f32, height: f32, cx: &Context<Player>) -> Vec<Div
         page.push(div().px(px(PAD)).child(grid(a, width, height, cx)));
         return page;
     }
+    let mut walk = display
+        .heights
+        .walk(&a.library_scroll, poster_shelf::measures(a), GAP);
     for (index, list) in display.listed.iter().enumerate() {
         let shelf = Shelf {
             key: ShelfKey::Collection(format!("library:{:?}:{}", shelves.source, list.key)),
@@ -756,7 +762,10 @@ fn titles(a: &Desktop, width: f32, height: f32, cx: &Context<Player>) -> Vec<Div
             page: &a.library_scroll,
         };
         let title = library_lists::list_title(&list.key, &list.title, cx);
-        page.push(poster_shelf::listed(shelf, title, all, room, a, cx));
+        let place = (list.items.as_ptr() as usize, list.items.len());
+        page.extend(walk.row(place, || {
+            Some(poster_shelf::listed(shelf, title, all, room, a, cx))
+        }));
     }
     page
 }

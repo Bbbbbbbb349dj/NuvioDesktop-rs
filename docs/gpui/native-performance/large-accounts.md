@@ -21,13 +21,16 @@ computer. "Answers" is how long the window takes to answer a message, which wait
 On the tester's own account, answers while scrolling went from 481 ms to under 1 ms, and memory from
 1.2-2.0 GB to 250-375 MB.
 
+A search that 129 catalogs answer: from 85 ms to under 1 ms while scrolling, 8 ms at worst, and from 461
+to 303 MB.
+
 ## What keeps it so
 
 - What a card needs for its actions is shared, never copied per frame: `Arc<Vec<Collection>>`,
   `Arc<Rail>`, one `Rc<MetaPreview>` per card. A `clone()` of the account's data in a `render` path is
   a defect.
-- `desktop/near.rs`: Home draws the rows within 750 px of the window and each row its cards within
-  750 px; room of the size they had stands for the rest. The release does the same with lazy lists
+- `desktop/near.rs`: Home, Search and Library draw the rows within 750 px of the window and each row its
+  cards within 750 px; room of the size they had stands for the rest. The release does the same with lazy lists
   (`LazyLayoutCacheWindow`, 360 dp ahead). The arrows need the next row, so it is not less.
 - `desktop/art.rs`: 80 MB of decoded pictures, never dropping one that is on screen. Of the pictures as
   wide as the window only two stay when they are out of sight: each takes 8 MB, and as much again in

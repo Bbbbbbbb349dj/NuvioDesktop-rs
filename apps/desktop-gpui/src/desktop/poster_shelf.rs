@@ -22,6 +22,15 @@ pub(super) fn look(a: &Desktop) -> Look {
     }
 }
 
+/// What the height of a row depends on.
+pub(super) fn measures(a: &Desktop) -> near::Look {
+    a.data.as_ref().map_or((0, false, false), |data| {
+        let style = &data.poster;
+        let landscape = style.catalog_landscape_mode_enabled;
+        (style.width_dp, landscape, style.hide_labels_enabled)
+    })
+}
+
 /// The same width with the posters' own shape, for grids, which never use wide artwork.
 pub(super) fn poster_look(a: &Desktop) -> Look {
     let width = a.data.as_ref().map_or(126, |d| d.poster.width_dp).clamp(64, 320) as f32 * 1.4;

@@ -225,17 +225,13 @@ pub(super) fn padding(width: f32) -> f32 {
         16.
     }
 }
+/// Between the rows of the page.
+pub(super) const ROWS_GAP: f32 = 18.;
+
 /// The catalogs and collections in the profile's order, of which only those near the window are drawn.
 pub(super) fn rows(a: &Desktop, width: f32, pad: f32, cx: &Context<Player>) -> Vec<Div> {
-    let style = a.data.as_ref().map(|d| &d.poster);
-    let look = style.map_or((0, false, false), |style| {
-        (
-            style.width_dp,
-            style.catalog_landscape_mode_enabled,
-            style.hide_labels_enabled,
-        )
-    });
-    let mut walk = a.home.rows.walk(&a.home.scroll, look);
+    let look = super::poster_shelf::measures(a);
+    let mut walk = a.home.rows.walk(&a.home.scroll, look, ROWS_GAP);
     let room = super::poster_shelf::Room {
         width,
         pad,
