@@ -556,9 +556,11 @@ struct Decoded {
 }
 /// `rememberPainterDominantColorState`: the color most of the picture has, as the release counts it.
 fn detail_swatch(image: &image::RgbaImage) -> Option<u32> {
-    let color = |p: &image::Rgba<u8>| u32::from_be_bytes([p.0[3], p.0[0], p.0[1], p.0[2]]);
-    let pixels: Vec<u32> = image.pixels().map(color).collect();
-    let dominant = nuvio_core::palette::dominant_color(&pixels, image.width(), image.height());
+    let color = |x, y| {
+        let [r, g, b, a] = image.get_pixel(x, y).0;
+        u32::from_be_bytes([a, r, g, b])
+    };
+    let dominant = nuvio_core::palette::dominant_color_of(color, image.width(), image.height());
     dominant.map(|color| color & 0x00ff_ffff)
 }
 fn decode(bytes: Vec<u8>, edge: u32, blur: bool) -> Option<Decoded> {
@@ -575,7 +577,13 @@ fn decode(bytes: Vec<u8>, edge: u32, blur: bool) -> Option<Decoded> {
     limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
     let original = reader.decode().ok()?;
-    let mut image = original.thumbnail(edge, edge).to_rgba8();
+    // A smaller picture keeps its size, which the graphics card makes larger as well: a backdrop of
+    // 1280 x 720 would take more than twice the memory at 1920. The blur is for a picture of its edge.
+    let mut image = if !blur && original.width().max(original.height()) <= edge {
+        original.into_rgba8()
+    } else {
+        original.thumbnail(edge, edge).into_rgba8()
+    };
     let dominant_rgb = (edge == WIDE_EDGE && !blur)
         .then(|| detail_swatch(&image))
         .flatten();
