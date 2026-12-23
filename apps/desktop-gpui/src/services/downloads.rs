@@ -958,7 +958,9 @@ mod tests {
         // Both have what the server sends at first, which it does after the head of its answer.
         until(&downloads, |items| {
             let files = std::fs::read_dir(folder.path()).unwrap();
-            let begun = files.filter(|file| file.as_ref().unwrap().metadata().unwrap().len() == 4);
+            // The folder of Windows learns how long a file is when it is closed, the file knows at once.
+            let length = |file: std::io::Result<std::fs::DirEntry>| std::fs::metadata(file.unwrap().path());
+            let begun = files.filter_map(|file| length(file).ok()).filter(|file| file.len() == 4);
             items.iter().all(|item| item.downloaded_bytes == 0) && begun.count() == 2
         })
         .await;
