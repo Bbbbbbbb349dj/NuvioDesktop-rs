@@ -1057,7 +1057,8 @@ fn real_desktop_routes() {
     let prefs = data.native_playback_settings().unwrap();
     assert_eq!(prefs.secondary_subtitle.as_deref(), Some("fr"));
     let key = nuvio_storage::profile_setting_key("secondary_preferred_subtitle_language", data.profile);
-    assert_eq!(data.db.get_setting(&key).unwrap().as_deref(), Some("fr"));
+    // What is stored stays as it was written; reading it makes the codes alike.
+    assert_eq!(data.db.get_setting(&key).unwrap().as_deref(), Some("fre"));
     action(&mut app, win, |v, cx| {
         v.stop(cx);
         v.app().navigate(Page::Setting("Player".into()), false);
