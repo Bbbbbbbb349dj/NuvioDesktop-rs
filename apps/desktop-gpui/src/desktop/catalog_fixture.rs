@@ -541,14 +541,15 @@ fn real_desktop_search_and_addon_management() {
     type_query(&mut app, "nothing");
     app.run_until_parked();
     draw(&mut app, win);
-    assert!(
-        action(&mut app, win, |v, _| v
-            .app()
-            .discovery
-            .completed_search()
-            .is_none()),
+    // The last search is kept until the next one begins. Meanwhile the page shows waiting rows:
+    // neither the poster that was found nor the shorter card of an empty search.
+    assert_ne!(
+        action(&mut app, win, |v, _| v.app().discovery.completed_search()),
+        Some(super::catalog::SearchCompletion::Empty),
         "nothing is known to be empty before debounce or a completed response"
     );
+    let waiting = app.capture_screenshot(win.into()).unwrap();
+    assert_eq!(waiting.get_pixel(120, 300).0[..3], [26, 26, 26]);
     assert!(!server.queried("search=nothing"));
     app.advance_clock(Duration::from_millis(350));
     wait(&mut app, win, "no results query", |a| {

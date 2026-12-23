@@ -194,12 +194,11 @@ impl Player {
         if forced {
             search.clear();
         }
-        search.asked = Some(query.clone());
         cx.notify();
-        let asked = data.clone();
+        let (reader, asked) = (data.clone(), Some(query.clone()));
         let plan = rt().spawn(async move {
-            let plan = asked.plan_search(&query)?;
-            let addons = !asked.catalogs()?.is_empty();
+            let plan = reader.plan_search(&query)?;
+            let addons = !reader.catalogs()?.is_empty();
             Result::Ok((plan, addons))
         });
         cx.spawn(async move |this, cx| {
@@ -211,7 +210,7 @@ impl Player {
                     return;
                 }
                 cx.notify();
-                let asked = search.asked.clone();
+                // Until now the page waits: what is there answers another text.
                 let Ok(Ok((plan, addons))) = plan else {
                     search.clear();
                     search.asked = asked;
@@ -220,6 +219,7 @@ impl Player {
                 };
                 let key = plan.key();
                 if search.key.as_ref() == Some(&key) {
+                    search.asked = asked;
                     return;
                 }
                 search.clear();

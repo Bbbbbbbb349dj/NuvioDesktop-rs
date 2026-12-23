@@ -1949,7 +1949,8 @@ fn real_desktop_metadata_credits() {
                 .as_ref()
                 .is_some_and(|a| matches!(&a.page, Page::People(p) if p.test_entity(label, 2)))
         });
-        click(&mut app, win, 239., 365.);
+        // The second poster of the row, right of the company.
+        click(&mut app, win, 707., 214.);
         wait(
             &mut app,
             win,
