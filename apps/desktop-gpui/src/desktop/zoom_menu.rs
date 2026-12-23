@@ -261,7 +261,7 @@ pub(super) fn overlay(a: &Desktop, window: &mut Window, cx: &mut Context<Player>
                 data.images
                     .clone()
                     .zip(menu.source.art.clone().filter(|_| menu.source.fills))
-                    .map(|(cache, url)| a.artwork.panel(cache, url, 384, radius).absolute().inset_0()),
+                    .map(|(cache, url)| a.card_art().panel(cache, url, 384, radius).absolute().inset_0()),
             )
             .children((menu.source.cover)(w, h))
             .into_any_element()

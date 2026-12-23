@@ -37,6 +37,13 @@ impl Preview {
         }
         was
     }
+    /// The title whose trailer is wanted: the one the pointer is on, from before its preview opens.
+    pub(super) fn trailer(&self, a: &Desktop) -> Option<&MetaPreview> {
+        let style = &a.data.as_ref()?.poster;
+        let wanted = style.hover_preview_enabled && style.hover_preview_trailer_enabled;
+        let (item, _) = self.selection.as_ref()?;
+        (wanted && (self.anchor_hovered || self.shown)).then_some(item)
+    }
     fn same(&self, item: &MetaPreview) -> bool {
         self.selection
             .as_ref()
@@ -289,7 +296,12 @@ fn place(anchor: Bounds<Pixels>, width: f32, height: f32, w: f32, h: f32) -> (f3
         (f32::from(anchor.top()) - 24.).clamp(16., (height - h - 16.).max(16.)),
     )
 }
-pub(super) fn overlay(a: &Desktop, width: f32, height: f32, cx: &Context<Player>) -> Option<Stateful<Div>> {
+pub(super) fn overlay(
+    a: &Desktop,
+    (width, height): (f32, f32),
+    window: &Window,
+    cx: &Context<Player>,
+) -> Option<Stateful<Div>> {
     let h = &a.preview;
     if !h.shown {
         return None;
@@ -329,6 +341,12 @@ pub(super) fn overlay(a: &Desktop, width: f32, height: f32, cx: &Context<Player>
         };
     let (x, y) = place(*b, width, height, w, art_h + body_h);
     let shade = shell::colors(a).background.to_rgb_u32();
+    let top = gpui::Corners {
+        top_left: px(15.),
+        top_right: px(15.),
+        bottom_left: px(0.),
+        bottom_right: px(0.),
+    };
     let mut art = div()
         .relative()
         .flex_none()
@@ -338,22 +356,24 @@ pub(super) fn overlay(a: &Desktop, width: f32, height: f32, cx: &Context<Player>
     if let Some((cache, url)) = data.images.as_ref().zip(m.banner.as_ref().or(m.poster.as_ref())) {
         art = art.child(
             a.artwork
-                .fitted_corners(
-                    cache.clone(),
-                    url.clone(),
-                    640,
-                    gpui::Corners {
-                        top_left: px(15.),
-                        top_right: px(15.),
-                        bottom_left: px(0.),
-                        bottom_right: px(0.),
-                    },
-                    ObjectFit::Cover,
-                )
+                .playing(art::Plays::Always)
+                .fitted_corners(cache.clone(), url.clone(), 640, top, ObjectFit::Cover)
                 .absolute()
                 .inset_0()
                 .size_full(),
         )
+    }
+    let trailer = &a.home.trailer_preview;
+    let mut fading = false;
+    if trailer.key.as_deref() == Some(super::trailer::card_key(m).as_str()) {
+        trailer.fit_now(w - 2., art_h, window.scale_factor(), true);
+        let (share, moving) = trailer.share_now(cx);
+        fading = moving;
+        let frame = trailer.rounded_piece(0., art_h, top);
+        art = art.children(frame.map(|frame| {
+            let frame = frame.absolute().inset_0().size_full();
+            div().absolute().inset_0().opacity(share).child(frame)
+        }));
     }
     // GPUI gradients take two stops. Join two bands at the same opacity so
     // the artwork stays visible through the top 57%, then fades behind text.
@@ -566,7 +586,8 @@ pub(super) fn overlay(a: &Desktop, width: f32, height: f32, cx: &Context<Player>
                 v.open_details(key.0.clone(), key.1.clone(), cx)
             }))
             .child(art)
-            .child(body),
+            .child(body)
+            .children(motion::next_frame(fading)),
     )
 }
 #[cfg(test)]

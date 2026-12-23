@@ -48,6 +48,7 @@ mod member_badge;
 mod motion;
 mod navigation;
 mod next_episode;
+mod own_posters;
 mod parts;
 mod party;
 pub(crate) use party::PlaybackDock;
@@ -351,7 +352,6 @@ pub struct Desktop {
     playback_navigation: playback_navigation::Navigation,
     preview: poster_preview::Preview,
     hovers: poster_card::Hovers,
-    covers: library::folder_card::Covers,
     /// The open title's page, the button the pointer rests on, and the sheet that shuffles it.
     details_ui: details::Ui,
     titles: Vec<details::kept::Kept>,
@@ -473,7 +473,6 @@ impl Desktop {
             comments: Default::default(),
             preview: Default::default(),
             hovers: Default::default(),
-            covers: Default::default(),
             details_ui: Default::default(),
             titles: Vec::new(),
             tip: Default::default(),

@@ -14,6 +14,8 @@ use std::{
 
 const TEXT: u32 = 0xf5f7f8;
 const MUTED: u32 = 0x969ca3;
+/// How large the picture of a card is at most.
+const EDGE: u32 = 384;
 /// `DesktopPosterHoverScale`.
 pub(super) const GROWTH: f32 = 0.045;
 const GROW: Duration = Duration::from_millis(200);
@@ -256,11 +258,9 @@ pub(super) fn listed(
     let radius = style.map_or(12., |p| p.corner_radius_dp.clamp(0, 32) as f32);
     let palette = shell::colors(a);
     let cache = a.data.as_ref().and_then(|d| d.images.clone());
-    let (art, overlaid) = artwork(
-        m,
-        look.landscape,
-        style.is_some_and(|p| p.always_show_landscape_clearlogo),
-    );
+    let own = a.own_title(m);
+    let logo_wanted = style.is_some_and(|p| p.always_show_landscape_clearlogo);
+    let (art, overlaid) = a.own_or(own.as_ref(), m, EDGE, |m| artwork(m, look.landscape, logo_wanted));
     let watched = a.data.as_ref().is_some_and(|d| d.poster_watched(&m.kind, &m.id));
     let saved = list.is_none()
         && a.data.as_ref().is_some_and(|d| {
@@ -302,7 +302,11 @@ pub(super) fn listed(
         .bg(rgb(palette.background_elevated.to_rgb_u32()))
         .when(lifted, |tile| tile.opacity(0.));
     tile = match cache.zip(art) {
-        Some((cache, url)) => tile.child(a.artwork.panel(cache, url.to_owned(), 384, radius).size_full()),
+        Some((cache, url)) => tile.child(
+            a.card_art()
+                .panel(cache, url.to_owned(), EDGE, radius)
+                .size_full(),
+        ),
         None => tile.flex().items_center().justify_center().child(
             div()
                 .px(px(14.))

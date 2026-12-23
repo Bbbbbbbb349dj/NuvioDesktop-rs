@@ -12,7 +12,11 @@ use std::{
     io::Cursor,
     rc::Rc,
     sync::Arc,
+    time::{Duration, Instant},
 };
+
+mod moving;
+
 const MAX_ITEMS: usize = 160;
 /// Room for a page of posters next to three pictures as wide as the window: the featured title's and
 /// its neighbors', which have to be there when it moves on.
@@ -23,15 +27,29 @@ struct Entry {
     image: Option<Arc<RenderImage>>,
     bytes: usize,
     dominant_rgb: Option<u32>,
+    /// The file of a picture that moves.
+    moving: Option<Arc<[u8]>>,
 }
 #[derive(Default)]
 struct State {
     ready: VecDeque<Entry>,
     pending: HashSet<Key>,
     bytes: usize,
+    players: Vec<(Key, moving::Player)>,
+    /// When the next frame of one of them is due.
+    alarm: Option<Instant>,
+}
+/// `NuvioDesktopAnimation`: when a picture that moves does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Plays {
+    #[default]
+    Never,
+    /// While the pointer is over it.
+    Under,
+    Always,
 }
 #[derive(Clone, Default)]
-pub(super) struct Artwork(Rc<RefCell<State>>);
+pub(super) struct Artwork(Rc<RefCell<State>>, Plays);
 
 /// How a banner's picture moves with its page and its pager.
 #[derive(Clone, Copy)]
@@ -63,6 +81,13 @@ impl Pan {
     }
 }
 
+/// `object-fit: contain` with `object-position: 47.5% 20%`.
+fn contain_high(frame: Bounds<Pixels>, picture: Size<DevicePixels>) -> Bounds<Pixels> {
+    let mut placed = ObjectFit::Contain.get_bounds(frame, picture);
+    placed.origin.x = frame.origin.x + (frame.size.width - placed.size.width) * 0.475;
+    placed.origin.y = frame.origin.y + (frame.size.height - placed.size.height) * 0.2;
+    placed
+}
 /// `object-fit: contain` at the left edge.
 fn contain_left(frame: Bounds<Pixels>, picture: Size<DevicePixels>) -> Bounds<Pixels> {
     let mut placed = ObjectFit::Contain.get_bounds(frame, picture);
@@ -70,6 +95,11 @@ fn contain_left(frame: Bounds<Pixels>, picture: Size<DevicePixels>) -> Bounds<Pi
     placed
 }
 impl Artwork {
+    /// The same pictures, of which the ones that can move do.
+    pub(super) fn playing(&self, plays: Plays) -> Self {
+        Self(self.0.clone(), plays)
+    }
+
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     pub(super) fn has_image(&self) -> bool {
         self.0.borrow().ready.iter().any(|e| e.image.is_some())
@@ -107,6 +137,88 @@ impl Artwork {
                 cx.drop_image(i, None)
             }
         }
+        for (_, player) in old.players {
+            player.drop_frame(cx);
+        }
+    }
+    /// The frame that is due of a picture that moves, or `still`.
+    fn frame(&self, key: &Key, still: Arc<RenderImage>, plays: bool, cx: &mut App) -> Arc<RenderImage> {
+        let now = Instant::now();
+        let mut state = self.0.borrow_mut();
+        let entry = state.ready.iter().find(|entry| entry.key == *key);
+        let Some(file) = entry.and_then(|entry| entry.moving.clone()).filter(|_| plays) else {
+            return still;
+        };
+        let known = state.players.iter().position(|(playing, _)| playing == key);
+        let at = known.unwrap_or_else(|| {
+            // Those that are over only keep their last frame.
+            let over = state.players.iter().position(|(_, player)| player.over());
+            if state.players.len() >= moving::PLAYERS
+                && let Some(over) = over
+            {
+                let (_, player) = state.players.remove(over);
+                cx.defer(move |cx| player.drop_frame(cx));
+            }
+            state.players.len()
+        });
+        if known.is_none() {
+            let started = (at < moving::PLAYERS).then(|| moving::Player::start(file, key.1, now));
+            let Some(player) = started.flatten() else {
+                return still;
+            };
+            state.players.push((key.clone(), player));
+            self.watch(key.clone(), cx);
+        }
+        let player = &mut state.players[at].1;
+        player.advance(now, cx);
+        let (shown, next) = (player.shown().unwrap_or(still), player.next(now));
+        drop(state);
+        if let Some(next) = next {
+            self.wake(next, now, cx);
+        }
+        shown
+    }
+    /// Draws the windows again when the next frame is due.
+    fn wake(&self, at: Instant, now: Instant, cx: &mut App) {
+        let mut state = self.0.borrow_mut();
+        let near = Duration::from_millis(2);
+        if state.alarm.is_some_and(|alarm| alarm <= at + near) {
+            return;
+        }
+        state.alarm = Some(at);
+        let weak = Rc::downgrade(&self.0);
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(at - now).await;
+            let Some(state) = weak.upgrade() else { return };
+            let mine = state.borrow().alarm == Some(at);
+            if mine {
+                state.borrow_mut().alarm = None;
+                cx.update(|cx| cx.refresh_windows());
+            }
+        })
+        .detach();
+    }
+    /// Stops the picture once it is out of sight.
+    fn watch(&self, key: Key, cx: &mut App) {
+        let weak = Rc::downgrade(&self.0);
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor().timer(moving::AWAY).await;
+                let Some(state) = weak.upgrade() else { return };
+                let mut state = state.borrow_mut();
+                let known = state.players.iter().position(|(playing, _)| *playing == key);
+                let Some(at) = known else { return };
+                if state.players[at].1.over() {
+                    return;
+                }
+                if state.players[at].1.away(Instant::now()) {
+                    let (_, player) = state.players.remove(at);
+                    drop(state);
+                    return cx.update(|cx| player.drop_frame(cx));
+                }
+            }
+        })
+        .detach();
     }
     /// Observe this profile's existing decoded variant without starting I/O or changing LRU order.
     /// None denotes an unattempted/queued/in-flight variant, Some(false) a cached failure.
@@ -180,6 +292,7 @@ impl Artwork {
                 }
                 let bytes = decoded.as_ref().map_or(0, |d| d.bytes);
                 let dominant_rgb = decoded.as_ref().and_then(|d| d.dominant_rgb);
+                let moving = decoded.as_ref().and_then(|d| d.moving.clone());
                 while s.ready.len() >= MAX_ITEMS || s.bytes + bytes > MAX_RGBA {
                     let Some(old) = s.ready.pop_front() else { break };
                     s.bytes = s.bytes.saturating_sub(old.bytes);
@@ -193,6 +306,7 @@ impl Artwork {
                     image: decoded.map(|d| d.image),
                     bytes,
                     dominant_rgb,
+                    moving,
                 });
                 cx.refresh_windows();
             });
@@ -291,6 +405,11 @@ impl Artwork {
         )
     }
 
+    /// All of a backdrop.
+    pub(super) fn whole(&self, cache: ImageCache, url: String) -> Canvas<()> {
+        self.placed(cache, (url, 1920, false), px(0.).into(), contain_high)
+    }
+
     /// A title's logo, against the left edge.
     pub(super) fn logo(&self, cache: ImageCache, url: String, edge: u32) -> Canvas<()> {
         self.placed(cache, (url, edge, false), px(0.).into(), contain_left)
@@ -323,7 +442,13 @@ impl Artwork {
                 if !window.content_mask().bounds.intersects(&bounds) {
                     return;
                 }
-                if let Some(data) = state.lookup(key, &cache, cx) {
+                if let Some(still) = state.lookup(key.clone(), &cache, cx) {
+                    let plays = match state.1 {
+                        Plays::Never => false,
+                        Plays::Under => bounds.contains(&window.mouse_position()),
+                        Plays::Always => true,
+                    };
+                    let data = state.frame(&key, still, plays && window.is_window_active(), cx);
                     let placement = place(bounds, data.size(0));
                     let _ = window.paint_image(bounds, placement, corners, data, 0, false);
                 }
@@ -333,6 +458,7 @@ impl Artwork {
 }
 struct Decoded {
     bytes: usize,
+    moving: Option<Arc<[u8]>>,
     image: Arc<RenderImage>,
     dominant_rgb: Option<u32>,
 }
@@ -363,7 +489,8 @@ fn decode(bytes: Vec<u8>, edge: u32, blur: bool) -> Option<Decoded> {
     if bytes.len() > 24 * 1024 * 1024 {
         return None;
     }
-    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+    let file: Arc<[u8]> = bytes.into();
+    let mut reader = image::ImageReader::new(Cursor::new(file.clone()))
         .with_guessed_format()
         .ok()?;
     let mut limits = image::Limits::default();
@@ -381,9 +508,12 @@ fn decode(bytes: Vec<u8>, edge: u32, blur: bool) -> Option<Decoded> {
     for p in image.pixels_mut() {
         p.0.swap(0, 2)
     }
-    let bytes = image.as_raw().len();
+    // A page's backdrop and a hidden picture stay still.
+    let moving = (edge < 1920 && !blur && moving::moves(&file)).then_some(file);
+    let bytes = image.as_raw().len() + moving.as_ref().map_or(0, |file| file.len());
     Some(Decoded {
         bytes,
+        moving,
         image: Arc::new(RenderImage::new([image::Frame::new(image)])),
         dominant_rgb,
     })

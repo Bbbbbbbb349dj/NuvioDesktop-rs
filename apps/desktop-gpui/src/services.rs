@@ -20,6 +20,7 @@ pub(crate) mod media_servers;
 pub(crate) mod membership;
 pub(crate) mod meta_layout;
 pub(crate) mod older_app;
+pub(crate) mod own_posters;
 pub(crate) mod party;
 pub(crate) mod people;
 pub(crate) mod plugins;
@@ -294,6 +295,7 @@ pub struct Data {
     poster_membership: Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
     poster_watched: Arc<std::sync::RwLock<poster::WatchedPosters>>,
     pub(crate) card_depth: poster::CardDepth,
+    pub(crate) own_posters: own_posters::OwnPosters,
     debrid: debrid::Debrid,
     searches: stream_search::Sessions,
     tracking: Arc<tracking::Slot>,
@@ -388,6 +390,7 @@ impl Data {
             )),
             poster_watched: Default::default(),
             card_depth: poster::CardDepth::load(&db, profile),
+            own_posters: own_posters::OwnPosters::load(&db, profile),
             db,
             images: None,
             profile,
@@ -408,6 +411,7 @@ impl Data {
             meta_screen: fresh.meta_screen,
             poster: fresh.poster,
             card_depth: fresh.card_depth,
+            own_posters: fresh.own_posters,
             theme: fresh.theme,
             appearance: fresh.appearance,
             ..self.clone()

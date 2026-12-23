@@ -36,6 +36,7 @@ mod meta_layout;
 mod metadata;
 mod older;
 mod outside;
+mod own_posters;
 mod pieces;
 mod playback;
 pub(super) mod plugins;
@@ -61,6 +62,8 @@ pub(super) struct Screen {
     pub(super) stream_appearance: Option<StreamAppearance>,
     watching_cleared: bool,
     older: older::Ui,
+    /// The address of the user's posters as the page read it.
+    own_posters: String,
     discord_allowed: Option<bool>,
     pub(super) trackers: trackers::Ui,
     pub(super) controls: controls::Ui,
@@ -604,6 +607,7 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
         page if usenet::is(page) => usenet::load(view, page, cx),
         metadata::TMDB => metadata::load(view, metadata::TMDB, cx),
         metadata::RATINGS => metadata::load(view, metadata::RATINGS, cx),
+        "Poster customization" => own_posters::opened(a),
         "Detail Page" => {
             view.job(async move { Ok(data.offers_shuffle()) }, cx, |v, offers, _| {
                 v.app().native_settings.shuffles = Some(offers)
@@ -664,6 +668,7 @@ pub(super) fn reread(view: &mut Player, page: &str, cx: &mut Context<Player>) {
         page if usenet::is(page) => view.read_usenet(cx),
         metadata::TMDB => metadata::read(view, metadata::TMDB, cx),
         metadata::RATINGS => metadata::read(view, metadata::RATINGS, cx),
+        "Poster customization" => own_posters::reread(a),
         "Continue Watching" => view.read_for_page(
             here,
             Data::continue_preferences,

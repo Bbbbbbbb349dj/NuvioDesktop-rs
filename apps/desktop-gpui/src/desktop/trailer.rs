@@ -15,6 +15,8 @@ use std::cell::Cell;
 const BANNER_DELAY: Duration = Duration::from_millis(800);
 /// The page of a title shows before anything else is looked up for it.
 const PAGE_DELAY: Duration = Duration::from_millis(250);
+/// `HoverTrailerExtractionDebounceMillis`: it is looked up before the preview of the card opens.
+const CARD_DELAY: Duration = Duration::from_secs(1);
 /// `HoverTrailerFadeDurationMillis`.
 const FADE: Duration = Duration::from_millis(480);
 /// How far Home may be scrolled (`HERO_TRAILER_VISIBLE_SCROLL_FRACTION`).
@@ -29,6 +31,8 @@ enum Wanted {
     /// The featured title, and the one after it.
     Banner(Box<MetaPreview>, Option<Box<MetaPreview>>),
     Page(Arc<MetaDetails>),
+    /// The card under the pointer, in the preview over it.
+    Card(Box<MetaPreview>),
     Sheet(Arc<MetaDetails>, Box<MetaTrailer>),
 }
 
@@ -90,15 +94,25 @@ impl TrailerPreview {
             cx.drop_image(frame, None);
         }
     }
-    /// Looked up, loading or playing.
+    /// It belongs to the preview of a card, and not behind the page.
+    pub(super) fn on_card(&self) -> bool {
+        self.key.as_deref().is_some_and(|key| key.starts_with(CARD))
+    }
+    /// Looked up, loading or playing behind the page.
     pub(super) fn busy(&self) -> bool {
-        self.request.is_some() || self.commands.is_some()
+        !self.on_card() && (self.request.is_some() || self.commands.is_some())
     }
     pub(super) fn plays_for(&self, key: &str) -> bool {
         self.key.as_deref() == Some(key) && self.frame.is_some()
     }
-    /// How much of the trailer shows over the picture, and whether that is changing.
+    /// How much of the trailer shows over the page's picture, and whether that is changing.
     pub(super) fn share(&self, cx: &gpui::App) -> (f32, bool) {
+        if self.on_card() {
+            return (0., false);
+        }
+        self.share_now(cx)
+    }
+    pub(super) fn share_now(&self, cx: &gpui::App) -> (f32, bool) {
         let goal = if self.frame.is_some() && !self.over {
             1.
         } else {
@@ -106,8 +120,13 @@ impl TrailerPreview {
         };
         motion::glide(&self.shown, goal, FADE, motion::standard, cx)
     }
-    /// Tells the player how large the area is that the trailer fills, or fits in.
+    /// Tells the player how large the area of the page is that the trailer fills, or fits in.
     pub(super) fn fit(&self, width: f32, height: f32, scale: f32, cover: bool) {
+        if !self.on_card() {
+            self.fit_now(width, height, scale, cover);
+        }
+    }
+    pub(super) fn fit_now(&self, width: f32, height: f32, scale: f32, cover: bool) {
         let scale = scale.min(WIDEST / width.max(height).max(1.));
         let Some(viewport) = Viewport::new([width, height], scale, cover) else {
             return;
@@ -124,6 +143,14 @@ impl TrailerPreview {
     }
     /// The frame over a piece of an area `height` tall, `above` from the area's top.
     pub(super) fn piece(&self, above: f32, height: f32) -> Option<Canvas<()>> {
+        self.rounded_piece(above, height, px(0.).into())
+    }
+    pub(super) fn rounded_piece(
+        &self,
+        above: f32,
+        height: f32,
+        corners: gpui::Corners<gpui::Pixels>,
+    ) -> Option<Canvas<()>> {
         let frame = self.frame.clone()?;
         Some(canvas(
             |_, _, _| (),
@@ -133,7 +160,7 @@ impl TrailerPreview {
                     gpui::size(bounds.size.width, px(height)),
                 );
                 let placed = ObjectFit::Cover.get_bounds(whole, frame.size(0));
-                let _ = window.paint_image(bounds, placed, px(0.).into(), frame, 0, false);
+                let _ = window.paint_image(bounds, placed, corners, frame, 0, false);
             },
         ))
     }
@@ -148,6 +175,10 @@ impl Drop for TrailerPreview {
 
 pub(super) fn page_key(m: &MetaDetails) -> String {
     format!("page:{}:{}", m.kind, m.id)
+}
+const CARD: &str = "card:";
+pub(super) fn card_key(m: &MetaPreview) -> String {
+    format!("{CARD}{}:{}", m.kind, m.id)
 }
 
 /// The button for the sound of a trailer behind a page, left of the fullscreen one.
@@ -179,6 +210,9 @@ pub(super) fn sound_button(a: &Desktop, pad: f32, share: f32, cx: &Context<Playe
 impl Desktop {
     /// The trailer that belongs behind what is on screen.
     fn wanted_trailer(&self, height: f32) -> Option<(String, Wanted)> {
+        if let Some(m) = self.preview.trailer(self) {
+            return Some((card_key(m), Wanted::Card(Box::new(m.clone()))));
+        }
         match &self.page {
             Page::Section(Section::Home) => {
                 let home = &self.home;
@@ -257,10 +291,20 @@ impl Player {
     }
 
     fn request_trailer(&mut self, key: String, wanted: Wanted, cx: &mut Context<Self>) {
-        let home = &mut self.app().home;
+        let a = self.app();
+        let style = a.data.as_ref().map(|data| &data.poster);
+        let sound = style.is_some_and(|style| style.hover_preview_trailer_sound_enabled);
+        let start = style.map_or(0, |style| style.hover_preview_trailer_start_seconds);
+        let start = if matches!(wanted, Wanted::Card(_)) {
+            i64::from(start) * 1_000
+        } else {
+            0
+        };
+        let home = &mut a.home;
         let (muted, delay) = match &wanted {
             Wanted::Banner(..) => (!home.trailer_sound, BANNER_DELAY),
             Wanted::Page(_) => (!home.page_sound, PAGE_DELAY),
+            Wanted::Card(_) => (!sound, CARD_DELAY),
             Wanted::Sheet(..) => (false, Duration::ZERO),
         };
         let preview = &mut home.trailer_preview;
@@ -284,12 +328,22 @@ impl Player {
                     clip
                 }
                 Wanted::Page(m) => data.trailer(&m, None).await,
+                Wanted::Card(m) => data.featured_trailer(&m).await,
                 Wanted::Sheet(m, trailer) => data.trailer(&m, Some(&trailer)).await,
             }
         });
         self.app().home.trailer_preview.request = Some(request.abort_handle());
         cx.spawn(async move |entity, cx| {
             let clip = request.await.ok().flatten();
+            // It is ready before the preview of its card opens, and starts with it.
+            while entity
+                .read_with(cx, |v, _| {
+                    v.desktop.as_ref().is_some_and(|a| a.waits_for_card(epoch))
+                })
+                .unwrap_or(false)
+            {
+                cx.background_executor().timer(Duration::from_millis(40)).await;
+            }
             let _ = entity.update(cx, |v, cx| {
                 let free = v.commands.is_none();
                 let Some(a) = v.desktop.as_mut().filter(|a| free && a.plays_trailer(epoch)) else {
@@ -297,7 +351,7 @@ impl Player {
                 };
                 a.home.trailer_preview.request = None;
                 match clip {
-                    Some(clip) => v.start_trailer(epoch, clip, cx),
+                    Some(clip) => v.start_trailer(epoch, clip, start, cx),
                     None => v.end_trailer(false, cx),
                 }
             });
@@ -305,7 +359,7 @@ impl Player {
         .detach();
     }
 
-    fn start_trailer(&mut self, epoch: u64, clip: Clip, cx: &mut Context<Self>) {
+    fn start_trailer(&mut self, epoch: u64, clip: Clip, start: i64, cx: &mut Context<Self>) {
         let source = match &clip {
             Clip::File(file) => file.path().to_str().map(str::to_owned),
             Clip::Address(address) => Some(address.clone()),
@@ -314,6 +368,7 @@ impl Player {
             open_config(PlayerInitConfig {
                 source_url,
                 play_when_ready: false,
+                initial_position_ms: start,
                 decoder_priority: match clip {
                     Clip::File(_) => DecoderPriority::Software,
                     Clip::Address(_) => DecoderPriority::Auto,
@@ -427,10 +482,17 @@ impl Player {
 }
 
 impl Desktop {
+    fn waits_for_card(&self, epoch: u64) -> bool {
+        let preview = &self.home.trailer_preview;
+        preview.on_card() && !self.preview.is_shown() && self.plays_trailer(epoch)
+    }
     fn plays_trailer(&self, epoch: u64) -> bool {
-        self.home.trailer_preview.epoch == epoch
+        let preview = &self.home.trailer_preview;
+        let card = self.preview.trailer(self).map(card_key);
+        preview.epoch == epoch
             && match &self.home.detail_trailer {
                 Some(modal) => Modal::matches(modal, &self.page),
+                None if card.is_some() => card == preview.key,
                 None => matches!(self.page, Page::Section(Section::Home) | Page::Details(_)),
             }
     }

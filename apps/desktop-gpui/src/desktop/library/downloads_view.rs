@@ -9,6 +9,7 @@ use crate::{
     },
     locale::tr,
     locale_format::{Arg, plural, text},
+    services::own_posters::Screen,
 };
 use gpui::{
     AnyElement, Div, FontWeight, PathBuilder, SharedString, Stateful, canvas, div, linear_color_stop,
@@ -18,6 +19,8 @@ use nuvio_core::downloads::{DownloadItem, DownloadStatus, sorted_for_series_down
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const DANGER: u32 = 0xe36a8a;
+/// How large the picture of a row is at most.
+const EDGE: u32 = 192;
 const MOVE: Duration = Duration::from_millis(1_200);
 
 fn joined(parts: impl IntoIterator<Item = Option<String>>) -> String {
@@ -211,7 +214,7 @@ impl View<'_, '_> {
         let images = self.a.data.as_ref().and_then(|data| data.images.clone());
         match images.zip(url) {
             Some((images, url)) => {
-                let picture = self.a.artwork.panel(images, url, 192, self.radius);
+                let picture = self.a.artwork.panel(images, url, EDGE, self.radius);
                 frame.child(picture.size_full())
             }
             None => frame.child(without),
@@ -226,7 +229,13 @@ impl View<'_, '_> {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(dialog::MUTED))
             .child(item.title.clone());
-        self.picture(item.poster_artwork(), 48., 72., title.into_any_element())
+        let own = self.a.data.as_ref().and_then(|data| {
+            let (id, kind) = (&item.parent_meta_id, &item.parent_meta_type);
+            data.own_posters.poster(id, kind, Screen::Library)
+        });
+        let own = own.filter(|url| self.a.artwork.variant_outcome(url, EDGE) != Some(false));
+        let poster = own.or_else(|| item.poster_artwork());
+        self.picture(poster, 48., 72., title.into_any_element())
     }
     /// `DownloadThumbnail`.
     fn thumbnail(&self, item: &DownloadItem, progress: f32) -> Div {

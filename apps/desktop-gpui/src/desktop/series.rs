@@ -215,7 +215,7 @@ fn art(a: &Desktop, url: Option<&str>, width: f32, height: f32, radius: f32, blu
             let frame = if blur {
                 a.artwork.spoiler_panel(cache, url.to_owned(), 768, radius)
             } else {
-                a.artwork.panel(cache, url.to_owned(), 768, radius)
+                a.card_art().panel(cache, url.to_owned(), 768, radius)
             };
             art.child(frame.w(px(width)).h(px(height)))
         },
@@ -495,7 +495,7 @@ fn card(
             }
         }));
     let (episode, source, picture) = (ep.id.clone(), key.clone(), thumb.map(str::to_owned));
-    let (artwork, cache) = (a.artwork.clone(), a.data.as_ref().and_then(|d| d.images.clone()));
+    let (artwork, cache) = (a.card_art(), a.data.as_ref().and_then(|d| d.images.clone()));
     let name = ep.title.clone();
     let item = zoom_menu::opens(
         item,

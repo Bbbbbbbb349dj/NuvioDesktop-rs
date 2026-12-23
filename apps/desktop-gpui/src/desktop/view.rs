@@ -585,9 +585,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     let root = root.children(super::shuffle::overlay(a, height, window, cx));
     let root = root.children(super::detail_trailer::overlay(a, width, height, window, cx));
     root.relative()
-        .when_some(super::poster_preview::overlay(a, width, height, cx), |r, p| {
-            r.child(p)
-        })
+        .children(super::poster_preview::overlay(a, (width, height), window, cx))
         .when_some(super::streams::overlay(a, window, cx), |r, modal| r.child(modal))
         .children(super::settings::trackers::overlay(a, window, cx))
         .children(super::settings::controls::overlay(a, window, cx))
