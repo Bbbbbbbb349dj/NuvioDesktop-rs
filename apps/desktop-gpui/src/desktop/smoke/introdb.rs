@@ -32,7 +32,7 @@ fn real_desktop_introdb_catalog_skip() {
             ),
             (
                 "/segments?imdb_id=tt0000002&season=1&episode=2",
-                r#"{"intro":{"start_ms":5000,"end_ms":15400}}"#,
+                r#"{"intro":{"start_ms":5000,"end_ms":15400},"recap":{"start_ms":30000,"end_ms":40400}}"#,
             ),
         ] {
             let (mut stream, _) = server.accept().unwrap();
@@ -139,7 +139,8 @@ fn real_desktop_introdb_catalog_skip() {
     );
     for (meta, video, start, target) in [
         (movie("tt0000001"), "tt0000001", 93_000, 101_300),
-        (episode, "tt0000002:1:2", 7_000, 15_400),
+        // The clip's own chapters name the opening of an episode, so its intro is not taken from here.
+        (episode, "tt0000002:1:2", 32_000, 40_400),
     ] {
         open(&mut app, meta, video, start);
         wait(&mut app, win, "provider-backed skip prompt", |p| {
