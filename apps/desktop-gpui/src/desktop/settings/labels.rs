@@ -24,6 +24,8 @@ pub(super) fn page<'a>(cx: &App, route: &'a str) -> &'a str {
             ("compose_settings_page_content_discovery", "Content & Discovery")
         }
         "Playback" => ("compose_settings_page_playback", "Playback"),
+        "Player" => ("settings_playback_page_player", "Player"),
+        "Stream selection" => ("settings_playback_page_stream_selection", "Stream selection"),
         "Player interface" => ("settings_playback_page_interface", "Player interface"),
         "Video" => ("settings_playback_page_video", "Video"),
         "Audio" => ("settings_playback_page_audio", "Audio"),
