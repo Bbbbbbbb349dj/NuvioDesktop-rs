@@ -59,4 +59,6 @@ On 2026-12-22 the Windows app was used with a made-up account server: the accoun
 names, library and Continue Watching appeared by themselves, a theme change reached the server alone,
 another device's title appeared when the window returned, a removal and a watched mark arrived, a title
 saved right before closing was sent, a change made while the server was down was sent when it came back,
-and an empty second profile sent nothing. No real account was used.
+and an empty second profile sent nothing. On 2026-12-23 a made-up media server of the account appeared on
+Home by itself with its sign-in, and a changed switch and its removal reached the account. No real account
+was used.
