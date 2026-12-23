@@ -2090,6 +2090,10 @@ fn real_desktop_continue_watching() {
         let hit = super::continue_watching::test_bounds(0).expect("native shelf card");
         assert!(range.contains(&f32::from(hit.size.width)), "{name}: {hit:?}");
     }
+    // A window in the background lets go of a press.
+    app.update_window(win.into(), |_, w, _| w.activate_window())
+        .unwrap();
+    app.run_until_parked();
     // Capture the real primary-button path as distinct from the existing right-click proof.
     // The headless clock is advanced explicitly; sleeping does not drive GPUI timers.
     app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
