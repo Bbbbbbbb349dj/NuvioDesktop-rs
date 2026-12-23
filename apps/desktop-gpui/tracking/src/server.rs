@@ -4,9 +4,12 @@
 use crate::{Profile, host::ApiState, servers_matcher::ServerMatcher};
 use nuvio_core::streams::StreamItem;
 use nuvio_engines::servers::{
-    ServerConnection, ServerError, ServerSession, models::ServerItemDetails, provider::ServerProvider,
+    ServerConnection, ServerError, ServerSession,
+    models::ServerItemDetails,
+    provider::ServerProvider,
+    sync::{ServerSyncSnapshot, SyncedServer},
 };
-use std::{future::Future, sync::Arc};
+use std::{collections::HashSet, future::Future, sync::Arc};
 
 /// What a command of the servers answers when the profile or its servers changed meanwhile.
 pub const SERVER_REQUEST_CANCELLED: &str = crate::servers::CANCELLED_CODE;
@@ -67,6 +70,27 @@ impl Profile {
     pub fn import_server_state(&self, title: &ServerItemDetails) {
         let profile = self.api.profile();
         crate::servers_watched::apply_user_state_projection(&self.api, Some(&self.app), profile, title);
+    }
+    /// The servers of the open profile as the account knows them, and what was exchanged last
+    /// (`syncSnapshot`, `applySync`, `markPushed`).
+    pub fn server_sync_snapshot(&self) -> Option<ServerSyncSnapshot> {
+        crate::servers::server_sync_snapshot(&self.api, self.api.profile())
+    }
+    /// `keys` are the ones the account has. It is refused when the list changed since `before`.
+    pub fn server_sync_apply(
+        &self,
+        before: &ServerSyncSnapshot,
+        servers: &[SyncedServer],
+        keys: &HashSet<String>,
+    ) -> bool {
+        let applied = crate::servers::server_sync_apply(&self.api, before, servers, keys);
+        if applied {
+            ServerMatcher::shared().clear();
+        }
+        applied
+    }
+    pub fn server_sync_pushed(&self, sent: &ServerSyncSnapshot) {
+        crate::servers::server_sync_mark_pushed(&self.api, sent);
     }
     /// Drops what was found on the servers, for when they changed outside the release's own code.
     pub fn servers_changed(&self) {

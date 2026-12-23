@@ -8,10 +8,11 @@
 //! a document the account replaces as a whole (settings, keys, Home layout, collections) is read
 //! again before each send, so only what was changed here goes over it.
 //!
-//! Addons and media servers are not part of this yet.
+//! Addons are not part of this yet.
 mod documents;
 mod plugins;
 mod rows;
+mod servers;
 mod settings;
 
 use super::Data;
@@ -58,6 +59,7 @@ pub(crate) struct Pulled {
     pub watched: bool,
     pub home: bool,
     pub collections: bool,
+    pub servers: bool,
 }
 impl Pulled {
     pub(crate) fn and(self, more: Self) -> Self {
@@ -68,6 +70,7 @@ impl Pulled {
             watched: self.watched | more.watched,
             home: self.home | more.home,
             collections: self.collections | more.collections,
+            servers: self.servers | more.servers,
         }
     }
 }
@@ -183,6 +186,7 @@ struct Session {
     home: documents::Home,
     collections: documents::Collections,
     plugins: plugins::Plugins,
+    servers: servers::Servers,
     /// Whether the rows read at the start were handed on.
     named: bool,
     events: mpsc::UnboundedSender<Pulled>,
@@ -212,6 +216,7 @@ impl Session {
             home: documents::Home::open(&link)?,
             collections: documents::Collections::open(&link)?,
             plugins: plugins::Plugins::open(&link)?,
+            servers: Default::default(),
             named: false,
             seen: link.data.db.change_count()?,
             waited: 0,
@@ -234,6 +239,7 @@ impl Session {
             && self.home.ready
             && self.collections.ready
             && self.plugins.ready
+            && self.servers.ready
     }
 
     fn still_open(&self) -> Step {
@@ -290,7 +296,7 @@ impl Session {
         }
         self.report();
         let link = &self.link;
-        let (library, progress, watched, home, collections, plugins) = tokio::join!(
+        let (library, progress, watched, home, collections, plugins, servers) = tokio::join!(
             async {
                 let library = self.library.first(link).await;
                 // Also when it could not be read: nothing waits for it from here on.
@@ -302,6 +308,7 @@ impl Session {
             self.home.first(link),
             self.collections.first(link),
             self.plugins.first(link),
+            self.servers.first(link),
         );
         result = note(result, "library", library)?;
         result = note(result, "progress", progress)?;
@@ -309,6 +316,7 @@ impl Session {
         result = note(result, "Home layout", home)?;
         result = note(result, "collections", collections)?;
         result = note(result, "plugins", plugins)?;
+        result = note(result, "media servers", servers)?;
         if result.is_ok() {
             self.rested();
         }
@@ -380,7 +388,8 @@ impl Session {
         result = note(result, "watched history", self.watched.send(link).await)?;
         result = note(result, "Home layout", self.home.send(link).await)?;
         result = note(result, "collections", self.collections.send(link).await)?;
-        note(result, "plugins", self.plugins.send(link).await)?
+        result = note(result, "plugins", self.plugins.send(link).await)?;
+        note(result, "media servers", self.servers.send(link).await)?
     }
 
     /// Tells the screens what the exchanges changed since the last report.
@@ -393,6 +402,7 @@ impl Session {
             watched: take(&mut self.watched.changed),
             home: take(&mut self.home.changed),
             collections: take(&mut self.collections.changed),
+            servers: take(&mut self.servers.changed),
         };
         if pulled.library {
             // The saved marks on posters come from this read.

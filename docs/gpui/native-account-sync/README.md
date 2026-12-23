@@ -13,6 +13,7 @@ starts it with the profile and shows what it brings.
 | Home layout | when the profile opens | order, names, hidden rows and the two switches |
 | Collections | when the profile opens | the list |
 | Plugin repositories | when the profile opens | the ones added or removed here, over the newest list |
+| Media servers, with the sign-in of each | when the profile opens | the list, once one is added, changed or removed |
 
 The activity is read every 15 minutes, and 2.5 seconds after the window returns if it was not read in
 the last two minutes. Changes are looked for every half second and sent once a turn passes without a
@@ -20,8 +21,8 @@ new one. A failed exchange is tried again after 15 seconds, then after twice as 
 15 minutes. Leaving the profile, signing out or closing the app sends what is left, for 3 seconds at
 most.
 
-Not part of it yet: addons, media servers and calendar series. The code and the settings of plugins stay on
-this computer, as in the release.
+Not part of it yet: addons and calendar series. The code and the settings of plugins stay on this
+computer, as in the release.
 
 ## What keeps the account safe
 
@@ -34,6 +35,11 @@ this computer, as in the release.
   the edit goes over it: values this app does not know, and changes from another device, stay. The
   release sends its last known copy instead. A change made elsewhere between that read and the send can
   still be lost; that window is one request long.
+- **Media servers follow the release instead.** Their list carries the sign-ins, and the release's own
+  code joins two lists and knows which servers were already exchanged. A change made here is sent
+  without reading the list again, so of two changes made at the same time the last one stays. When the
+  sign-in of a saved server cannot be read, nothing is exchanged: that server would look removed. A
+  kind of server that the account refuses stays on this computer.
 - **Lost rows are not removals.** When the stored progress or history was reset or could not be read,
   it is read from the account again and nothing is deleted there. A deleted profile ends its sync.
 - **Requests belong to the account that opened the profile** (`Accounts::as_user`). If another account

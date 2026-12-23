@@ -54,6 +54,7 @@ struct Account {
     home: Option<Value>,
     collections: Option<Value>,
     plugins: Vec<Value>,
+    servers: Option<Value>,
     library: List,
     progress: List,
     watched: List,
@@ -89,6 +90,8 @@ impl Account {
             "sync_pull_collections" => done = one("collections_json", &self.collections),
             "sync_push_collections" => self.collections = Some(params["p_collections_json"].clone()),
             "sync_push_plugins" => self.plugins = rows("p_plugins"),
+            "sync_pull_media_servers" => done = one("servers_json", &self.servers),
+            "sync_push_media_servers" => self.servers = Some(params["p_servers"].clone()),
             "sync_get_library_delta_cursor" => done = json!(self.library.log.len()),
             "sync_pull_library" => done = self.library.all(),
             "sync_pull_library_delta" => done = self.library.since(params),
@@ -411,6 +414,58 @@ async fn a_new_computer_receives_the_account_and_sends_nothing() {
 }
 
 #[tokio::test]
+async fn media_servers_of_two_computers_come_together_and_leave_together() {
+    use crate::services::media_servers::tests::TURN;
+    use nuvio_engines::servers::{JELLYFIN_ID, ServerConnection};
+    let _turn = TURN.lock().await;
+    let server = |name: &str| ServerConnection {
+        id: name.into(),
+        provider_id: JELLYFIN_ID.into(),
+        name: name.into(),
+        address: format!("http://{name}.invalid"),
+        remote_server_id: format!("{name}-server"),
+        remote_user_id: "user".into(),
+        user_name: "User".into(),
+        credential_ref: format!("{name}-key"),
+        enabled: true,
+        use_catalog_metadata: false,
+        import_watch_state: false,
+        libraries: vec![],
+    };
+    let rig = Rig::new(|account| {
+        let there = server("there").to_synced("their-token");
+        account.servers = Some(serde_json::to_value([there]).unwrap());
+    })
+    .await;
+    rig.data.seed_servers(&[server("here")], "our-token");
+    rig.data.tracking().servers_changed();
+    let mut session = rig.session();
+    session.pull().await.unwrap();
+    let names = |servers: &Value| -> Vec<(String, String)> {
+        let of = |server: &Value, key: &str| server[key].as_str().unwrap().to_owned();
+        let servers = servers.as_array().unwrap().iter();
+        let mut names: Vec<_> = servers.map(|one| (of(one, "name"), of(one, "token"))).collect();
+        names.sort();
+        names
+    };
+    let both = [("here", "our-token"), ("there", "their-token")].map(|(a, b)| (a.to_owned(), b.to_owned()));
+    assert_eq!(names(rig.server().servers.as_ref().unwrap()), both);
+    assert!(session.servers.changed, "the screens read them again");
+    let shown = rig.data.media_servers().await.unwrap().connections;
+    assert_eq!(shown.len(), 2);
+    assert_eq!(rig.server().sent(), ["sync_push_media_servers"]);
+    // Nothing changed, so nothing is sent.
+    session.send().await.unwrap();
+    assert_eq!(rig.server().sent().len(), 1);
+    // One that is removed here leaves the account, and the other one stays.
+    let gone = shown.iter().find(|one| one.name == "here").unwrap().id.clone();
+    rig.data.remove_media_server(&gone).await.unwrap();
+    session.send().await.unwrap();
+    assert_eq!(names(rig.server().servers.as_ref().unwrap()), both[1..]);
+    rig.data.tracking().servers_changed();
+}
+
+#[tokio::test]
 async fn only_added_and_removed_plugin_repositories_go_over_the_newest_list() {
     let rig = Rig::new(|_| {}).await;
     let address = |name: &str| format!("http://127.0.0.1:{}/{name}/manifest.json", rig.port);
@@ -674,6 +729,7 @@ async fn a_home_layout_edit_is_sent_and_what_stays_here_is_not() {
 #[tokio::test]
 async fn rows_of_media_servers_stay_on_this_computer() {
     use crate::services::catalog_settings::Edit;
+    let _turn = crate::services::media_servers::tests::TURN.lock().await;
     let rig = Rig::new(used).await;
     rig.server().collections = None;
     rig.catalogs(&["one", "two"]);
@@ -682,7 +738,11 @@ async fn rows_of_media_servers_stay_on_this_computer() {
         "libraries": [{"id": "l1", "name": "Films", "kind": "movie", "selected": true}]});
     let server = serde_json::from_value(server).unwrap();
     rig.data.seed_servers(&[server], "secret");
+    rig.data.tracking().servers_changed();
     let mut session = rig.opened().await;
+    // The server itself goes to the account, and its rows do not.
+    assert_eq!(rig.server().sent(), ["sync_push_media_servers"]);
+    rig.server().calls.clear();
     let edit = |change: Edit| {
         let before = rig.data.native_catalog_settings().unwrap();
         rig.data.edit_native_catalog_settings(&before, change).unwrap();

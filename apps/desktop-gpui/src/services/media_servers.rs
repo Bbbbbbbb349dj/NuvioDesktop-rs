@@ -208,7 +208,12 @@ fn provider_name(id: &str) -> &'static str {
 
 /// The saved servers.
 impl Data {
-    fn server_records(&self) -> Result<Vec<ServerConnection>> {
+    /// The servers of this profile were exchanged with the account before.
+    pub(super) fn servers_exchanged(&self) -> Result<bool> {
+        let key = format!("{PREFIX}profile.{}.sync", self.profile);
+        Ok(self.db.get_setting(&key).map_err(err)?.is_some())
+    }
+    pub(super) fn server_records(&self) -> Result<Vec<ServerConnection>> {
         self.db
             .get_setting(&format!("{PREFIX}{}", connection_key(self.profile)))
             .map_err(err)?

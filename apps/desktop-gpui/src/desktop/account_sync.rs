@@ -308,6 +308,11 @@ impl Player {
         if titles {
             self.refresh_downloads();
         }
+        if news.servers {
+            // The rows of the servers are on Home too.
+            self.app().home.complete = false;
+            self.read_servers(cx);
+        }
         match self.app().page.clone() {
             Page::Section(Section::Home) => {
                 self.refresh_home(false, cx);
