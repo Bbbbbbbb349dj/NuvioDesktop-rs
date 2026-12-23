@@ -1465,6 +1465,16 @@ fn play(
             ending.elapsed().as_millis()
         );
     }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if on_card {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // The driver's threads spread what a video needs over most of the allocator's arenas, and each
+        // keeps what it had.
+        // SAFETY: glibc's own function for this, safe on any thread. It only gets a number.
+        unsafe { malloc_trim(0) };
+    }
     result
 }
 

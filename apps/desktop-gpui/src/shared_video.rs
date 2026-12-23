@@ -303,13 +303,38 @@ impl Drop for Context {
     }
 }
 
-/// A texture, and the image that GPUI knows it by.
+unsafe extern "C" {
+    fn madvise(address: *mut c_void, length: usize, advice: i32) -> i32;
+}
+
+/// An image of this size whose pixels nobody reads.
+fn blank([width, height]: [i32; 2]) -> Result<Arc<RenderImage>> {
+    /// A multiple of every size that a page has.
+    const PAGE: usize = 0x1_0000;
+    let (width, height) = (width as u32, height as u32);
+    let mut pixels = vec![0_u8; width as usize * height as usize * 4];
+    // The allocator clears memory that it had before, and keeps it when the video ends: megabytes for
+    // each video. Given back, these pages take none and still read as zero.
+    let start = pixels.as_ptr().align_offset(PAGE);
+    if let Some(length) = pixels.len().checked_sub(start).map(|length| length & !(PAGE - 1))
+        && length > 0
+    {
+        // SAFETY: whole pages of this buffer, private memory of the process that is zero before and
+        // after. MADV_DONTNEED is 4.
+        unsafe { madvise(pixels.as_mut_ptr().add(start).cast(), length, 4) };
+    }
+    let pixels = RgbaImage::from_raw(width, height, pixels).ok_or("there is no image of this size")?;
+    Ok(Arc::new(RenderImage::new([Frame::new(pixels)])))
+}
+
+/// A texture, and the image that GPUI knows it by. The image is made once: one for each picture would
+/// reserve and clear its unused pixels every time.
 struct Buffer {
     texture: u32,
     framebuffer: u32,
     size: [i32; 2],
     picture: Arc<Picture>,
-    image: Option<gpui::ImageId>,
+    image: Arc<RenderImage>,
     /// Counts up with every picture drawn, in any buffer.
     drawn: u64,
 }
@@ -389,17 +414,7 @@ impl Stage {
         }
         self.drawn += 1;
         buffer.drawn = self.drawn;
-        // GPUI keeps what it knows of an image by its id, so each picture is a new one. Its pixels are
-        // never read or written, and take no memory that way.
-        let [width, height] = size.map(|side| side as u32);
-        let pixels = vec![0; width as usize * height as usize * 4];
-        let pixels = RgbaImage::from_raw(width, height, pixels).ok_or("Video rendering failed.")?;
-        let image = Arc::new(RenderImage::new([Frame::new(pixels)]));
-        if let Some(before) = buffer.image.replace(image.id) {
-            shared_picture::forget(before);
-        }
-        shared_picture::register(image.id, buffer.picture.clone());
-        Ok(Some(image))
+        Ok(Some(buffer.image.clone()))
     }
 
     /// A buffer of this size that nobody looks at.
@@ -467,18 +482,22 @@ impl Context {
             } else {
                 Err("OpenGL does not draw into a texture of this size")
             };
-            match memory {
-                Ok(memory) => Ok(Buffer {
-                    texture,
-                    framebuffer,
-                    size,
+            match memory.and_then(|memory| Ok((memory, blank(size)?))) {
+                Ok((memory, image)) => {
                     // The thread that draws finds out about it on its next turn.
-                    picture: Picture::new(memory, move || {
+                    let picture = Picture::new(memory, move || {
                         let _ = wake.try_send(());
-                    }),
-                    image: None,
-                    drawn: 0,
-                }),
+                    });
+                    shared_picture::register(image.id, picture.clone());
+                    Ok(Buffer {
+                        texture,
+                        framebuffer,
+                        size,
+                        picture,
+                        image,
+                        drawn: 0,
+                    })
+                }
                 Err(why) => {
                     (gl.delete_framebuffers)(1, &framebuffer);
                     (gl.delete_textures)(1, &texture);
@@ -527,9 +546,7 @@ impl Context {
     }
 
     fn release(&self, buffer: &Buffer) {
-        if let Some(image) = buffer.image {
-            shared_picture::forget(image);
-        }
+        shared_picture::forget(buffer.image.id);
         // SAFETY: made by `buffer` with this context, which is current.
         unsafe {
             (self.gl.delete_framebuffers)(1, &buffer.framebuffer);
@@ -548,6 +565,15 @@ mod tests {
         assert!(has(list, &["EGL_KHR_image", "EGL_MESA_image_dma_buf_export"]));
         assert!(!has(list, &["EGL_KHR"]));
         assert!(!has("", &["EGL_KHR_image"]));
+    }
+
+    #[test]
+    fn a_blank_image_has_its_size_and_no_colour() {
+        let image = blank([1281, 721]).unwrap();
+        let size = image.size(0);
+        assert_eq!([size.width.0, size.height.0], [1281, 721]);
+        assert!(image.as_bytes(0).unwrap().iter().all(|byte| *byte == 0));
+        assert!(blank([1, 1]).is_ok());
     }
 
     #[test]
