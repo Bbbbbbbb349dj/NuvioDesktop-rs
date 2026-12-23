@@ -98,8 +98,8 @@ impl Cells {
         let dated = !look.landscape && rail.items.iter().any(|item| item.release_info.is_some());
         let text = match (named, dated) {
             (false, _) => 0.,
-            (_, false) => 6. + 21.6,
-            _ => 6. + 21.6 + 6. + 17.28,
+            (_, false) => 6. + lines::height(15.12, 21.6),
+            _ => 12. + lines::height(15.12, 21.6) + lines::height(11.88, 17.28),
         };
         Self {
             pad,
@@ -203,22 +203,17 @@ pub(in crate::desktop) fn header(title: String, subtitle: Option<String>, cx: &C
         .child(back)
         .child(
             div()
-                .mt(px(16.))
                 .text_color(gpui::rgb(0xf5f7f8))
-                .text_size(px(36. * SCALE))
-                .line_height(px(44. * SCALE))
+                .lines(36. * SCALE, 44. * SCALE)
+                .down(16.)
                 .line_clamp(2)
-                // Letters reach below their line, which the clamp would cut.
-                .pb(px(8.))
-                .mb(px(-8.))
                 .child(title),
         )
         .children(subtitle.filter(|s| !s.trim().is_empty()).map(|subtitle| {
             div()
-                .mt(px(6.))
                 .text_color(gpui::rgb(0x969ca3))
-                .text_size(px(14. * SCALE))
-                .line_height(px(20. * SCALE))
+                .lines(14. * SCALE, 20. * SCALE)
+                .down(6.)
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .child(subtitle)
         }))

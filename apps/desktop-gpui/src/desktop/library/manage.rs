@@ -169,7 +169,7 @@ impl Player {
 }
 
 fn words(size: f32, line: f32) -> Div {
-    div().text_size(px(size * 1.08)).line_height(px(line * 1.08))
+    div().lines(size * 1.08, line * 1.08)
 }
 fn icon(path: &'static str, size: f32, color: u32) -> gpui::Svg {
     svg().path(path).flex_none().size(px(size)).text_color(rgb(color))
@@ -194,7 +194,7 @@ fn text_button(
         .min_w(px(58.))
         .min_h(px(40.))
         .px(px(12.))
-        .py(px(8.))
+        .around(8.)
         .rounded_full()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(if enabled { rgb(color) } else { rgba(0xf5f7f861) })
@@ -218,6 +218,7 @@ fn primary(
     let palette = shell::colors(a);
     let accent = palette.secondary.to_rgb_u32();
     words(16., 20.)
+        .boxed()
         .id("list-submit")
         .role(Role::Button)
         .aria_label(label)
@@ -345,6 +346,7 @@ fn editor(manager: &Manager, a: &Desktop, cx: &Context<Player>) -> AnyElement {
         // The name of the field stands on its border once there is something in it.
         let color = if typing { accent } else { dialog::MUTED };
         words(12., 16.)
+            .around(0.)
             .absolute()
             .top(px(-9.))
             .left(px(12.))
@@ -373,7 +375,8 @@ fn editor(manager: &Manager, a: &Desktop, cx: &Context<Player>) -> AnyElement {
             .flex()
             .items_center()
             .gap(px(10.))
-            .p(px(13.))
+            .px(px(13.))
+            .around(13.)
             .rounded(px(12.))
             .border_1()
             .font_weight(FontWeight::SEMIBOLD)
@@ -540,6 +543,7 @@ pub(in crate::desktop) fn overlay(a: &Desktop, height: f32, cx: &Context<Player>
             let cancel = tr(cx, "action_cancel", "Cancel");
             let keep = |v: &mut Player, cx: &mut Context<Player>| v.list_manager_mode(Mode::Lists, cx);
             let confirm = words(14., 18.)
+                .boxed()
                 .id("list-delete-confirm")
                 .role(Role::Button)
                 .aria_label(delete)

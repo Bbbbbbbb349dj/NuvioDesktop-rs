@@ -513,7 +513,7 @@ pub(in crate::desktop) fn screen(a: &Desktop, cx: &Context<Player>) -> Div {
             )
             .child(
                 words(15., 22.)
-                    .mt(px(8.))
+                    .down(8.)
                     .text_color(rgb(dialog::MUTED))
                     .child(say(cx, "addons_empty_subtitle")),
             )
@@ -616,7 +616,7 @@ fn add(ui: &Ui, a: &Desktop, cx: &Context<Player>) -> Div {
     );
     let message = (!ui.message.is_empty()).then(|| {
         words(14., 20.)
-            .mt(px(14.))
+            .down(14.)
             .text_color(rgb(dialog::DANGER))
             .child(ui.message.clone())
     });
@@ -651,7 +651,7 @@ fn head(icon: AnyElement, name: String, about: Option<String>, switch: impl Into
         )
         .children(about.map(|about| {
             words(15., 22.)
-                .mt(px(8.))
+                .down(8.)
                 .text_color(rgb(dialog::MUTED))
                 .child(about)
         }));
@@ -808,7 +808,7 @@ fn details(
     error: Option<&String>,
     cx: &Context<Player>,
 ) -> Vec<Div> {
-    let body = |text: String, ink: u32| words(15., 22.).mt(px(16.)).text_color(rgb(ink)).child(text);
+    let body = |text: String, ink: u32| words(15., 22.).down(16.).text_color(rgb(ink)).child(text);
     if refreshing {
         let text = say(cx, "addons_loading_manifest_details").to_owned();
         return vec![body(text, dialog::MUTED)];
@@ -824,8 +824,8 @@ fn details(
         parts.push(body(about.to_owned(), dialog::MUTED));
     }
     let over = if about.is_empty() { 16. } else { 14. };
-    parts.push(small(summary(manifest, cx), dialog::MUTED).mt(px(over)));
-    parts.extend(error.map(|error| small(error.clone(), dialog::DANGER).mt(px(14.))));
+    parts.push(small(summary(manifest, cx), dialog::MUTED).down(over));
+    parts.extend(error.map(|error| small(error.clone(), dialog::DANGER).down(14.)));
     parts
 }
 /// `manifestSummary`: its kinds, what it answers and for which titles.
@@ -928,6 +928,7 @@ fn consent(a: &Desktop, cx: &Context<Player>) -> Dialog {
         });
     let text = say(cx, "addons_tracking_consent_checkbox");
     let line = words(14., 20.)
+        .boxed()
         .id("tracking-consent-box")
         .role(Role::CheckBox)
         .aria_label(text)

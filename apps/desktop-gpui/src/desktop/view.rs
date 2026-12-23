@@ -136,8 +136,7 @@ fn addons_standalone(content: Div, a: &Desktop, cx: &Context<Player>) -> Div {
                 )
                 .child(
                     div()
-                        .text_size(px(38.))
-                        .line_height(px(48.))
+                        .lines(38., 48.)
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(0xf5f7f8))
                         .child(crate::locale::tr(cx, "addons_overview_addons", "Addons")),
@@ -240,6 +239,14 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     if place != Some(Place::TopBar) {
         state.topbar.cancel_hidden_press();
     }
+    let ground = if state.appearance.amoled {
+        0
+    } else {
+        shell::colors(state).background.to_rgb_u32()
+    };
+    state
+        .page_fade
+        .draw(&state.page, ground, window, cx.reduce_motion());
     let a: &Desktop = state;
     a.artwork.begin();
     a.spatial.begin(a, window, cx);
@@ -248,16 +255,18 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .size_full()
         .flex()
         .flex_col()
-        .bg(rgb(if a.appearance.amoled {
-            0
-        } else {
-            shell::colors(a).background.to_rgb_u32()
-        }))
+        .bg(rgb(ground))
         .text_color(rgb(0xf5f5f5))
         .font_family(crate::assets::ui_font_family())
         .tab_group()
         .tab_stop(false)
         .track_focus(&v.focus)
+        .when(cfg!(target_os = "linux"), |root| {
+            root.capture_any_mouse_down(cx.listener(|v, _, _, cx| {
+                v.app().page_fade.press();
+                cx.notify();
+            }))
+        })
         .on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, window, cx| {
             if v.switcher_key(event, cx) {
                 cx.stop_propagation();
@@ -505,7 +514,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     );
     let back = match &a.page {
         Page::Details(_) | Page::Opening(_) => Some(super::home::padding(width)),
-        Page::Streams { .. } => Some(28.),
+        Page::Streams { .. } => Some(super::home::padding(width)),
         _ => None,
     };
     let root = root.children(back.map(|pad| super::details::overlay(pad, cx)));
@@ -547,5 +556,6 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .children(super::toast::busy(a))
         .children(super::toast::overlay(a))
         .children(super::spatial::hints::toolbar(a, cx))
+        .child(a.wheel.area(&a.spatial))
         .child(a.spatial.finish())
 }

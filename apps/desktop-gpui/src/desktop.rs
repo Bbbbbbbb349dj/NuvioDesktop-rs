@@ -28,6 +28,7 @@ mod discord;
 mod drag_scroll;
 mod dropdown;
 mod edit;
+mod episode_card;
 mod external_player;
 mod failed_source;
 mod fling;
@@ -43,18 +44,21 @@ mod home_scroll_router;
 mod jelly;
 mod library;
 mod library_lists;
+mod lines;
+use lines::Lines;
 mod links;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod localized_stream_details_fixture;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod media_servers;
 mod member_badge;
-mod motion;
+pub(crate) mod motion;
 mod navigation;
 mod near;
 mod network;
 mod next_episode;
 mod own_posters;
+mod page_fade;
 mod parts;
 mod party;
 pub(crate) use playback_navigation::Prompts;
@@ -102,6 +106,7 @@ mod rating_sheet;
 mod ratings;
 mod resume_launch;
 mod rewatch;
+mod row_bar;
 mod scrollbar;
 mod series;
 mod settings;
@@ -129,6 +134,7 @@ mod topbar;
 pub(crate) mod torrents;
 mod trailer;
 mod view;
+mod wheel;
 mod zoom_menu;
 use crate::{
     Player,
@@ -393,6 +399,7 @@ pub struct Desktop {
     hovers: poster_card::Hovers,
     /// The open title's page, the button the pointer rests on, and the sheet that shuffles it.
     details_ui: details::Ui,
+    pub(crate) page_fade: page_fade::PageFade,
     titles: Vec<details::kept::Kept>,
     tip: tooltip::Tip,
     shuffle: Option<shuffle::Sheet>,
@@ -406,6 +413,7 @@ pub struct Desktop {
     input_focus: Option<gpui::FocusHandle>,
     input_handles: Option<focus::Inputs>,
     spatial: spatial::Spatial,
+    wheel: wheel::Wheel,
     controller: Option<controller::Transport>,
     artwork: art::Artwork,
     appearance: services::Appearance,
@@ -518,6 +526,7 @@ impl Desktop {
             preview: Default::default(),
             hovers: Default::default(),
             details_ui: Default::default(),
+            page_fade: Default::default(),
             titles: Vec::new(),
             tip: Default::default(),
             shuffle: None,
@@ -528,6 +537,7 @@ impl Desktop {
             input_focus: None,
             input_handles: None,
             spatial: Default::default(),
+            wheel: Default::default(),
             controller: None,
             artwork: Default::default(),
             appearance: Default::default(),

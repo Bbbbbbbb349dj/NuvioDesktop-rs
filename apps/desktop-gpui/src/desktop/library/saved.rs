@@ -417,7 +417,7 @@ impl Player {
 }
 
 fn words(size: f32, line: f32) -> Div {
-    div().text_size(px(size * 1.08)).line_height(px(line * 1.08))
+    div().lines(size * 1.08, line * 1.08)
 }
 
 /// An icon of the page's header.
@@ -514,9 +514,6 @@ fn header(a: &Desktop, window: &Window, cx: &Context<Player>) -> Div {
         .flex_1()
         .min_w_0()
         .truncate()
-        // Letters reach below their line.
-        .pb(px(8.))
-        .mb(px(-8.))
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(dialog::TEXT))
         .child(title);
@@ -573,8 +570,7 @@ fn tabs(a: &Desktop, cx: &Context<Player>) -> Stateful<Div> {
             .py(px(7.))
             .rounded(px(18.))
             .border_1()
-            .text_size(px(12.96))
-            .line_height(px(15.12));
+            .one_line(12.96, 15.12);
         let chip = if chosen {
             chip.bg(rgb(palette.focus_background.to_rgb_u32()))
                 .border_color(rgba(accent << 8 | 0x73))

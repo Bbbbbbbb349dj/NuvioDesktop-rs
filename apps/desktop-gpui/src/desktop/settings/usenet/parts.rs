@@ -36,6 +36,7 @@ pub(super) fn chip(
         (rgb(0x3a4040), rgba(0), rgb(dialog::TEXT_SECONDARY))
     };
     let chip = words(14., 18.)
+        .boxed()
         .id(ElementId::Name(id.into()))
         .role(Role::Button)
         .aria_label(label.clone())
@@ -105,6 +106,7 @@ pub(super) fn text_button(
     run: impl Fn(&mut Player, &mut Context<Player>) + 'static,
 ) -> Stateful<Div> {
     let button = words(14., 20.)
+        .boxed()
         .id(ElementId::Name(id.into()))
         .role(Role::Button)
         .aria_label(label)
@@ -143,6 +145,7 @@ pub(super) fn add_button(
     let ink = rgb(shell::colors(a).secondary.to_rgb_u32());
     let plus = svg().path("material:roundedAdd").size(px(18.)).text_color(ink);
     words(14., 20.)
+        .boxed()
         .id(id)
         .role(Role::Button)
         .aria_label(label)
@@ -191,6 +194,7 @@ pub(super) fn wide_button(
     };
     let turning = matches!(look, Look::Busy).then(|| toast::indicator(id, 20., Duration::ZERO, a));
     words(14., 20.)
+        .boxed()
         .id(ElementId::Name(format!("{id}-button").into()))
         .role(Role::Button)
         .aria_label(label)

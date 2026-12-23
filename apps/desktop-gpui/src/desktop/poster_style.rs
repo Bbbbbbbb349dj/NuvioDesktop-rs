@@ -395,7 +395,7 @@ fn depth(depth: &CardDepth, a: &Desktop, cx: &Context<Player>) -> Div {
             .role(Role::Button)
             .aria_label(tune)
             .w_full()
-            .py(px(10.))
+            .around(10.)
             .flex()
             .items_center()
             .justify_between()

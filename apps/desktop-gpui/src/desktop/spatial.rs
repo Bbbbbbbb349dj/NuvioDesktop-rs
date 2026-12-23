@@ -552,6 +552,20 @@ impl State {
 }
 
 impl Spatial {
+    /// How tall the list is that the wheel moves with the pointer there.
+    pub(super) fn height_under(&self, at: gpui::Point<gpui::Pixels>) -> Option<f32> {
+        let (x, y) = (f32::from(at.x), f32::from(at.y));
+        let state = self.0.borrow();
+        let (_, areas) = state.open();
+        areas
+            .iter()
+            .filter(|area| !area.pane.is_row())
+            .map(|area| area.view)
+            .filter(|view| (view.left..view.right).contains(&x) && (view.top..view.bottom).contains(&y))
+            .map(|view| view.bottom - view.top)
+            .min_by(f32::total_cmp)
+    }
+
     /// A rounded frame just inside its parent while the target has the keyboard's focus
     /// (`nuvioFocusBorder`).
     pub(super) fn ring(&self, id: String, radius: f32, color: u32) -> gpui::Canvas<()> {

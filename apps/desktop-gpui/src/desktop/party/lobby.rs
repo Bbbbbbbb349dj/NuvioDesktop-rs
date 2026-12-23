@@ -277,7 +277,7 @@ fn can_join(a: &Desktop) -> bool {
 }
 
 fn words(size: f32, line: f32) -> Div {
-    div().text_size(px(size * 1.08)).line_height(px(line * 1.08))
+    div().lines(size * 1.08, line * 1.08)
 }
 
 fn tones(a: &Desktop) -> Tones {
@@ -827,6 +827,7 @@ fn tabs(chat: bool, unread: usize, a: &Desktop, cx: &Context<Player>) -> Div {
     };
     let badge = (unread > 0).then(|| {
         words(11., 11.)
+            .boxed()
             .min_w(px(18.))
             .h(px(18.))
             .px(px(5.))

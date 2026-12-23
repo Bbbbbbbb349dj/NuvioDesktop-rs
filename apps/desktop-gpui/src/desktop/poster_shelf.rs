@@ -37,6 +37,24 @@ pub(super) fn poster_look(a: &Desktop) -> Look {
     Look::shelf(width.round(), false)
 }
 
+/// In a rail of a title's page: wide where the profile wants that, or for a title whose artwork is.
+/// The picture has nothing over it there (`showLandscapeOverlay = false`).
+pub(super) fn own_look(m: &MetaPreview, a: &Desktop) -> Look {
+    let wide = a
+        .data
+        .as_ref()
+        .is_some_and(|d| d.poster.catalog_landscape_mode_enabled);
+    let look = poster_look(a);
+    if wide || m.poster_shape == nuvio_core::meta::PosterShape::Landscape {
+        Look {
+            plain: true,
+            ..Look::shelf((look.width * 180. / 110.).round(), true)
+        }
+    } else {
+        look
+    }
+}
+
 /// `homeCatalogPreviewLimitForWidth`: a row leads on to its catalog when it has more than this.
 fn preview_limit(width: f32, pad: f32, card: f32) -> usize {
     let visible = (((width - pad * 2.).max(0.) + GAP) / (card + GAP)).ceil();

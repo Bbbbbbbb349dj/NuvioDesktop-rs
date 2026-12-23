@@ -13,7 +13,7 @@ use nuvio_metadata::tmdb::{
 };
 use nuvio_net::{HttpClient, NetConfig};
 use nuvio_storage::profile_setting_key;
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 const REQUEST_TIME: Duration = Duration::from_secs(8);
 const ENRICH_TIME: Duration = Duration::from_secs(5);
@@ -106,6 +106,35 @@ impl Data {
         }
         let language = nuvio_metadata::tmdb::settings::normalize_tmdb_language(Some(&settings.language));
         Ok((key.to_owned(), language))
+    }
+
+    /// `rememberDetailBackdrop`: the wide pictures of these titles in the language of the profile's
+    /// metadata, for cards that have nothing else written on them.
+    pub(crate) async fn backdrops(&self, titles: Vec<(String, String)>) -> HashMap<String, String> {
+        use futures::StreamExt;
+        let Some(settings) = self.title_metadata() else {
+            return HashMap::new();
+        };
+        let artwork = settings.enabled && settings.use_artwork;
+        let titles = titles
+            .into_iter()
+            .filter(|(id, _)| artwork || id.starts_with("tmdb:"));
+        let found = futures::stream::iter(titles).map(|(id, kind)| {
+            let settings = &settings;
+            async move {
+                let key = settings.effective_api_key(bundled_key());
+                let service = &self.metadata.0;
+                let url = service
+                    .fetch_localized_backdrop(key, &id, &kind, &settings.language)
+                    .await?;
+                Some((id, url))
+            }
+        });
+        found
+            .buffer_unordered(4)
+            .filter_map(|found| async { found })
+            .collect()
+            .await
     }
 
     /// `tmdb_settings_get`.

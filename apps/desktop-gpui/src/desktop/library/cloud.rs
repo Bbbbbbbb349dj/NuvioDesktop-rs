@@ -347,7 +347,7 @@ fn no_files(cx: &gpui::App) -> &'static str {
 
 /// Material's own type sizes, which these cards keep.
 fn line(size: f32, tall: f32) -> Div {
-    div().text_size(px(size * 1.08)).line_height(px(tall * 1.08))
+    div().lines(size * 1.08, tall * 1.08)
 }
 fn faint(size: f32) -> Div {
     line(size, 16.).text_color(rgb(dialog::MUTED))

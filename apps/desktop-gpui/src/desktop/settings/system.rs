@@ -89,6 +89,7 @@ fn primary(
     let colors = shell::colors(a);
     let ring = rgb(colors.focus_ring.to_rgb_u32());
     words(16., 20.)
+        .boxed()
         .id(id)
         .role(Role::Button)
         .aria_label(label)

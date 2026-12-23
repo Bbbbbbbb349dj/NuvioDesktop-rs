@@ -5,7 +5,7 @@ use crate::locale::tr;
 use gpui::{Div, FontWeight, KeyDownEvent, Role, SharedString, div, prelude::*, px, rgb};
 
 pub(super) fn card(title: impl Into<SharedString>, message: impl Into<SharedString>, a: &Desktop) -> Div {
-    let words = |size: f32, line: f32| div().text_size(px(size * 1.08)).line_height(px(line * 1.08));
+    let words = |size: f32, line: f32| div().lines(size * 1.08, line * 1.08);
     div()
         .flex()
         .flex_col()
@@ -20,7 +20,7 @@ pub(super) fn card(title: impl Into<SharedString>, message: impl Into<SharedStri
         )
         .child(
             words(15., 22.)
-                .mt(px(8.))
+                .down(8.)
                 .text_color(rgb(dialog::MUTED))
                 .child(message.into()),
         )

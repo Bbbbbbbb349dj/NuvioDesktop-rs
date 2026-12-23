@@ -132,7 +132,7 @@ impl Stretch {
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |_, hitbox, window, _| {
-                let (view, line) = (window.current_view(), window.line_height());
+                let view = window.current_view();
                 window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                     let keys = event.modifiers;
                     if phase != DispatchPhase::Capture
@@ -144,7 +144,10 @@ impl Stretch {
                     {
                         return;
                     }
-                    let delta = event.delta.pixel_delta(line);
+                    // The notches of a wheel come back as the steps they are done in (`wheel.rs`).
+                    let ScrollDelta::Pixels(delta) = event.delta else {
+                        return;
+                    };
                     let (by, aside) = (f32::from(delta.y), f32::from(delta.x));
                     if by == 0. || aside.abs() > by.abs() {
                         return;
@@ -154,11 +157,7 @@ impl Stretch {
                     let at = f32::from(page.offset().y);
                     if by > 0. {
                         if at >= 0. {
-                            let notches = match event.delta {
-                                ScrollDelta::Lines(lines) => lines.y / 3.,
-                                ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / 100.,
-                            };
-                            state.pull(notches * NOTCH, now);
+                            state.pull(by / 100. * NOTCH, now);
                             cx.stop_propagation();
                         } else if at + by > 0. {
                             // The rest of this turn, after the page has reached its top.

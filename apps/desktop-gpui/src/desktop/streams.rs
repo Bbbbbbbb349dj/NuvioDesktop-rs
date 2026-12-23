@@ -927,7 +927,7 @@ pub(super) fn screen(
                 .px(px(14.))
                 .py(px(10.))
                 .rounded(px(18.))
-                .bg(text::surface(a, 0.72))
+                .bg(text::bright(0.08))
                 .child(
                     text::text(14., 20.)
                         .font_weight(FontWeight::SEMIBOLD)
@@ -1268,9 +1268,11 @@ fn stream_name(name: String) -> Div {
 }
 /// What the provider says about it, all of it.
 fn stream_text(words: String) -> Div {
-    div()
-        .mt(px(2.))
-        .child(text::text(12., 18.).text_color(text::muted(1.)).child(words))
+    text::text(12., 18.)
+        .material_lines(12. * 1.08, 18. * 1.08)
+        .down(2.)
+        .text_color(text::muted(1.))
+        .child(words)
 }
 
 fn heading(group: usize, groups: &Grouping, a: &Desktop, cx: &gpui::App) -> gpui::Stateful<Div> {

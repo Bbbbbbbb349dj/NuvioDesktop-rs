@@ -53,6 +53,7 @@ smallvec = "1"
 
 # `video_surface.rs`, and what `crates/nuvio-platform/src/sleep.rs` uses.
 [target.'cfg(windows)'.dependencies]
+gpui_renderer_d3d11 = "=0.3.0"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",

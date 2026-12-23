@@ -18,7 +18,7 @@ pub(super) fn surface(a: &Desktop) -> gpui::Rgba {
 }
 /// A text of `size` over `height`, before the desktop's text scale.
 pub(super) fn words(size: f32, height: f32) -> Div {
-    div().text_size(px(size * SCALE)).line_height(px(height * SCALE))
+    div().lines(size * SCALE, height * SCALE)
 }
 
 /// The title and its text: titleLarge, and bodyMedium that scrolls past 360 dp.

@@ -1,5 +1,8 @@
 use super::*;
-use gpui::{Bounds, HeadlessAppContext, MouseUpEvent, Pixels, PlatformInput, WindowHandle, size};
+use gpui::{
+    Bounds, HeadlessAppContext, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput,
+    WindowHandle, size,
+};
 use std::cell::RefCell;
 
 thread_local! {

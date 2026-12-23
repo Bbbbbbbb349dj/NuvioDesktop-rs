@@ -1,6 +1,6 @@
 //! Settings → Integrations → TMDB Enrichment (`TmdbSettingsPage.svelte`) and MDBList Ratings
 //! (`MdbListRatingsPage.svelte`): what other services add to a title, and the keys they are asked with.
-use super::controls::{Row, divider, group, label, line_of, outlined, say, section, titled, words};
+use super::controls::{Row, divider, group, label, line, outlined, say, section, titled, words};
 use super::pieces::{handle, landing, lone_switch, pill};
 use super::*;
 use gpui::{AnyElement, rgba};
@@ -297,7 +297,7 @@ pub(super) fn tmdb(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         row.enabled(now.enabled)
     };
     let first = group(a)
-        .child(line_of(on, a, cx))
+        .child(line(on, true, false, a, cx))
         .child(divider())
         .child(asked(key, a, cx));
     p.child(titled(say(cx, "settings_tmdb_section_title")).child(first))
@@ -424,15 +424,16 @@ fn services(now: &MdbListSettings, a: &Desktop, cx: &Context<Player>) -> Div {
                 .size(px(24.))
                 .text_color(rgb(dialog::MUTED));
             let id = SharedString::from(format!("mdblist-show-{id}"));
-            row.child(controls::switch(&id, shown, false, a, cx)).child(
-                div()
-                    .size(px(48.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .opacity(0.52)
-                    .child(grip),
-            )
+            row.child(controls::switch(&id, shown, false, controls::BORDER, a, cx))
+                .child(
+                    div()
+                        .size(px(48.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(0.52)
+                        .child(grip),
+                )
         };
         div().when(i > 0, |s| s.child(divider())).child(row)
     };

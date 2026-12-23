@@ -17,13 +17,22 @@ enum Failure {
     Unanswered,
 }
 
+/// A page stays this long for the details of the title that was chosen on it.
+const PATIENCE: Duration = Duration::from_millis(150);
+
 /// A title whose details are on their way (`DetailsView`'s loading and error states).
+#[derive(Clone)]
 pub(in crate::desktop) struct Opening {
     kind: String,
     id: String,
-    token: u64,
     check: Option<Check>,
     failure: Option<Failure>,
+}
+
+impl Opening {
+    pub(in crate::desktop) fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 static OPENINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -57,33 +66,26 @@ impl Player {
             cx.notify();
             return;
         }
-        let opening = Opening {
-            kind,
-            id,
-            token: 0,
-            check,
-            failure: None,
-        };
-        a.navigate(Page::Opening(Arc::new(opening)), true);
-        self.load_details(cx);
+        self.load_details(kind, id, check, cx);
     }
 
-    /// Asks for the details of the title that is opening. Its page takes the place of this one.
-    fn load_details(&mut self, cx: &mut Context<Self>) {
+    /// Asks for the details of a title, whose page then takes the place of this one. The page it is
+    /// opened from stays until they come, unless that takes a while: then there is a wait to see.
+    fn load_details(&mut self, kind: String, id: String, check: Option<Check>, cx: &mut Context<Self>) {
         let a = self.app();
-        let Page::Opening(opening) = &a.page else { return };
         let Some(d) = a.data.clone() else { return };
         let token = OPENINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let opening = Opening {
-            kind: opening.kind.clone(),
-            id: opening.id.clone(),
-            token,
-            check: opening.check.clone(),
+        let waiting = Opening {
+            kind: kind.clone(),
+            id: id.clone(),
+            check: check.clone(),
             failure: None,
         };
-        let (kind, id, check) = (opening.kind.clone(), opening.id.clone(), opening.check.clone());
-        a.page = Page::Opening(Arc::new(opening));
-        let work = rt().spawn(async move {
+        // Asked for again after a failure, the wait takes the place of the message.
+        if matches!(a.page, Page::Opening(_)) {
+            a.page = Page::Opening(Arc::new(waiting.clone()));
+        }
+        let mut work = rt().spawn(async move {
             let valid = |data: &Data| match &check {
                 Some(check) => check(data).map_err(Failure::Stale),
                 None => Ok(()),
@@ -104,32 +106,64 @@ impl Player {
             let (saved, state) = read().map_err(Failure::Stale)?;
             Ok((m, saved, state))
         });
-        a.details_ui.opening = Some(work.abort_handle());
+        let handle = work.abort_handle();
+        if let Some((_, before)) = a.details_ui.opening.replace((token, handle.clone())) {
+            before.abort();
+        }
         cx.spawn(async move |this, cx| {
-            let answer = work.await;
+            // Whoever left the page it is opened from does not want it any more.
+            let wanted = |v: &mut Player| {
+                let opening = v.app().details_ui.opening.as_ref();
+                opening.is_some_and(|(asked, _)| *asked == token)
+            };
+            let mut patience = cx.background_executor().timer(PATIENCE).fuse();
+            let answer = futures::select_biased! {
+                answer = (&mut work).fuse() => Some(answer),
+                _ = patience => None,
+            };
+            let answer = match answer {
+                Some(answer) => answer,
+                None => {
+                    let waits = this.update(cx, |v, cx| {
+                        let waits = wanted(v);
+                        let a = v.app();
+                        if waits && !matches!(a.page, Page::Opening(_)) {
+                            a.details_ui.opening = None;
+                            a.navigate(Page::Opening(Arc::new(waiting.clone())), true);
+                            a.details_ui.opening = Some((token, handle));
+                            cx.notify();
+                        }
+                        waits
+                    });
+                    if !waits.unwrap_or(false) {
+                        return;
+                    }
+                    work.await
+                }
+            };
             let _ = this.update(cx, |v, cx| {
-                let Some(a) = v.desktop.as_mut() else { return };
-                let Page::Opening(opening) = &a.page else { return };
-                if opening.token != token {
+                if !wanted(v) {
                     return;
                 }
+                let a = v.app();
                 a.details_ui.opening = None;
+                let waited = matches!(a.page, Page::Opening(_));
                 match answer {
-                    Ok(Ok((m, saved, state))) => {
-                        v.show_title(m, saved, state, false, cx);
-                    }
+                    Ok(Ok((m, saved, state))) => v.show_title(m, saved, state, !waited, cx),
                     failed => {
                         let failure = match failed {
                             Ok(Err(failure)) => failure,
                             _ => Failure::Unanswered,
                         };
-                        a.page = Page::Opening(Arc::new(Opening {
-                            kind: opening.kind.clone(),
-                            id: opening.id.clone(),
-                            token,
-                            check: opening.check.clone(),
+                        let page = Page::Opening(Arc::new(Opening {
                             failure: Some(failure),
+                            ..waiting
                         }));
+                        if waited {
+                            a.page = page;
+                        } else {
+                            a.navigate(page, true);
+                        }
                     }
                 }
                 cx.notify();
@@ -233,15 +267,13 @@ pub(in crate::desktop) fn screen(opening: &Opening, a: &Desktop, height: f32, cx
     let retry = tr(cx, "action_retry", "Retry");
     page.child(
         div()
-            .text_size(px(18. * TEXT))
-            .line_height(px(24. * TEXT))
+            .lines(18. * TEXT, 24. * TEXT)
             .font_weight(FontWeight::SEMIBOLD)
             .child(tr(cx, "details_failed_to_load", "Failed to load")),
     )
     .child(
         div()
-            .text_size(px(14. * TEXT))
-            .line_height(px(20. * TEXT))
+            .lines(14. * TEXT, 20. * TEXT)
             .text_color(rgb(0x969ca3))
             .text_center()
             .child(message),
@@ -267,7 +299,11 @@ pub(in crate::desktop) fn screen(opening: &Opening, a: &Desktop, height: f32, cx
             .child(retry)
             .on_click(cx.listener(|v, _, _, cx| {
                 v.look_at_network(false, cx);
-                v.load_details(cx);
+                let Page::Opening(opening) = &v.app().page else {
+                    return;
+                };
+                let Opening { kind, id, check, .. } = opening.as_ref().clone();
+                v.load_details(kind, id, check, cx);
             })),
     )
 }

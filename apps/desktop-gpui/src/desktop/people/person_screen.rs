@@ -1,7 +1,7 @@
 //! Native responsive Person presentation. Data and credit targets remain owned
 //! by the existing metadata route and selected profile.
 use super::super::home_scroll::{HomeScroll, ShelfKey};
-use super::super::{Reach, scrollbar};
+use super::super::{Lines, Reach, scrollbar};
 use super::credits::{Credit, CreditProjection};
 use super::{BrowsePage, Data, Desktop, MetaPreview, PersonDetail, Player, Status};
 use gpui::{
@@ -338,8 +338,7 @@ fn biography(
         })
         .child(
             div()
-                .text_size(px(font))
-                .line_height(px(if wide { 22. } else { 20. }))
+                .lines(font, if wide { 22. } else { 20. })
                 .when(!expanded, |e| e.line_clamp(max))
                 .child(text.to_owned()),
         )
@@ -411,11 +410,7 @@ fn identity(
         facts = facts.child(if wide {
             fact(crate::locale::tr(cx, "person_detail_born", "Born"), &value)
         } else {
-            div()
-                .text_size(px(14.))
-                .line_height(px(20.))
-                .line_clamp(2)
-                .child(value)
+            div().lines(14., 20.).line_clamp(2).child(value)
         });
     }
     if let Some(place) = nonempty(p.place_of_birth.as_deref()) {
@@ -425,20 +420,16 @@ fn identity(
                 place,
             )
         } else {
-            div()
-                .text_size(px(14.))
-                .line_height(px(20.))
-                .line_clamp(2)
-                .child(place.to_owned())
+            div().lines(14., 20.).line_clamp(2).child(place.to_owned())
         });
     }
     if !wide && let Some(known) = nonempty(p.known_for.as_deref()) {
-        facts =
-            facts.child(
-                div().text_size(px(14.)).line_height(px(20.)).line_clamp(2).child(
-                    crate::locale::tr(cx, "person_known_for", "Known for: %1$s").replace("%1$s", known),
-                ),
-            );
+        facts = facts.child(
+            div()
+                .lines(14., 20.)
+                .line_clamp(2)
+                .child(crate::locale::tr(cx, "person_known_for", "Known for: %1$s").replace("%1$s", known)),
+        );
     }
     let projection = state.projection.borrow();
     if wide && projection.unique != 0 {
@@ -465,8 +456,7 @@ fn identity(
                 .child(avatar(a, &p.name, p.profile_photo.as_deref(), state, wide, false))
                 .child(
                     div()
-                        .text_size(px(if wide { 28. } else { 24. }))
-                        .line_height(px(if wide { 34. } else { 30. }))
+                        .lines(if wide { 28. } else { 24. }, if wide { 34. } else { 30. })
                         .font_weight(if wide {
                             FontWeight::EXTRA_BOLD
                         } else {
@@ -641,28 +631,21 @@ fn rails(
                             }),
                     )
                     .when(!hide, |e| {
-                        e.child(
-                            div()
-                                .text_size(px(15.15))
-                                .line_height(px(20.))
-                                .truncate()
-                                .child(title.clone()),
-                        )
-                        .child(
-                            if let Some(detail) = (!landscape)
-                                .then(|| nonempty(m.release_info.as_deref()))
-                                .flatten()
-                            {
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
-                                    .text_color(rgba(0xffffff99))
-                                    .truncate()
-                                    .child(detail.to_owned())
-                            } else {
-                                div().h(px(0.))
-                            },
-                        )
+                        e.child(div().lines(15.15, 20.).truncate().child(title.clone()))
+                            .child(
+                                if let Some(detail) = (!landscape)
+                                    .then(|| nonempty(m.release_info.as_deref()))
+                                    .flatten()
+                                {
+                                    div()
+                                        .lines(12., 16.)
+                                        .text_color(rgba(0xffffff99))
+                                        .truncate()
+                                        .child(detail.to_owned())
+                                } else {
+                                    div().h(px(0.))
+                                },
+                            )
                     }),
                 ),
             );
@@ -751,8 +734,7 @@ fn loading(a: &Desktop, name: &str, state: &State, wide: bool, width: f32) -> Di
         .child(avatar(a, name, None, state, wide, true))
         .child(
             div()
-                .text_size(px(if wide { 28. } else { 24. }))
-                .line_height(px(if wide { 34. } else { 30. }))
+                .lines(if wide { 28. } else { 24. }, if wide { 34. } else { 30. })
                 .font_weight(if wide {
                     FontWeight::EXTRA_BOLD
                 } else {

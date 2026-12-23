@@ -286,8 +286,7 @@ fn gap(height: f32) -> Div {
 }
 fn line(text: impl Into<gpui::SharedString>, size: f32, height: f32, weight: FontWeight, tint: u32) -> Div {
     div()
-        .text_size(px(size * 1.08))
-        .line_height(px(height * 1.08))
+        .lines(size * 1.08, height * 1.08)
         .font_weight(weight)
         .text_color(rgb(tint))
         .child(text.into())
@@ -495,7 +494,7 @@ pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>)
                 FontWeight::NORMAL,
                 TEXT,
             )
-            .mt(px(8.))
+            .down(8.)
         }))
         .child(gap(if large { 8. } else { 6. }))
         .child(line(

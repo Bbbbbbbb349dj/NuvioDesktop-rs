@@ -173,15 +173,15 @@ fn menu(a: &Desktop, window: &Window, cx: &Context<Player>) -> Option<Stateful<D
     let row = rows.get(index)?;
     let binding = BoundRow::new(a, meta, video, index, row)?;
     let mut items: Vec<(&'static str, &'static str, Run)> = Vec::new();
-    if let Some(text) = crate::desktop::external_player::menu_text(row, &a.external) {
-        let label = crate::locale::resource(cx, text, "");
-        items.push(("external", label, Player::open_in_other_player));
-    }
     items.push((
         "copy",
         crate::locale::tr(cx, "streams_copy_link", "Copy stream link"),
         Player::copy_stream_link,
     ));
+    if let Some(text) = crate::desktop::external_player::menu_text(row, &a.external) {
+        let label = crate::locale::resource(cx, text, "");
+        items.push(("external", label, Player::open_in_other_player));
+    }
     if crate::desktop::library::stream_download_offered(row, a) {
         items.push((
             "download",
@@ -217,6 +217,11 @@ fn menu(a: &Desktop, window: &Window, cx: &Context<Player>) -> Option<Stateful<D
         .shadow_lg()
         .children(items.into_iter().map(|(id, label, run)| {
             let binding = binding.clone();
+            let icon = match id {
+                "external" => "stream-open",
+                "download" => "material:download",
+                _ => "stream-copy",
+            };
             let item = div()
                 .id(id)
                 .role(Role::MenuItem)
@@ -235,7 +240,7 @@ fn menu(a: &Desktop, window: &Window, cx: &Context<Player>) -> Option<Stateful<D
                 .focus_visible(move |item| item.bg(rgba(0xf5f7f817)).border_color(ring))
                 .child(
                     svg()
-                        .path("stream-copy")
+                        .path(icon)
                         .size(px(17.))
                         .flex_none()
                         .text_color(rgb(dialog::TEXT_SECONDARY)),
@@ -244,7 +249,7 @@ fn menu(a: &Desktop, window: &Window, cx: &Context<Player>) -> Option<Stateful<D
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(14.))
+                        .text_size(px(14. * dialog::SCALE))
                         .line_height(px(20.))
                         .child(label),
                 )

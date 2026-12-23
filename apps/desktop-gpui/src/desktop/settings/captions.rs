@@ -232,6 +232,7 @@ pub(super) fn rendering(sheet: &Sheet) -> Div {
     let accent = shell::colors(a).secondary.to_rgb_u32();
     let reset = say(cx, "subtitle_reset_appearance");
     let reset = words(14., 20.)
+        .boxed()
         .id("subtitle-reset")
         .role(Role::Button)
         .aria_label(reset)

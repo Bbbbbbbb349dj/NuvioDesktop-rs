@@ -394,8 +394,7 @@ fn lists(picker: &Picker, a: &Desktop, window: &Window, cx: &Context<Player>) ->
     let muted = rgb(dialog::MUTED);
     let line = |size: f32, height: f32| {
         div()
-            .text_size(px(size * dialog::SCALE))
-            .line_height(px(height * dialog::SCALE))
+            .lines(size * dialog::SCALE, height * dialog::SCALE)
             .text_color(muted)
     };
     let groups = groups(&picker.tabs);

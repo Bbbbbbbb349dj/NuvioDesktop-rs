@@ -66,7 +66,7 @@ fn local_time(at: i64) -> String {
 }
 
 fn words(size: f32, line: f32) -> Div {
-    div().text_size(px(size * 1.08)).line_height(px(line * 1.08))
+    div().lines(size * 1.08, line * 1.08)
 }
 
 fn bubble(message: &Message, look: Look) -> Div {
@@ -82,7 +82,7 @@ fn bubble(message: &Message, look: Look) -> Div {
     words(14., 20.)
         .max_w(gpui::relative(0.78))
         .px(px(14.))
-        .py(px(9.))
+        .around(9.)
         .rounded_tl(wide(a))
         .rounded_tr(wide(b))
         .rounded_br(wide(c))
@@ -103,7 +103,7 @@ fn entry(n: usize, message: &Message, look: Look, a: &Desktop, cx: &Context<Play
     let time = message.show_time.then(|| {
         words(11., 16.)
             .w_full()
-            .pb(px(10.))
+            .under(10.)
             .text_center()
             .text_color(rgb(look.muted))
             .child(local_time(message.sent_at))
@@ -112,7 +112,7 @@ fn entry(n: usize, message: &Message, look: Look, a: &Desktop, cx: &Context<Play
         words(12., 14.)
             .max_w(gpui::relative(0.78))
             .pl(px(36.))
-            .pb(px(4.))
+            .under(4.)
             .truncate()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(look.secondary))
@@ -132,9 +132,9 @@ fn entry(n: usize, message: &Message, look: Look, a: &Desktop, cx: &Context<Play
             .role(Role::Button)
             .reach(cx)
             .cursor_pointer()
-            .mt(px(4.))
+            .down(4.)
             .px(px(4.))
-            .py(px(2.))
+            .around(2.)
             .rounded(px(6.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(parts::ERROR))
@@ -231,7 +231,7 @@ pub(crate) fn chat(field: Field, look: Look, a: &Desktop, cx: &Context<Player>) 
                     .gap(px(6.))
                     .pl(px(12.))
                     .pr(px(14.))
-                    .py(px(7.))
+                    .around(7.)
                     .rounded_full()
                     .bg(rgb(look.accent))
                     .text_color(rgb(look.on_accent))

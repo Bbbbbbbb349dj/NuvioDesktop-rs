@@ -6,7 +6,7 @@ use std::{
 };
 
 /// `CubicBezierEasing`: the curve's height at `x`, both from 0 to 1.
-pub(super) fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+pub(crate) fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
     if x <= 0. || x >= 1. {
         return x.clamp(0., 1.);
     }
@@ -31,6 +31,11 @@ pub(super) fn standard(x: f32) -> f32 {
     bezier(0.4, 0., 0.2, 1., x)
 }
 
+/// CSS `ease`.
+pub(crate) fn ease(x: f32) -> f32 {
+    bezier(0.25, 0.1, 0.25, 1., x)
+}
+
 /// CSS `ease-out`.
 pub(super) fn ease_out(x: f32) -> f32 {
     bezier(0., 0., 0.58, 1., x)
@@ -38,13 +43,13 @@ pub(super) fn ease_out(x: f32) -> f32 {
 
 /// `animateFloatAsState` with a `tween`: a change of goal starts from the value on screen.
 #[derive(Clone, Copy)]
-pub(super) struct Glide {
+pub(crate) struct Glide {
     from: f32,
     to: f32,
     since: Option<Instant>,
 }
 impl Glide {
-    pub(super) fn goal(self) -> f32 {
+    pub(crate) fn goal(self) -> f32 {
         self.to
     }
     fn sample(self, now: Instant, length: Duration, curve: fn(f32) -> f32) -> (f32, bool) {
@@ -61,7 +66,7 @@ impl Glide {
 
 /// Moves the value kept in `slot` towards `goal`, and returns it with whether it is still moving.
 /// The first goal applies at once, as does every one with reduced motion.
-pub(super) fn glide(
+pub(crate) fn glide(
     slot: &Cell<Option<Glide>>,
     goal: f32,
     length: Duration,

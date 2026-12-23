@@ -266,8 +266,8 @@ fn sources(saved: &Saved, a: &Desktop, cx: &Context<Player>) -> Div {
     let heading = |key: &str| {
         label(say(cx, key))
             .px(px(20.))
-            .pt(px(14.))
-            .pb(px(2.))
+            .down(14.)
+            .under(2.)
             .into_any_element()
     };
     let mut lines = vec![line(on.enabled(!saved.error), true, false, a, cx)];
@@ -276,7 +276,7 @@ fn sources(saved: &Saved, a: &Desktop, cx: &Context<Player>) -> Div {
         if rows.is_empty() {
             let none = words(14., 20.)
                 .px(px(20.))
-                .py(px(14.))
+                .around(14.)
                 .text_color(rgb(dialog::MUTED));
             lines.push(none.child(say(cx, "usenet_section_none")).into_any_element());
         }

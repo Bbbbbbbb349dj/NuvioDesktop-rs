@@ -1,5 +1,5 @@
 //! The folders of a collection as cards (`HomeCollectionRowSection.kt`, `CollectionFolderCard`).
-use super::super::{art::Plays, motion, near, poster_card, shell, spatial, view::home_shelf};
+use super::super::{Lines, art::Plays, motion, near, poster_card, shell, spatial, view::home_shelf};
 use super::*;
 use gpui::{ElementId, SharedString};
 
@@ -149,8 +149,7 @@ fn card(
         .when(!folder.hide_title, |card| {
             card.child(
                 div()
-                    .text_size(px(14. * TEXT))
-                    .line_height(px(20. * TEXT))
+                    .lines(14. * TEXT, 20. * TEXT)
                     .truncate()
                     .child(folder.title.clone()),
             )

@@ -200,9 +200,6 @@ fn small(text: impl Into<SharedString>, color: u32) -> Div {
 fn name(text: impl Into<SharedString>) -> Div {
     words(16., 20.)
         .truncate()
-        // Letters reach below their line.
-        .pb(px(4.))
-        .mb(px(-4.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(dialog::TEXT))
         .child(text.into())
@@ -325,7 +322,7 @@ impl View<'_, '_> {
             .child(lines.flex_1().min_w_0().flex().flex_col().gap(px(2.)))
             .child(end)
     }
-    /// A row about one download, whose actions a right click opens too.
+    /// A row about one download, whose actions a long press and a right click open too.
     fn item_row(
         &self,
         item: &DownloadItem,
@@ -336,12 +333,8 @@ impl View<'_, '_> {
     ) -> Stateful<Div> {
         let id = item.id.clone();
         let label = joined([Some(item.title.clone()), episode_label(item, self.cx)]);
-        self.row(format!("download-{id}"), label, picture, lines, end, run)
-            .on_mouse_down(
-                gpui::MouseButton::Right,
-                self.cx
-                    .listener(move |v, _, _, cx| v.open_download_actions(&id, cx)),
-            )
+        let row = self.row(format!("download-{id}"), label, picture, lines, end, run);
+        zoom_menu::held(row, move |v, _, cx| v.open_download_actions(&id, cx), self.cx)
     }
 
     /// `ActiveDownloadRow`.

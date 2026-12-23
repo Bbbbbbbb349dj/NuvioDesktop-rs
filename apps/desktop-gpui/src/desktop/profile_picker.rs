@@ -32,8 +32,7 @@ fn col() -> Div {
 
 fn text(label: String, size: f32, height: f32, weight: FontWeight, tint: u32) -> Div {
     div()
-        .text_size(px(size))
-        .line_height(px(height))
+        .lines(size, height)
         .font_weight(weight)
         .text_color(rgb(tint))
         .child(label)
@@ -305,6 +304,7 @@ pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Co
                 FontWeight::BOLD,
                 TEXT,
             )
+            .boxed()
             .h(px(38.))
             .flex_none(),
         )

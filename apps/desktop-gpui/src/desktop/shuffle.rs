@@ -206,7 +206,7 @@ impl Player {
 }
 
 fn words(size: f32, line: f32) -> Div {
-    div().text_size(px(size * TEXT)).line_height(px(line * TEXT))
+    div().lines(size * TEXT, line * TEXT)
 }
 
 enum Look {
@@ -227,6 +227,7 @@ fn wide(
     let palette = shell::colors(a);
     let accent = palette.secondary.to_rgb_u32();
     let button = words(14., 20.)
+        .boxed()
         .id(id)
         .role(Role::Button)
         .aria_label(label)
@@ -367,7 +368,7 @@ fn picture(pick: &Pick, a: &Desktop, cx: &Context<Player>) -> Div {
             .bottom(px(12.))
             .left(px(12.))
             .px(px(10.))
-            .py(px(5.))
+            .around(5.)
             .rounded(px(6.))
             .bg(rgba(0x000000cc))
             .text_color(rgb(0xffffff))

@@ -209,7 +209,7 @@ fn themes(theme: &service::ThemeProfile, width: f32, cx: &Context<Player>) -> Di
             )
             .child(
                 words(12., 14.)
-                    .mt(px(6.))
+                    .down(6.)
                     .max_w_full()
                     .text_center()
                     .line_clamp(2)
@@ -361,6 +361,7 @@ fn modes(gradient: bool, a: &Desktop, cx: &Context<Player>) -> Div {
     let mode = |id: &'static str, key: &str, chosen: bool, three: bool| {
         let label = say(cx, key);
         words(14., 20.)
+            .boxed()
             .id(id)
             .role(Role::RadioButton)
             .aria_label(label)
@@ -476,7 +477,8 @@ fn editor(a: &Desktop, cx: &Context<Player>) -> Dialog {
         .child(painted(div().relative().h(px(32.)).rounded_full(), &accents))
         .child(
             strong(16., 20.)
-                .p(px(12.))
+                .px(px(12.))
+                .around(12.)
                 .flex()
                 .justify_center()
                 .rounded(px(16.))
@@ -636,6 +638,7 @@ fn editor(a: &Desktop, cx: &Context<Player>) -> Dialog {
     let (accent, on_accent) = (colors.secondary.to_rgb_u32(), colors.on_secondary.to_rgb_u32());
     let button = |id: &'static str, label: &'static str| {
         strong(16., 20.)
+            .boxed()
             .id(id)
             .role(Role::Button)
             .aria_label(label)

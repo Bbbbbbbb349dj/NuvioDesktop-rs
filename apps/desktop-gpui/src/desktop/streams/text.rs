@@ -1,5 +1,4 @@
-//! Text as the release sets it: sizes in `sp`, which its desktop theme makes 8 % larger, and lines
-//! without the room above the first and below the last (`LineHeightStyle.Trim.Both`).
+//! Text as the release sets it: sizes in `sp`, which its desktop theme makes 8 % larger.
 use super::super::{shell, *};
 use gpui::{Div, Rgba, div, prelude::*, px, rgb};
 
@@ -10,13 +9,9 @@ const MUTED: u32 = 0x969ca3;
 
 /// Lines of `line` sp with letters of `size` sp.
 pub(super) fn text(size: f32, line: f32) -> Div {
-    let (size, line) = (size * SP, (line * SP).round());
-    let extra = (line - size * crate::assets::ui_font_height()).max(0.) / 2.;
     div()
         .flex_none()
-        .text_size(px(size))
-        .line_height(px(line))
-        .my(px(-extra))
+        .lines(size * SP, line * SP)
         .text_color(rgb(TEXT))
 }
 
@@ -57,12 +52,9 @@ pub(super) fn accent(a: &Desktop) -> (Rgba, Rgba) {
     let color = |color: nuvio_core::theme::Rgba| rgb(color.to_rgb_u32());
     (color(palette.secondary), color(palette.on_secondary))
 }
-/// `surfaceVariant` and `surface`.
+/// `surfaceVariant`.
 pub(super) fn card(a: &Desktop, alpha: f32) -> Rgba {
     faded(shell::colors(a).background_card.to_rgb_u32(), alpha)
-}
-pub(super) fn surface(a: &Desktop, alpha: f32) -> Rgba {
-    faded(shell::colors(a).background_elevated.to_rgb_u32(), alpha)
 }
 fn faded(color: u32, alpha: f32) -> Rgba {
     Rgba {

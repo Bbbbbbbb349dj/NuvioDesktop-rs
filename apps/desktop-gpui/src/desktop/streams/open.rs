@@ -3,16 +3,6 @@ use crate::desktop::*;
 
 impl Player {
     pub(in crate::desktop) fn streams(&mut self, m: Arc<MetaDetails>, video: String, cx: &mut Context<Self>) {
-        if m.kind != "movie"
-            && m.videos.iter().any(|ep| {
-                (ep.id == video || nuvio_trackers::series::episode_playback_id(&m, ep) == video)
-                    && !series::available(ep)
-            })
-        {
-            self.app().notice = Some("This episode is not available yet.".into());
-            cx.notify();
-            return;
-        }
         let Some(d) = self.app().data.clone() else { return };
         let refresh = matches!(&self.app().page,Page::Streams{meta,video:playing,..} if meta.id==m.id && meta.kind==m.kind && playing==&video);
         self.clear_auto_stream();

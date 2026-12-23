@@ -131,13 +131,13 @@ fn button(
         .map(|s| match filled {
             Some((fill, ink)) => s
                 .px(px(20.))
-                .py(px(10.))
+                .around(10.)
                 .bg(fill)
                 .text_color(ink)
                 .font_weight(FontWeight::SEMIBOLD),
             None => s
                 .px(px(14.))
-                .py(px(8.))
+                .around(8.)
                 .text_color(rgba(0xffffffa6))
                 .font_weight(FontWeight::MEDIUM),
         })
@@ -210,7 +210,7 @@ fn membership(a: &Desktop, cx: &Context<Player>) -> Div {
     };
     let failed = || {
         let failed = ui.failed.then(|| say(cx, "community_membership_unable_load"));
-        failed.map(|text| words(13., 18.).mt(px(4.)).text_color(rgb(0xff9e9e)).child(text))
+        failed.map(|text| words(13., 18.).down(4.).text_color(rgb(0xff9e9e)).child(text))
     };
     let Some(overview) = &ui.overview else {
         if !ui.failed {
@@ -358,7 +358,7 @@ fn tabs(a: &Desktop, cx: &Context<Player>) -> Div {
             .aria_selected(chosen)
             .flex_1()
             .px(px(14.))
-            .py(px(10.))
+            .around(10.)
             .rounded_full()
             .border_2()
             .border_color(rgba(0))
@@ -405,7 +405,7 @@ fn state(
 ) -> Div {
     words(14., 20.)
         .px(px(16.))
-        .py(px(24.))
+        .around(24.)
         .flex()
         .flex_col()
         .items_center()
@@ -552,6 +552,7 @@ fn portrait(one: &Supporter, size: f32, letter: f32, a: &Desktop) -> Div {
         .map(|first| first.to_uppercase().to_string());
     let first = first.unwrap_or_default().into_any_element();
     words(letter, letter * 1.4)
+        .boxed()
         .flex_none()
         .size(px(size))
         .flex()

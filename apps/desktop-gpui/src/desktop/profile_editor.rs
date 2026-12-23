@@ -516,12 +516,12 @@ pub(super) fn pin_dialog(
         .text_color(rgb(dialog::TEXT))
         .child(tr(cx, "pin_enter", "Enter PIN"));
     let prompt = words(15., 22.)
-        .mt(px(4.))
+        .down(4.)
         .text_center()
         .text_color(rgb(dialog::MUTED))
         .child(dialog.prompt);
     let error = dialog.error.map(|error| {
-        let line = words(14., 20.).mt(px(12.)).text_center();
+        let line = words(14., 20.).down(12.).text_center();
         line.text_color(rgb(DANGER)).child(error)
     });
     let panel = div()

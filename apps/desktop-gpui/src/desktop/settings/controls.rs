@@ -12,7 +12,9 @@ const MUTED: u32 = dialog::MUTED;
 /// `--nuvio-border-subtle`, the edge and the dividers of a card, and `--nuvio-overlay-hover`.
 const HAIRLINE: u32 = 0x252a2a8c;
 const HOVER: u32 = 0xffffff14;
-const TRACK_OFF: u32 = 0xffffff1f;
+/// The track of a switch that is off: `borderDefault`, and on some pages `outlineVariant`.
+pub(super) const BORDER: u32 = 0x252a2a;
+pub(super) const OUTLINE: u32 = 0x49454f;
 const RADIUS: f32 = 24.;
 const SWITCH: Duration = Duration::from_millis(150);
 
@@ -269,7 +271,7 @@ pub(super) fn line_of(row: Row, a: &Desktop, cx: &Context<Player>) -> AnyElement
 }
 pub(super) fn line(row: Row, first: bool, last: bool, a: &Desktop, cx: &Context<Player>) -> AnyElement {
     if matches!(row.kind, Kind::Note) {
-        return note(row.title).px(px(20.)).py(px(14.)).into_any_element();
+        return note(row.title).px(px(20.)).around(14.).into_any_element();
     }
     let rtl = crate::locale::is_rtl(cx);
     let accent = shell::colors(a).secondary.to_rgb_u32();
@@ -283,7 +285,7 @@ pub(super) fn line(row: Row, first: bool, last: bool, a: &Desktop, cx: &Context<
     let about = row
         .about
         .clone()
-        .map(|about| words(14., 20.).text_color(rgb(MUTED)).child(about));
+        .map(|about| words(14., 20.).opacity(0.92).text_color(rgb(MUTED)).child(about));
     let frame = div()
         .id(ElementId::Name(row.id.clone()))
         .aria_label(row.title.clone())
@@ -361,7 +363,7 @@ pub(super) fn line(row: Row, first: bool, last: bool, a: &Desktop, cx: &Context<
     let (frame, act): (_, Act) = match row.kind {
         Kind::Open(run) => (frame.role(Role::Button), run),
         Kind::Switch { on, run } => {
-            let knob = switch(&row.id, on, row.enabled, a, cx);
+            let knob = switch(&row.id, on, row.enabled, BORDER, a, cx);
             let frame = frame
                 .role(Role::Switch)
                 .aria_toggled(if on {
@@ -393,19 +395,32 @@ pub(super) fn line(row: Row, first: bool, last: bool, a: &Desktop, cx: &Context<
 }
 
 /// `SettingsSwitchVisual`: Material's switch. It is never shorter than 48 px, so its row is not either.
-pub(super) fn switch(id: &SharedString, on: bool, enabled: bool, a: &Desktop, cx: &Context<Player>) -> Div {
+pub(super) fn switch(
+    id: &SharedString,
+    on: bool,
+    enabled: bool,
+    off: u32,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Div {
     let colors = shell::colors(a);
     let mut thumbs = a.native_settings.controls.thumbs.borrow_mut();
     let slot = thumbs.entry(id.clone()).or_default().clone();
     let (at, moving) = motion::glide(&slot, if on { 1. } else { 0. }, SWITCH, motion::ease_out, cx);
     let size = 16. + 8. * at;
     let (track, thumb) = if at > 0.5 {
-        (
-            rgb(colors.secondary.to_rgb_u32()),
-            rgb(colors.on_secondary.to_rgb_u32()),
-        )
+        (colors.secondary.to_rgb_u32(), colors.on_secondary.to_rgb_u32())
     } else {
-        (rgba(TRACK_OFF), rgb(MUTED))
+        (off, MUTED)
+    };
+    // At 38 % as a whole: the track does not show through the thumb.
+    let card = rgb(colors.background_elevated.to_rgb_u32());
+    let seen = |color: u32| {
+        let share = if enabled { 1. } else { 0.38 };
+        card.blend(gpui::Rgba {
+            a: share,
+            ..rgb(color)
+        })
     };
     div().flex_none().h(px(48.)).flex().items_center().child(
         div()
@@ -413,8 +428,7 @@ pub(super) fn switch(id: &SharedString, on: bool, enabled: bool, a: &Desktop, cx
             .w(px(52.))
             .h(px(32.))
             .rounded_full()
-            .bg(track)
-            .when(!enabled, |s| s.opacity(0.38))
+            .bg(seen(track))
             .child(
                 div()
                     .absolute()
@@ -422,7 +436,7 @@ pub(super) fn switch(id: &SharedString, on: bool, enabled: bool, a: &Desktop, cx
                     .top(px((32. - size) / 2.))
                     .size(px(size))
                     .rounded_full()
-                    .bg(thumb),
+                    .bg(seen(thumb)),
             )
             .children(motion::next_frame(moving)),
     )
@@ -597,13 +611,13 @@ fn slider_row(
     cx: &Context<Player>,
 ) -> AnyElement {
     let shown = (slider.shown)(slider.now(&id, a), cx);
-    let texts = div().flex_1().min_w_0().flex().flex_col();
+    // `HoverPreviewDelayRow` has more room than `SettingsSliderRow`, which has no text.
+    let above = if about.is_some() { 12. } else { 8. };
     let head = div()
         .flex()
         .items_center()
-        .justify_between()
         .gap(px(12.))
-        .child(texts.child(title).children(about))
+        .child(title.flex_1().min_w_0())
         .child(
             words(14., 20.)
                 .flex_none()
@@ -612,11 +626,13 @@ fn slider_row(
                 .child(shown),
         );
     let frame = frame
-        .px(px(16.))
-        .py(px(8.))
+        .px(px(18.))
+        .py(px(above))
         .flex()
         .flex_col()
+        .gap(px(8.))
         .child(head)
+        .children(about)
         .child(bar(id.clone(), &slider, Track::Accent, enabled, a, cx));
     if !enabled {
         return frame.role(Role::Slider).opacity(0.55).into_any_element();
@@ -1101,7 +1117,7 @@ fn sheet_content(
     let heading = words(18., 24.)
         .flex_none()
         .px(px(16.))
-        .py(px(14.))
+        .around(14.)
         .font_weight(FontWeight::SEMIBOLD)
         .child(title);
     let rows = !picks.is_empty();

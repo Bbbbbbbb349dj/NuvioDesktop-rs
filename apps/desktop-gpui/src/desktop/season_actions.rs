@@ -29,26 +29,24 @@ pub(super) fn chip(item: Stateful<Div>, n: i32, a: &Desktop, cx: &Context<Player
     if n <= 0 || a.data.is_none() {
         return item;
     }
-    let item = item
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |v, _, window, cx| {
-                cx.stop_propagation();
-                v.open_season_actions(n, window, cx);
-            }),
-        )
-        .on_key_down(cx.listener(move |v, event: &KeyDownEvent, window, cx| {
-            let mods = event.keystroke.modifiers;
-            if !event.is_held
-                && !mods.platform
-                && !mods.alt
-                && !mods.control
-                && (event.keystroke.key == "menu" || event.keystroke.key == "enter" && mods.shift)
-            {
-                cx.stop_propagation();
-                v.open_season_actions(n, window, cx);
-            }
-        }));
+    let item = zoom_menu::held(
+        item,
+        move |v, window, cx| v.open_season_actions(n, window, cx),
+        cx,
+    )
+    .on_key_down(cx.listener(move |v, event: &KeyDownEvent, window, cx| {
+        let mods = event.keystroke.modifiers;
+        if !event.is_held
+            && !mods.platform
+            && !mods.alt
+            && !mods.control
+            && event.keystroke.key == "enter"
+            && mods.shift
+        {
+            cx.stop_propagation();
+            v.open_season_actions(n, window, cx);
+        }
+    }));
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     let item = item.child(fixture::marker(format!("season-chip:{n}")));
     item

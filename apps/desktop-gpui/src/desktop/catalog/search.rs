@@ -438,8 +438,7 @@ fn recent(a: &Desktop, cx: &Context<Player>) -> Div {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(15. * SCALE))
-                    .line_height(px(22. * SCALE))
+                    .lines(15. * SCALE, 22. * SCALE)
                     .text_color(rgb(TEXT))
                     .child(query.clone())
                     .on_click(cx.listener(move |v, _, _, cx| {
@@ -463,9 +462,8 @@ fn recent(a: &Desktop, cx: &Context<Player>) -> Div {
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .child(
             div()
-                .mb(px(4.))
-                .text_size(px(16. * SCALE))
-                .line_height(px(20. * SCALE))
+                .lines(16. * SCALE, 20. * SCALE)
+                .under(4.)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(TEXT))
                 .child(tr(cx, "compose_search_recent_searches", "Recent Searches")),

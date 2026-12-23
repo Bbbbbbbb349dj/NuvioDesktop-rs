@@ -313,11 +313,15 @@ pub(super) fn overlay(
     let rating = rating.map(|rating| format!("{} {}", tr(cx, "source_imdb", "IMDb"), rating.trim()));
     let meta: Vec<_> = [kind, released, rating].into_iter().flatten().collect();
     // How tall what is under the picture gets, for its place in the window.
-    let lines = desc.map_or(0, |text| text.chars().count().div_ceil(58).clamp(1, 3));
+    let told = desc.map_or(0, |text| text.chars().count().div_ceil(58).clamp(1, 3));
+    let line = lines::height(15.12, 21.6);
     let body_h = 14.
-        + 19.4
-        + if genres.is_empty() { 0. } else { 31.6 }
-        + if lines == 0 { 0. } else { 10. + 21.6 * lines as f32 }
+        + lines::height(15.12, 19.44)
+        + if genres.is_empty() { 0. } else { 10. + line }
+        + match told {
+            0 => 0.,
+            told => 10. + line + 21.6 * (told - 1) as f32,
+        }
         + 12.
         + 40.
         + 18.;
@@ -334,6 +338,7 @@ pub(super) fn overlay(
         .flex_none()
         .w_full()
         .h(px(art_h))
+        .rounded_t(px(15.))
         .bg(rgb(shell::colors(a).background_elevated.to_rgb_u32()));
     let own = a.own_title(m);
     let picture = a.own_or(own.as_ref(), m, 640, |m| {
@@ -370,7 +375,7 @@ pub(super) fn overlay(
     if let Some((cache, url)) = data.images.as_ref().zip(m.logo.as_ref()) {
         art = art.child(
             a.artwork
-                .middle_logo(cache.clone(), url.clone(), 360)
+                .logo(cache.clone(), url.clone(), 360)
                 .absolute()
                 .left(px(18.))
                 .bottom(px(14.))
@@ -381,11 +386,10 @@ pub(super) fn overlay(
         art = art.child(
             div()
                 .absolute()
-                .left(px(17.))
-                .right(px(17.))
-                .bottom(px(17.))
-                .text_size(px(26.4))
-                .line_height(px(32.))
+                .left(px(18.))
+                .right(px(18.))
+                .bottom(px(16.))
+                .lines(26. * dialog::SCALE, 30. * dialog::SCALE)
                 .font_weight(FontWeight::BOLD)
                 .line_clamp(2)
                 .child(m.name.clone()),

@@ -64,6 +64,7 @@ pub(super) fn look(width: f32, shape: PosterShape) -> Look {
         height: (width / aspect).round(),
         landscape: false,
         tile: true,
+        plain: false,
     }
 }
 
@@ -131,7 +132,8 @@ impl Rows {
     ) -> (Div, usize) {
         let edge = edge(place.width, place.columns);
         let labels = !a.data.as_ref().is_some_and(|d| d.poster.hide_labels_enabled);
-        let words = if labels { 8. + 21.6 + 8. + 21.6 } else { 0. };
+        let words = 16. + lines::height(17.28, 21.6) + lines::height(15.12, 21.6);
+        let words = if labels { words } else { 0. };
         let grid = Grid {
             id: place.id,
             count: items.len(),

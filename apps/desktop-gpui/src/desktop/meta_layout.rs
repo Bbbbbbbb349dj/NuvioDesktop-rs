@@ -1,5 +1,5 @@
 //! Settings → Layout → Detail Page (`MetaScreenSettingsPage.svelte`).
-use super::controls::{Row, divider, fill, group, line_of, say, titled, words};
+use super::controls::{Row, divider, fill, group, line, line_of, say, titled, words};
 use super::home_layout::backgrounds;
 use super::pieces::{Sample, action, chip, chip_row, chips, handle, headed, landing, lone_switch, samples};
 use super::*;
@@ -15,12 +15,12 @@ use std::rc::Rc;
 pub(super) fn screen(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
     let Some(data) = a.data.as_ref() else { return p };
     let layout = &data.meta_screen;
-    let switch = |id: &'static str, title: &str, about: &str, on: bool, change: fn(bool) -> Change| {
-        let row = Row::switch(id, say(cx, title), say(cx, about), on, move |on, v, cx| {
+    let row = |id: &'static str, title: &str, about: &str, on: bool, change: fn(bool) -> Change| {
+        Row::switch(id, say(cx, title), say(cx, about), on, move |on, v, cx| {
             v.change_detail_page(change(on), cx)
-        });
-        line_of(row, a, cx)
+        })
     };
+    let switch = |id, title: &str, about: &str, on, change| line_of(row(id, title, about, on, change), a, cx);
     let looks = group(a)
         .child(backgrounds(
             "details-background",
@@ -65,12 +65,18 @@ pub(super) fn screen(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         .child(divider())
         .child(line_of(shuffle(a, cx), a, cx))
         .child(divider())
-        .child(switch(
-            "details-episode-spoilers",
-            "settings_meta_blur_unwatched_episodes",
-            "settings_meta_blur_unwatched_episodes_description",
-            layout.blur_unwatched_episodes,
-            |enabled| Change::BlurUnwatchedEpisodes { enabled },
+        .child(line(
+            row(
+                "details-episode-spoilers",
+                "settings_meta_blur_unwatched_episodes",
+                "settings_meta_blur_unwatched_episodes_description",
+                layout.blur_unwatched_episodes,
+                |enabled| Change::BlurUnwatchedEpisodes { enabled },
+            ),
+            false,
+            true,
+            a,
+            cx,
         ));
     let reset = action("details-reset", say(cx, "action_reset"), a, cx, |v, cx| {
         v.change_detail_page(Change::Reset, cx)

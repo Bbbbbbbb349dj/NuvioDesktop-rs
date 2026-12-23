@@ -25,6 +25,7 @@ pub(super) fn pill(
         (rgba(0xf5f7f81f), rgba(0xf5f7f861))
     };
     words(14., 20.)
+        .boxed()
         .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
@@ -68,6 +69,7 @@ pub(super) fn primary_button(
 ) -> Stateful<Div> {
     let colors = shell::colors(a);
     let button = words(16., 20.)
+        .boxed()
         .id(id)
         .role(Role::Button)
         .aria_label(label)
@@ -112,7 +114,7 @@ pub(super) fn badge(text: impl Into<SharedString>, a: &Desktop) -> Div {
         .flex_none()
         .max_w_full()
         .px(px(10.))
-        .py(px(6.))
+        .around(6.)
         .rounded_full()
         .truncate()
         .bg(rgb(shell::colors(a).background_card.to_rgb_u32()))
@@ -174,6 +176,7 @@ pub(super) fn filter_chip(
         (rgb(0x49454f), rgba(0), rgb(dialog::MUTED))
     };
     let chip = words(14., 18.)
+        .boxed()
         .h(px(32.))
         .px(px(13.))
         .flex()
@@ -283,7 +286,7 @@ pub(super) fn lone_switch(
         .reach(cx)
         .cursor_pointer()
         .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
-        .child(switch(&id, on, true, a, cx))
+        .child(switch(&id, on, true, controls::OUTLINE, a, cx))
         .map(|s| {
             #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
             let s = s.relative().child(marked(name.clone()));
@@ -344,7 +347,7 @@ pub(super) fn switch_beside(
         .cursor_pointer()
         .focus_visible(|s| s.bg(rgba(0xffffff14)))
         .child(look.flex_1().min_w_0().child(title.clone()))
-        .child(switch(&id.into(), on, true, a, cx))
+        .child(switch(&id.into(), on, true, controls::OUTLINE, a, cx))
         .on_click(cx.listener(move |v, _, _, cx| click(!on, v, cx)))
         .on_key_down(cx.listener(move |v, event: &KeyDownEvent, _, cx| {
             if activate_key(event) {
@@ -414,15 +417,18 @@ pub(super) fn samples(all: Vec<Sample>, a: &Desktop, cx: &Context<Player>) -> Di
             drawing,
             run,
         } = sample;
-        let check = chosen.then(|| {
-            svg()
-                .path("material:checkCircle")
-                .absolute()
-                .top_0()
-                .right_0()
-                .size(px(24.))
-                .text_color(rgb(accent))
-        });
+        // Its place is there in the others too.
+        let check = div()
+            .w_full()
+            .h(px(28.))
+            .flex()
+            .justify_end()
+            .children(chosen.then(|| {
+                svg()
+                    .path("material:checkCircle")
+                    .size(px(24.))
+                    .text_color(rgb(accent))
+            }));
         let option = div()
             .id(id)
             .role(Role::RadioButton)
@@ -444,9 +450,9 @@ pub(super) fn samples(all: Vec<Sample>, a: &Desktop, cx: &Context<Player>) -> Di
             .cursor_pointer()
             .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
             .on_click(cx.listener(move |v, _, _, cx| run(v, cx)))
+            .child(check)
             .child(
                 div()
-                    .relative()
                     .w_full()
                     .h(px(height))
                     .flex()
@@ -459,8 +465,7 @@ pub(super) fn samples(all: Vec<Sample>, a: &Desktop, cx: &Context<Player>) -> Di
                             .rounded(px(12.))
                             .bg(if chosen { rgba(accent << 8 | 26) } else { surface })
                             .child(drawing),
-                    )
-                    .children(check),
+                    ),
             )
             .child(
                 words(14., 20.)
@@ -501,7 +506,7 @@ impl Render for Ghost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         words(15., 22.)
             .px(px(12.))
-            .py(px(8.))
+            .around(8.)
             .rounded(px(8.))
             .bg(rgb(0x383838))
             .text_color(rgb(dialog::TEXT))

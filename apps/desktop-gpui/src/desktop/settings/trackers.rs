@@ -396,8 +396,7 @@ fn stack(gap: f32) -> Div {
 }
 fn line(size: f32, height: f32, text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(size * dialog::SCALE))
-        .line_height(px(height * dialog::SCALE))
+        .lines(size * dialog::SCALE, height * dialog::SCALE)
         .child(text.into())
 }
 fn strong(title: impl Into<SharedString>) -> Div {
@@ -419,7 +418,7 @@ fn strip(text: String, error: bool) -> Div {
     };
     line(13., 18., text)
         .px(px(14.))
-        .py(px(10.))
+        .around(10.)
         .rounded(px(12.))
         .border_1()
         .border_color(rgba(0xffffff29))

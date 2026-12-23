@@ -469,7 +469,7 @@ pub(super) fn results(query: &str, a: &Desktop, cx: &Context<super::Player>) -> 
     if found.is_empty() {
         let none = words(16., 24.)
             .px(px(20.))
-            .py(px(18.))
+            .around(18.)
             .text_color(rgb(dialog::TEXT))
             .font_weight(FontWeight::MEDIUM)
             .child(say(cx, "settings_search_empty"));
@@ -497,7 +497,7 @@ pub(super) fn field(a: &Desktop, cx: &Context<super::Player>) -> Div {
         .max_w_full()
         .h(px(56.))
         .py(px(0.))
-        .pl(px(if active { 46. } else { 47. }))
+        .pl(px(if active { 52. } else { 53. }))
         .pr(px(48.))
         .flex()
         .items_center()

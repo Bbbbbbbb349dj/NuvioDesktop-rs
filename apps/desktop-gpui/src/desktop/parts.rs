@@ -13,7 +13,7 @@ pub(super) fn say(cx: &gpui::App, key: &str) -> &'static str {
     crate::locale::tr(cx, key, "")
 }
 pub(super) fn words(size: f32, line: f32) -> Div {
-    div().text_size(px(size * 1.08)).line_height(px(line * 1.08))
+    div().lines(size * 1.08, line * 1.08)
 }
 fn ink(text: Div) -> Div {
     text.text_color(rgb(dialog::TEXT))
@@ -352,7 +352,7 @@ impl gpui::Render for Preview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         title(self.0.clone())
             .px(px(16.))
-            .py(px(10.))
+            .around(10.)
             .rounded(px(12.))
             .bg(rgb(0x2b2b2b))
             .shadow_lg()

@@ -67,7 +67,7 @@ fn clock(ms: i64) -> String {
 }
 
 fn words(size: f32, line: f32) -> Div {
-    div().text_size(px(size * SCALE)).line_height(px(line * SCALE))
+    div().lines(size * SCALE, line * SCALE)
 }
 
 fn icon_button(id: &'static str, label: &'static str, icon: &'static str, a: &Desktop) -> Stateful<Div> {
@@ -205,7 +205,7 @@ fn seek_bar(modal: &Modal, a: &Desktop, metrics: Metrics, cx: &Context<Player>) 
     let time = |ms: i64| {
         words(metrics.time, metrics.time * 1.25)
             .px(px(10.))
-            .py(px(4.))
+            .around(4.)
             .rounded(px(12.))
             .border_1()
             .border_color(rgba(0xffffff33))
@@ -383,6 +383,7 @@ fn player(
             )))
             .child(
                 words(14., 18.)
+                    .boxed()
                     .id("retry-detail-trailer")
                     .role(Role::Button)
                     .aria_label(label)

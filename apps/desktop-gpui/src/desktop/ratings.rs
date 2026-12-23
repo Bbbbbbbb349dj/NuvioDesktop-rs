@@ -1,11 +1,12 @@
 //! What other services think of a title (`DetailRatingsRow.svelte`).
+use crate::desktop::Lines;
 use gpui::{App, Div, FontWeight, div, prelude::*, px, rgb};
 use nuvio_core::meta::MetaExternalRating;
 use nuvio_trackers::mdblist::ratings::{RottenTomatoesStatus as Status, rotten_tomatoes_status};
 
 const TEXT: f32 = 1.08;
 /// The yellow of IMDb's own rating.
-const IMDB: u32 = 0xf5c518;
+pub(super) const IMDB: u32 = 0xf5c518;
 
 #[derive(Clone, Copy)]
 enum Scale {
@@ -117,6 +118,11 @@ fn logo((path, width, height): (&'static str, f32, f32)) -> Div {
     div().flex_none().w(px(width)).h(px(height)).child(picture)
 }
 
+/// IMDb's logo in this size.
+pub(super) fn imdb_logo(width: f32, height: f32) -> Div {
+    logo(("rating-imdb.png", width, height))
+}
+
 /// IMDb's logo with its rating (`HeroImdbRating`).
 pub(super) fn imdb(rating: String) -> Div {
     div()
@@ -136,8 +142,7 @@ pub(super) fn row(ratings: &[MetaExternalRating], cx: &App) -> Div {
         let name = crate::locale::tr(cx, service.key, service.name);
         let mark = logo(mark(rating, &service)).id(service.key).aria_label(name);
         let value = div()
-            .text_size(px(14. * TEXT))
-            .line_height(px(20. * TEXT))
+            .lines(14. * TEXT, 20. * TEXT)
             .font_weight(FontWeight::BOLD)
             .text_color(rgb(service.color))
             .child(service.scale.show(rating.value));

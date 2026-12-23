@@ -436,8 +436,7 @@ pub(super) fn view(a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
         let args = [source.provider.as_str(), &kind].map(Arg::Text);
         div()
             .px(px(16.))
-            .text_size(px(14. * SCALE))
-            .line_height(px(20. * SCALE))
+            .lines(14. * SCALE, 20. * SCALE)
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(0x969ca3))
             .child(text(cx, "discover_catalog_context", "%1$s • %2$s", &args))
@@ -449,8 +448,7 @@ pub(super) fn view(a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
         .child(
             div()
                 .px(px(16.))
-                .text_size(px(36. * SCALE))
-                .line_height(px(44. * SCALE))
+                .lines(36. * SCALE, 44. * SCALE)
                 .text_color(rgb(0xf5f7f8))
                 .child(tr(cx, "compose_search_discover_title", "Discover")),
         )

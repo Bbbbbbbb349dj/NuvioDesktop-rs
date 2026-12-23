@@ -228,21 +228,12 @@ pub(super) fn meta_line(item: &Item, cx: &App) -> String {
     episode_code(item, cx).unwrap_or_else(|| kind(item, cx).to_owned())
 }
 
-/// `localizedEpisodeTitle`: `Episode 4` is no title, so its word follows the language.
 pub(super) fn episode_title(item: &Item, cx: &App) -> Option<String> {
     let title = item
         .episode_title
         .as_deref()
-        .map(str::trim)
-        .filter(|title| !title.is_empty())?;
-    let number = title
-        .get(..7)
-        .filter(|word| word.eq_ignore_ascii_case("episode"))
-        .and_then(|_| title[7..].trim().parse::<i32>().ok());
-    Some(match number {
-        Some(number) => format!("{} {number}", tr(cx, "streams_episode_fallback_title", "Episode")),
-        None => title.to_owned(),
-    })
+        .filter(|title| !title.trim().is_empty())?;
+    Some(crate::locale_format::episode_name(cx, title, None))
 }
 
 /// The line under the title in the actions.

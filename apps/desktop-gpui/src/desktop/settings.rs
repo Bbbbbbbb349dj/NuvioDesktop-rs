@@ -269,7 +269,8 @@ fn category_button(index: usize, a: &Desktop, selected: bool, cx: &Context<Playe
         } else {
             FontWeight::MEDIUM
         })
-        .text_size(px(15.))
+        .text_size(px(15. * dialog::SCALE))
+        .line_height(px(22. * dialog::SCALE))
         .text_color(rgb(if selected { 0xf5f7f8 } else { 0x969ca3 }))
         .when(selected, |s| s.bg(rgb(indicator)))
         .hover(|s| s.bg(rgb(0x303030)))
@@ -407,9 +408,8 @@ pub(super) fn layout(
         .child(
             div()
                 .px(px(24.))
-                .pb(px(20.))
-                .text_size(px(39.))
-                .line_height(px(48.))
+                .lines(38. * dialog::SCALE, 42. * dialog::SCALE)
+                .under(20.)
                 .font_weight(FontWeight::BOLD)
                 .when(rtl, |s| s.text_align(gpui::TextAlign::Right))
                 .child(labels::page(cx, "Settings")),
@@ -853,8 +853,7 @@ pub(super) fn root(a: &Desktop, available_width: f32, cx: &Context<Player>) -> D
             .when(crate::locale::is_rtl(cx), |s| {
                 s.text_align(gpui::TextAlign::Right)
             })
-            .text_size(px(40.))
-            .line_height(px(44.))
+            .lines(38. * dialog::SCALE, 42. * dialog::SCALE)
             .font_weight(FontWeight::BOLD)
             .child(title)
     };

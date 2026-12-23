@@ -1,6 +1,6 @@
 //! A folder of a collection (`FolderDetailScreen`): a tab or a row for each of its sources, and
 //! the page a row leads to, with all of its titles.
-use super::super::Reach;
+use super::super::{Lines, Reach, lines};
 use super::*;
 use crate::{
     desktop::{
@@ -561,7 +561,8 @@ fn grid(folder: &Folder, shown: &Shown<'_>, width: f32, pad: f32, a: &Desktop, c
     let room = (width - pad * 2.).max(0.);
     let columns = (((room + poster_grid::GAP) / (look.width + poster_grid::GAP)) as usize).max(1);
     let named = !a.data.as_ref().is_some_and(|d| d.poster.hide_labels_enabled);
-    let words = if named { 6. + 21.6 + 6. + 17.28 } else { 0. };
+    let words = 12. + lines::height(15.12, 21.6) + lines::height(11.88, 17.28);
+    let words = if named { words } else { 0. };
     let place = Grid {
         id: "folder-grid",
         count: shown.items.len(),
@@ -639,8 +640,7 @@ pub(super) fn view(folder: &Folder, a: &Desktop, width: f32, cx: &Context<Player
     let said = |words: String, color: u32| {
         div()
             .text_center()
-            .text_size(px(16.2))
-            .line_height(px(23.76))
+            .lines(16.2, 23.76)
             .text_color(rgb(color))
             .child(words)
             .into_any_element()

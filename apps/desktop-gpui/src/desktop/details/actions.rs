@@ -208,7 +208,7 @@ fn round(
 }
 
 /// `LocalOnBackdrop`: without a picture's color the buttons have the theme's.
-fn stage_is_plain(a: &Desktop) -> bool {
+pub(in crate::desktop) fn stage_is_plain(a: &Desktop) -> bool {
     super::stage::mode(a) == Mode::Normal
 }
 

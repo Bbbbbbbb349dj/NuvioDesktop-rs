@@ -38,6 +38,7 @@ pub(crate) mod stream_search;
 pub(crate) mod subtitle_fonts;
 pub(crate) mod subtitles;
 pub(crate) mod sync;
+mod titles;
 pub(crate) mod tracking;
 pub(crate) mod trailer;
 pub(crate) mod usenet;
@@ -330,6 +331,7 @@ pub struct Data {
     searches: stream_search::Sessions,
     tracking: Arc<tracking::Slot>,
     title_visit: shuffle::Visit,
+    titles: Arc<titles::Titles>,
 }
 #[derive(Clone)]
 pub struct Catalog {
@@ -432,6 +434,7 @@ impl Data {
             searches: Default::default(),
             tracking: Default::default(),
             title_visit: Default::default(),
+            titles: Default::default(),
         })
     }
     /// The same open profile with its saved preferences read again.
@@ -573,11 +576,25 @@ impl Data {
                 .await;
         }
 
+        let addons = self.addons().active_manifests().map_err(err)?;
+        let sources: Vec<_> = addons.iter().map(|addon| &addon.transport_url).collect();
+        let metadata = self
+            .metadata_preferences()
+            .map(|settings| format!("{settings:?}"));
+        let stamp = titles::Titles::stamp((sources, metadata.ok()));
+        if let Some(known) = self.titles.get(kind, id, stamp) {
+            return Ok(known);
+        }
+        let details = self.read_title(&addons, kind, id).await?;
+        self.titles.keep(kind, id, stamp, &details);
+        Ok(details)
+    }
+    async fn read_title(&self, addons: &[AddonManifest], kind: &str, id: &str) -> Result<MetaDetails> {
         let lookup = self.metadata_lookup_id(kind, id).await;
-        for m in self.addons().active_manifests().map_err(err)? {
+        for m in addons {
             for query in std::iter::once(lookup.as_str()).chain((lookup != id).then_some(id)) {
                 if m.supports_resource("meta", kind, query)
-                    && let Ok(meta) = self.client.fetch_meta(&m, kind, query, None).await
+                    && let Ok(meta) = self.client.fetch_meta(m, kind, query, None).await
                 {
                     return Ok(self.enrich_metadata(meta, id).await);
                 }

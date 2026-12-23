@@ -958,7 +958,7 @@ fn condition(rule: usize, at: usize, one: &Condition, a: &Desktop, cx: &Context<
         .aria_label(title.clone())
         .flex_1()
         .min_w_0()
-        .py(px(6.))
+        .around(6.)
         .rounded(px(8.))
         .border_2()
         .border_color(gpui::rgba(0))

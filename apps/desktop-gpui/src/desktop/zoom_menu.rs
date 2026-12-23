@@ -214,9 +214,13 @@ pub(super) fn overlay(a: &Desktop, window: &mut Window, cx: &mut Context<Player>
     let viewport = window.viewport_size();
     let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
     let has_subtitle = !menu.subtitle.trim().is_empty();
-    let row_height = 32. + 23.76;
+    let row_height = 32. + lines::height(16.2, 23.76);
+    // `titleMedium` on two lines at most.
+    let wraps = details::lines(&menu.title, width * 0.8 - 24., 17.28, cx) > 1;
+    let title = lines::height(17.28, 25.92) + if wraps { 25.92 } else { 0. };
+    let subtitle = 4. + lines::height(15.12, 21.6);
     let below =
-        18. + 25.92 + if has_subtitle { 25.6 } else { 0. } + 14. + row_height * menu.rows.len() as f32;
+        18. + title + if has_subtitle { subtitle } else { 0. } + 14. + row_height * menu.rows.len() as f32;
     let place = placement(menu.source.bounds, below, width, height);
     let mix = |from: Pixels, to: Pixels| from + (to - from) * pose.zoom;
     let (from, to) = (menu.source.bounds, place.picture);
@@ -281,9 +285,8 @@ pub(super) fn overlay(a: &Desktop, window: &mut Window, cx: &mut Context<Player>
                 .max_w(px(width * 0.8))
                 .px(px(12.))
                 .text_center()
-                .line_clamp(1)
-                .text_size(px(17.28))
-                .line_height(px(25.92))
+                .line_clamp(2)
+                .lines(17.28, 25.92)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(TEXT))
                 .child(menu.title.clone()),
@@ -294,8 +297,7 @@ pub(super) fn overlay(a: &Desktop, window: &mut Window, cx: &mut Context<Player>
                     .max_w(px(width * 0.8))
                     .px(px(12.))
                     .truncate()
-                    .text_size(px(15.12))
-                    .line_height(px(21.6))
+                    .lines(15.12, 21.6)
                     .text_color(rgb(MUTED))
                     .child(menu.subtitle.clone()),
             )
@@ -427,28 +429,37 @@ pub(super) fn opens(
     open: impl Fn(&mut Player, Bounds<Pixels>, &mut Context<Player>) + 'static,
     cx: &Context<Player>,
 ) -> gpui::Stateful<Div> {
-    use gpui::MouseButton;
-    let open = Rc::new(move |v: &mut Player, cx: &mut Context<Player>| {
+    let open = move |v: &mut Player, _: &mut Window, cx: &mut Context<Player>| {
         if v.app().zoom.is_none()
             && let Some(bounds) = measured.get()
         {
             v.app().preview.clear();
-            v.app().hold = None;
             open(v, bounds, cx);
             cx.notify();
         }
-    });
-    let (held, typed, clicked) = (open.clone(), open.clone(), open);
+    };
+    held(card, open, cx)
+}
+
+/// What a right click does, a press held for half a second and the menu key.
+pub(super) fn held(
+    card: gpui::Stateful<Div>,
+    run: impl Fn(&mut Player, &mut Window, &mut Context<Player>) + 'static,
+    cx: &Context<Player>,
+) -> gpui::Stateful<Div> {
+    use gpui::MouseButton;
+    let run = Rc::new(run);
+    let (held, typed, clicked) = (run.clone(), run.clone(), run);
     card.on_mouse_down(
         MouseButton::Right,
-        cx.listener(move |v, _, _, cx| {
-            clicked(v, cx);
+        cx.listener(move |v, _, window, cx| {
+            clicked(v, window, cx);
             cx.stop_propagation();
         }),
     )
     .on_mouse_down(
         MouseButton::Left,
-        cx.listener(move |v, event: &gpui::MouseDownEvent, _, cx| {
+        cx.listener(move |v, event: &gpui::MouseDownEvent, window, cx| {
             let token = Rc::new(());
             v.app().hold = Some(Hold {
                 token: token.clone(),
@@ -456,16 +467,17 @@ pub(super) fn opens(
             });
             let held = held.clone();
             let drags = super::drag_scroll::drags();
-            cx.spawn(async move |this, cx| {
+            cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(HOLD).await;
-                let _ = this.update(cx, |v, cx| {
-                    let holding = v
-                        .desktop
+                let _ = this.update_in(cx, |v, window, cx| {
+                    let Some(a) = v.desktop.as_mut() else { return };
+                    let holding = a
+                        .hold
                         .as_ref()
-                        .and_then(|a| a.hold.as_ref())
                         .is_some_and(|hold| Rc::ptr_eq(&hold.token, &token));
                     if holding && drags == super::drag_scroll::drags() {
-                        held(v, cx);
+                        a.hold = None;
+                        held(v, window, cx);
                     }
                 });
             })
@@ -483,10 +495,10 @@ pub(super) fn opens(
             a.hold = None;
         }
     }))
-    .on_key_down(cx.listener(move |v, event: &gpui::KeyDownEvent, _, cx| {
+    .on_key_down(cx.listener(move |v, event: &gpui::KeyDownEvent, window, cx| {
         let key = event.keystroke.key.as_str();
         if matches!(key, "menu" | "contextmenu") || key == "f10" && event.keystroke.modifiers.shift {
-            typed(v, cx);
+            typed(v, window, cx);
             cx.stop_propagation();
         }
     }))

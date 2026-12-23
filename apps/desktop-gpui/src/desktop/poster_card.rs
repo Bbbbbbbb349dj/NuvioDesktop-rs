@@ -66,6 +66,8 @@ pub(super) struct Look {
     pub(super) landscape: bool,
     /// The name and date as grids of posters have them (`PosterGridTile`).
     pub(super) tile: bool,
+    /// Wide artwork without a logo or a name over it.
+    pub(super) plain: bool,
 }
 impl Look {
     /// `PosterLandscapeAspectRatio`, or the posters' own shape.
@@ -75,6 +77,7 @@ impl Look {
             height: (width / if landscape { 1.77 } else { 0.675 }).round(),
             landscape,
             tile: false,
+            plain: false,
         }
     }
 }
@@ -271,7 +274,7 @@ pub(super) fn listed(
     let over = Over {
         width: look.width,
         radius,
-        scrim: overlaid && (logo.is_some() || labels),
+        scrim: overlaid && !look.plain && (logo.is_some() || labels),
         logo: cache
             .clone()
             .zip(logo)
@@ -372,7 +375,7 @@ pub(super) fn listed(
         }))
         .child(div().relative().w_full().h(px(look.height)).child(tile))
         .when(labels && look.tile, |card| {
-            let words = |size| div().text_size(px(size)).line_height(px(21.6));
+            let words = |size| div().lines(size, 21.6);
             let name = words(17.28)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(TEXT))
@@ -387,16 +390,14 @@ pub(super) fn listed(
         .when(labels && !look.tile, |card| {
             card.child(
                 div()
-                    .text_size(px(15.12))
-                    .line_height(px(21.6))
+                    .lines(15.12, 21.6)
                     .text_color(rgb(TEXT))
                     .truncate()
                     .child(m.name.clone()),
             )
             .children(date.map(|date| {
                 div()
-                    .text_size(px(11.88))
-                    .line_height(px(17.28))
+                    .lines(11.88, 17.28)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(MUTED))
                     .truncate()

@@ -186,7 +186,7 @@ impl Player {
 }
 
 fn words(size: f32, line: f32) -> Div {
-    div().text_size(px(size * 1.08)).line_height(px(line * 1.08))
+    div().lines(size * 1.08, line * 1.08)
 }
 /// labelMedium.
 fn small() -> Div {
@@ -306,7 +306,7 @@ impl View<'_, '_> {
         let badge = small()
             .max_w_full()
             .truncate()
-            .py(px(2.))
+            .around(2.)
             .rounded(px(6.))
             .text_color(rgb(ink))
             .child(label);
@@ -491,8 +491,7 @@ impl View<'_, '_> {
             .border_1()
             .border_color(rgb(0x3a4040))
             .hover(|chip| chip.bg(rgba(0xf5f7f814)))
-            .text_size(px(15.12))
-            .line_height(px(19.44))
+            .one_line(15.12, 19.44)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(dialog::MUTED))
             .child(label);
@@ -648,6 +647,7 @@ impl View<'_, '_> {
         };
         let more = (cell.overflow > 0).then(|| {
             small()
+                .around(0.)
                 .absolute()
                 .right(px(3.))
                 .bottom(px(3.))
@@ -870,9 +870,6 @@ fn header(view: Option<(&View<'_, '_>, Mode)>, a: &Desktop, window: &Window, cx:
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        // Letters reach below their line.
-                        .pb(px(8.))
-                        .mb(px(-8.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(dialog::TEXT))
                         .child(tr(cx, "calendar_title", "Calendar")),

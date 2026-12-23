@@ -226,7 +226,7 @@ pub(super) fn padding(width: f32) -> f32 {
     }
 }
 /// Between the rows of the page.
-pub(super) const ROWS_GAP: f32 = 18.;
+pub(super) const ROWS_GAP: f32 = 12.;
 
 /// The catalogs and collections in the profile's order, of which only those near the window are drawn.
 pub(super) fn rows(a: &Desktop, width: f32, pad: f32, cx: &Context<Player>) -> Vec<Div> {
@@ -349,16 +349,11 @@ pub(super) fn empty_card(a: &Desktop, pad: f32, cx: &Context<Player>) -> Option<
         .bg(rgb(palette.background_card.to_rgb_u32()))
         .child(
             div()
-                .text_size(px(18.))
-                .line_height(px(24.))
+                .lines(18., 24.)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title),
         )
-        .child(
-            super::view::muted(message)
-                .text_size(px(15.))
-                .line_height(px(22.)),
-        );
+        .child(super::view::muted(message).lines(15., 22.));
     if failure {
         let retry = button(
             "retry-home-load",

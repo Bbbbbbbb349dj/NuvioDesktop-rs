@@ -4,9 +4,7 @@ use super::{
     view::{col, row},
     *,
 };
-use gpui::{
-    Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Role, ScrollHandle, div, point, px, rgb, rgba,
-};
+use gpui::{Div, FontWeight, KeyDownEvent, Role, ScrollHandle, Stateful, div, point, px, rgb, rgba};
 use nuvio_core::meta::MetaVideo;
 use std::collections::BTreeSet;
 
@@ -21,7 +19,14 @@ pub(super) struct Ui {
     pub(super) season_menu: Option<season_actions::Open>,
     lines: super::near::Lines,
     mover: super::drag_scroll::Mover,
+    chips: ScrollHandle,
+    chips_mover: super::drag_scroll::Mover,
+    /// The title and the season that the row of seasons was moved to.
+    chips_shown: std::cell::RefCell<Option<(String, i32)>>,
 }
+
+/// The desktop release's text scale.
+const SP: f32 = 1.08;
 
 fn normalized(season: Option<i32>) -> i32 {
     nuvio_trackers::series::normalize_details_season(season)
@@ -81,392 +86,90 @@ fn label(season: i32, cx: &Context<Player>) -> String {
         )
     }
 }
+/// `resolveSeasonPoster`.
 fn season_image(m: &MetaDetails, season: i32) -> Option<&str> {
-    m.season_posters
-        .iter()
-        .find(|(s, _)| *s == season)
-        .map(|(_, url)| url.as_str())
-        .or_else(|| {
-            m.videos
-                .iter()
-                .filter(|v| normalized(v.season) == season && v.season_poster.is_some())
-                .min_by(|a, b| {
-                    (a.episode.unwrap_or(i32::MAX), a.released.as_deref().unwrap_or(""))
-                        .cmp(&(b.episode.unwrap_or(i32::MAX), b.released.as_deref().unwrap_or("")))
-                })
-                .and_then(|v| v.season_poster.as_deref())
-        })
-}
-#[derive(Clone, Copy)]
-struct Size {
-    w: f32,
-    h: f32,
-    gap: f32,
-    inner: f32,
-    bottom: f32,
-    title: f32,
-    title_line: f32,
-    body: f32,
-    body_line: f32,
-    secondary: f32,
-    badge: f32,
-    badge_h: f32,
-    badge_v: f32,
-    radius: f32,
-    lines: usize,
+    let given = |url: &'_ Option<String>| url.as_deref().is_some_and(|url| !url.trim().is_empty());
+    let own = episodes(m, season)
+        .into_iter()
+        .find(|video| given(&video.season_poster));
+    own.and_then(|video| video.season_poster.as_deref()).or_else(|| {
+        let poster = m.season_posters.iter().find(|(number, _)| *number == season);
+        poster
+            .map(|(_, url)| url.as_str())
+            .filter(|url| !url.trim().is_empty())
+    })
 }
 
-fn size(width: f32) -> Size {
-    if width >= 1300. {
-        Size {
-            w: 420.,
-            h: 256.,
-            gap: 18.,
-            inner: 16.,
-            bottom: 18.,
-            title: 18.,
-            title_line: 24.,
-            body: 14.,
-            body_line: 20.,
-            secondary: 12.,
-            badge: 11.,
-            badge_h: 10.,
-            badge_v: 5.,
-            radius: 8.,
-            lines: 3,
-        }
-    } else if width >= 1000. {
-        Size {
-            w: 384.,
-            h: 236.,
-            gap: 16.,
-            inner: 14.,
-            bottom: 16.,
-            title: 17.,
-            title_line: 22.,
-            body: 13.,
-            body_line: 18.,
-            secondary: 12.,
-            badge: 10.,
-            badge_h: 9.,
-            badge_v: 4.,
-            radius: 7.,
-            lines: 3,
-        }
-    } else if width >= 760. {
-        Size {
-            w: 340.,
-            h: 212.,
-            gap: 14.,
-            inner: 12.,
-            bottom: 14.,
-            title: 16.,
-            title_line: 21.,
-            body: 12.,
-            body_line: 17.,
-            secondary: 11.,
-            badge: 10.,
-            badge_h: 8.,
-            badge_v: 4.,
-            radius: 6.,
-            lines: 2,
-        }
+/// `SeriesContentSizing`, what it says of the choice of a season.
+struct Sizes {
+    title: f32,
+    mode: f32,
+    gap: f32,
+    corner: f32,
+    pad: (f32, f32),
+    text: f32,
+    poster: (f32, f32),
+    poster_corner: f32,
+}
+fn sizes(width: f32) -> Sizes {
+    let (title, mode, gap, corner, pad, text, poster, poster_corner) = if width >= 1440. {
+        (28., 16., 20., 16., (20., 16.), 16., (140., 210.), 16.)
+    } else if width >= 1024. {
+        (26., 15., 18., 14., (18., 14.), 15., (130., 195.), 14.)
+    } else if width >= 768. {
+        (24., 14., 16., 12., (16., 12.), 17., (120., 180.), 12.)
     } else {
-        Size {
-            w: 296.,
-            h: 184.,
-            gap: 12.,
-            inner: 10.,
-            bottom: 12.,
-            title: 14.,
-            title_line: 19.,
-            body: 11.,
-            body_line: 15.,
-            secondary: 10.,
-            badge: 9.,
-            badge_h: 7.,
-            badge_v: 3.,
-            radius: 5.,
-            lines: 2,
-        }
+        (18., 12., 16., 12., (16., 12.), 15., (100., 150.), 8.)
+    };
+    Sizes {
+        title,
+        mode,
+        gap,
+        corner,
+        pad,
+        text,
+        poster,
+        poster_corner,
     }
 }
 
-fn art(a: &Desktop, url: Option<&str>, width: f32, height: f32, radius: f32, blur: bool) -> Div {
-    let ground = div().absolute().inset_0().rounded(px(radius)).bg(rgb(0x222222));
-    ground.when_some(
-        a.data.as_ref().and_then(|d| d.images.clone()).zip(url),
-        |art, (cache, url)| {
-            let frame = if blur {
-                a.artwork.spoiler_panel(cache, url.to_owned(), 768, radius)
-            } else {
-                a.card_art().panel(cache, url.to_owned(), 768, radius)
-            };
-            art.child(frame.w(px(width)).h(px(height)))
-        },
-    )
-}
-
-fn fade(radius: f32) -> Div {
-    let stops = [(0.42, 0.), (0.56, 0.2), (0.7, 0.45), (0.84, 0.68), (1., 0.92)];
-    shade::down(0, &stops, radius)
-}
-
+/// The episode in its row or list, which opens its streams.
 fn card(
     a: &Desktop,
     m: &Arc<MetaDetails>,
     ep: &MetaVideo,
-    (s, list_width): (Size, Option<f32>),
+    shape: episode_card::Shape,
     i: usize,
     cx: &Context<Player>,
 ) -> Div {
-    let active = available(ep);
-    let watched = a.details.watched_episodes.contains(&ep.id);
-    let progress = a.details.episode_progress.get(&ep.id).copied();
-    let r = a
-        .data
-        .as_ref()
-        .map_or(12., |d| d.poster.corner_radius_dp.clamp(0, 32) as f32);
-    let list = list_width.is_some();
-    let w = list_width.unwrap_or(s.w);
-    let spoiler = !watched
-        && (ep.season.is_some() || ep.episode.is_some())
-        && a.data
-            .as_ref()
-            .is_some_and(|d| d.meta_screen.blur_unwatched_episodes);
-    let thumb = ep
-        .thumbnail
-        .as_deref()
-        .or(m.background.as_deref())
-        .or(m.poster.as_deref());
+    let shown = episode_card::Card::new(a, m, ep, shape, available(ep), cx);
+    let (width, height) = shape.size();
     let title = m.clone();
     let video = ep.id.clone();
     let action = move |v: &mut Player, cx: &mut Context<Player>| v.streams(title.clone(), video.clone(), cx);
     let pointer = action.clone();
-
-    let mut copy = col()
-        .absolute()
-        .left(px(if list { s.w + s.inner } else { s.inner }))
-        .right(px(s.inner))
-        .when(list, |el| el.top(px(s.inner)))
-        .when(!list, |el| {
-            el.bottom(px(if progress.is_some() { 18. } else { s.bottom }))
-        })
-        .gap(px(6.));
-    if !list && (ep.season.is_some() || ep.episode.is_some()) {
-        let n = normalized(ep.season);
-        let badge = ep.episode.map_or_else(
-            || label(n, cx),
-            |e| {
-                crate::locale_format::text(
-                    cx,
-                    "compose_player_episode_code_full",
-                    "S%1$d E%2$d",
-                    &[
-                        crate::locale_format::Arg::Number(n),
-                        crate::locale_format::Arg::Number(e),
-                    ],
-                )
-            },
-        );
-        copy = copy.child(
-            div()
-                .self_start()
-                .rounded(px(s.radius))
-                .bg(rgba(0x0000006b))
-                .px(px(s.badge_h))
-                .py(px(s.badge_v))
-                .text_size(px(s.badge * 1.08))
-                .line_height(px((s.badge + 1.) * 1.08))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(badge),
-        );
-    }
-    copy = copy.child(
-        div()
-            .text_size(px(s.title * 1.08))
-            .line_height(px(s.title_line * 1.08))
-            .font_weight(FontWeight::EXTRA_BOLD)
-            .line_clamp(2)
-            .child(ep.title.clone()),
-    );
-    if let Some(overview) = ep.overview.as_ref().filter(|s| !s.trim().is_empty()) {
-        copy = copy.child(
-            div()
-                .relative()
-                .top(px(-1.))
-                .text_size(px(s.body * 1.14))
-                .line_height(px(s.body_line * 1.08))
-                .text_color(rgba(0xffffffdb))
-                .line_clamp(s.lines)
-                .child(overview.clone()),
-        );
-    }
-    let date = ep.released.as_deref().filter(|raw| !raw.trim().is_empty());
-    let date = date.map(|raw| crate::locale_format::release_date(cx, raw));
-    let runtime = ep.runtime.filter(|m| *m > 0).map(|m| format!("{m}m"));
-    let rating = ep
-        .rating
-        .filter(|r| {
-            r.is_finite()
-                && *r > 0.
-                && a.data
-                    .as_ref()
-                    .is_none_or(|d| d.meta_screen.episode_ratings_visibility.show_rating(watched))
-        })
-        .map(|r| format!("IMDb {r:.1}"));
-    if date.is_some() || runtime.is_some() || rating.is_some() {
-        copy = copy.child(
-            row()
-                .gap(px(12.))
-                .text_size(px(s.secondary * if s.secondary <= 10. { 1.16 } else { 1.11 }))
-                .line_height(px((s.secondary + 3.) * 1.08))
-                .text_color(rgba(0xffffffc7))
-                .children(runtime)
-                .children(rating)
-                .child(div().flex_1())
-                .children(date),
-        );
-    }
-    let image = art(a, thumb, s.w, s.h, r, spoiler);
-    let mut item = div()
-        .id(("episode", i))
-        .relative()
-        .w(px(w))
-        .h(px(s.h))
-        .flex_none()
-        .rounded(px(r))
-        .overflow_hidden()
-        .text_color(rgb(0xffffff))
-        .when(list, |el| el.bg(rgb(0x1a1a1a)))
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .w(px(s.w))
-                .h(px(s.h))
-                .overflow_hidden()
-                .child(image)
-                .when(!list, |el| el.child(fade(r))),
-        )
-        .child(copy);
-    if list && (ep.season.is_some() || ep.episode.is_some()) {
-        item = item.child(
-            div()
-                .absolute()
-                .top(px(8.))
-                .left(px(8.))
-                .px(px(6.))
-                .py(px(2.))
-                .rounded(px(5.))
-                .bg(rgba(0x000000d9))
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(format!("S{} E{}", normalized(ep.season), ep.episode.unwrap_or(0))),
-        );
-    }
-    if !active {
-        item = item.child(
-            div()
-                .absolute()
-                .when(list, |el| {
-                    el.left(px(8.))
-                        .bottom(px(if progress.is_some() { 24. } else { 8. }))
-                })
-                .when(!list, |el| el.top(px(s.inner)).right(px(s.inner)))
-                .px(px(6.))
-                .py(px(3.))
-                .rounded(px(4.))
-                .bg(rgba(0x5d4037cc))
-                .text_size(px(13.))
-                .line_height(px(17.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(crate::locale::tr(cx, "episodes_unavailable", "UNAVAILABLE").to_uppercase()),
-        );
-    }
-    if watched {
-        let round = || {
-            div()
-                .absolute()
-                .top(px(s.inner))
-                .size(px(26.))
-                .rounded_full()
-                .flex()
-                .justify_center()
-                .items_center()
-                .bg(rgba(0x191919cc))
-                .text_color(rgb(0xffffff))
-        };
-        let mut again = a.details.rewatched_episodes.contains(&ep.id).then(|| {
-            let name = crate::locale::tr(cx, "episode_cd_rewatched", "Rewatched");
-            round().id("rewatched").aria_label(name).child(
-                gpui::svg()
-                    .path("material:refresh")
-                    .size(px(14.))
-                    .text_color(rgb(0xffffff)),
-            )
-        });
-        let mut badge = round().child("✓");
-        // It stands beside the other one, before it.
-        const BESIDE: f32 = 30.;
-        if list {
-            badge = badge.left(px(s.w - 34.));
-            again = again.map(|again| again.left(px(s.w - 34. - BESIDE)));
-        } else if active {
-            badge = badge.right(px(s.inner));
-            again = again.map(|again| again.right(px(s.inner + BESIDE)));
-        } else {
-            badge = badge.left(px(s.inner));
-            again = again.map(|again| again.left(px(s.inner + BESIDE)));
-        }
-        item = item.children(again).child(badge);
-    }
-    if let Some(progress) = progress {
-        let width = s.w - s.inner * 2.;
-        item = item.child(
-            div()
-                .absolute()
-                .left(px(s.inner))
-                .w(px(width))
-                .bottom(px(8.))
-                .h(px(4.))
-                .rounded_full()
-                .bg(rgba(0xffffff38))
-                .child(
-                    div()
-                        .w(px(width * progress.clamp(0., 1.)))
-                        .h_full()
-                        .rounded_full()
-                        .bg(rgb(super::shell::colors(a).secondary.to_rgb_u32())),
-                ),
-        );
-    }
-    item = item.child(
-        div()
-            .absolute()
-            .inset_0()
-            .rounded(px(r))
-            .border_1()
-            .border_color(rgba(0xffffff1f)),
-    );
-    if !active {
-        return div().flex_none().w(px(w)).child(item);
-    }
-
     let key = format!("episode:{}", ep.id);
     let bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>> = Default::default();
-    let item = item
+    let item = div()
+        .id(("episode", i))
+        .relative()
+        .w(px(width))
+        .h(px(height))
+        .flex_none()
+        .rounded(px(shown.radius))
+        .overflow_hidden()
+        .children(shown.draw(1.))
         .role(Role::Button)
         .aria_label(ep.title.clone())
         .cursor_pointer()
         .when(a.zoom.as_ref().is_some_and(|menu| menu.lifts(&key)), |item| {
             item.opacity(0.)
         })
-        .child(
-            a.spatial
-                .ring(key.clone(), r, shell::colors(a).focus_ring.to_rgb_u32()),
-        )
+        .child(a.spatial.ring(
+            key.clone(),
+            shown.radius,
+            shell::colors(a).focus_ring.to_rgb_u32(),
+        ))
         .child(zoom_menu::measure(bounds.clone()))
         .on_click(cx.listener(move |v, _, _, cx| {
             // The release of a press that opened the menu is no click.
@@ -474,49 +177,19 @@ fn card(
                 pointer(v, cx)
             }
         }));
-    let (episode, source, picture) = (ep.id.clone(), key.clone(), thumb.map(str::to_owned));
-    let (artwork, cache) = (a.card_art(), a.data.as_ref().and_then(|d| d.images.clone()));
-    let name = ep.title.clone();
+    let (episode, source) = (ep.id.clone(), key.clone());
     let item = zoom_menu::opens(
         item,
         bounds,
         move |v, bounds, cx| {
-            let (artwork, name) = (artwork.clone(), name.clone());
-            let image = cache.clone().zip(picture.clone());
-            let cover = move |width: f32, _: f32| {
-                let scale = width / w;
-                let image = image.clone().map(|(cache, url)| {
-                    let radius = r * scale;
-                    let image = if spoiler {
-                        artwork.spoiler_panel(cache, url, 768, radius)
-                    } else {
-                        artwork.panel(cache, url, 768, radius)
-                    };
-                    image.absolute().inset_0().into_any_element()
-                });
-                let caption = div()
-                    .absolute()
-                    .left(px(s.inner * scale))
-                    .right(px(s.inner * scale))
-                    .bottom(px(s.bottom * scale))
-                    .text_color(rgb(0xffffff))
-                    .text_size(px(s.title * 1.08 * scale))
-                    .line_height(px(s.title_line * 1.08 * scale))
-                    .font_weight(FontWeight::EXTRA_BOLD)
-                    .line_clamp(2)
-                    .child(name.clone());
-                let mut parts: Vec<_> = image.into_iter().collect();
-                parts.push(fade(r * scale).into_any_element());
-                parts.push(caption.into_any_element());
-                parts
-            };
+            let shown = shown.clone();
             let source = zoom_menu::Source {
                 key: source.clone(),
                 bounds,
-                radius: r,
+                radius: shown.radius,
                 art: None,
                 fills: false,
-                cover: std::rc::Rc::new(cover),
+                cover: std::rc::Rc::new(move |now, _| shown.draw(now / width)),
             };
             v.open_episode_actions(&episode, source, cx);
         },
@@ -526,8 +199,180 @@ fn card(
     let item = item.child(episode_action_fixture::marker(format!("episode-card:{}", ep.id)));
     div()
         .flex_none()
-        .w(px(w))
+        .w(px(width))
         .child(spatial::bare_target(item, key, a, cx, action))
+}
+
+/// `SeasonViewModeToggle`: it says which of the two is shown.
+fn mode(posters: bool, size: f32, a: &Desktop, cx: &Context<Player>) -> Stateful<Div> {
+    let label = if posters {
+        crate::locale::tr(cx, "details_season_view_posters", "Posters")
+    } else {
+        crate::locale::tr(cx, "details_season_view_text", "Text")
+    };
+    let change = move |v: &mut Player, cx: &mut Context<Player>| {
+        let Some(data) = v.app().data.clone() else { return };
+        v.job(
+            async move { data.set_season_text_mode(posters) },
+            cx,
+            move |v, _, cx| {
+                v.app().details.season_text_mode = posters;
+                cx.notify();
+            },
+        );
+    };
+    let button = div()
+        .id("series-mode")
+        .role(Role::Button)
+        .aria_label(label)
+        .cursor_pointer()
+        .flex_none()
+        .px(px(9.))
+        .py(px(5.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(rgba(0xffffff33))
+        .bg(rgba(shell::colors(a).background_card.to_rgb_u32() << 8 | 0x59))
+        .text_color(rgb(0x969ca3))
+        .one_line(size * SP, 18. * SP)
+        .font_weight(FontWeight::SEMIBOLD)
+        .on_click(cx.listener(move |v, _, _, cx| change(v, cx)))
+        .child(label);
+    spatial::target(button, "series-mode".into(), a, cx, change)
+}
+
+/// `SeriesSeasonSelector`.
+fn selector(
+    a: &Desktop,
+    m: &MetaDetails,
+    (available_seasons, season): (Vec<i32>, i32),
+    (width, pad): (f32, f32),
+    cx: &Context<Player>,
+) -> Div {
+    let sizes = sizes(width - pad * 2.);
+    let has_posters = available_seasons.iter().any(|n| season_image(m, *n).is_some());
+    let posters = has_posters && !a.details.season_text_mode;
+    let title = div()
+        .px(px(pad))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(
+            div()
+                .lines(sizes.title * SP, 24. * SP)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(0xf5f7f8))
+                .child(crate::locale::tr(cx, "details_seasons", "Seasons")),
+        )
+        .when(has_posters, |title| title.child(mode(posters, sizes.mode, a, cx)));
+    let chips_at = &a.series_ui.chips;
+    let group = gpui::SharedString::from("detail-seasons-row");
+    let mut chips = div()
+        .flex()
+        .id("detail-seasons")
+        .w_full()
+        .px(px(pad))
+        .pb(px(4.))
+        .gap(px(sizes.gap))
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis()
+        .drag_by(chips_at, &a.series_ui.chips_mover);
+    let shown = (m.id.clone(), season);
+    if a.series_ui.chips_shown.borrow().as_ref() != Some(&shown) {
+        if let Some(index) = available_seasons.iter().position(|n| *n == season) {
+            chips_at.scroll_to_item(index);
+        }
+        *a.series_ui.chips_shown.borrow_mut() = Some(shown);
+    }
+    let ground = shell::colors(a).background_card.to_rgb_u32();
+    for n in available_seasons {
+        let active = n == season;
+        let name = label(n, cx);
+        let activate = move |v: &mut Player, cx: &mut Context<Player>| {
+            let state = v.app();
+            if state.season != Some(n) {
+                state.season = Some(n);
+                state.series_ui.rail.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            }
+        };
+        let ink = rgb(if active { 0xf5f7f8 } else { 0x969ca3 });
+        let weight = if active {
+            FontWeight::BOLD
+        } else {
+            FontWeight::SEMIBOLD
+        };
+        let item = div()
+            .id(("season", n as usize))
+            .role(Role::Button)
+            .aria_label(name.clone())
+            .aria_selected(active)
+            .cursor_pointer()
+            .flex_none()
+            .relative()
+            .text_color(ink)
+            .on_click(cx.listener(move |v, _, _, cx| activate(v, cx)));
+        let item = if posters {
+            // `SeasonPosterButton`.
+            let (w, h) = sizes.poster;
+            let corner = sizes.poster_corner;
+            let given = |url: &'_ Option<String>| url.clone().filter(|url| !url.trim().is_empty());
+            let image = season_image(m, n)
+                .map(str::to_owned)
+                .or_else(|| given(&m.poster))
+                .or_else(|| given(&m.background));
+            let cache = a.data.as_ref().and_then(|d| d.images.clone());
+            let art = cache
+                .zip(image)
+                .map(|(cache, url)| a.card_art().panel(cache, url, 384, corner));
+            let edge = div().absolute().inset_0().rounded(px(corner));
+            let edge = if active {
+                edge.border_2()
+                    .border_color(rgb(shell::colors(a).secondary.to_rgb_u32()))
+            } else {
+                edge.border_1().border_color(rgba(0xffffff1a))
+            };
+            let picture = div()
+                .relative()
+                .w(px(w))
+                .h(px(h))
+                .rounded(px(corner))
+                .bg(rgba(ground << 8 | 0x80))
+                .children(art.map(|art| art.absolute().inset_0()))
+                .child(edge);
+            item.w(px(w)).flex().flex_col().gap(px(8.)).child(picture).child(
+                div()
+                    .truncate()
+                    .text_center()
+                    .lines(sizes.text * SP, 20. * SP)
+                    .font_weight(weight)
+                    .child(name),
+            )
+        } else {
+            // On a backdrop of its own color the chosen one is light, not a card.
+            let chosen = if details::stage_is_plain(a) {
+                rgba(ground << 8 | 0x99)
+            } else {
+                rgba(0xf5f7f814)
+            };
+            item.rounded(px(sizes.corner))
+                .px(px(sizes.pad.0))
+                .py(px(sizes.pad.1))
+                .one_line(sizes.text * SP, 22. * SP)
+                .whitespace_nowrap()
+                .font_weight(weight)
+                .when(active, |chip| chip.bg(chosen))
+                .child(name)
+        };
+        let item = season_actions::chip(item, n, a, cx);
+        chips = chips.child(spatial::target(item, format!("season:{n}"), a, cx, activate));
+    }
+    let arrows = a
+        .series_ui
+        .chips_mover
+        .arrows(chips_at, group.clone(), pad, ground);
+    let row = div().relative().group(group).child(chips).children(arrows);
+    col().gap(px(12.)).child(title).child(row)
 }
 
 pub(super) fn render(a: &Desktop, m: &Arc<MetaDetails>, width: f32, pad: f32, cx: &Context<Player>) -> Div {
@@ -546,163 +391,37 @@ pub(super) fn render(a: &Desktop, m: &Arc<MetaDetails>, width: f32, pad: f32, cx
     let list = a.data.as_ref().is_some_and(|d| {
         d.meta_screen.episode_card_style == nuvio_core::meta_screen::MetaEpisodeCardStyle::List
     });
-    let mut s = size(inner);
-    if list {
-        let side = if inner >= 1440. {
-            200.
-        } else if inner >= 1024. {
-            180.
-        } else if inner >= 768. {
-            160.
+    let several = available_seasons.len() > 1;
+    let mut body = col()
+        .id("series-seasons")
+        .w_full()
+        .gap(px(if several { 12. } else { 16. }));
+    if several {
+        body = body.child(selector(a, m, (available_seasons, season), (width, pad), cx));
+    } else {
+        let title = if m.kind != "series" && season == 0 {
+            crate::locale::tr(cx, "details_videos", "Videos").into()
         } else {
-            120.
+            label(season, cx)
         };
-        s.w = side;
-        s.h = side;
-    }
-    let (header, chip_gap, chip_h, chip_v, chip_font, poster_w, poster_h, poster_r) = if inner >= 1440. {
-        (28., 20., 20., 16., 16., 140., 210., 16.)
-    } else if inner >= 1024. {
-        (26., 18., 18., 14., 15., 130., 195., 14.)
-    } else if inner >= 768. {
-        (24., 16., 16., 12., 17., 120., 180., 12.)
-    } else {
-        (18., 16., 16., 12., 15., 100., 150., 8.)
-    };
-    let header = header * 1.08;
-    let has_posters = available_seasons.iter().any(|n| season_image(m, *n).is_some());
-    let use_posters = has_posters && !a.details.season_text_mode;
-    let mut body = col().id("series-seasons").w_full().gap(px(12.));
-    if available_seasons.len() > 1 {
-        let mut title = row()
-            .pl(px(pad))
-            .h(px(if inner >= 768. { 30. } else { 23. }))
-            .child(
-                div()
-                    .text_size(px(header))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(crate::locale::tr(cx, "details_seasons", "Seasons")),
-            );
-        if has_posters {
-            title = title.child(view::button(
-                "series-mode",
-                if use_posters {
-                    crate::locale::tr(cx, "details_season_view_text", "Text")
-                } else {
-                    crate::locale::tr(cx, "details_season_view_posters", "Posters")
-                },
-                cx,
-                move |v, cx| {
-                    let Some(data) = v.app().data.clone() else { return };
-                    v.job(
-                        async move { data.set_season_text_mode(use_posters) },
-                        cx,
-                        move |v, _, cx| {
-                            v.app().details.season_text_mode = use_posters;
-                            cx.notify();
-                        },
-                    );
-                },
-            ));
-        }
-        let mut chips = row()
-            .id("detail-seasons")
-            .w_full()
-            .pl(px(pad))
-            .pr(px(pad))
-            .pb(px(4.))
-            .gap(px(chip_gap))
-            .overflow_x_scroll()
-            .steer(gpui::Axis::Horizontal, cx);
-        for n in available_seasons {
-            let active = n == season;
-            let name = label(n, cx);
-            let activate = move |v: &mut Player, cx: &mut Context<Player>| {
-                let state = v.app();
-                if state.season != Some(n) {
-                    state.season = Some(n);
-                    state.series_ui.rail.set_offset(point(px(0.), px(0.)));
-                    cx.notify();
-                }
-            };
-            let mut item = div()
-                .id(("season", n as usize))
-                .role(Role::Button)
-                .aria_label(name.clone())
-                .aria_selected(active)
-                .cursor_pointer()
-                .flex_none()
-                .relative()
-                .text_color(rgb(if active { 0xf5f7f8 } else { 0x969da4 }))
-                .on_click(cx.listener(move |v, _, _, cx| activate(v, cx)));
-            if use_posters {
-                item = item
-                    .w(px(poster_w))
-                    .h(px(poster_h))
-                    .rounded(px(poster_r))
-                    .overflow_hidden()
-                    .child(art(a, season_image(m, n), poster_w, poster_h, poster_r, false))
-                    .child(fade(poster_r))
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom(px(12.))
-                            .left(px(12.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(name),
-                    )
-                    .when(active, |c| {
-                        c.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .border_2()
-                                .rounded(px(poster_r))
-                                .border_color(rgb(0xf5f7f8)),
-                        )
-                    });
-            } else {
-                item = item
-                    .rounded(px(12.))
-                    .px(px(chip_h))
-                    .py(px(chip_v))
-                    .text_size(px(chip_font * 1.08))
-                    .line_height(px(if inner >= 768. { 21. } else { 19. }))
-                    .font_weight(if active {
-                        FontWeight::BOLD
-                    } else {
-                        FontWeight::SEMIBOLD
-                    })
-                    .when(active, |c| c.bg(rgb(0x1a1a1a)))
-                    .child(name);
-            }
-            let item = season_actions::chip(item, n, a, cx);
-            chips = chips.child(spatial::target(item, format!("season:{n}"), a, cx, activate));
-        }
-        body = body.child(col().gap(px(12.)).child(title).child(chips));
-    } else {
-        body = body.child(
-            div()
-                .pl(px(pad))
-                .text_size(px(header))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(if m.kind != "series" && season == 0 {
-                    crate::locale::tr(cx, "details_videos", "Videos").into()
-                } else {
-                    label(season, cx)
-                }),
-        );
+        body = body.child(details::section_title(title, inner).px(px(pad)));
     }
     let episodes = episodes(m, season);
     if list {
         let page = (&a.series_ui.page_scroll, a.spatial.page_ahead());
-        let line = |i: usize| card(a, m, episodes[i], (s, Some(inner)), i, cx);
-        let rows = a.series_ui.lines.draw(page, (s.h, 16.), episodes.len(), line);
+        let size = episode_card::lying(inner);
+        let shape = episode_card::Shape::Lying(size, inner);
+        let line = |i: usize| card(a, m, episodes[i], shape, i, cx);
+        let rows = a
+            .series_ui
+            .lines
+            .draw(page, (size.side, 12.), episodes.len(), line);
         return div().child(body.child(rows.id("series-episode-list").w_full().px(px(pad))));
     }
+    let size = episode_card::upright(inner);
     let count = episodes.len();
-    let stride = s.w + s.gap;
-    let total = 2. * pad + count as f32 * s.w + count.saturating_sub(1) as f32 * s.gap;
+    let stride = size.width + size.gap;
+    let total = 2. * pad + count as f32 * size.width + count.saturating_sub(1) as f32 * size.gap;
     if a.series_ui.reveal_target.replace(false)
         && let Some(index) = a
             .details
@@ -734,52 +453,30 @@ pub(super) fn render(a: &Desktop, m: &Arc<MetaDetails>, width: f32, pad: f32, cx
         rail = rail.child(div().flex_none().w(px(first as f32 * stride)));
     }
     for (i, ep) in episodes.into_iter().enumerate().take(last).skip(first) {
-        rail = rail.child(card(a, m, ep, (s, None), i, cx));
+        rail = rail.child(card(a, m, ep, episode_card::Shape::Upright(size), i, cx));
         if i + 1 < count {
-            rail = rail.child(div().flex_none().w(px(s.gap)));
+            rail = rail.child(div().flex_none().w(px(size.gap)));
         }
     }
     if last < count {
-        rail = rail.child(div().flex_none().w(px((count - last) as f32 * stride - s.gap)));
+        rail = rail.child(div().flex_none().w(px((count - last) as f32 * stride - size.gap)));
     }
-    let mut shelf = col().id("series-shelf").w_full().gap(px(8.)).child(rail);
-    if total > width {
-        let thumb_width = inner * width / total;
-        let range = total - width;
-        let offset = -f32::from(a.series_ui.rail.offset().x);
-        let left = pad + (inner - thumb_width) * (offset / range).clamp(0., 1.);
-        shelf = shelf.child(
-            div()
-                .id("series-scrollbar")
-                .relative()
-                .h(px(6.))
-                .w_full()
-                .cursor_pointer()
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(left))
-                        .w(px(thumb_width))
-                        .h_full()
-                        .rounded_full()
-                        .bg(rgba(0xffffff30)),
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |v, event: &MouseDownEvent, _, cx| {
-                        let x = f32::from(event.position.x);
-                        let fraction =
-                            ((x - pad - thumb_width / 2.) / (inner - thumb_width).max(1.)).clamp(0., 1.);
-                        v.app()
-                            .series_ui
-                            .rail
-                            .set_offset(point(px(-range * fraction), px(0.)));
-                        cx.stop_propagation();
-                        cx.notify();
-                    }),
-                ),
-        );
-    }
+    let group = gpui::SharedString::from("detail-episodes-row");
+    let ground = shell::colors(a).background_card.to_rgb_u32();
+    let (handle, mover) = (&a.series_ui.rail, &a.series_ui.mover);
+    let arrows = mover.arrows(handle, group.clone(), pad, ground);
+    let row = div().relative().group(group).child(rail).children(arrows);
+    let shelf = col()
+        .w_full()
+        .gap(px(8.))
+        .child(row)
+        .when(total > width, |shelf| {
+            shelf.child(
+                div()
+                    .px(px(pad))
+                    .child(row_bar::under("series-scrollbar", handle, a)),
+            )
+        });
     div().child(body.child(shelf))
 }
 

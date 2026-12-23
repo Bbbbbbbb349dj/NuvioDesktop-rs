@@ -1330,7 +1330,7 @@ fn pattern_chip((name, pattern): (&'static str, &'static str), cx: &Context<Play
         .aria_label(label)
         .flex_none()
         .px(px(14.))
-        .py(px(8.))
+        .around(8.)
         .rounded(px(20.))
         .bg(gpui::rgba(0xf5f7f81a))
         .reach(cx)

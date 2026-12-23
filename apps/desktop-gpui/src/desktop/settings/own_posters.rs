@@ -110,7 +110,7 @@ pub(super) fn section(own: &OwnPosters, a: &Desktop, cx: &Context<Player>) -> Di
         .aria_label(label)
         .flex_none()
         .px(px(20.))
-        .py(px(10.))
+        .around(10.)
         .rounded_full()
         .bg(accent)
         .text_color(ink)
@@ -145,7 +145,7 @@ pub(super) fn section(own: &OwnPosters, a: &Desktop, cx: &Context<Player>) -> Di
             .child(words(11., 16.).text_color(accent).child(active))
             .child(
                 words(14., 20.)
-                    .mt(px(8.))
+                    .down(8.)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(say(cx, "settings_custom_poster_apply_to")),
             )

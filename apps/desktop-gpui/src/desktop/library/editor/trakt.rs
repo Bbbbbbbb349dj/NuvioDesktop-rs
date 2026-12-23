@@ -4,6 +4,7 @@ use super::{
     picker::{Media, titled},
     *,
 };
+use crate::desktop::Lines;
 use crate::services::library::editor::source;
 use nuvio_core::collections::{
     CollectionSourceError as Failure, TRAKT_LIST_SORTS, normalize_trakt_list_sort, normalize_trakt_sort_how,
@@ -414,7 +415,7 @@ pub(super) fn page(session: &Session, a: &Desktop, cx: &Context<Player>) -> (Div
         ),
     ];
     for (title, id, lists) in results.into_iter().filter(|(_, _, lists)| !lists.is_empty()) {
-        content = content.child(section(title.to_uppercase()).pt(px(4.)).pb(px(2.)));
+        content = content.child(section(title.to_uppercase()).down(4.).under(2.));
         for (n, list) in lists.iter().enumerate() {
             let chosen = list.clone();
             let add = move |v: &mut Player, cx: &mut Context<Player>| {

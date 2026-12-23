@@ -14,8 +14,7 @@ const MUTED: u32 = 0x969ca3;
 /// `DetailSectionTitle`.
 pub(in crate::desktop) fn heading(title: impl Into<gpui::SharedString>, inner: f32) -> Div {
     div()
-        .text_size(px(if inner >= 720. { 22. } else { 20. } * TEXT))
-        .line_height(px(24. * TEXT))
+        .lines(if inner >= 720. { 22. } else { 20. } * TEXT, 24. * TEXT)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(INK))
         .child(title.into())
@@ -211,7 +210,17 @@ fn one(key: Key, m: &Arc<MetaDetails>, a: &Desktop, place: Place, header: bool, 
         }
         Key::Collection => {
             let title = m.collection_name.clone().filter(|_| header);
-            rail(posters(0), title, &m.collection_items, None, a, cx)
+            let titles: Vec<_> = m
+                .collection_items
+                .iter()
+                .cloned()
+                .map(|mut item| {
+                    let backdrop = a.details_ui.backdrops.get(&item.id).cloned();
+                    item.banner = backdrop.or(item.banner);
+                    item
+                })
+                .collect();
+            rail(posters(0), title, &titles, None, a, cx)
         }
         Key::MoreLikeThis => {
             let title = tr(cx, "details_more_like_this", "More Like This").to_owned();
@@ -277,19 +286,18 @@ fn facts(m: &MetaDetails, cx: &gpui::App) -> Vec<(&'static str, String)> {
 
 fn rows(facts: Vec<(&'static str, String)>) -> Div {
     let last = facts.len().saturating_sub(1);
-    let mut table = div().max_w(px(720.)).flex().flex_col();
+    let mut table = div().w_full().max_w(px(720.)).flex().flex_col();
     for (n, (label, value)) in facts.into_iter().enumerate() {
         table = table.child(
             div()
                 .flex()
                 .items_center()
                 .py(px(10.))
-                .text_size(px(14. * TEXT))
-                .line_height(px(20. * TEXT))
                 .child(
                     div()
                         .flex_none()
                         .w(px(176.))
+                        .lines(14. * TEXT, 20. * TEXT)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgba(INK << 8 | 204))
                         .child(label),
@@ -299,6 +307,7 @@ fn rows(facts: Vec<(&'static str, String)>) -> Div {
                         .flex_1()
                         .min_w_0()
                         .pl(px(16.))
+                        .lines(14. * TEXT, 20. * TEXT)
                         .font_weight(FontWeight::MEDIUM)
                         .line_clamp(2)
                         .text_ellipsis()
@@ -419,8 +428,7 @@ fn portrait(
                 .w_full()
                 .text_center()
                 .truncate()
-                .text_size(px(name_size * TEXT))
-                .line_height(px(20. * TEXT))
+                .lines(name_size * TEXT, 20. * TEXT)
                 .child(person.name.clone()),
         )
         .children(
@@ -433,8 +441,7 @@ fn portrait(
                         .w_full()
                         .text_center()
                         .truncate()
-                        .text_size(px(role_size * TEXT))
-                        .line_height(px(16. * TEXT))
+                        .lines(role_size * TEXT, 16. * TEXT)
                         .text_color(rgb(MUTED))
                         .child(role.clone())
                 }),
@@ -559,9 +566,9 @@ pub(in crate::desktop) fn rail(
     a: &Desktop,
     cx: &Context<Player>,
 ) -> Div {
-    let look = poster_shelf::poster_look(a);
     let mut cards = div().flex().items_start().gap(px(10.)).px(px(row.pad));
     for (n, item) in items.iter().enumerate() {
+        let look = poster_shelf::own_look(item, a);
         let id = (
             gpui::SharedString::from(format!("{}-{}", row.name.0, row.name.1)),
             n,
@@ -600,10 +607,9 @@ pub(in crate::desktop) fn rail(
         .children(source.map(|source| {
             div()
                 .px(px(row.pad))
-                .mt(px(-6.))
                 .text_right()
-                .text_size(px(11. * TEXT))
-                .line_height(px(16. * TEXT))
+                .lines(11. * TEXT, 16. * TEXT)
+                .down(-6.)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(MUTED))
                 .child(source)

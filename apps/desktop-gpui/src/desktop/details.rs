@@ -12,7 +12,8 @@ pub(super) mod kept;
 pub(super) mod open;
 mod sections;
 mod stage;
-pub(super) use sections::{Row, rail};
+pub(super) use actions::stage_is_plain;
+pub(super) use sections::{Row, heading as section_title, rail};
 pub(super) use stage::{backdrop, backdrop_tint, scrollbar_tone};
 
 const TEXT: u32 = 0xf5f7f8;
@@ -26,7 +27,7 @@ const LATER: Duration = Duration::from_millis(250);
 /// What the page of the open title remembers until it is left.
 #[derive(Default)]
 pub(super) struct Ui {
-    opening: Option<tokio::task::AbortHandle>,
+    opening: Option<(u64, tokio::task::AbortHandle)>,
     /// How tall the part above the sections was drawn, and how far the page turned to its color.
     hero: Cell<f32>,
     tint: Cell<Option<motion::Glide>>,
@@ -38,6 +39,8 @@ pub(super) struct Ui {
     ratings: Option<services::ratings::TitleRatings>,
     /// The similar titles of the service chosen for them, in place of the title's own.
     related: Option<(Vec<MetaPreview>, Option<nuvio_core::meta::MoreLikeThisSource>)>,
+    /// The wide pictures of the titles in the collection, by title.
+    backdrops: HashMap<String, String>,
     /// The kind of trailers that is listed, and whether its menu is open.
     pub(super) trailer_kind: Option<String>,
     pub(super) trailer_menu: bool,
@@ -60,7 +63,7 @@ impl Ui {
 }
 impl Drop for Ui {
     fn drop(&mut self) {
-        if let Some(opening) = self.opening.take() {
+        if let Some((_, opening)) = self.opening.take() {
             opening.abort();
         }
     }
@@ -87,6 +90,14 @@ impl Player {
         let (settled, history) = (title.clone(), data.clone());
         rt().spawn_blocking(move || history.tracking().settle_series(&settled));
         a.details_ui.later = Some(cx.spawn(async move |this, cx| {
+            let collection = title.collection_items.iter();
+            let collection: Vec<_> = collection
+                .map(|item| (item.id.clone(), item.kind.clone()))
+                .collect();
+            let backdrops = rt().spawn({
+                let data = data.clone();
+                async move { data.backdrops(collection).await }
+            });
             let related = rt().spawn({
                 let (data, title) = (data.clone(), title.as_ref().clone());
                 async move { data.related_titles(title).await }
@@ -97,6 +108,13 @@ impl Player {
             let _ = this.update(cx, |v, cx| {
                 if here(v) {
                     v.start_comments(cx);
+                }
+            });
+            let backdrops = backdrops.await.unwrap_or_default();
+            let _ = this.update(cx, |v, cx| {
+                if here(v) && !backdrops.is_empty() {
+                    v.app().details_ui.backdrops = backdrops;
+                    cx.notify();
                 }
             });
             let related = related.await.ok();
@@ -118,7 +136,7 @@ impl Player {
 }
 
 /// How many lines a text takes at this width.
-fn lines(text: &str, width: f32, size: f32, cx: &gpui::App) -> usize {
+pub(super) fn lines(text: &str, width: f32, size: f32, cx: &gpui::App) -> usize {
     let font = gpui::font(crate::assets::ui_font_family());
     let mut wrapper = cx.text_system().line_wrapper(font, px(size));
     text.lines()
@@ -155,8 +173,7 @@ fn meta_row(m: &Arc<MetaDetails>, a: &Desktop, cx: &Context<Player>) -> Div {
     let words = [year, seasons, length].into_iter().flatten().map(|word| {
         div()
             .flex_none()
-            .text_size(px(16. * SCALE))
-            .line_height(px(20. * SCALE))
+            .lines(16. * SCALE, 20. * SCALE)
             .font_weight(FontWeight::BOLD)
             .child(word)
     });
@@ -168,8 +185,7 @@ fn meta_row(m: &Arc<MetaDetails>, a: &Desktop, cx: &Context<Player>) -> Div {
             .rounded(px(6.))
             .px(px(8.))
             .py(px(2.))
-            .text_size(px(13. * SCALE))
-            .line_height(px(14. * SCALE))
+            .one_line(13. * SCALE, 14. * SCALE)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(MUTED))
             .child(age)
@@ -187,8 +203,7 @@ fn meta_row(m: &Arc<MetaDetails>, a: &Desktop, cx: &Context<Player>) -> Div {
         .filter(|_| settings.is_none_or(|s| s.show_overall_ratings) && !elsewhere);
     let imdb = imdb.map(|raw| {
         ratings::imdb(raw)
-            .text_size(px(14. * SCALE))
-            .line_height(px(20. * SCALE))
+            .lines(14. * SCALE, 20. * SCALE)
             .font_weight(FontWeight::BOLD)
     });
     div()
@@ -218,8 +233,7 @@ fn about(text: &str, width: f32, a: &Desktop, cx: &Context<Player>) -> Div {
     let words = div().id("synopsis").w_full().flex().flex_col().gap(px(4.)).child(
         div()
             .w_full()
-            .text_size(px(16. * SCALE))
-            .line_height(px(22. * SCALE))
+            .lines(16. * SCALE, 22. * SCALE)
             .when(!open, |words| words.line_clamp(4).text_ellipsis())
             .child(text.to_owned()),
     );
@@ -263,8 +277,7 @@ fn title(m: &MetaDetails, a: &Desktop) -> Div {
     let name = || {
         div()
             .w_full()
-            .text_size(px(48. * SCALE))
-            .line_height(px(52. * SCALE))
+            .lines(48. * SCALE, 52. * SCALE)
             .font_weight(FontWeight::EXTRA_BOLD)
             .line_clamp(3)
             .text_ellipsis()
@@ -275,24 +288,17 @@ fn title(m: &MetaDetails, a: &Desktop) -> Div {
     let Some((cache, url)) = cache.zip(logo) else {
         return name();
     };
-    let arrived = a.artwork.variant_outcome(url, 704);
-    if arrived == Some(false) {
+    // The name is for a title whose logo cannot be shown. While one is on its way its place is empty.
+    if a.artwork.variant_outcome(url, 704) == Some(false) {
         return name();
     }
-    div()
-        .relative()
-        .w_full()
-        .max_w(px(560.))
-        .h(px(120.))
-        // The name stands in until the logo is there.
-        .when(arrived.is_none(), |slot| slot.child(name()))
-        .child(
-            a.artwork
-                .logo(cache.clone(), url.clone(), 704)
-                .absolute()
-                .inset_0()
-                .size_full(),
-        )
+    div().relative().w_full().max_w(px(560.)).h(px(120.)).child(
+        a.artwork
+            .logo(cache.clone(), url.clone(), 704)
+            .absolute()
+            .inset_0()
+            .size_full(),
+    )
 }
 
 /// `DesktopDetailHero`.
@@ -332,11 +338,10 @@ fn hero(
         .when(!genres.is_empty(), |info| {
             info.child(
                 div()
-                    .mt(px(12.))
                     .w_full()
                     .truncate()
-                    .text_size(px(14. * SCALE))
-                    .line_height(px(20. * SCALE))
+                    .lines(14. * SCALE, 20. * SCALE)
+                    .down(12.)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(MUTED))
                     .child(genres),
@@ -412,6 +417,8 @@ pub(super) fn overlay(pad: f32, cx: &Context<Player>) -> Div {
         div()
             .id("details-back")
             .role(Role::Button)
+            // What is under it is not pressed with it.
+            .occlude()
             .aria_label(tr(cx, "action_back", "Back"))
             .reach(cx)
             .cursor_pointer()

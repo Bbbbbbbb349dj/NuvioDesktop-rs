@@ -200,8 +200,12 @@ fn backdrop(
         if still && arrived && count > 1 {
             // The titles next to it have to be there when the banner turns.
             for index in [(current + 1) % count, (current + count - 1) % count] {
-                if let Some(url) = picture_of(&home.slides[index]) {
+                let slide = &home.slides[index];
+                if let Some(url) = picture_of(slide) {
                     view = view.child(a.artwork.prepare(cache.clone(), url.clone(), 1920));
+                }
+                if let Some(url) = slide.logo.as_ref().filter(|url| !url.trim().is_empty()) {
+                    view = view.child(a.artwork.prepare_logo(cache.clone(), url.clone(), 704));
                 }
             }
         }
@@ -235,8 +239,7 @@ fn title(a: &Desktop, item: &MetaPreview) -> Div {
     let name = || {
         div()
             .w_full()
-            .text_size(px(48. * TEXT))
-            .line_height(px(52. * TEXT))
+            .lines(48. * TEXT, 52. * TEXT)
             .font_weight(FontWeight::EXTRA_BOLD)
             .line_clamp(3)
             .text_ellipsis()
@@ -247,8 +250,8 @@ fn title(a: &Desktop, item: &MetaPreview) -> Div {
     let Some((cache, url)) = cache.zip(logo) else {
         return name();
     };
-    let arrived = a.artwork.variant_outcome(url, 704);
-    if arrived == Some(false) {
+    // The name is for a title whose logo cannot be shown. While one is on its way its place is empty.
+    if a.artwork.variant_outcome(url, 704) == Some(false) {
         return name();
     }
     let logo = a.artwork.logo(cache.clone(), url.clone(), 704);
@@ -256,8 +259,6 @@ fn title(a: &Desktop, item: &MetaPreview) -> Div {
         .relative()
         .w_full()
         .h(px(120.))
-        // The name stands in until the logo is there.
-        .when(arrived.is_none(), |slot| slot.child(name()))
         .child(logo.absolute().top_0().left_0().w(relative(0.74)).h_full())
 }
 
@@ -304,9 +305,8 @@ fn copy(a: &Desktop, layer: Layer, stage: Stage, cx: &Context<Player>) -> Option
         .children(description.map(|text| {
             div()
                 .w_full()
-                .pt(px(16.))
-                .text_size(px(16. * TEXT))
-                .line_height(px(22. * TEXT))
+                .lines(16. * TEXT, 22. * TEXT)
+                .down(16.)
                 .line_clamp(4)
                 .text_ellipsis()
                 .child(text.clone())

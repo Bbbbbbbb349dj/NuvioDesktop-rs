@@ -6,7 +6,7 @@ use super::{
     },
     *,
 };
-use crate::desktop::Reach;
+use crate::desktop::{Lines, Reach};
 use crate::desktop::{home, shell};
 use gpui::{FontWeight, Stateful, rgba};
 
@@ -348,6 +348,7 @@ fn folder_card(n: usize, folder: &CollectionFolder, a: &Desktop, cx: &Context<Pl
     );
     let emoji = folder.cover_emoji.clone().map(|emoji| {
         words(22., 28.)
+            .boxed()
             .flex_none()
             .size(px(40.))
             .flex()

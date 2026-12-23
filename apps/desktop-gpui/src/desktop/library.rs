@@ -100,9 +100,6 @@ pub(super) fn screen_header(
         .flex_1()
         .min_w_0()
         .truncate()
-        // Letters reach below their line.
-        .pb(px(8.))
-        .mb(px(-8.))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(dialog::TEXT))
         .child(title.into());

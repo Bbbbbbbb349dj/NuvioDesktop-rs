@@ -382,6 +382,7 @@ pub(super) fn screen(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
     let accent = shell::colors(a).secondary.to_rgb_u32();
     let label = say(cx, "settings_debrid_learn_more");
     let more = words(14., 20.)
+        .boxed()
         .id("debrid-learn-more")
         .role(Role::Button)
         .aria_label(label)

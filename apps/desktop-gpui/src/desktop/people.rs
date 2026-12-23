@@ -53,6 +53,13 @@ pub(super) struct BrowsePage {
     entity: Rc<entity::State>,
 }
 
+/// Who or what a page is about.
+pub(super) fn subject(page: &BrowsePage) -> i64 {
+    match &page.query {
+        Query::Person { id, .. } | Query::Entity { id, .. } => *id,
+    }
+}
+
 impl Player {
     pub(super) fn open_people(&mut self, query: Query, cx: &mut Context<Self>) {
         self.start_people(query, true, cx)

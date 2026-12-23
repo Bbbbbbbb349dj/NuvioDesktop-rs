@@ -4,6 +4,7 @@ use super::{
     parts::{chip, chips, field, labelled, note, option, panel, say, section},
     *,
 };
+use crate::desktop::Lines;
 use crate::services::library::editor::source;
 use nuvio_core::collections::{
     TmdbCollectionFilters, TmdbCollectionMediaType as MediaType, TmdbCollectionSourceType as Kind, tmdb_sort,
@@ -790,7 +791,7 @@ pub(super) fn page(session: &Session, a: &Desktop, cx: &Context<Player>) -> (Div
         .gap(px(14.))
         .child(chips().children(modes))
         .child(parts::card(a).child(note(help)));
-    let heading = |name: &str| section(name.to_uppercase()).pt(px(4.)).pb(px(2.));
+    let heading = |name: &str| section(name.to_uppercase()).down(4.).under(2.);
     if mode == Mode::Presets {
         content = content.child(heading(say(cx, "collections_editor_tmdb_presets")));
         for (n, preset) in presets().into_iter().enumerate() {

@@ -178,8 +178,7 @@ fn frame(badges: &[String], ink: u32) -> Div {
         .rounded(px(6.))
         .px(px(8.))
         .py(px(4.))
-        .text_size(px(12. * TEXT))
-        .line_height(px(14. * TEXT));
+        .one_line(12. * TEXT, 14. * TEXT);
     for (n, badge) in badges.iter().enumerate() {
         if n > 0 {
             frame = frame.child(div().w(px(1.)).h(px(12.)).bg(edge));
@@ -204,7 +203,13 @@ pub(super) fn lines(a: &Desktop, item: &MetaPreview, ink: u32, cx: &App) -> Div 
     };
     let rated_first = facts.rated_first();
     let mut first = vec![word(kind)];
-    first.extend(facts.genre.map(|genre| div().min_w_0().truncate().child(genre)));
+    first.extend(facts.genre.map(|genre| {
+        div()
+            .min_w_0()
+            .truncate()
+            .lines(14. * TEXT, 18. * TEXT)
+            .child(genre)
+    }));
     first.extend(facts.runtime.and_then(|raw| runtime(cx, &raw)).map(word));
     first.extend(facts.released.map(|raw| word(release_date(cx, &raw))));
     let state = facts
@@ -226,8 +231,7 @@ pub(super) fn lines(a: &Desktop, item: &MetaPreview, ink: u32, cx: &App) -> Div 
     col()
         .w_full()
         .gap(px(8.))
-        .text_size(px(14. * TEXT))
-        .line_height(px(18. * TEXT))
+        .one_line(14. * TEXT, 18. * TEXT)
         .font_weight(FontWeight::SEMIBOLD)
         .child(line(first, ink))
         .when(!second.is_empty(), |lines| lines.child(line(second, ink)))

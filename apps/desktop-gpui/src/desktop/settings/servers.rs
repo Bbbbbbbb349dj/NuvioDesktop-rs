@@ -204,7 +204,7 @@ pub(super) fn all(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
     servers = if list.connections.is_empty() {
         let empty = words(14., 20.)
             .px(px(16.))
-            .py(px(14.))
+            .around(14.)
             .text_color(rgb(dialog::MUTED));
         servers.child(group(a).child(empty.child(say(cx, "servers_empty"))))
     } else {
@@ -360,6 +360,7 @@ pub(super) fn one(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
     let danger = dialog::DANGER;
     let remove = say(cx, "servers_remove");
     let remove = words(14., 20.)
+        .boxed()
         .id("server-remove")
         .role(Role::Button)
         .aria_label(remove)

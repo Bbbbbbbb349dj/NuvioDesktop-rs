@@ -209,10 +209,7 @@ fn readable(c: &TraktCommentReview, revealed: bool) -> Option<String> {
 }
 
 fn note(size: f32, line: f32) -> Div {
-    div()
-        .text_size(px(size * TEXT))
-        .line_height(px(line * TEXT))
-        .text_color(rgb(MUTED))
+    div().lines(size * TEXT, line * TEXT).text_color(rgb(MUTED))
 }
 
 fn chip(a: &Desktop, cx: &gpui::App) -> Div {
@@ -220,7 +217,7 @@ fn chip(a: &Desktop, cx: &gpui::App) -> Div {
         .flex_none()
         .self_start()
         .px(px(10.))
-        .py(px(4.))
+        .around(4.)
         .rounded_full()
         .bg(rgb(shell::colors(a).background_card.to_rgb_u32()))
         .font_weight(FontWeight::MEDIUM)
@@ -283,8 +280,7 @@ fn card(review: &TraktCommentReview, index: usize, a: &Desktop, cx: &Context<Pla
             div()
                 .flex_none()
                 .truncate()
-                .text_size(px(14. * TEXT))
-                .line_height(px(20. * TEXT))
+                .lines(14. * TEXT, 20. * TEXT)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(name),
         )
@@ -461,8 +457,7 @@ pub(super) fn overlay(a: &Desktop, height: f32, cx: &Context<Player>) -> Option<
         .child(
             div()
                 .truncate()
-                .text_size(px(16. * TEXT))
-                .line_height(px(20. * TEXT))
+                .lines(16. * TEXT, 20. * TEXT)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(item.author_display_name.clone()),
         )

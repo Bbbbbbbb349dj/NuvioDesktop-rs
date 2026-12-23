@@ -37,7 +37,7 @@ impl State {
 }
 
 fn words(size: f32, line: f32) -> Div {
-    div().text_size(px(size * TEXT)).line_height(px(line * TEXT))
+    div().lines(size * TEXT, line * TEXT)
 }
 
 fn given(value: Option<&String>) -> Option<&str> {
@@ -137,6 +137,7 @@ fn aside(data: &TmdbEntityBrowseData, a: &Desktop, cx: &gpui::App) -> Div {
             .bg(rgba(accent << 8 | 36))
             .child(
                 words(28., 36.)
+                    .boxed()
                     .size(px(120.))
                     .rounded(px(24.))
                     .border_1()
@@ -273,17 +274,17 @@ fn header(header: &TmdbEntityHeader, a: &Desktop, cx: &gpui::App) -> Div {
         }))
         .child(
             words(26., 30.)
-                .mt(px(12.))
+                .down(12.)
                 .font_weight(FontWeight::EXTRA_BOLD)
                 .line_clamp(2)
                 .child(header.name.clone()),
         )
         .when(!line.is_empty(), |part| {
-            part.child(words(14., 20.).mt(px(6.)).text_color(rgb(MUTED)).child(line))
+            part.child(words(14., 20.).down(6.).text_color(rgb(MUTED)).child(line))
         })
         .children(given(header.description.as_ref()).map(|about| {
             words(14., 20.)
-                .mt(px(10.))
+                .down(10.)
                 .text_color(rgb(MUTED))
                 .line_clamp(4)
                 .text_ellipsis()
@@ -336,6 +337,7 @@ fn failed(message: String, view: &BrowsePage, a: &Desktop, cx: &Context<Player>)
     let query = view.query.clone();
     let button = |id: &'static str, label: &'static str| {
         words(14., 20.)
+            .boxed()
             .id(id)
             .role(Role::Button)
             .aria_label(label)

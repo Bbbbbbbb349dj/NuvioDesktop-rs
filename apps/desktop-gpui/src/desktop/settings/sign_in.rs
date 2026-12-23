@@ -1,6 +1,6 @@
 //! The sheets that sign in to a media server (`ServerSignInSheet.svelte`, `PlexSignInSheet.svelte`,
 //! `SiloSignInSheet.svelte`).
-use super::controls::{Dialog, Row, divider, fill, line_of, outlined, say, words};
+use super::controls::{Dialog, Row, divider, fill, line, outlined, say, words};
 use super::*;
 use crate::{
     locale_format::Arg,
@@ -262,6 +262,7 @@ fn header(title: impl Into<SharedString>, about: impl Into<SharedString>) -> Any
         )
         .child(
             words(14., 20.)
+                .boxed()
                 .min_h(px(20.))
                 .text_color(rgb(dialog::TEXT_SECONDARY))
                 .child(about.into()),
@@ -273,7 +274,7 @@ fn space(height: f32) -> AnyElement {
 }
 /// `SignInErrorText`.
 fn wrong(why: Option<&'static str>) -> Option<AnyElement> {
-    let text = words(12., 16.).pt(px(10.)).text_color(rgb(dialog::DANGER));
+    let text = words(12., 16.).down(10.).text_color(rgb(dialog::DANGER));
     Some(text.child(why?).into_any_element())
 }
 /// `SignInStatusLine`.
@@ -311,6 +312,7 @@ pub(super) fn primary(
     };
     let turning = busy.map(|_| toast::indicator_in(ink, "sign-in-busy", 16., Duration::ZERO));
     words(14., 20.)
+        .boxed()
         .id(id)
         .role(Role::Button)
         .aria_label(text)
@@ -348,12 +350,13 @@ fn quiet(
 ) -> AnyElement {
     let accent = shell::colors(a).secondary.to_rgb_u32();
     words(14., 20.)
+        .boxed()
         .id(id)
         .role(Role::Button)
         .aria_label(text)
         .flex_none()
         .w_full()
-        .mt(px(8.))
+        .down(8.)
         .min_h(px(40.))
         .flex()
         .items_center()
@@ -395,7 +398,7 @@ fn code_card(
         .aria_label(shown.to_owned())
         .flex_none()
         .w_full()
-        .py(px(18.))
+        .around(18.)
         .flex()
         .justify_center()
         .gap(px(apart * dialog::SCALE))
@@ -422,14 +425,17 @@ fn code_card(
 }
 /// `SignInPicker`.
 fn picker(rows: Vec<Row>, a: &Desktop, cx: &Context<Player>) -> AnyElement {
+    let last = rows.len().saturating_sub(1);
     let rows = rows.into_iter().enumerate();
     div()
         .w_full()
         .rounded(px(16.))
         .bg(rgb(shell::colors(a).background_card.to_rgb_u32()))
         .children(rows.map(|(i, row)| {
-            let line = divider().ml(px(16.)).mr(px(16.));
-            div().when(i > 0, |s| s.child(line)).child(line_of(row, a, cx))
+            let between = divider().ml(px(16.)).mr(px(16.));
+            div()
+                .when(i > 0, |s| s.child(between))
+                .child(line(row, i == 0, i == last, a, cx))
         }))
         .into_any_element()
 }
@@ -538,7 +544,7 @@ fn form(
         fields.into_any_element(),
     ];
     parts.extend(error.map(|error| {
-        let text = words(12., 16.).pt(px(10.)).text_color(rgb(dialog::DANGER));
+        let text = words(12., 16.).down(10.).text_color(rgb(dialog::DANGER));
         text.child(error).into_any_element()
     }));
     parts.push(space(20.));

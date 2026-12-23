@@ -339,12 +339,11 @@ fn grid(a: &Desktop, columns: usize, cell: f32, add: bool, cx: &Context<Player>)
     };
     let caption = |name: String, active: bool| {
         div()
-            .mt(px(6.))
             .w_full()
             .text_center()
             .line_clamp(2)
-            .text_size(px(SMALL))
-            .line_height(px(17.28))
+            .lines(SMALL, 17.28)
+            .down(6.)
             .font_weight(if active {
                 FontWeight::SEMIBOLD
             } else {
@@ -572,8 +571,10 @@ fn pin_entry(pin: &Pin, place: Place, a: &Desktop, cx: &Context<Player>) -> Div 
                     .mt(px(if narrow { 6. } else { 8. }))
                     .text_center()
                     .text_color(rgb(DANGER))
-                    .text_size(px(if narrow { SMALL } else { 14.04 }))
-                    .line_height(px(if narrow { 17.28 } else { 19.44 }))
+                    .lines(
+                        if narrow { SMALL } else { 14.04 },
+                        if narrow { 17.28 } else { 19.44 },
+                    )
                     .child(error),
             )
         })

@@ -37,6 +37,9 @@ const WIDE_EDGE: u32 = 1920;
 const PENDING: usize = 16;
 /// How many are decoded at a time, which takes a processor core and the whole picture's memory.
 static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+/// The logos of titles do not stand behind the posters: there are few, and the page is empty where
+/// they go.
+static LOGOS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 /// An address, the edge of the square its picture fits in, and whether it is blurred.
 type Key = (String, u32, bool);
 /// Instead of an edge: the picture is made for one place on screen, as wide and as tall as the rest of
@@ -341,6 +344,9 @@ impl Artwork {
         Some(i32::from(size.width) as f32 / i32::from(size.height).max(1) as f32)
     }
     fn lookup(&self, key: Key, cache: &ImageCache, cx: &mut App) -> Option<Arc<RenderImage>> {
+        self.look_for(key, false, cache, cx)
+    }
+    fn look_for(&self, key: Key, logo: bool, cache: &ImageCache, cx: &mut App) -> Option<Arc<RenderImage>> {
         let mut state = self.0.borrow_mut();
         if let Some(i) = state.ready.iter().position(|e| e.key == key) {
             let mut entry = state.ready.remove(i)?;
@@ -349,7 +355,7 @@ impl Artwork {
             state.ready.push_back(entry);
             return image;
         }
-        if state.pending.len() >= PENDING || !state.pending.insert(key.clone()) {
+        if state.pending.len() >= PENDING && !logo || !state.pending.insert(key.clone()) {
             return None;
         }
         let cache = cache.clone();
@@ -357,7 +363,8 @@ impl Artwork {
         let jobkey = key.clone();
         let job = rt().spawn(async move {
             let file = cache.get(&jobkey.0).await.ok()?;
-            let _turn = DECODERS.acquire().await.ok()?;
+            let turns = if logo { &LOGOS } else { &DECODERS };
+            let _turn = turns.acquire().await.ok()?;
             tokio::task::spawn_blocking(move || decode(file.bytes, jobkey.1, jobkey.2))
                 .await
                 .ok()
@@ -445,7 +452,16 @@ impl Artwork {
     }
 
     pub(super) fn spoiler_panel(&self, cache: ImageCache, url: String, edge: u32, radius: f32) -> Canvas<()> {
-        self.fitted_variant(cache, url, edge, px(radius).into(), ObjectFit::Cover, true)
+        self.spoiler_corners(cache, url, edge, px(radius).into())
+    }
+    pub(super) fn spoiler_corners(
+        &self,
+        cache: ImageCache,
+        url: String,
+        edge: u32,
+        corners: gpui::Corners<gpui::Pixels>,
+    ) -> Canvas<()> {
+        self.fitted_variant(cache, url, edge, corners, ObjectFit::Cover, true)
     }
 
     fn fitted_variant(
@@ -558,7 +574,7 @@ impl Artwork {
                     return;
                 }
                 let key = (url.clone(), edge, false);
-                let Some(still) = state.lookup(key.clone(), &cache, cx) else {
+                let Some(still) = state.look_for(key.clone(), true, &cache, cx) else {
                     return;
                 };
                 let scale = window.scale_factor();
@@ -596,7 +612,7 @@ impl Artwork {
             let busy = || state.pending.iter().any(|key| key.0 == url && key.1 & PLACE != 0);
             state.ready.iter().any(|e| e.key == key) || !busy()
         };
-        if ask && let Some(image) = self.lookup(key, cache, cx) {
+        if ask && let Some(image) = self.look_for(key, true, cache, cx) {
             return Some((image, true));
         }
         let mut state = self.0.borrow_mut();
@@ -614,6 +630,18 @@ impl Artwork {
             |_, _, _| (),
             move |_, (), _, cx| {
                 state.lookup((url, edge, false), &cache, cx);
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+    /// The same for the logo of a title.
+    pub(super) fn prepare_logo(&self, cache: ImageCache, url: String, edge: u32) -> Canvas<()> {
+        let state = self.clone();
+        canvas(
+            |_, _, _| (),
+            move |_, (), _, cx| {
+                state.look_for((url, edge, false), true, &cache, cx);
             },
         )
         .absolute()

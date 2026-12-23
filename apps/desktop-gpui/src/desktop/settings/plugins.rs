@@ -337,7 +337,7 @@ pub(super) fn screen(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         surface_card(a)
             .children(title.map(|title| {
                 words(18., 24.)
-                    .mb(px(8.))
+                    .under(8.)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(say(cx, title))
             }))
@@ -492,7 +492,7 @@ fn add(ui: &Ui, a: &Desktop, cx: &Context<Player>) -> Div {
         .child(button.mt(px(16.)))
         .children(ui.message.clone().map(|message| {
             words(14., 20.)
-                .mt(px(12.))
+                .down(12.)
                 .text_color(rgb(dialog::MUTED))
                 .child(message)
         }))
@@ -552,11 +552,11 @@ fn repository(
         )
         .children(version.map(|version| {
             let version = fill(cx, "plugins_repo_version", &[Arg::Text(version)]);
-            words(15., 22.).mt(px(6.)).text_color(muted).child(version)
+            words(15., 22.).down(6.).text_color(muted).child(version)
         }))
         .child(
             words(14., 20.)
-                .mt(px(8.))
+                .down(8.)
                 .line_clamp(2)
                 .text_color(muted)
                 .child(address.clone()),
@@ -575,7 +575,7 @@ fn repository(
     );
     let error = one.error_message.as_ref().map(|error| {
         words(14., 20.)
-            .mt(px(10.))
+            .down(10.)
             .text_color(rgb(dialog::DANGER))
             .child(worded(error, cx))
     });
@@ -639,7 +639,7 @@ fn provider(one: &PluginScraper, repository: Option<&str>, a: &Desktop, cx: &Con
         .into_any_element()
     } else {
         let id = format!("plugin-on-{id}").into();
-        controls::switch(&id, on, false, a, cx).into_any_element()
+        controls::switch(&id, on, false, controls::OUTLINE, a, cx).into_any_element()
     };
     let mut said = vec![
         one.supported_types.join(" | "),
@@ -672,10 +672,11 @@ fn provider(one: &PluginScraper, repository: Option<&str>, a: &Desktop, cx: &Con
     let id = one.id.clone();
     let colors = shell::colors(a);
     let test = words(14., 20.)
+        .boxed()
         .id(ElementId::Name(format!("plugin-test-{id}").into()))
         .role(Role::Button)
         .aria_label(format!("{}: {}", say(cx, text), one.name))
-        .mt(px(12.))
+        .down(12.)
         .h(px(36.))
         .px(px(14.))
         .flex()
@@ -726,7 +727,7 @@ fn provider(one: &PluginScraper, repository: Option<&str>, a: &Desktop, cx: &Con
         };
         div()
             .child(rule().mt(px(12.)))
-            .child(words(16., 24.).mt(px(12.)).mb(px(8.)).child(count(
+            .child(words(16., 24.).down(12.).under(8.).child(count(
                 cx,
                 "plugins_test_results_count",
                 found.len(),
@@ -762,6 +763,7 @@ fn settings_dialog(a: &Desktop, cx: &Context<Player>) -> Dialog {
     let button = |id: &'static str, key: &str, accent: bool| {
         let colors = shell::colors(a);
         words(14., 20.)
+            .boxed()
             .id(id)
             .role(Role::Button)
             .aria_label(say(cx, key))
@@ -822,7 +824,7 @@ fn described_field(
     let group = div().flex_none().flex().flex_col().gap(px(4.));
     match (field.kind(), place) {
         ("header", _) => words(16., 24.)
-            .mt(px(8.))
+            .down(8.)
             .text_color(rgb(shell::colors(a).secondary.to_rgb_u32()))
             .font_weight(FontWeight::SEMIBOLD)
             .child(label)
@@ -867,6 +869,7 @@ fn described_field(
             let open = configured.open == Some(at);
             let arrow = svg().path("material:arrowDownward").size(px(20.));
             let button = words(15., 22.)
+                .boxed()
                 .id(("plugin-select", at))
                 .role(Role::Button)
                 .aria_label(format!("{label}: {shown}"))
@@ -911,7 +914,7 @@ fn described_field(
             let about = about.map(|about| {
                 words(14., 20.)
                     .pr(px(68.))
-                    .mt(px(-11.))
+                    .down(-11.)
                     .text_color(rgb(dialog::MUTED))
                     .child(about)
             });
@@ -931,7 +934,7 @@ fn options(at: usize, field: &Described, chosen: &str, a: &Desktop, cx: &Context
             .aria_selected(option.value == chosen)
             .flex_none()
             .px(px(12.))
-            .py(px(10.))
+            .around(10.)
             .rounded(px(10.))
             .when(option.value == chosen, |s| s.bg(rgba(0xffffff14)))
             .hover(|s| s.bg(rgba(0xffffff14)))

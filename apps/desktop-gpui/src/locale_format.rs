@@ -134,6 +134,32 @@ pub(crate) fn short_release_date(cx: &App, raw: &str, today: &str) -> String {
     }
 }
 
+/// `formatCompactReleaseDate`: `d MMM y`.
+pub(crate) fn compact_release_date(cx: &App, raw: &str) -> String {
+    short_release_date(cx, raw, "")
+}
+
+/// `localizedEpisodeTitle`: `Episode 4` is no title, so its word follows the language.
+pub(crate) fn episode_name(cx: &App, title: &str, episode: Option<i32>) -> String {
+    let title = title.trim();
+    let number = title
+        .get(..7)
+        .filter(|word| word.eq_ignore_ascii_case("episode"))
+        .and_then(|_| title[7..].trim().parse::<i32>().ok())
+        .map(|number| {
+            if number > 0 {
+                number
+            } else {
+                episode.unwrap_or(number)
+            }
+        });
+    let word = |number| {
+        let word = crate::locale::tr(cx, "streams_episode_fallback_title", "Episode");
+        format!("{word} {number}")
+    };
+    number.map_or_else(|| title.to_owned(), word)
+}
+
 /// A text with one form for a single thing and another for the rest. The dictionaries keep both
 /// under one key, and `build.rs` splits them.
 pub(crate) fn plural(cx: &App, keys: [&str; 2], english: [&'static str; 2], count: i32) -> String {
@@ -146,6 +172,10 @@ pub(crate) fn runtime(cx: &App, raw: &str) -> Option<String> {
     let Some(minutes) = nuvio_core::meta::parse_runtime_minutes(Some(raw)) else {
         return Some(raw.to_owned());
     };
+    runtime_minutes(cx, minutes)
+}
+/// `formatRuntimeFromMinutes`.
+pub(crate) fn runtime_minutes(cx: &App, minutes: i32) -> Option<String> {
     let (hours, minutes) = (minutes / 60, minutes % 60);
     Some(match (hours, minutes) {
         (0, 0) => return None,
