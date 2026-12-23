@@ -323,7 +323,16 @@ pub(super) fn overlay(a: &Desktop, window: &Window, cx: &Context<Player>) -> Opt
         Step::Connect => {
             let checking = choice.checking.is_some();
             let label = say(cx, "server_connect_url_placeholder");
-            let field = text_field::input(ADDRESS, "server-url", label, a, cx);
+            let field = text_field::input(ADDRESS, "server-url", label, a, cx)
+                .max_w_full()
+                .px(px(11.))
+                .py(px(11.))
+                .rounded(px(14.))
+                .border_color(rgba(0))
+                .bg(rgba(0xffffff0f))
+                .text_size(px(16. * dialog::SCALE))
+                .line_height(px(20. * dialog::SCALE))
+                .aria_label("Backend URL");
             let ready = !checking && !a.fields.get(ADDRESS).trim().is_empty();
             let check = if checking {
                 "server_connect_checking"
@@ -331,14 +340,7 @@ pub(super) fn overlay(a: &Desktop, window: &Window, cx: &Context<Player>) -> Opt
                 "server_connect_action"
             };
             body = body
-                .child(
-                    words(16., 20.)
-                        .p(px(12.))
-                        .rounded(px(14.))
-                        .bg(rgba(0xffffff0f))
-                        .when(checking, |field| field.opacity(0.45))
-                        .child(field),
-                )
+                .child(field.when(checking, |field| field.opacity(0.45)))
                 .child(action(
                     "server-check",
                     say(cx, check),

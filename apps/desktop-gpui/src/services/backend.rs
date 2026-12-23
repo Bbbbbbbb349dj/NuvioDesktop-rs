@@ -128,23 +128,18 @@ impl Host {
         if server.is_some() && !DESKTOP.custom_server_connections_enabled {
             return Err("Custom server connections are disabled.".into());
         }
-        // What the last account had running may hold it for another moment.
-        for _ in 0..40 {
-            if Arc::strong_count(accounts) == 1 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        let open = Arc::get_mut(accounts).ok_or_else(restart)?;
         let next = server.as_ref().unwrap_or(&servers.official);
-        let switched = open.switch(next, &servers.preferences, server.is_some());
-        switched.map_err(|error| {
+        let switched = accounts
+            .switched(next, &servers.preferences, server.is_some())
+            .await;
+        let switched = switched.map_err(|error| {
             marker(match error {
                 AuthError::ActiveSession => "server_error_session_clear",
                 AuthError::Storage => "server_error_save",
                 _ => "server_error_restart",
             })
         })?;
+        *accounts = Arc::new(switched);
         *servers.custom.lock().unwrap_or_else(PoisonError::into_inner) = server;
         Ok(())
     }
@@ -247,6 +242,10 @@ mod tests {
             Host::Cloud(accounts, servers) => (accounts.supports_configured_device_link(), servers.custom()),
             Host::Local(_) => unreachable!(),
         };
+        // Something of the last account may still be around.
+        let Host::Cloud(before, _) = host.clone() else {
+            unreachable!()
+        };
         host.switch(Some(own.clone())).await.unwrap();
         assert_eq!(at(&host), (false, Some("https://own.invalid".into())));
         // It is the one of the next start as well.
@@ -264,6 +263,7 @@ mod tests {
         let Host::Cloud(accounts, _) = &host else {
             unreachable!()
         };
+        assert!(before.current_user().await.is_none());
         accounts.sign_out().await.unwrap();
         host.switch(None).await.unwrap();
         assert_eq!(at(&host), (true, None));

@@ -102,7 +102,7 @@ pub struct Accounts {
     /// The refresh token of a stored session that was ended at startup because this server
     /// cannot restore it (`lifecycle::Loaded::Stale`), dropped by the first `refresh_if_due`.
     stale_credential: std::sync::Mutex<Option<Arc<dyn Vault>>>,
-    _lock: Option<std::fs::File>,
+    _lock: Option<Arc<std::fs::File>>,
 }
 
 /// Synthetic session for offscreen app verification only. The caller cannot supply a
@@ -186,7 +186,7 @@ impl Accounts {
         }
         .map_err(|_| AuthError::Storage)?;
         let mut accounts = Self::new(endpoint, api_key, database)?;
-        accounts._lock = Some(lock);
+        accounts._lock = Some(Arc::new(lock));
         Ok(accounts)
     }
 

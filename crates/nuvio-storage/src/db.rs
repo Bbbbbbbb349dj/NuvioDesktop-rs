@@ -305,6 +305,14 @@ impl Database {
         Ok(count)
     }
 
+    /// Another handle that can do what this one can.
+    pub fn same_handle(&self) -> Self {
+        Self {
+            scope: self.scope,
+            ..self.session_handle()
+        }
+    }
+
     pub fn session_handle(&self) -> Self {
         Self {
             conn: self.conn.clone(),
