@@ -47,7 +47,6 @@ fn real_desktop_explicit_cloud_file_playback() {
             let url = url::Url::parse(&format!("http://127.0.0.1{target}")).unwrap();
             let mut token = String::new();
             let mut range = None;
-            let mut if_match = None;
             let mut unrelated_headers = false;
             loop {
                 let mut header = String::new();
@@ -57,7 +56,6 @@ fn real_desktop_explicit_cloud_file_playback() {
                 if let Some((name, value)) = header.split_once(':') {
                     match name.to_ascii_lowercase().as_str() {
                         "authorization" => token = value.trim().into(),
-                        "if-match" => if_match = Some(value.trim().to_owned()),
                         "range" => range = value.trim().strip_prefix("bytes=").map(str::to_owned),
                         "cookie" | "referer" => unrelated_headers = true,
                         _ => {}
@@ -102,8 +100,7 @@ fn real_desktop_explicit_cloud_file_playback() {
                 );
                 resolved.fetch_add(1, Ordering::Relaxed);
                 let link = match behavior.load(Ordering::Acquire) {
-                    1 => format!("{origin}/redirect"),
-                    2 => format!("{origin}/media.mp4?token={TORBOX_TOKEN}"),
+                    1 => String::new(),
                     _ => format!("{origin}/media.mp4?signature=synthetic-media-capability"),
                 };
                 let body = serde_json::json!({"success":true,"data":link}).to_string();
@@ -112,20 +109,10 @@ fn real_desktop_explicit_cloud_file_playback() {
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
-            } else if url.path() == "/redirect" {
-                assert!(token.is_empty());
-                let _ = write!(
-                    socket,
-                    "HTTP/1.1 302 Found\r\nLocation: {origin}/media.mp4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                );
             } else if url.path() == "/media.mp4" {
                 assert!(token.is_empty() && !unrelated_headers);
                 assert_eq!(url.query(), Some("signature=synthetic-media-capability"));
                 media_count.fetch_add(1, Ordering::Relaxed);
-                // Admission can be repeated after an inventory refresh, but decoder
-                // requests must be conditional on this fixture representation.
-                let is_probe = range.as_deref() == Some("0-1048575") && if_match.is_none();
-                assert!(is_probe || if_match.as_deref() == Some(r#""fixture-mp4-v1""#));
                 let parsed = range
                     .as_deref()
                     .and_then(|r| r.split_once('-'))
@@ -222,16 +209,15 @@ fn real_desktop_explicit_cloud_file_playback() {
         assert!(item.playback_ticket(1).is_none());
         item.playback_ticket(0).unwrap()
     });
-    assert!(rt().block_on(ticket.clone().open(other)).is_err());
+    assert!(rt().block_on(ticket.clone().open(other)).is_none());
     assert_eq!(resolutions.load(Ordering::Acquire), 0);
     assert_eq!(reads.load(Ordering::Acquire), 0);
-    for failure in [1, 2] {
-        mode.store(failure, Ordering::Release);
-        click(&mut app, win, "playback-proof-result");
-        wait(&mut app, win, |v| !v.app().loading && v.app().notice.is_some());
-        assert_eq!(resolutions.load(Ordering::Acquire), failure);
-        assert_eq!(reads.load(Ordering::Acquire), 0);
-    }
+    // The account gives no link.
+    mode.store(1, Ordering::Release);
+    click(&mut app, win, "playback-proof-result");
+    wait(&mut app, win, |v| !v.app().loading && v.app().notice.is_some());
+    assert_eq!(resolutions.load(Ordering::Acquire), 1);
+    assert_eq!(reads.load(Ordering::Acquire), 0);
     mode.store(0, Ordering::Release);
     click(&mut app, win, "playback-proof-result");
     wait(&mut app, win, |v| {
@@ -241,8 +227,8 @@ fn real_desktop_explicit_cloud_file_playback() {
     wait(&mut app, win, |v| {
         v.output.frame.is_some() && v.output.playback.position_ms > time + 250
     });
-    assert_eq!(resolutions.load(Ordering::Acquire), 3);
-    assert!(reads.load(Ordering::Acquire) >= 2); // preflight plus actual decoder
+    assert_eq!(resolutions.load(Ordering::Acquire), 2);
+    assert!(reads.load(Ordering::Acquire) >= 1);
     keys(&mut app, win, &["escape"]);
     wait(&mut app, win, |v| v.commands.is_none());
     action(&mut app, win, |v, _| {
@@ -252,8 +238,38 @@ fn real_desktop_explicit_cloud_file_playback() {
         assert_eq!(cloud.kind, Some(Kind::Torrent));
         assert_eq!(a.fields.cloud_library_search, "Playback proof");
     });
-    // Premiumize's existing signed-listed-link contract works without calling requestdl
-    // or forwarding its profile key. The same receipt is revoked even while a lease exists.
+    // It is kept as watched, and Continue Watching finds the file again.
+    let video = "torbox:Torrent:11:2";
+    let kept = |data: &crate::services::Data| {
+        let progress = data.shown_progress().unwrap();
+        progress.into_iter().find(|entry| entry.video_id == video)
+    };
+    let start = Instant::now();
+    while kept(&data).is_none() {
+        assert!(start.elapsed() < Duration::from_secs(5), "nothing was kept");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let entry = kept(&data).unwrap();
+    assert_eq!(entry.parent_meta_type, "cloud");
+    assert_eq!(entry.parent_meta_id, "torbox:Torrent:11");
+    assert!(
+        rt().block_on(data.cloud_target("premiumize:File:1", "premiumize:File:1:2", None))
+            .is_ok_and(|found| matches!(
+                found,
+                crate::services::cloud_library::CloudTarget::NotConnected(Some("Premiumize"))
+            ))
+    );
+    action(&mut app, win, |v, cx| {
+        let item = entry.to_continue_watching_item();
+        v.continue_cloud_file(item, true, cx);
+    });
+    wait(&mut app, win, |v| {
+        v.commands.is_some() && v.output.frame.is_some()
+    });
+    assert_eq!(resolutions.load(Ordering::Acquire), 3);
+    keys(&mut app, win, &["escape"]);
+    wait(&mut app, win, |v| v.commands.is_none());
+    // Premiumize lists the links itself. Signing out takes both away.
     db.set_setting(&premium_key, PREMIUMIZE_TOKEN).unwrap();
     let origins = CloudListingOrigins::literal_loopback(&fixture.origin).unwrap();
     let allowed = fixture.origin.clone();
@@ -267,23 +283,18 @@ fn real_desktop_explicit_cloud_file_playback() {
     let pm_ticket = premium.items[0].playback_ticket(0).unwrap();
     let pm_media = rt().block_on(pm_ticket.clone().open(data.clone())).unwrap();
     assert_eq!(resolutions.load(Ordering::Acquire), 3);
-    let loopback = url::Url::parse(pm_media.relay.url()).unwrap();
-    let local_address = (loopback.host_str().unwrap(), loopback.port().unwrap());
-    assert!(std::net::TcpStream::connect(local_address).is_ok());
+    assert!(
+        pm_media
+            .url
+            .ends_with("/media.mp4?signature=synthetic-media-capability")
+    );
+    assert_eq!(
+        pm_media.session.video_id,
+        "premiumize:File:prem-file-01:prem-file-01"
+    );
     // The same scope invalidation used by account sign-out is local, with no identity provider.
     db.replace_session("different-fixture-owner", true).unwrap();
-    assert!(rt().block_on(ticket.open(data.clone())).is_err());
-    assert!(rt().block_on(pm_ticket.open(data)).is_err());
-    let start = Instant::now();
-    loop {
-        if std::net::TcpStream::connect(local_address).is_err() {
-            break;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(3),
-            "Sign-out did not revoke the decoder relay"
-        );
-        std::thread::sleep(Duration::from_millis(30));
-    }
+    assert!(rt().block_on(ticket.open(data.clone())).is_none());
+    assert!(rt().block_on(pm_ticket.open(data)).is_none());
     assert_eq!(resolutions.load(Ordering::Acquire), 3);
 }

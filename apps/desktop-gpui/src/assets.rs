@@ -10,6 +10,8 @@ impl AssetSource for Assets {
             "episode-playlist-check" => {
                 Some(include_bytes!("../assets/series/playlist-add-check-circle.svg"))
             }
+            // `TORBOX_CLOUD_LIBRARY_POSTER_DATA_URL`.
+            "cloud-torbox" => Some(include_bytes!("../assets/cloud/torbox.svg")),
             "cw-icon-details" => Some(include_bytes!("../assets/continue/details.svg")),
             "cw-icon-manual" => Some(include_bytes!("../assets/continue/manual.svg")),
             "cw-icon-restart" => Some(include_bytes!("../assets/continue/restart.svg")),

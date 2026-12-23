@@ -98,6 +98,13 @@ impl Data {
         Ok(settings)
     }
 
+    /// A `tmdb:` title is found by its id with the key alone, also while details come from elsewhere
+    /// (`meta_open_id`, `tryFetchTmdbFallbackMeta`).
+    fn title_metadata(&self) -> Option<TmdbSettings> {
+        let settings = self.tmdb_settings().ok()?;
+        valid_api_key(settings.effective_api_key(bundled_key())).then_some(settings)
+    }
+
     /// The key and the language TMDB's lists are read with. They need the key only: the release
     /// shows them also while its details come from elsewhere.
     pub(super) fn tmdb_lists(&self) -> Result<(String, String)> {
@@ -230,7 +237,7 @@ impl Data {
         let Some(id_number) = tmdb_numeric_id(id).filter(|n| *n > 0) else {
             return id.into();
         };
-        let Ok(settings) = self.authorized_metadata() else {
+        let Some(settings) = self.title_metadata() else {
             return id.into();
         };
         tokio::time::timeout(
@@ -288,7 +295,7 @@ impl Data {
             return None;
         }
         tmdb_numeric_id(id).filter(|n| *n > 0)?;
-        let settings = self.authorized_metadata().ok()?;
+        let settings = self.title_metadata()?;
         tokio::time::timeout(
             ENRICH_TIME,
             self.metadata.0.fetch_standalone_meta(

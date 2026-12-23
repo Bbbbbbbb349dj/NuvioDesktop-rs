@@ -3,7 +3,10 @@
 use super::*;
 use crate::{
     locale::tr,
-    services::downloads::{self, Downloads, Seen},
+    services::{
+        self, Data, Result,
+        downloads::{self, Downloads, Seen},
+    },
 };
 use gpui::FocusHandle;
 use nuvio_core::{
@@ -323,54 +326,87 @@ impl Player {
             async move {
                 futures::future::join_all(writes).await;
                 let (path, session) = open.playback(&id)?;
-                let mut cfg = download_config(&path, &downloads::folder()?, d.resume(&session)?)?;
-                let prefs = d.native_playback_settings()?;
-                prefs.configure(&mut cfg);
-                let tracking = d.watch_playback(&session);
-                Ok((d, session, cfg, prefs, tracking))
+                let cfg = download_config(&path, &downloads::folder()?, d.resume(&session)?)?;
+                Ready::new(d, session, cfg)
             },
             cx,
-            |v, (d, s, cfg, prefs, tracking), cx| {
-                let title = s.title.clone();
-                let navigation = crate::desktop::playback_navigation::Preferences::from(&prefs);
-                let (interface, resize_mode) = (prefs.interface, prefs.resize_mode);
-                let start = (cfg.initial_position_ms, cfg.initial_progress_fraction);
-                let subtitles = d.play_subtitles(&cfg, Some((&s, &StreamItem::default())));
-                let tracks = crate::player::TrackPreferences::from_profile(prefs)
-                    .with_subtitles(subtitles)
-                    .with_video_delay(d.db.clone(), d.profile, &s.video_id);
-                v.open_config_with_tracks(cfg, title, tracks, resize_mode, cx);
-                v.interface = interface;
-                v.app().playback_navigation.preferences = navigation;
-                if v.commands.is_some() {
-                    v.find_segments(&s, start.0, start.1, cx);
-                    v.find_warnings(&s, cx);
-                    let (tx, mut rx) = tokio::sync::watch::channel(None);
-                    let writer = rt().spawn(async move {
-                        while rx.changed().await.is_ok() {
-                            let sample = rx.borrow_and_update().clone();
-                            if let Some(p) = sample
-                                && d.record(&s, &p).is_err()
-                            {
-                                eprintln!("Nuvio could not save offline playback progress.");
-                            }
-                        }
-                    });
-                    v.app().active = Some(ActivePlayback {
-                        writer,
-                        sink: tx,
-                        tracking: Some(tracking),
-                        last: Instant::now(),
-                        paused: false,
-                        _torrent: None,
-                        usenet: None,
-                        usenet_started: false,
-                        elsewhere: None,
-                        _server: None,
-                    });
-                }
-            },
+            Self::play_ready,
         );
+    }
+
+    pub(super) fn play_ready(&mut self, ready: Ready, cx: &mut Context<Self>) {
+        let Ready {
+            data,
+            session,
+            cfg,
+            prefs,
+            tracking,
+        } = ready;
+        let navigation = crate::desktop::playback_navigation::Preferences::from(&prefs);
+        let (interface, resize_mode) = (prefs.interface, prefs.resize_mode);
+        let start = (cfg.initial_position_ms, cfg.initial_progress_fraction);
+        let subtitles = data.play_subtitles(&cfg, Some((&session, &StreamItem::default())));
+        let tracks = crate::player::TrackPreferences::from_profile(prefs)
+            .with_subtitles(subtitles)
+            .with_video_delay(data.db.clone(), data.profile, &session.video_id);
+        self.open_config_with_tracks(cfg, session.title.clone(), tracks, resize_mode, cx);
+        self.interface = interface;
+        self.app().playback_navigation.preferences = navigation;
+        if self.commands.is_none() {
+            return;
+        }
+        self.find_segments(&session, start.0, start.1, cx);
+        self.find_warnings(&session, cx);
+        let (sink, mut samples) = tokio::sync::watch::channel(None);
+        let writer = rt().spawn(async move {
+            while samples.changed().await.is_ok() {
+                let sample = samples.borrow_and_update().clone();
+                if let Some(progress) = sample
+                    && data.record(&session, &progress).is_err()
+                {
+                    eprintln!("Nuvio could not save the playback progress.");
+                }
+            }
+        });
+        self.app().active = Some(ActivePlayback {
+            writer,
+            sink,
+            tracking: Some(tracking),
+            last: Instant::now(),
+            paused: false,
+            _torrent: None,
+            usenet: None,
+            usenet_started: false,
+            elsewhere: None,
+            _server: None,
+        });
+    }
+}
+
+/// A file with no addon behind it, ready to play: a download, or one from the cloud.
+pub(super) struct Ready {
+    data: Data,
+    session: nuvio_trackers::WatchProgressPlaybackSession,
+    cfg: nuvio_core::PlayerInitConfig,
+    prefs: crate::services::settings::PlaybackPreferences,
+    tracking: services::tracking::Watching,
+}
+impl Ready {
+    pub(super) fn new(
+        data: Data,
+        session: nuvio_trackers::WatchProgressPlaybackSession,
+        mut cfg: nuvio_core::PlayerInitConfig,
+    ) -> Result<Self> {
+        let prefs = data.native_playback_settings()?;
+        prefs.configure(&mut cfg);
+        let tracking = data.watch_playback(&session);
+        Ok(Self {
+            data,
+            session,
+            cfg,
+            prefs,
+            tracking,
+        })
     }
 }
 

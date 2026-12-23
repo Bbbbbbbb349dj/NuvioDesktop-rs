@@ -169,11 +169,8 @@ impl Player {
     }
 
     fn continue_from_home(&mut self, item: Item, cx: &mut Context<Self>) {
-        if item.parent_meta_type.eq_ignore_ascii_case("cloud") || item.parent_meta_id.starts_with("cloud:") {
-            self.app().notice =
-                Some("This cloud-library recording is not bound to a playable native account.".into());
-            cx.notify();
-            return;
+        if text::is_cloud(&item) {
+            return self.continue_cloud_file(item, false, cx);
         }
         let a = self.app();
         let click = a.home.continue_rows.prefs.click_action;
@@ -198,11 +195,8 @@ impl Player {
         by_hand: bool,
         cx: &mut Context<Self>,
     ) {
-        if item.parent_meta_type.eq_ignore_ascii_case("cloud") || item.parent_meta_id.starts_with("cloud:") {
-            self.app().notice =
-                Some("This cloud-library recording is not bound to a playable native account.".into());
-            cx.notify();
-            return;
+        if text::is_cloud(&item) {
+            return self.continue_cloud_file(item, restart, cx);
         }
         let Some(d) = self.app().data.clone() else { return };
         self.job(

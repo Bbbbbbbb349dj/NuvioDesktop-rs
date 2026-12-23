@@ -150,19 +150,27 @@ struct Picture {
     contained: bool,
 }
 impl Picture {
-    fn draw(&self, corners: gpui::Corners<Pixels>) -> gpui::Canvas<()> {
+    fn draw(&self, corners: gpui::Corners<Pixels>) -> AnyElement {
         let (cache, url) = (self.cache.clone(), self.url.clone());
+        // `cloudLibraryDisplayArtworkUrl`: this one comes with the app.
+        if self.contained && url == services::cloud_library::TORBOX_POSTER {
+            let logo = gpui::img("cloud-torbox")
+                .size_full()
+                .object_fit(ObjectFit::Contain);
+            return logo.into_any_element();
+        }
         if self.blurred {
-            return self
-                .artwork
-                .spoiler_panel(cache, url, 512, f32::from(corners.top_left));
+            let radius = f32::from(corners.top_left);
+            let panel = self.artwork.spoiler_panel(cache, url, 512, radius);
+            return panel.size_full().into_any_element();
         }
         let fit = if self.contained {
             ObjectFit::Contain
         } else {
             ObjectFit::Cover
         };
-        self.artwork.fitted_corners(cache, url, 512, corners, fit)
+        let picture = self.artwork.fitted_corners(cache, url, 512, corners, fit);
+        picture.size_full().into_any_element()
     }
 }
 
@@ -290,7 +298,8 @@ impl Face {
         let mut parts: Vec<AnyElement> = Vec::new();
         if let Some(picture) = &self.picture {
             let corners = px(self.radius * scale).into();
-            parts.push(picture.draw(corners).absolute().inset_0().into_any_element());
+            let place = div().absolute().inset_0().child(picture.draw(corners));
+            parts.push(place.into_any_element());
             parts.extend(self.fade(height, scale));
         }
         parts.extend(self.shuffle(m.inset, scale));
@@ -379,11 +388,7 @@ impl Face {
             .rounded_l(radius)
             .overflow_hidden()
             .bg(rgb(self.surface))
-            .children(
-                self.picture
-                    .as_ref()
-                    .map(|picture| picture.draw(corners).size_full()),
-            )
+            .children(self.picture.as_ref().map(|picture| picture.draw(corners)))
             .children(self.shuffle(8., scale));
         let head = div()
             .flex()
@@ -452,7 +457,8 @@ impl Face {
         let mut parts: Vec<AnyElement> = Vec::new();
         if let Some(picture) = &self.picture {
             let corners = px(self.radius * scale).into();
-            parts.push(picture.draw(corners).absolute().inset_0().into_any_element());
+            let place = div().absolute().inset_0().child(picture.draw(corners));
+            parts.push(place.into_any_element());
         }
         parts.extend(self.shuffle(8., scale));
         let badge = self.badge(self.layout.poster_badge, (6., 3.), 4., scale);

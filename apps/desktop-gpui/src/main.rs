@@ -323,7 +323,6 @@ struct Player {
     pip_locked: bool,
     subtitles_opened: hud::Opened,
     local_sync: desktop::caption_sync::LocalSync,
-    cloud_file_lease: Option<nuvio_engines::servers::relay::Lease>,
     restore_volume: f64,
     volume: player_volume::RememberedVolume,
     captions: Option<hud::caption_style::CaptionLook>,
@@ -459,7 +458,6 @@ impl Player {
             pip_locked: false,
             subtitles_opened: Default::default(),
             local_sync: Default::default(),
-            cloud_file_lease: None,
             restore_volume: 1.0,
             volume: player_volume::RememberedVolume::new(None),
             captions: None,
@@ -505,9 +503,6 @@ impl Player {
             self.cancel_hold_speed();
         }
         self.local_sync_readback(self.output.caption_result);
-        if self.output.error.is_some() {
-            self.cloud_file_lease = None;
-        }
         if self.output.error.is_some() && (self.pip.is_some() || self.opening_pip) {
             self.close_pip(cx);
         }
@@ -539,7 +534,6 @@ impl Player {
         self.clear_playback_panel();
         self.commands = None;
         self.release_surface(cx);
-        self.cloud_file_lease = None;
         self.landing_notice = None;
         self.control_notice = None;
         self.updates = None;

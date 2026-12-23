@@ -1,6 +1,9 @@
 //! The Cloud tab of the Library: what the connected accounts keep, and the files to play from it
 //! (`CloudLibraryRow`, `CloudLibraryFilePicker`).
-use super::saved::{PAD, icon, icon_button};
+use super::{
+    downloads::Ready,
+    saved::{PAD, icon, icon_button},
+};
 use crate::{
     desktop::{
         dropdown::{Dropdown, chip},
@@ -8,11 +11,15 @@ use crate::{
     },
     locale::tr,
     locale_format::{Arg, text},
-    services::cloud_library::{Availability, CloudFileTicket, Inventory, Item, Provider},
+    services::{
+        Data, Result,
+        cloud_library::{Availability, CloudFileTicket, CloudTarget, Inventory, Item, Provider},
+    },
 };
 use gpui::{Div, FontWeight, Role, div, prelude::*, px, relative, rgb, rgba, svg};
 use nuvio_engines::cloud_library::{CloudLibraryItemType as Kind, CloudListingOrigins};
 use nuvio_net::target_guard::LocalTargetGuard;
+use nuvio_trackers::ContinueWatchingItem;
 use std::rc::Rc;
 
 const TYPES: [Kind; 4] = [Kind::Torrent, Kind::Usenet, Kind::WebDownload, Kind::File];
@@ -83,6 +90,36 @@ fn playable(item: &Item) -> Vec<(usize, Arc<CloudFileTicket>)> {
     tickets.collect()
 }
 
+/// Where a cloud file starts.
+enum Start {
+    /// Where it was left, if it was watched before.
+    Kept,
+    At(i64, Option<f32>),
+    Over,
+}
+
+/// None when the service gives no link for it.
+async fn open(data: Data, ticket: Arc<CloudFileTicket>, start: Start) -> Result<Option<Ready>> {
+    let Some(media) = ticket.open(data.clone()).await else {
+        return Ok(None);
+    };
+    let (position, fraction) = match start {
+        Start::Kept => {
+            let kept = data.resume(&media.session)?;
+            (kept.position_ms.unwrap_or_default(), kept.progress_fraction)
+        }
+        Start::At(position, fraction) => (position, fraction),
+        Start::Over => (0, None),
+    };
+    let cfg = nuvio_core::PlayerInitConfig {
+        source_url: media.url,
+        initial_position_ms: position,
+        initial_progress_fraction: fraction,
+        ..Default::default()
+    };
+    Ready::new(data, media.session, cfg).map(Some)
+}
+
 impl Player {
     /// `ensureCloudLibraryLoaded`: what was read stays while the accounts are the same.
     pub(super) fn open_cloud_library(&mut self, cx: &mut Context<Self>) {
@@ -127,30 +164,63 @@ impl Player {
             return;
         }
         let Some(data) = a.data.clone() else { return };
-        let expected = ticket.clone();
-        self.job(async move { ticket.open(data).await }, cx, move |v, media, cx| {
-            let a = v.app();
-            if !matches!(a.page, Page::Section(Section::Library))
-                || !a.library_display.cloud_view.owns_ticket(&expected)
-                || a.data
-                    .as_ref()
-                    .is_none_or(|data| media.check_scope(data).is_err())
-            {
-                return;
-            }
-            let cfg = nuvio_core::PlayerInitConfig {
-                source_url: media.relay.url().into(),
-                // FFmpeg must not follow QuickTime data references or open local files.
-                lavf_options: Some(
-                    "enable_drefs=0,use_absolute_path=0,protocol_whitelist=%8%http,tcp".into(),
-                ),
-                ..Default::default()
+        self.job(open(data, ticket, Start::Kept), cx, Self::start_cloud_file);
+    }
+
+    fn start_cloud_file(&mut self, ready: Option<Ready>, cx: &mut Context<Self>) {
+        if let Some(ready) = ready {
+            return self.play_ready(ready, cx);
+        }
+        let failed = tr(cx, "cloud_library_play_failed", "Couldn't play this cloud file.");
+        self.app().notify(failed.into());
+        cx.notify();
+    }
+
+    /// `playCloudContinueWatching`.
+    pub(in crate::desktop) fn continue_cloud_file(
+        &mut self,
+        item: ContinueWatchingItem,
+        restart: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let a = self.app();
+        let Some(data) = a.data.clone() else { return };
+        let known = a.library_display.cloud_view.inventory.clone();
+        let find = async move {
+            let found = data
+                .cloud_target(&item.parent_meta_id, &item.video_id, known)
+                .await;
+            let ticket = match found.unwrap_or(CloudTarget::Missing) {
+                CloudTarget::Found(ticket) => ticket,
+                other => return Ok(Err(other)),
             };
-            v.open_config(cfg, media.title, cx);
-            if v.commands.is_some() {
-                // No dummy progress writer or title registration for private files.
-                v.cloud_file_lease = Some(media.relay);
-            }
+            let start = if restart {
+                Start::Over
+            } else {
+                Start::At(item.resume_position_ms, item.resume_progress_fraction)
+            };
+            Ok(Ok(open(data, ticket, start).await?))
+        };
+        self.job(find, cx, |v, found, cx| {
+            let why = match found {
+                Ok(ready) => return v.start_cloud_file(ready, cx),
+                Err(CloudTarget::Disabled) => {
+                    tr(cx, "cloud_library_play_disabled", "Cloud library is off.").to_owned()
+                }
+                Err(CloudTarget::NotConnected(Some(name))) => text(
+                    cx,
+                    "cloud_library_play_provider_not_connected",
+                    "%1$s is not connected.",
+                    &[Arg::Text(name)],
+                ),
+                Err(CloudTarget::NotConnected(None)) => {
+                    let english = "Cloud service is not connected.";
+                    tr(cx, "cloud_library_play_not_connected", english).to_owned()
+                }
+                Err(_) => return v.start_cloud_file(None, cx),
+            };
+            v.app().notify(why);
+            cx.notify();
         });
     }
 
