@@ -134,6 +134,7 @@ fn real_desktop_collection_rows_view_all_exact_source() {
                     "200 OK",
                     r#"{"metas":[{"id":"tt0000003","type":"movie","name":"More Drama"}]}"#,
                 ),
+                "/catalog/movie/beta/genre=Drama&skip=3.json" => ("200 OK", r#"{"metas":[]}"#),
                 "/meta/movie/tt0000003.json" => (
                     "200 OK",
                     r#"{"meta":{"id":"tt0000003","type":"movie","name":"More Drama"}}"#,
@@ -212,8 +213,8 @@ fn real_desktop_collection_rows_view_all_exact_source() {
     };
     assert!(paths.lock().unwrap().iter().all(|p| !p.contains("skip=")));
     action(&mut app, win, expand);
-    // The window has room for more, so the next page follows. It begins where the source said,
-    // without counting the title that is not out yet.
+    // The window has room for more, so the next pages follow until the source has no more. Each
+    // begins where the source said, without counting the title that is not out yet.
     app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
         .unwrap();
     wait(&mut app, win, expanded);
@@ -242,7 +243,10 @@ fn real_desktop_collection_rows_view_all_exact_source() {
             .filter(|p| p.contains("skip="))
             .map(String::as_str)
             .collect::<Vec<_>>(),
-        ["/catalog/movie/beta/genre=Drama&skip=2.json"]
+        [
+            "/catalog/movie/beta/genre=Drama&skip=2.json",
+            "/catalog/movie/beta/genre=Drama&skip=3.json",
+        ]
     );
     assert!(other.collections().unwrap().is_empty());
 }
