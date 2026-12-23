@@ -61,6 +61,12 @@ impl Switcher {
         self.pin = None;
         self.held = None;
     }
+    /// An inline list or popup and its pending input belong to the chrome that opened it.
+    pub(super) fn keep_visible(&mut self, visible: Option<Place>) {
+        if self.open.is_some() && self.open != visible {
+            self.close();
+        }
+    }
     /// Escape and Back leave the PIN first, then the list. Returns whether there was either.
     pub(super) fn step_back(&mut self) -> bool {
         if self.pin.take().is_some() {
@@ -89,7 +95,7 @@ impl Switcher {
     }
 }
 
-fn label(profile: &NuvioProfile, cx: &Context<Player>) -> String {
+pub(super) fn label(profile: &NuvioProfile, cx: &Context<Player>) -> String {
     if profile.name.trim().is_empty() {
         crate::locale_format::text(
             cx,
@@ -755,5 +761,72 @@ impl Player {
                 v.profile_ready(cx);
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod visibility_tests {
+    use super::*;
+
+    #[test]
+    fn visibility_keeps_current_draft_and_retires_hidden_switcher() {
+        for (opened, next) in [
+            (Place::Sidebar, Some(Place::TopBar)),
+            (Place::TopBar, Some(Place::Sidebar)),
+            (Place::Sidebar, None),
+            (Place::TopBar, None),
+        ] {
+            let profile = NuvioProfile {
+                profile_index: 2,
+                pin_enabled: true,
+                ..Default::default()
+            };
+            let mut s = Switcher::default();
+            s.profiles = vec![
+                NuvioProfile {
+                    profile_index: 1,
+                    ..Default::default()
+                },
+                profile.clone(),
+            ];
+            s.open(opened);
+            let epoch = s.epoch;
+            s.pin = Some(Pin {
+                profile,
+                digits: "12".into(),
+                error: Some("fixture".into()),
+                checking: true,
+            });
+            s.held = Some(2);
+
+            s.keep_visible(Some(opened));
+            assert!(s.shows(opened));
+            let draft = s.pin.as_ref().unwrap();
+            assert_eq!(draft.profile.profile_index, 2);
+            assert_eq!(draft.digits, "12");
+            assert_eq!(draft.error.as_deref(), Some("fixture"));
+            assert!(draft.checking);
+            assert_eq!(s.held, Some(2));
+            assert_eq!(s.epoch, epoch);
+
+            s.keep_visible(next);
+            assert!(!s.shows(Place::Sidebar) && !s.shows(Place::TopBar));
+            assert!(s.pin.is_none() && s.held.is_none());
+            assert_eq!(
+                s.profiles
+                    .iter()
+                    .map(|p| p.profile_index)
+                    .collect::<Vec<_>>(),
+                vec![1, 2]
+            );
+            assert!(!s.step_back());
+            // Reopening never resurrects the draft or admits an old verification epoch.
+            if let Some(place) = next {
+                s.open(place);
+                assert!(s.shows(place));
+                assert_ne!(s.epoch, epoch);
+                assert!(s.pin.is_none() && s.held.is_none());
+            }
+        }
     }
 }

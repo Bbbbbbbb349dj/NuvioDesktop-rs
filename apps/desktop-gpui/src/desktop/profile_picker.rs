@@ -72,15 +72,10 @@ fn action(
 }
 
 fn card(p: &NuvioProfile, editing: bool, a: &Desktop, cx: &Context<Player>) -> Stateful<Div> {
-    let n = if p.name.is_empty() {
-        format!("Profile {}", p.profile_index)
-    } else {
-        p.name.clone()
-    };
+    let n = super::profile_switcher::label(p, cx);
     let i = p.profile_index;
     let locked = p.pin_enabled;
     let (c, ground, picture) = super::profile_editor::face(p, 256, 50., a);
-    let initial = n.chars().next().unwrap_or('?').to_uppercase().collect::<String>();
     col()
         .id(("profile", i as usize))
         .role(Role::Button)
@@ -108,11 +103,22 @@ fn card(p: &NuvioProfile, editing: bool, a: &Desktop, cx: &Context<Player>) -> S
                     let circle = center().size(px(100.)).rounded_full().overflow_hidden();
                     match picture {
                         Some(picture) => circle.bg(rgb(ground)).child(picture),
-                        None => circle
-                            .border_2()
-                            .border_color(rgba(c << 8 | 102))
-                            .bg(rgba(c << 8 | 38))
-                            .child(text(initial, 41.04, 44., FontWeight::BOLD, c)),
+                        None => {
+                            let circle = circle
+                                .border_2()
+                                .border_color(rgba(c << 8 | 102))
+                                .bg(rgba(c << 8 | 38));
+                            match p.name.chars().next().filter(|_| !p.name.trim().is_empty()) {
+                                Some(initial) => circle.child(text(
+                                    initial.to_uppercase().collect(),
+                                    41.04,
+                                    44.,
+                                    FontWeight::BOLD,
+                                    c,
+                                )),
+                                None => circle.child(icon("material:roundedPerson", 46., c)),
+                            }
+                        }
                     }
                 })
                 .when(editing || locked, |card| {

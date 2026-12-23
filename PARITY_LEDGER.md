@@ -1,5 +1,7 @@
 # Parity Ledger
 
+Sidebar now falls back to TopBar below 768 logical dp, without changing the saved preference. The picker shares the switcher's blank-name fallback. [Release observations and component checks](docs/gpui/native-responsive-shell.md). The [separate registered add-on run](docs/gpui/native-account-sync/README.md#separate-registered-add-on-test-not-a-passing-result) stopped before its tests; account restoration is unverified.
+
 The installed Addons manager now uses the release's wide Settings drawer or compact standalone shell. Across seven viewports the three empty-state card bounds matched exactly; installed-card edges were within 2 px in matched detail crops. This is display/interaction work, not cloud add-on restoration. [Evidence](docs/gpui/native-addon-aspects.md).
 
 Sign-in and profile selection now follow the release's narrow-window geometry. Across seven matched real release/component viewports the sign-in primary was within 2 px, and the five-profile picker scrolls to Manage. Signed-in add-on restore is a **separate open functional defect**, not fixed by this UI milestone. [Measured results and boundaries](docs/gpui/native-account-aspects.md).

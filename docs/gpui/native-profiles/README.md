@@ -19,3 +19,5 @@ The account and its services run on the code of the release (`crates/nuvio-sync`
 On 2026-12-23 the Windows app was used with a made-up account server on this computer: choosing an avatar and a
 background, making and deleting a profile, setting a PIN, a wrong and a right one, and taking it away. No real account
 was used.
+
+The picker and the quick switcher share the same localized label for a blank name. A supplied picture wins over initials and the fallback person icon. [Isolated UI verification](../native-responsive-shell.md).

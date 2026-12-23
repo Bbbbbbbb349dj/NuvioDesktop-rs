@@ -36,6 +36,15 @@ pub(super) fn main_tab(p: &Page) -> Option<Section> {
         _ => None,
     }
 }
+mod navigation_policy;
+
+pub(super) fn uses_sidebar(a: &Desktop, outer_width: f32) -> bool {
+    navigation_policy::sidebar_for_width(
+        a.appearance.layout == nuvio_core::settings::DesktopNavigationLayout::Sidebar,
+        outer_width,
+    )
+}
+
 pub(super) fn reserved(a: &Desktop) -> f32 {
     if a.appearance.style == NavBarStyle::Expanded {
         192.

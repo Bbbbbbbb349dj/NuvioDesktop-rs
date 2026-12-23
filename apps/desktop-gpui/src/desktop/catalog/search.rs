@@ -502,7 +502,7 @@ fn title(a: &Desktop, cx: &Context<Player>) -> Div {
 }
 
 fn header(a: &Desktop, window: &Window, cx: &Context<Player>) -> Div {
-    let side = a.appearance.layout == nuvio_core::settings::DesktopNavigationLayout::Sidebar;
+    let side = shell::uses_sidebar(a, f32::from(window.viewport_size().width));
     let palette = shell::colors(a);
     let filled = !a.fields.search.is_empty();
     let (label, icon) = if window.is_fullscreen() {

@@ -65,6 +65,15 @@ impl Default for Bar {
     }
 }
 
+impl Bar {
+    /// The bar disappeared before mouse-up. Drop any pending long-press timer.
+    pub(super) fn cancel_hidden_press(&mut self) {
+        if self.press.take().is_some() {
+            self.jelly.get_mut().dragging = false;
+        }
+    }
+}
+
 fn icon_size(viewport: f32) -> f32 {
     if viewport < NARROW {
         26.
@@ -550,6 +559,19 @@ mod tests {
         assert!(expanded(NavBarStyle::Adaptive, false, true, false, false));
         assert!(!expanded(NavBarStyle::Compact, false, false, true, false));
         assert!(expanded(NavBarStyle::Expanded, true, true, false, false));
+    }
+    #[test]
+    fn disappearing_topbar_cancels_the_transient_press() {
+        let mut bar = Bar::default();
+        bar.jelly.get_mut().dragging = true;
+        bar.press = Some(Press {
+            at: Default::default(),
+            switching: false,
+            _hold: None,
+        });
+        bar.cancel_hidden_press();
+        assert!(bar.press.is_none());
+        assert!(!bar.jelly.get_mut().dragging);
     }
     #[test]
     fn the_glow_fades_out_at_its_reach() {
