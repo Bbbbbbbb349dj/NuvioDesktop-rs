@@ -8,7 +8,9 @@
 //! a document the account replaces as a whole (settings, keys, Home layout, collections) is read
 //! again before each send, so only what was changed here goes over it.
 //!
-//! Addons are not part of this yet.
+//! The dates of the calendar are exchanged by the release's own `calendar.rs`, which only gets the
+//! account while this runs.
+mod addons;
 mod documents;
 mod plugins;
 mod rows;
@@ -60,6 +62,7 @@ pub(crate) struct Pulled {
     pub home: bool,
     pub collections: bool,
     pub servers: bool,
+    pub addons: bool,
 }
 impl Pulled {
     pub(crate) fn and(self, more: Self) -> Self {
@@ -71,6 +74,7 @@ impl Pulled {
             home: self.home | more.home,
             collections: self.collections | more.collections,
             servers: self.servers | more.servers,
+            addons: self.addons | more.addons,
         }
     }
 }
@@ -180,6 +184,7 @@ struct Session {
     link: Link,
     settings: settings::Settings,
     credentials: settings::Credentials,
+    addons: addons::Addons,
     library: rows::Library,
     progress: rows::Progress,
     watched: rows::Watched,
@@ -210,6 +215,7 @@ impl Session {
         Ok(Self {
             settings: settings::Settings::open(&link)?,
             credentials: settings::Credentials::open(&link)?,
+            addons: addons::Addons::open(&link)?,
             library: Default::default(),
             progress: rows::Progress::open(&link)?,
             watched: rows::Watched::open(&link)?,
@@ -233,6 +239,7 @@ impl Session {
     fn ready(&self) -> bool {
         self.settings.ready
             && self.credentials.ready
+            && self.addons.ready
             && self.library.ready
             && self.progress.ready
             && self.watched.ready
@@ -294,6 +301,8 @@ impl Session {
         if !self.credentials.ready {
             result = note(result, "keys", self.credentials.sync(&self.link).await)?;
         }
+        // Before the Home layout, which is about their catalogs.
+        result = note(result, "addons", self.addons.first(&self.link).await)?;
         self.report();
         let link = &self.link;
         let (library, progress, watched, home, collections, plugins, servers) = tokio::join!(
@@ -383,6 +392,7 @@ impl Session {
         let link = &self.link;
         let mut result = note(Ok(()), "settings", self.settings.send(link).await)?;
         result = note(result, "keys", self.credentials.send(link).await)?;
+        result = note(result, "addons", self.addons.send(link).await)?;
         result = note(result, "library", self.library.send(link).await)?;
         result = note(result, "progress", self.progress.send(link).await)?;
         result = note(result, "watched history", self.watched.send(link).await)?;
@@ -403,6 +413,7 @@ impl Session {
             home: take(&mut self.home.changed),
             collections: take(&mut self.collections.changed),
             servers: take(&mut self.servers.changed),
+            addons: take(&mut self.addons.changed),
         };
         if pulled.library {
             // The saved marks on posters come from this read.
@@ -515,6 +526,8 @@ async fn run(
             return;
         }
     };
+    let link = &session.link;
+    let _calendar = link.data.tracking().share_calendar(link.accounts.clone());
     loop {
         let mut returned = false;
         let last = {

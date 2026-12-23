@@ -1,12 +1,13 @@
 //! The episodes of the followed series, day by day (`CalendarRepository`). The schedules are kept
 //! by the fallback app's `calendar.rs`, which answers in JSON.
-use crate::{Profile, calendar};
+use crate::{CalendarAccount, Profile, calendar};
 use futures::FutureExt;
+use nuvio_sync::Accounts;
 use nuvio_trackers::calendar::{
     CalendarDay, CalendarEntry, CalendarEpisode, CalendarMonth, CalendarUiState, CalendarViewMode,
 };
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,6 +107,12 @@ impl Profile {
     /// Each step is announced as `calendar-changed`.
     pub fn refresh_schedule(&self, only: Option<Vec<String>>) {
         let _ = calendar::calendar_refresh(self.app(), self.api(), only).now_or_never();
+    }
+    /// Lets each reading of the dates start with those the account has and end by sending the new
+    /// ones (`CalendarSync`), until the answer is dropped.
+    #[must_use = "the calendar loses the account at once"]
+    pub fn share_calendar(&self, accounts: Arc<Accounts>) -> CalendarAccount {
+        CalendarAccount::lend(self.app(), accounts)
     }
     /// The saved series whose first episode may be near and whose dates are due.
     pub fn due_premieres(&self) -> Vec<String> {

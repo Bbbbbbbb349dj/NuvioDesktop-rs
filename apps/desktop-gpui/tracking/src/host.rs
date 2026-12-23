@@ -164,20 +164,46 @@ impl Deref for ActiveApi {
     }
 }
 
-/// `Shell`: which profile is open.
+/// `Shell`: which profile is open, and the account that the calendar may use.
 #[derive(Default)]
-pub struct Shell(RwLock<Option<Arc<ApiState>>>);
+pub struct Shell {
+    open: RwLock<Option<Arc<ApiState>>>,
+    calendar: RwLock<Option<Arc<Accounts>>>,
+}
 impl Shell {
     pub fn active(&self) -> Option<Arc<ApiState>> {
-        self.0.read().unwrap_or_else(PoisonError::into_inner).clone()
+        self.open.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
     pub(crate) fn open(&self, api: Option<Arc<ApiState>>) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = api;
+        *self.open.write().unwrap_or_else(PoisonError::into_inner) = api;
     }
-    /// The included modules would send to the account themselves. Here that is only the native
-    /// account sync's job, so they never get one.
+    fn lend(&self, accounts: Option<Arc<Accounts>>) {
+        *self.calendar.write().unwrap_or_else(PoisonError::into_inner) = accounts;
+    }
+    /// The included modules would send to the account themselves. Here that is the native account
+    /// sync's job, so they get none. Only the calendar does, while that sync runs: it reads the
+    /// dates that another device already looked up right before it asks the addons, and sends the
+    /// ones it found right after, so its exchange cannot be taken out of `calendar.rs`.
+    #[track_caller]
     pub fn accounts(&self) -> Result<Arc<Accounts>, String> {
-        Err("The account belongs to the native sync.".into())
+        let asks = std::panic::Location::caller().file();
+        let lent = self.calendar.read().unwrap_or_else(PoisonError::into_inner);
+        let lent = lent.clone().filter(|_| asks.ends_with("calendar.rs"));
+        lent.ok_or_else(|| "The account belongs to the native sync.".into())
+    }
+}
+
+/// The calendar can use the account for as long as this is kept.
+pub struct CalendarAccount(AppHandle);
+impl CalendarAccount {
+    pub(crate) fn lend(app: AppHandle, accounts: Arc<Accounts>) -> Self {
+        app.state::<Shell>().lend(Some(accounts));
+        Self(app)
+    }
+}
+impl Drop for CalendarAccount {
+    fn drop(&mut self) {
+        self.0.state::<Shell>().lend(None);
     }
 }
 

@@ -293,7 +293,10 @@ impl Player {
         a.library_events.revoke(&address);
         let profile = data.profile;
         let asked = address.clone();
-        let work = rt().spawn(async move { refreshed(&data, &asked).await });
+        let work = rt().spawn(async move {
+            data.refresh_addon(&asked).await?;
+            data.addon_list()
+        });
         cx.spawn(async move |this, cx| {
             let done = work.await.unwrap_or_else(|error| Err(error.to_string()));
             let _ = this.update(cx, |v, cx| {
@@ -459,28 +462,6 @@ fn stored(data: &Data, manifest: AddonManifest) -> Result<Found> {
     let installed = data.addons().install_inspected(manifest.clone(), true);
     installed.map_err(|error| error.to_string())?;
     Ok(Found::Installed(manifest, data.addon_list()?))
-}
-async fn refreshed(data: &Data, address: &str) -> Result<Vec<ManagedAddon>> {
-    const ASKS: &str = "This addon now asks to follow what you watch. Remove it and add it again to agree.";
-    let text = |error: nuvio_addons::AddonError| error.to_string();
-    let addons = data.addons();
-    let known = |rows: &[ManagedAddon], manifest: &AddonManifest| {
-        let row = rows.iter().find(|row| row.manifest_url == address);
-        let agreed = row.and_then(|row| row.manifest.as_ref());
-        agreed.is_some_and(|before| follows(before) && before.id == manifest.id)
-    };
-    let manifest = data.client.fetch_manifest(address, true).await.map_err(text)?;
-    let mut rows = addons.load().map_err(text)?;
-    // One that did not follow the user must not start to without being agreed to.
-    if follows(&manifest) && !known(&rows, &manifest) {
-        return Err(ASKS.into());
-    }
-    let Some(row) = rows.iter_mut().find(|row| row.manifest_url == address) else {
-        return Ok(rows);
-    };
-    row.manifest = Some(manifest);
-    addons.replace_all(&rows).map_err(text)?;
-    Ok(rows)
 }
 
 /// The rows of the list, by address.

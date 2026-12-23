@@ -134,7 +134,13 @@ impl Accounts {
             email: None,
             is_anonymous: false,
         };
-        accounts.state.get_mut().current = Some((user.clone(), "synthetic-progress-token".into()));
+        let state = accounts.state.get_mut();
+        state.current = Some((user.clone(), "synthetic-progress-token".into()));
+        state.saved = SavedSession::Remote {
+            endpoint: format!("http://127.0.0.1:{port}"),
+            id: user.id.clone(),
+            email: None,
+        };
         Ok((accounts, user))
     }
 }

@@ -14,6 +14,7 @@ use std::{
 
 const PROFILE: i32 = 2;
 const NOTHING: [&str; 0] = [];
+const DAY: i64 = 24 * 60 * 60 * 1000;
 
 /// A list kept row by row, with its log of changes.
 #[derive(Default)]
@@ -54,6 +55,8 @@ struct Account {
     home: Option<Value>,
     collections: Option<Value>,
     plugins: Vec<Value>,
+    addons: Vec<Value>,
+    calendar: Vec<Value>,
     servers: Option<Value>,
     library: List,
     progress: List,
@@ -90,6 +93,16 @@ impl Account {
             "sync_pull_collections" => done = one("collections_json", &self.collections),
             "sync_push_collections" => self.collections = Some(params["p_collections_json"].clone()),
             "sync_push_plugins" => self.plugins = rows("p_plugins"),
+            "sync_push_addons" => self.addons = rows("p_addons"),
+            "sync_pull_calendar_series" => done = json!(self.calendar),
+            "sync_push_calendar_series" => {
+                for mut row in rows("p_series") {
+                    self.calendar
+                        .retain(|known| known["content_id"] != row["content_id"]);
+                    row["updated_at"] = json!("2026-12-23T10:00:00Z");
+                    self.calendar.push(row);
+                }
+            }
             "sync_pull_media_servers" => done = one("servers_json", &self.servers),
             "sync_push_media_servers" => self.servers = Some(params["p_servers"].clone()),
             "sync_get_library_delta_cursor" => done = json!(self.library.log.len()),
@@ -145,6 +158,11 @@ impl Account {
         }
         Some(done)
     }
+    /// `GET addons`, of the profile whose addons are used.
+    fn addons_of(&mut self, query: &str) -> Option<Value> {
+        self.calls.push(("addons".into(), json!(query)));
+        (!self.broken.contains("addons")).then(|| json!(self.addons))
+    }
     /// The requests that change the account.
     fn sent(&self) -> Vec<&str> {
         let names = self.calls.iter().map(|(name, _)| name.as_str());
@@ -185,6 +203,24 @@ fn serve(mut stream: TcpStream, account: &Mutex<Account>) -> std::io::Result<()>
                 )
             }
             None if path.starts_with("/rest/v1/plugins?") => Some(json!(account.lock().unwrap().plugins)),
+            None if path.starts_with("/rest/v1/addons?") => account.lock().unwrap().addons_of(&path),
+            None if path.ends_with("/manifest.json") => {
+                let name = path.trim_start_matches('/').trim_end_matches("/manifest.json");
+                let catalogs = json!([{"type": "movie", "id": "top", "name": "Top"}]);
+                (name != "broken").then(|| {
+                    json!({"id": name, "name": format!("Addon {name}"), "version": "1.0.0",
+                        "resources": ["catalog"], "types": ["movie"], "catalogs": catalogs})
+                })
+            }
+            None if path.starts_with("/meta/series/") => {
+                let released = nuvio_trackers::calendar::iso_utc_timestamp(crate::services::now() + DAY);
+                let video = json!({"id": "tt1200002:1:2", "title": "From the addon", "season": 1,
+                    "episode": 2, "released": released});
+                Some(
+                    json!({"meta": {"id": "tt1200002", "type": "series", "name": "Asked here",
+                    "videos": [video]}}),
+                )
+            }
             None => Some(Value::Null),
         },
     };
@@ -271,7 +307,37 @@ impl Rig {
         .to_string();
         let manifest =
             nuvio_addons::parse_manifest("https://fixture.invalid/manifest.json", &manifest).unwrap();
+        self.install(manifest);
+    }
+    /// Installs an addon that the account has too.
+    fn install(&self, manifest: nuvio_core::addons::AddonManifest) {
+        let row =
+            json!({"url": manifest.transport_url, "name": manifest.name, "enabled": true, "sort_order": 0});
         self.data.addons().install_inspected(manifest, true).unwrap();
+        self.server().addons.push(row);
+    }
+    /// The address of an addon this server plays.
+    fn addon(&self, name: &str) -> String {
+        format!("http://127.0.0.1:{}/{name}/manifest.json", self.port)
+    }
+    fn add_here(&self, name: &str) {
+        let manifest = json!({"id": name, "name": format!("Addon {name}"), "version": "1.0.0",
+            "resources": ["catalog"], "types": ["movie"], "catalogs": []});
+        let manifest = nuvio_addons::parse_manifest(&self.addon(name), &manifest.to_string()).unwrap();
+        self.data.addons().install_inspected(manifest, true).unwrap();
+    }
+    /// The addons here, and whether they are on.
+    fn addons_here(&self) -> Vec<(String, bool)> {
+        let addons = self.data.addon_list().unwrap().into_iter();
+        addons.map(|addon| (addon.manifest_url, addon.enabled)).collect()
+    }
+    fn addons_there(&self) -> Vec<(String, bool)> {
+        let on = |row: &Value| (row["url"].as_str().unwrap().to_owned(), row["enabled"] == true);
+        self.server().addons.iter().map(on).collect()
+    }
+    fn addon_rows(&self, rows: &[(&str, &str, bool)]) -> Vec<Value> {
+        let row = |(place, (name, given, enabled)): (usize, &(&str, &str, bool))| json!({"url": self.addon(name), "name": given, "enabled": enabled, "sort_order": place});
+        rows.iter().enumerate().map(row).collect()
     }
     /// An addon that knows every movie.
     fn movie_details(&self) {
@@ -279,8 +345,7 @@ impl Rig {
         let manifest = json!({"id": "details", "name": "Details", "version": "1.0.0",
             "resources": ["meta"], "types": ["movie"], "catalogs": []})
         .to_string();
-        let manifest = nuvio_addons::parse_manifest(&url, &manifest).unwrap();
-        self.data.addons().install_inspected(manifest, true).unwrap();
+        self.install(nuvio_addons::parse_manifest(&url, &manifest).unwrap());
     }
     fn play(&self, id: &str, at: i64) {
         play(&self.data, id, at);
@@ -502,6 +567,225 @@ async fn only_added_and_removed_plugin_repositories_go_over_the_newest_list() {
     assert_eq!(rig.server().sent(), ["sync_push_plugins"]);
     session.send().await.unwrap();
     assert_eq!(rig.server().sent().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_computer_gets_the_addons_and_reads_their_manifests() {
+    use crate::services::tracking::Event;
+    let rig = Rig::new(|_| {}).await;
+    let given = [("one", "Mine", true), ("broken", "", true), ("off", "", false)];
+    let mut rows = rig.addon_rows(&given);
+    // An address without its last part, and the same addon twice.
+    rows[0]["url"] = json!(rig.addon("one").trim_end_matches("/manifest.json"));
+    rows.push(rows[0].clone());
+    rig.server().addons = rows.clone();
+    let mut told = rig.data.tracking_events();
+    let mut session = rig.session();
+    let (events, mut brought) = mpsc::unbounded_channel();
+    session.events = events;
+    session.pull().await.unwrap();
+    let mut pulled = Pulled::default();
+    while let Ok(more) = brought.try_recv() {
+        pulled = pulled.and(more);
+    }
+    assert!(pulled.addons);
+    let here = |name: &str, on| (rig.addon(name), on);
+    let wanted = [here("one", true), here("broken", true), here("off", false)];
+    assert_eq!(rig.addons_here(), wanted);
+    // Each one that answers is told to the screens. The one that is off is not asked.
+    let news = tokio::time::timeout(Duration::from_secs(5), told.recv()).await;
+    let addons = Pulled {
+        addons: true,
+        ..Pulled::default()
+    };
+    assert_eq!(news.unwrap(), Some(Event::Changed(addons)));
+    let list = rig.data.addon_list().unwrap();
+    assert_eq!(list[0].display_title(), "Mine");
+    assert_eq!(list[0].manifest.as_ref().unwrap().name, "Addon one");
+    assert!(list[1].manifest.is_none() && list[2].manifest.is_none());
+    assert_eq!(rig.data.catalogs().unwrap().len(), 1);
+    session.send().await.unwrap();
+    assert_eq!(rig.server().sent(), NOTHING);
+    assert_eq!(rig.server().addons, rows);
+}
+
+#[tokio::test]
+async fn addons_changed_on_two_computers_keep_both_changes() {
+    let rig = Rig::new(|_| {}).await;
+    let rows = rig.addon_rows(&[("a", "Addon a", true), ("b", "Named", true), ("c", "", true)]);
+    rig.server().addons = rows;
+    let mut session = rig.opened().await;
+    rig.server().addons = rig.addon_rows(&[
+        ("c", "", true),
+        ("b", "Named", true),
+        ("theirs", "", true),
+        ("a", "Addon a", true),
+    ]);
+    rig.data.addons().set_enabled(&rig.addon("b"), false).unwrap();
+    rig.data.addons().remove(&rig.addon("a")).unwrap();
+    rig.add_here("mine");
+    session.send().await.unwrap();
+    assert_eq!(rig.server().sent(), ["sync_push_addons"]);
+    let on = |name: &str, on| (rig.addon(name), on);
+    let both = [
+        on("c", true),
+        on("b", false),
+        on("theirs", true),
+        on("mine", true),
+    ];
+    assert_eq!(rig.addons_here(), both);
+    assert_eq!(rig.addons_there(), both);
+    let named: Vec<_> = rig
+        .server()
+        .addons
+        .iter()
+        .map(|row| row["name"].clone())
+        .collect();
+    assert_eq!(named[1], "Named");
+    assert_eq!(named[3], "Addon mine");
+    // Nothing is left to send, and a new order is.
+    session.send().await.unwrap();
+    assert_eq!(rig.server().sent().len(), 1);
+    let order = ["mine", "c", "b", "theirs"].map(|name| rig.addon(name));
+    rig.data.addons().reorder(&order).unwrap();
+    session.send().await.unwrap();
+    let there: Vec<_> = rig
+        .addons_there()
+        .into_iter()
+        .map(|(address, _)| address)
+        .collect();
+    assert_eq!(there, order);
+    assert_eq!(rig.server().addons[3]["sort_order"], 3);
+}
+
+#[tokio::test]
+async fn addons_the_account_could_not_be_told_of_are_sent_later() {
+    let rig = Rig::new(|_| {}).await;
+    // Before anything was exchanged, for an account that has none.
+    rig.add_here("first");
+    let mut session = rig.opened().await;
+    let first = (rig.addon("first"), true);
+    assert_eq!(rig.addons_there(), [first.clone()]);
+    // The app is closed before the account can be reached.
+    rig.server().broken.insert("sync_push_addons");
+    rig.add_here("second");
+    assert!(session.send().await.is_err());
+    assert_eq!(rig.addons_there(), [first.clone()]);
+    drop(session);
+    rig.server().broken.clear();
+    rig.opened().await;
+    let both = [first, (rig.addon("second"), true)];
+    assert_eq!(rig.addons_there(), both);
+    assert_eq!(rig.addons_here(), both);
+    // What was removed on another device since then goes here too.
+    rig.server().addons.clear();
+    rig.opened().await;
+    assert!(rig.addons_here().is_empty());
+    assert!(rig.addons_there().is_empty());
+}
+
+#[tokio::test]
+async fn addons_stay_when_the_account_cannot_be_read() {
+    let rig = Rig::new(|_| {}).await;
+    rig.server().addons = rig.addon_rows(&[("a", "", true)]);
+    rig.opened().await;
+    rig.server().broken.insert("addons");
+    let mut session = rig.session();
+    assert!(session.pull().await.is_err());
+    rig.data.addons().remove(&rig.addon("a")).unwrap();
+    session.send().await.unwrap();
+    assert_eq!(rig.server().sent(), NOTHING);
+    assert_eq!(rig.addons_there().len(), 1);
+}
+
+#[tokio::test]
+async fn a_profile_on_the_addons_of_the_first_one_reads_them_and_sends_none() {
+    let mut rig = Rig::new(|_| {}).await;
+    rig.data = Data::new(rig.data.db.clone(), PROFILE, 1).unwrap();
+    rig.server().addons = rig.addon_rows(&[("a", "", true)]);
+    let mut session = rig.opened().await;
+    let asked = rig
+        .server()
+        .calls
+        .iter()
+        .find(|(name, _)| name == "addons")
+        .cloned();
+    assert!(asked.unwrap().1.as_str().unwrap().contains("profile_id=eq.1&"));
+    assert_eq!(rig.addons_here(), [(rig.addon("a"), true)]);
+    assert!(rig.data.db.load_addons(PROFILE).unwrap().is_empty());
+    rig.data.addons().set_enabled(&rig.addon("a"), false).unwrap();
+    session.send().await.unwrap();
+    assert_eq!(rig.server().sent(), NOTHING);
+}
+
+/// The schedules are the release's own code. It gets the account only while the sync runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_calendar_takes_the_dates_of_the_account_and_sends_the_new_ones() {
+    let now = crate::services::now();
+    let airs = nuvio_trackers::calendar::iso_utc_timestamp(now + 2 * DAY);
+    let known = json!({"content_id": "tt1200001", "content_type": "series", "name": "Known there",
+        "episodes": [{"video_id": "tt1200001:1:1", "season": 1, "episode": 1, "title": "From the account",
+            "released": airs}],
+        "fetched_at": now + 60_000, "next_refresh_at": now + DAY, "updated_at": "2026-12-22T10:00:00Z"});
+    let rig = Rig::new(|account| account.calendar = vec![known]).await;
+    let url = format!("http://127.0.0.1:{}/manifest.json", rig.port);
+    let manifest = json!({"id": "series", "name": "Series", "version": "1.0.0", "resources": ["meta"],
+        "types": ["series"]});
+    rig.install(nuvio_addons::parse_manifest(&url, &manifest.to_string()).unwrap());
+    for id in ["tt1200001", "tt1200002"] {
+        let series = LibraryItem {
+            id: id.into(),
+            kind: "series".into(),
+            name: id.into(),
+            ..Default::default()
+        };
+        rig.data.db.upsert_library_item(PROFILE, &series).unwrap();
+    }
+    let titles = || {
+        // Another test may open a profile meanwhile, and the process keeps one calendar.
+        rig.data.tracking().refresh_schedule(None);
+        let days = rig.data.native_calendar().unwrap().state.days;
+        let entries = days.into_iter().flat_map(|day| day.entries);
+        let mut titles: Vec<_> = entries.filter_map(|entry| entry.episode.title).collect();
+        titles.sort();
+        titles
+    };
+    // Without the sync the account is left alone.
+    until("reading the dates", || {
+        titles().contains(&"From the addon".to_owned())
+    })
+    .await;
+    assert!(rig.server().calls.is_empty());
+    let shared = rig.data.tracking().share_calendar(rig.accounts.clone());
+    until("reading the dates of the account", || {
+        titles() == ["From the account", "From the addon"]
+    })
+    .await;
+    until("sending the dates that were read here", || {
+        rig.server()
+            .calendar
+            .iter()
+            .any(|row| row["content_id"] == "tt1200002")
+    })
+    .await;
+    let sent = |name: &str| {
+        let calls = &rig.server().calls;
+        let sent: Vec<_> = calls.iter().filter(|(call, _)| call == name).cloned().collect();
+        sent
+    };
+    // Of a series that another device read later, only its dates are used.
+    let pushed = sent("sync_push_calendar_series");
+    assert!(
+        pushed
+            .iter()
+            .all(|(_, params)| params["p_series"].as_array().unwrap().len() == 1)
+    );
+    drop(shared);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let before = rig.server().calls.len();
+    rig.data.tracking().refresh_schedule(None);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.server().calls.len(), before);
 }
 
 #[tokio::test]

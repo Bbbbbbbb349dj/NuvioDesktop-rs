@@ -195,6 +195,48 @@ impl std::fmt::Debug for Database {
     }
 }
 
+/// The addons of a profile in their order.
+fn read_addons(conn: &Connection, profile_id: i32) -> Result<Vec<StoredAddon>, StorageError> {
+    let mut statement = conn.prepare(
+        "SELECT manifest_url, user_set_name, enabled, manifest_json FROM addons
+         WHERE profile_id = ?1 ORDER BY sort_order ASC",
+    )?;
+    let rows = statement.query_map(params![profile_id], |row| {
+        let manifest_json: Option<String> = row.get(3)?;
+        Ok(StoredAddon {
+            manifest_url: row.get(0)?,
+            user_set_name: row.get(1)?,
+            enabled: row.get::<_, i64>(2)? != 0,
+            manifest: manifest_json.and_then(|json| serde_json::from_str(&json).ok()),
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+fn write_addons(conn: &Connection, profile_id: i32, addons: &[StoredAddon]) -> Result<(), StorageError> {
+    conn.execute("DELETE FROM addons WHERE profile_id = ?1", params![profile_id])?;
+    let mut insert = conn.prepare(
+        "INSERT OR REPLACE INTO addons
+         (profile_id, manifest_url, user_set_name, enabled, sort_order, manifest_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    for (order, addon) in addons.iter().enumerate() {
+        let manifest_json = addon
+            .manifest
+            .as_ref()
+            .and_then(|manifest| serde_json::to_string(manifest).ok());
+        insert.execute(params![
+            profile_id,
+            addon.manifest_url,
+            addon.user_set_name,
+            i64::from(addon.enabled),
+            order as i64,
+            manifest_json,
+        ])?;
+    }
+    Ok(())
+}
+
 impl Database {
     pub fn open(path: &Path) -> Result<Self, StorageError> {
         Self::open_with_protection(path, secrets::default_protection())
@@ -424,50 +466,35 @@ impl Database {
 
     pub fn load_addons(&self, profile_id: i32) -> Result<Vec<StoredAddon>, StorageError> {
         let conn = self.lock()?;
-        let mut statement = conn.prepare(
-            "SELECT manifest_url, user_set_name, enabled, manifest_json FROM addons
-             WHERE profile_id = ?1 ORDER BY sort_order ASC",
-        )?;
-        let rows = statement.query_map(params![profile_id], |row| {
-            let manifest_json: Option<String> = row.get(3)?;
-            Ok(StoredAddon {
-                manifest_url: row.get(0)?,
-                user_set_name: row.get(1)?,
-                enabled: row.get::<_, i64>(2)? != 0,
-                manifest: manifest_json.and_then(|json| serde_json::from_str(&json).ok()),
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        read_addons(&conn, profile_id)
     }
 
     /// Replaces the profile's addon list, preserving the given order.
     pub fn save_addons(&self, profile_id: i32, addons: &[StoredAddon]) -> Result<(), StorageError> {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
-        tx.execute("DELETE FROM addons WHERE profile_id = ?1", params![profile_id])?;
-        {
-            let mut insert = tx.prepare(
-                "INSERT OR REPLACE INTO addons
-                 (profile_id, manifest_url, user_set_name, enabled, sort_order, manifest_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            )?;
-            for (order, addon) in addons.iter().enumerate() {
-                let manifest_json = addon
-                    .manifest
-                    .as_ref()
-                    .and_then(|manifest| serde_json::to_string(manifest).ok());
-                insert.execute(params![
-                    profile_id,
-                    addon.manifest_url,
-                    addon.user_set_name,
-                    i64::from(addon.enabled),
-                    order as i64,
-                    manifest_json,
-                ])?;
-            }
-        }
+        write_addons(&tx, profile_id, addons)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Changes the profile's addon list in one step, so that no other change is lost in between.
+    /// Nothing is written when `update` leaves the list as it was.
+    pub fn update_addons<T>(
+        &self,
+        profile_id: i32,
+        update: impl FnOnce(&mut Vec<StoredAddon>) -> T,
+    ) -> Result<T, StorageError> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let before = read_addons(&tx, profile_id)?;
+        let mut addons = before.clone();
+        let done = update(&mut addons);
+        if addons != before {
+            write_addons(&tx, profile_id, &addons)?;
+            tx.commit()?;
+        }
+        Ok(done)
     }
 
     /// Atomically revalidates the confirmed addon and deletes only that profile's row.
@@ -1541,6 +1568,20 @@ mod tests {
         db.save_addons(1, &loaded[1..]).unwrap();
         assert_eq!(db.load_addons(1).unwrap().len(), 1);
         assert_eq!(db.load_addons(2).unwrap().len(), 1);
+        let before = db.change_count().unwrap();
+        assert_eq!(db.update_addons(1, |addons| addons.len()).unwrap(), 1);
+        assert_eq!(
+            db.change_count().unwrap(),
+            before,
+            "an unchanged list is not written"
+        );
+        db.update_addons(1, |addons| {
+            addons.insert(0, addon("https://d.invalid/manifest.json", true))
+        })
+        .unwrap();
+        let loaded = db.load_addons(1).unwrap();
+        assert_eq!(loaded[0].manifest_url, "https://d.invalid/manifest.json");
+        assert_eq!(loaded.len(), 2);
     }
 
     #[test]

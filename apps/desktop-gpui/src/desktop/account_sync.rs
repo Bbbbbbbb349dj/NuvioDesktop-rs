@@ -96,6 +96,7 @@ impl Player {
                 data.tracking().history_read();
                 data.tracking().library_read();
             }
+            rt().spawn(data.read_all_manifests());
             // Old plugin repositories are updated once for a profile.
             let _ = data.plugin_repositories().open().await;
             data.tracking().start().await
@@ -319,6 +320,9 @@ impl Player {
             self.app().home.complete = false;
             self.read_servers(cx);
         }
+        if news.addons {
+            self.app().home.complete = false;
+        }
         match self.app().page.clone() {
             Page::Section(Section::Home) => {
                 self.refresh_home(false, cx);
@@ -327,14 +331,20 @@ impl Player {
                 }
             }
             Page::Calendar if titles => self.check_calendar(cx),
-            Page::Section(Section::Search) if news.home => self.resume_search(cx),
+            Page::Section(Section::Search) if news.home || news.addons => self.resume_search(cx),
+            Page::Section(Section::Addons) if news.addons => self.read_for_page(
+                |page| matches!(page, Page::Section(Section::Addons)),
+                Data::addon_list,
+                |v, rows, _| v.app().addons = rows,
+                cx,
+            ),
             page if titles && library::saved::shown_on(&page) => {
                 self.refresh_library(cx);
                 self.refresh_list_manager();
             }
             Page::Details(_) if titles => self.read_title_again(cx),
             page if news.collections && library::editor::is_list(&page) => self.refresh_collections(cx),
-            Page::Setting(page) if news.settings || news.home || news.collections => {
+            Page::Setting(page) if news.settings || news.home || news.collections || news.addons => {
                 settings::reread(self, &page, cx)
             }
             _ => {}

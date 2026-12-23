@@ -16,7 +16,8 @@ pub use {gio, glib};
 
 mod host;
 pub use host::{
-    ActiveApi, AppHandle, Emitter, Event, Host, Listener, Manager, Runtime, State, async_runtime,
+    ActiveApi, AppHandle, CalendarAccount, Emitter, Event, Host, Listener, Manager, Runtime, State,
+    async_runtime,
 };
 mod library;
 pub use library::{LISTS_CHANGED, Library, Lists, Saved, Section};
@@ -91,7 +92,7 @@ fallback! {
 
 pub(crate) mod auth {
     pub use crate::host::{ActiveApi, Shell};
-    /// The account belongs to the native sync (`Shell::accounts`), so there is no session to end.
+    /// The native sync ends a session that ran out, so the calendar does not.
     pub(crate) async fn sign_out_if_session_invalid(_: &crate::AppHandle, _: &nuvio_sync::AuthError) {}
 }
 

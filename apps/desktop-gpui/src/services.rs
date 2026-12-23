@@ -1,6 +1,7 @@
 //! Native application adapter. Stores are the same SQLite databases as the Tauri client.
 //! No Tauri or renderer types; production never uses a test fixture or the Compose data folder.
 pub(crate) mod addon_config;
+mod addon_manifests;
 pub(crate) mod backend;
 pub(crate) mod badge_packs;
 pub(crate) mod calendar;
