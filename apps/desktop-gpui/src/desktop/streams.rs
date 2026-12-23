@@ -1,6 +1,6 @@
 //! Release StreamsPanel: a left identity panel, selectable provider tabs and real stream groups.
 use super::{
-    view::{col, muted, plain_button, row},
+    view::{col, muted, row},
     *,
 };
 use crate::services::settings::{StreamAppearance, StreamBadgePlacement};
@@ -18,6 +18,7 @@ mod badges;
 mod open;
 mod shimmer;
 pub(super) mod status;
+mod text;
 
 pub(super) use actions::{Consent, overlay};
 pub(super) use badges::{
@@ -722,14 +723,15 @@ pub(super) fn screen(
                     .h(px(120.)),
             )
         } else {
-            identity = identity.child(
-                div()
-                    .font_weight(FontWeight::EXTRA_BOLD)
-                    .text_size(px(32. * 1.055))
-                    .line_height(px(42. * 1.08))
-                    .line_clamp(3)
-                    .child(m.name.clone()),
-            )
+            let (size, line, lines) = if is_episode { (28., 52., 2) } else { (32., 42., 3) };
+            let name = || {
+                text::text(size, line)
+                    .max_w(px((side - 48.) * 0.8))
+                    .font_weight(FontWeight::BLACK)
+                    .line_clamp(lines)
+                    .child(m.name.clone())
+            };
+            identity = identity.child(text::shadowed(if is_episode { 0. } else { 2. }, name))
         }
         if let Some(e) = ep
             && m.kind != "movie"
@@ -747,7 +749,15 @@ pub(super) fn screen(
                 ),
                 _ => e.title.clone(),
             };
-            identity = identity.child(muted(caption))
+            let line = || {
+                text::text(16., 24.)
+                    .max_w(px((side - 48.) * 0.8))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text::muted(0.95))
+                    .truncate()
+                    .child(caption.clone())
+            };
+            identity = identity.child(text::shadowed(0., line).mt(px(12.)))
         }
         scene = scene.child(identity)
     } else {
@@ -805,10 +815,13 @@ pub(super) fn screen(
         .p(px(if narrow { 0. } else { 16. }))
         .gap_0()
         .overflow_hidden()
-        .when(!narrow, |node| node.rounded(px(24.)).bg(rgba(0x10121866)));
-    let (groups, viewport) =
-        a.stream_results
-            .viewport(streams, &a.stream_groups, a.stream_filter.as_deref());
+        .when(!narrow, |node| {
+            let edges = [left, 60., width - 12., height - 12.];
+            node.child(backdrop::glass(m, a, (width, height), edges))
+        });
+    let (groups, viewport) = a
+        .stream_results
+        .viewport(streams, &a.stream_groups, a.stream_filter.as_deref());
     let searching = groups.loading(None);
     viewport.measure(width, height, None);
     let mut chips = row()
@@ -820,6 +833,7 @@ pub(super) fn screen(
         .restrict_scroll_to_axis()
         .steer(gpui::Axis::Horizontal, cx)
         .flex_none();
+    let focus = shell::colors(a).focus_ring.to_rgb_u32();
     let refresh_stamp = route_stamp(a, m, vid);
     let refresh_key = refresh_stamp.clone();
     let refresh = div()
@@ -827,10 +841,11 @@ pub(super) fn screen(
         .role(Role::Button)
         .aria_label(crate::locale::tr(cx, "streams_refresh", "Refresh streams"))
         .cursor_pointer()
+        .flex_none()
         .w(px(48.))
         .h(px(36.))
-        .rounded_full()
-        .bg(rgba(0xffffff17))
+        .rounded(px(16.))
+        .bg(text::card(a, 0.6))
         .flex()
         .items_center()
         .justify_center()
@@ -841,11 +856,14 @@ pub(super) fn screen(
             }
         }));
     let refresh = if refresh_key.is_some() {
-        super::spatial::target(refresh, "streams:refresh".into(), a, cx, move |v, cx| {
+        let name = "streams:refresh";
+        let ring = a.spatial.ring(name.into(), 16., focus);
+        super::spatial::bare_target(refresh, name.into(), a, cx, move |v, cx| {
             if let Some(stamp) = &refresh_key {
                 v.refresh_visible_streams(stamp, cx);
             }
         })
+        .child(ring)
     } else {
         refresh
     };
@@ -881,60 +899,46 @@ pub(super) fn screen(
         let selected = viewport.selected == section.map(|(index, _)| index);
         #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
         let caption = label.clone();
-        chips = chips.child(
-            plain_button(("stream-tab", i), label, cx, move |v, cx| {
-                let Some(stamp) = &stamp else { return };
-                let a = v.app();
-                if !route_matches(a, stamp) {
-                    return;
-                }
-                let Page::Streams { rows, .. } = &a.page else { return };
-                let (groups, _) = a.stream_results.viewport(
-                    rows,
-                    &a.stream_groups,
-                    a.stream_filter.as_deref(),
-                );
-                let listed = groups.sections.iter().filter(|section| section.listed());
-                if !status::filter_present(
-                    key.as_deref(),
-                    listed.map(|section| section.id.as_str()),
-                    a.loading,
-                ) {
-                    return;
-                }
-                a.stream_filter = key.clone();
-                a.stream_menu = None;
-                cx.notify()
-            })
-            .when(true, |node| {
-                #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-                let node = node.relative().child(
-                    gpui::canvas(
-                        |_, _, _| (),
-                        move |bounds, _, _, _| {
-                            super::localized_stream_details_fixture::record(&caption, bounds)
-                        },
-                    )
-                    .absolute()
-                    .inset_0(),
-                );
-                node
-            })
-            .h(px(36.))
-            .px(px(14.25))
-            .text_size(px(15.45))
-            .py_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(rgba(if selected { 0xfffffff0 } else { 0xffffff17 }))
-            .text_color(rgb(if selected { 0x151515 } else { 0xf6f6f6 })),
-        )
+        let choose = move |v: &mut Player, cx: &mut Context<Player>| {
+            let Some(stamp) = &stamp else { return };
+            let a = v.app();
+            if !route_matches(a, stamp) {
+                return;
+            }
+            let Page::Streams { rows, .. } = &a.page else {
+                return;
+            };
+            let (groups, _) = a
+                .stream_results
+                .viewport(rows, &a.stream_groups, a.stream_filter.as_deref());
+            let listed = groups.sections.iter().filter(|section| section.listed());
+            if !status::filter_present(
+                key.as_deref(),
+                listed.map(|section| section.id.as_str()),
+                a.loading,
+            ) {
+                return;
+            }
+            a.stream_filter = key.clone();
+            a.stream_menu = None;
+            cx.notify()
+        };
+        chips = chips.child(filter_chip(i, label, selected, a, cx, choose).when(true, |node| {
+            #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+            let node = node.relative().child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, _, _| super::localized_stream_details_fixture::record(&caption, bounds),
+                )
+                .absolute()
+                .inset_0(),
+            );
+            node
+        }))
     }
     let resume = a.stream_page.resume.as_ref().and_then(|resume| resume.text(cx));
     pane = pane
-        .children(resume.map(|text| {
+        .children(resume.map(|words| {
             div()
                 .flex_none()
                 .self_start()
@@ -943,14 +947,15 @@ pub(super) fn screen(
                 .px(px(14.))
                 .py(px(10.))
                 .rounded(px(18.))
-                .bg(rgba(0xf5f7f814))
-                .text_size(px(14.))
-                .line_height(px(20.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(text)
+                .bg(text::surface(a, 0.72))
+                .child(
+                    text::text(14., 20.)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(words),
+                )
         }))
         .child(chips)
-        .children(active_scrapers(&groups, cx))
+        .children(active_scrapers(&groups, a, cx))
         .children(shared_stream(m, vid, a, cx));
     let shared = super::party::shared(a, m, vid, cx).is_some();
     let tone = super::scrollbar::Tone::themed(a);
@@ -972,14 +977,18 @@ pub(super) fn screen(
                 let Page::Streams { meta, video, rows } = &a.page else {
                     return div().into_any_element();
                 };
-                let gap = if matches!(entry, Entry::Result(_)) { 10. } else { 5. };
+                let gap = if matches!(entry, Entry::Result(_)) {
+                    10.
+                } else {
+                    0.
+                };
                 let mut item = col().w_full().pb(px(gap));
                 match entry {
-                    Entry::Heading(group) => item = item.child(heading(group, &groups, cx)),
+                    Entry::Heading(group) => item = item.child(heading(group, &groups, a, cx)),
                     Entry::Source(group, source) => {
                         item = item.child(source_heading(&groups.sections[group].sources[source].0));
                     }
-                    Entry::Checking => item = item.child(checking_more(cx)),
+                    Entry::Checking => item = item.child(checking_more(a, cx)),
                     Entry::Result(i) => {
                         let Some(stream) = rows.get(i) else {
                             return div().into_any_element();
@@ -993,7 +1002,8 @@ pub(super) fn screen(
         })
         .size_full()
         .px(px(12.))
-        .pt(px(12.));
+        .pt(px(12.))
+        .pb(px(BELOW));
         let bar = super::scrollbar::vertical(
             "streams-scrollbar",
             super::scrollbar::Target::Rows {
@@ -1013,8 +1023,14 @@ pub(super) fn screen(
         .track_scroll(&scroll)
         .restrict_scroll_to_axis()
         .px(px(12.))
-        .pt(px(12.));
+        .pt(px(12.))
+        .pb(px(BELOW));
     if viewport.row_order.is_empty() {
+        let since = &a.home.skeleton_since;
+        let since = since
+            .replace(None)
+            .unwrap_or_else(|| cx.background_executor().now());
+        a.home.skeleton_since.set(Some(since));
         // The placeholder cards stand for every provider on screen until the first result.
         let state = if groups.loading(viewport.selected) {
             status::FetchState::Loading
@@ -1025,11 +1041,20 @@ pub(super) fn screen(
         list = list.children(
             shown
                 .then(|| {
+                    let accent = text::accent(a).0;
+                    let light = || super::hero_placeholder::skeleton(4., since, true).into_any_element();
+                    let sweep =
+                        |words: SharedString| shimmer::text("streams-finding", words.to_string(), accent, cx);
                     status::block(
                         state,
                         status::Palette {
-                            accent: rgb(0xf5f5f5),
-                            muted: rgb(0xc3c5cd),
+                            accent,
+                            muted: text::muted(1.),
+                        },
+                        status::Parts {
+                            text: &text::text,
+                            light: &light,
+                            sweep: &sweep,
                         },
                         |key, fallback| crate::locale::tr(cx, key, fallback).to_owned().into(),
                     )
@@ -1040,13 +1065,11 @@ pub(super) fn screen(
     for entry in &viewport.entries {
         match *entry {
             Entry::Heading(_) if viewport.row_order.is_empty() => {}
-            Entry::Heading(group) => list = list.child(heading(group, &groups, cx).pb(px(5.))),
+            Entry::Heading(group) => list = list.child(heading(group, &groups, a, cx)),
             Entry::Source(group, source) => {
-                list = list.child(
-                    source_heading(&groups.sections[group].sources[source].0).mb(px(5.)),
-                );
+                list = list.child(source_heading(&groups.sections[group].sources[source].0));
             }
-            Entry::Checking => list = list.child(checking_more(cx)),
+            Entry::Checking => list = list.child(checking_more(a, cx)),
             Entry::Result(i) => {
                 list = list.child(result_row(i, &streams[i], m, vid, a, appearance, cx).mb(px(10.)));
             }
@@ -1061,6 +1084,7 @@ fn shared_stream(meta: &Arc<MetaDetails>, video: &str, a: &Desktop, cx: &Context
     let (stream, label) = super::party::shared(a, meta, video, cx)?;
     let playable = a.data.as_ref().is_some_and(|data| data.can_play(&stream));
     let name = stream.name.clone().unwrap_or_default();
+    let line = text::accent(a).0.opacity(0.52);
     let about = stream.description.clone().filter(|text| !text.trim().is_empty());
     let addon = stream.addon_name.clone();
     let (meta, video) = (meta.clone(), video.to_owned());
@@ -1081,21 +1105,15 @@ fn shared_stream(meta: &Arc<MetaDetails>, video: &str, a: &Desktop, cx: &Context
         .p(px(14.))
         .rounded(px(12.))
         .border_1()
-        .border_color(rgba(0xffffff59))
+        .border_color(line)
         .bg(rgba(0xffffff0d))
         .child(
             col()
                 .gap_0()
                 .flex_1()
                 .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .line_height(px(20.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(name),
-                )
-                .children(about.map(|text| muted(text).mt(px(2.)).text_size(px(12.)).line_height(px(18.)))),
+                .child(stream_name(name))
+                .children(about.map(stream_text)),
         )
         .child(muted(addon).flex_none().text_size(px(12.)).line_height(px(16.)))
         .when(playable, |card| {
@@ -1109,14 +1127,68 @@ fn shared_stream(meta: &Arc<MetaDetails>, video: &str, a: &Desktop, cx: &Context
     } else {
         card.opacity(0.6)
     };
-    let title = div()
-        .pt(px(17.))
-        .pb(px(5.))
-        .px(px(12.))
-        .font_weight(FontWeight::BOLD)
-        .text_size(px(15.))
-        .child(label);
-    Some(col().flex_none().gap_0().px(px(12.)).child(title).child(card))
+    let title = div().px(px(12.)).py(px(8.)).child(section_title(label));
+    Some(
+        col()
+            .flex_none()
+            .gap_0()
+            .px(px(12.))
+            .pt(px(12.))
+            .child(title)
+            .child(card),
+    )
+}
+
+/// The room below the last result: the list's own padding, and what `nuvioSafeBottomPadding` adds.
+const BELOW: f32 = 92.;
+
+/// `FilterChip`: all results, or those of one provider.
+fn filter_chip(
+    n: usize,
+    label: String,
+    selected: bool,
+    a: &Desktop,
+    cx: &Context<Player>,
+    choose: impl Fn(&mut Player, &mut Context<Player>) + Clone + 'static,
+) -> gpui::Stateful<Div> {
+    let (ground, ink) = if selected {
+        text::accent(a)
+    } else {
+        (text::card(a, 0.6), text::bright(1.))
+    };
+    let weight = if selected {
+        FontWeight::BOLD
+    } else {
+        FontWeight::SEMIBOLD
+    };
+    let clicked = choose.clone();
+    let chip = div()
+        .id(("stream-tab", n))
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .aria_selected(selected)
+        .cursor_pointer()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(36.))
+        .px(px(14.))
+        .rounded(px(16.))
+        .bg(ground)
+        .child(
+            text::text(14., 20.)
+                .font_weight(weight)
+                .text_color(ink)
+                .whitespace_nowrap()
+                .child(label),
+        )
+        .on_click(cx.listener(move |v, _, _, cx| clicked(v, cx)));
+    let name = format!("stream-tab:{n}");
+    let ring = a
+        .spatial
+        .ring(name.clone(), 16., shell::colors(a).focus_ring.to_rgb_u32());
+    super::spatial::bare_target(chip, name, a, cx, choose).child(ring)
 }
 
 /// The list with its scrollbar over its right edge.
@@ -1132,9 +1204,9 @@ fn framed(list: impl IntoElement, bar: super::scrollbar::Scrollbar) -> Div {
 
 fn refresh_icon(spinning: bool) -> gpui::AnyElement {
     let icon = gpui::svg()
-        .path("nav-refresh")
+        .path("material:refresh")
         .size(px(20.))
-        .text_color(rgb(0xf5f5f5));
+        .text_color(text::bright(1.));
     if !spinning {
         return icon.into_any_element();
     }
@@ -1147,7 +1219,7 @@ fn refresh_icon(spinning: bool) -> gpui::AnyElement {
 }
 
 /// `ActiveScrapersStatusBlock`: the providers still being asked.
-fn active_scrapers(groups: &Grouping, cx: &gpui::App) -> Option<Div> {
+fn active_scrapers(groups: &Grouping, a: &Desktop, cx: &gpui::App) -> Option<Div> {
     let mut names: Vec<&str> = Vec::new();
     for section in groups.sections.iter().filter(|section| section.loading) {
         if !section.name.is_empty() && !names.contains(&section.name.as_str()) {
@@ -1165,12 +1237,14 @@ fn active_scrapers(groups: &Grouping, cx: &gpui::App) -> Option<Div> {
             .px(px(16.))
             .py(px(8.))
             .child(
-                div()
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                text::text(12., 16.)
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgba(0xc3c5cdcc))
-                    .child(crate::locale::tr(cx, "streams_active_scrapers", "Active scrapers")),
+                    .text_color(text::muted(0.8))
+                    .child(crate::locale::tr(
+                        cx,
+                        "streams_active_scrapers",
+                        "Active scrapers",
+                    )),
             )
             .child(
                 row()
@@ -1184,55 +1258,63 @@ fn active_scrapers(groups: &Grouping, cx: &gpui::App) -> Option<Div> {
                             .px(px(8.))
                             .py(px(3.))
                             .rounded(px(6.))
-                            .bg(rgba(0xffffff14))
-                            .text_size(px(11.))
-                            .line_height(px(16.))
-                            .child(shimmer::text(
+                            .bg(text::card(a, 0.45))
+                            .child(text::text(11., 16.).child(shimmer::text(
                                 ("active-scraper", index),
                                 name.to_owned(),
-                                rgb(0xc3c5cd),
+                                text::muted(1.),
                                 cx,
-                            ))
+                            )))
                     })),
             ),
     )
 }
 
-fn heading(group: usize, groups: &Grouping, cx: &gpui::App) -> gpui::Stateful<Div> {
+/// `StreamSectionHeader`.
+fn section_title(name: String) -> Div {
+    text::text(14., 20.)
+        .font_weight(FontWeight::BOLD)
+        .text_color(text::bright(0.9))
+        .child(name)
+}
+/// The name of a stream, with the lines its provider gave it.
+fn stream_name(name: String) -> Div {
+    text::text(14., 20.).font_weight(FontWeight::BOLD).child(name)
+}
+/// What the provider says about it, all of it.
+fn stream_text(words: String) -> Div {
+    div()
+        .mt(px(2.))
+        .child(text::text(12., 18.).text_color(text::muted(1.)).child(words))
+}
+
+fn heading(group: usize, groups: &Grouping, a: &Desktop, cx: &gpui::App) -> gpui::Stateful<Div> {
     let section = &groups.sections[group];
     div()
         .id(("result-heading", group))
         .flex()
         .items_center()
         .justify_between()
-        .pt(px(if group == 0 { 17. } else { 8. }))
+        .py(px(8.))
         .px(px(12.))
-        .child(
-            div()
-                .font_weight(FontWeight::BOLD)
-                .text_size(px(15.))
-                .child(section.name.clone()),
-        )
-        .children(
-            section
-                .loading
-                .then(|| fetching_label(("result-fetching", group), "streams_fetching", "Fetching…", cx)),
-        )
+        .child(section_title(section.name.clone()))
+        .children(section.loading.then(|| {
+            let id = ("result-fetching", group);
+            fetching_label(id, "streams_fetching", "Fetching…", a, cx)
+        }))
 }
 
 /// `labelLarge` below the provider name, only when a provider mixes several sources.
 fn source_heading(name: &str) -> Div {
-    div()
-        .px(px(12.))
-        .py(px(6.))
-        .text_size(px(12.))
-        .line_height(px(18.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(0xc3c5cd))
-        .child(name.to_owned())
+    div().px(px(12.)).py(px(6.)).child(
+        text::text(12., 18.)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(text::muted(1.))
+            .child(name.to_owned()),
+    )
 }
 
-fn checking_more(cx: &gpui::App) -> Div {
+fn checking_more(a: &Desktop, cx: &gpui::App) -> Div {
     div()
         .flex()
         .w_full()
@@ -1242,6 +1324,7 @@ fn checking_more(cx: &gpui::App) -> Div {
             "streams-checking",
             "streams_checking_more_addons",
             "Checking more addons…",
+            a,
             cx,
         ))
 }
@@ -1250,18 +1333,12 @@ fn fetching_label(
     id: impl Into<gpui::ElementId>,
     key: &'static str,
     fallback: &'static str,
+    a: &Desktop,
     cx: &gpui::App,
 ) -> Div {
-    div()
-        .text_size(px(12.))
-        .line_height(px(16.))
-        .font_weight(FontWeight::MEDIUM)
-        .child(shimmer::text(
-            id,
-            crate::locale::tr(cx, key, fallback).to_owned(),
-            rgb(0xf5f5f5),
-            cx,
-        ))
+    let words = crate::locale::tr(cx, key, fallback).to_owned();
+    let words = shimmer::text(id, words, text::accent(a).0, cx);
+    text::text(12., 16.).font_weight(FontWeight::MEDIUM).child(words)
 }
 
 /// The same result after its provider answered again. Built-in Usenet gives its rows a new
@@ -1407,20 +1484,8 @@ fn result_row(
         .flex_1()
         .min_w_0()
         .children(above.map(|tags| tags.mb(px(6.))))
-        .child(
-            div()
-                .text_size(px(15.))
-                .line_height(px(20.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(label.clone()),
-        )
-        // The provider's own lines, all of them.
-        .children(subtitle.map(|text| {
-            muted(text.to_owned())
-                .mt(px(2.))
-                .text_size(px(12.))
-                .line_height(px(18.))
-        }))
+        .child(stream_name(label.clone()))
+        .children(subtitle.map(|words| stream_text(words.to_owned())))
         .children(below.map(|tags| tags.mt(px(5.))));
     let addon = appearance.logos.then(|| {
         let logo = a
@@ -1442,11 +1507,11 @@ fn result_row(
             .ml(px(12.))
             .children(logo)
             .child(
-                muted(stream.addon_name.clone())
+                text::text(10., 14.)
+                    .text_color(text::muted(1.))
                     .max_w_full()
-                    .text_size(px(10.))
-                    .line_height(px(14.))
-                    .truncate(),
+                    .truncate()
+                    .child(stream.addon_name.clone()),
             )
     });
     let main = div()
@@ -1459,8 +1524,7 @@ fn result_row(
         .min_w_0()
         .min_h(px(68.))
         .items_center()
-        .pl(px(14.))
-        .py(px(14.))
+        .p(px(14.))
         .child(desc)
         .children(addon)
         .on_click(cx.listener(move |v, _, _, cx| {
@@ -1487,9 +1551,8 @@ fn result_row(
     let pointer_binding = binding.clone();
     row()
         .relative()
-        .gap_1()
+        .gap_0()
         .w_full()
-        .pr(px(6.))
         .rounded(px(12.))
         .bg(rgba(0xffffff0d))
         .hover(|card| card.bg(rgba(0xffffff20)))

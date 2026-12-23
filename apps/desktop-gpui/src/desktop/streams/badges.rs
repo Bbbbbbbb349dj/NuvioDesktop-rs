@@ -142,9 +142,11 @@ fn chip() -> Div {
         .h(px(HEIGHT))
         .px(px(6.))
         .rounded(px(6.))
-        .text_size(px(12.))
-        .line_height(px(18.))
+}
+fn words(label: String) -> Div {
+    super::text::text(12., 18.)
         .font_weight(FontWeight::BOLD)
+        .child(label)
 }
 
 pub(in crate::desktop) fn row(
@@ -158,12 +160,9 @@ pub(in crate::desktop) fn row(
     for badge in shown(&stream.badges) {
         let url = badge.image_url.trim();
         if url.is_empty() {
-            chips.push(
-                chip()
-                    .bg(color(&badge.tag_color).unwrap_or(card))
-                    .text_color(color(&badge.text_color).unwrap_or(rgb(0xf5f7f8)))
-                    .child(label(&badge.name, cx)),
-            );
+            chips.push(chip().bg(color(&badge.tag_color).unwrap_or(card)).child(
+                words(label(&badge.name, cx)).text_color(color(&badge.text_color).unwrap_or(rgb(0xf5f7f8))),
+            ));
         } else if let Some(images) = a.data.as_ref().and_then(|d| d.images.as_ref()) {
             // Its width is known once it is decoded; until then it takes the least it may have.
             let wide = a
@@ -200,10 +199,11 @@ pub(in crate::desktop) fn row(
         chips.push(
             chip()
                 .bg(card)
+                // The border takes its place from the padding.
+                .px(px(5.))
                 .border_1()
-                .border_color(rgba(0xffffff14))
-                .text_color(rgb(0xf5f7f8))
-                .child(size_label(bytes, cx)),
+                .border_color(rgba(0xffffff12))
+                .child(words(size_label(bytes, cx))),
         );
     }
     (!chips.is_empty()).then(|| {

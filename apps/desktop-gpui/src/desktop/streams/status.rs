@@ -1,8 +1,6 @@
 //! Streams' in-route fetch status. Count only actually attempted, eligible providers.
 use gpui::ParentElement;
-use gpui::{
-    Div, FontWeight, PathBuilder, Rgba, SharedString, Styled, canvas, div, point, px, relative, rgba,
-};
+use gpui::{AnyElement, Div, FontWeight, Rgba, SharedString, Styled, div, px, relative, rgba, svg};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum FetchState {
@@ -44,6 +42,15 @@ pub(crate) struct Palette {
     pub accent: Rgba,
     pub muted: Rgba,
 }
+/// What the page draws these states with.
+pub(crate) struct Parts<'a> {
+    /// Text of this size and line height, in the release's `sp`.
+    pub text: &'a dyn Fn(f32, f32) -> Div,
+    /// A line of a card that is still to come.
+    pub light: &'a dyn Fn() -> AnyElement,
+    /// Words with a light that goes over them.
+    pub sweep: &'a dyn Fn(SharedString) -> AnyElement,
+}
 impl Palette {
     fn muted_alpha(self, multiplier: f32) -> Rgba {
         Rgba {
@@ -53,48 +60,13 @@ impl Palette {
     }
 }
 
-// Independently drawn search-off glyph: the artwork is just vector strokes.
-fn no_results_icon(color: Rgba) -> impl gpui::IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, w, _| {
-            let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
-            let mut path = PathBuilder::stroke(px(3.));
-            // Open ring, diagonal handle and strike-through.
-            for i in 0..=32 {
-                let t = -0.75 * std::f32::consts::PI + (i as f32 / 32.) * 1.77 * std::f32::consts::PI;
-                let p = at(20. + 12. * t.cos(), 19. + 12. * t.sin());
-                if i == 0 {
-                    path.move_to(p);
-                } else {
-                    path.line_to(p);
-                }
-            }
-            path.move_to(at(29., 28.));
-            path.line_to(at(40., 39.));
-            path.move_to(at(6., 6.));
-            path.line_to(at(42., 42.));
-            if let Ok(path) = path.build() {
-                w.paint_path(path, color);
-            }
-        },
-    )
-    .size(px(48.))
-    .flex_none()
-}
-
 pub(crate) fn block(
     state: FetchState,
     theme: Palette,
+    parts: Parts<'_>,
     tr: impl Fn(&'static str, &'static str) -> SharedString,
 ) -> Option<Div> {
-    let line = |fraction, h| {
-        div()
-            .w(relative(fraction))
-            .h(px(h))
-            .rounded(px(4.))
-            .bg(rgba(0xffffff19))
-    };
+    let line = |fraction, h| div().w(relative(fraction)).h(px(h)).child((parts.light)());
     if state == FetchState::Loading {
         return Some(
             div()
@@ -103,13 +75,12 @@ pub(crate) fn block(
                 .w_full()
                 .gap(px(10.))
                 .child(
-                    div()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .text_size(px(12.))
-                        .line_height(px(16.))
-                        .text_color(theme.accent)
-                        .child(tr("streams_finding_streams", "Finding streams…")),
+                    div().px(px(12.)).py(px(8.)).child(
+                        (parts.text)(12., 16.)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.accent)
+                            .child((parts.sweep)(tr("streams_finding_streams", "Finding streams…"))),
+                    ),
                 )
                 .children((0..4).map(|_| {
                     div()
@@ -158,22 +129,24 @@ pub(crate) fn block(
             .gap(px(8.))
             .items_center()
             .text_center()
-            .child(no_results_icon(theme.muted_alpha(0.5)))
+            .child(
+                svg()
+                    .path("material:searchOff")
+                    .flex_none()
+                    .size(px(48.))
+                    .text_color(theme.muted_alpha(0.5)),
+            )
             .child(div().h(px(8.)).flex_none())
             .child(
-                div()
+                (parts.text)(16., 22.)
                     .w_full()
-                    .text_size(px(16.))
-                    .line_height(px(22.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.muted)
                     .child(title),
             )
             .child(
-                div()
+                (parts.text)(14., 16.)
                     .w_full()
-                    .text_size(px(14.))
-                    .line_height(px(20.))
                     .text_color(theme.muted_alpha(0.7))
                     .child(message),
             ),

@@ -94,6 +94,111 @@ pub(super) fn view(m: &MetaDetails, a: &Desktop, (width, height): (f32, f32)) ->
     layer.bg(rgb(color)).child(place.children(art).child(side))
 }
 
+/// The corners of the panel.
+const RADIUS: f32 = 24.;
+
+/// How dark the shade of the backdrop is at `x`, a share of the picture's width.
+fn side_alpha(x: f32) -> f32 {
+    let mut pairs = LIST_SIDE.windows(2);
+    let pair = pairs.find(|pair| x <= pair[1].0);
+    pair.map_or(1., |pair| {
+        let ((start, from), (end, to)) = (pair[0], pair[1]);
+        from + (to - from) * ((x - start) / (end - start)).clamp(0., 1.)
+    })
+}
+
+/// Where the shade behind a panel from `left` to `right` changes its slope. A piece at an end is as
+/// wide as the panel's corners at least, because it draws them.
+fn bends(left: f32, right: f32, wide: f32) -> Vec<f32> {
+    let inside = |x: &f32| *x > left + RADIUS && *x < right - RADIUS;
+    let stops = LIST_SIDE.iter().map(|(stop, _)| stop * wide).filter(inside);
+    std::iter::once(left).chain(stops).chain([right]).collect()
+}
+
+/// The panel's ground (`hazeEffect(blurRadius = 56.dp)` under 36 % black): what `view` draws behind
+/// it, blurred. GPUI cannot blur what it has drawn, so this draws the picture again. `edges` are the
+/// panel's in a window of this size: left, top, right and bottom.
+pub(super) fn glass(m: &MetaDetails, a: &Desktop, (width, height): (f32, f32), edges: [f32; 4]) -> Div {
+    let [left, top, right, bottom] = edges;
+    let base = shell::colors(a).background.to_rgb_u32();
+    let picture = m.background.as_ref().or(m.poster.as_ref());
+    let cache = a.data.as_ref().and_then(|data| data.images.as_ref());
+    let veil = div()
+        .absolute()
+        .inset_0()
+        .rounded(px(RADIUS))
+        .bg(rgba(0x0000005c));
+    let layer = div().absolute().inset_0();
+    let Some((cache, url)) = cache.zip(picture) else {
+        return layer.child(veil);
+    };
+    let frame = frame(width, height);
+    let (wide, whole) = match frame {
+        Frame::Window => (width, false),
+        Frame::Left { width, whole } => (width, whole),
+    };
+    let place = (gpui::point(left, top), gpui::size(wide, height));
+    let picture = a.artwork.glass(cache.clone(), url.clone(), place, whole, RADIUS);
+    let picture = picture.absolute().inset_0().size_full();
+    if !a.artwork.has_glass(url) {
+        // Its first frame starts the picture; until then the backdrop itself shows through.
+        return layer.child(picture).child(veil);
+    }
+    let round = || div().absolute().inset_0().rounded(px(RADIUS));
+    if frame == Frame::Window {
+        let dark = |y: f32| rgba(((0.2 + 0.4 * y / height) * 255.).round() as u32);
+        let shade = linear_gradient(
+            180.,
+            linear_color_stop(dark(top), 0.),
+            linear_color_stop(dark(bottom), 1.),
+        );
+        let ground = round().bg(rgb(base));
+        return layer
+            .child(ground)
+            .child(picture)
+            .child(round().bg(shade))
+            .child(veil);
+    }
+    let color = backdrop_tint(a.artwork.detail_swatch(url), base);
+    let bends = bends(left, right, wide);
+    let shade = gpui::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let scale = window.scale_factor();
+            let edge = |x: f32| {
+                let from = bounds.origin.x;
+                bounds.left() + px(super::super::hero_placeholder::shared_edge(from, x - left, scale))
+            };
+            let tint = |x: f32| rgba(color << 8 | (side_alpha(x / wide) * 255.).round() as u32);
+            let last = bends.len() - 2;
+            for (n, pair) in bends.windows(2).enumerate() {
+                let piece = gpui::Bounds::from_corners(
+                    gpui::point(edge(pair[0]), bounds.top()),
+                    gpui::point(edge(pair[1]), bounds.bottom()),
+                );
+                let fade = linear_gradient(
+                    90.,
+                    linear_color_stop(tint(pair[0]), 0.),
+                    linear_color_stop(tint(pair[1]), 1.),
+                );
+                let corner = |at: usize| px(if n == at { RADIUS } else { 0. });
+                window.paint_quad(gpui::fill(piece, fade).corner_radii(gpui::Corners {
+                    top_left: corner(0),
+                    bottom_left: corner(0),
+                    top_right: corner(last),
+                    bottom_right: corner(last),
+                }));
+            }
+        },
+    );
+    let shade = shade.absolute().inset_0().size_full();
+    layer
+        .child(round().bg(rgb(color)))
+        .child(picture)
+        .child(shade)
+        .child(veil)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,5 +213,21 @@ mod tests {
         assert_eq!(title_width(2_100., 900., 1_140.), 1_600.);
         assert_eq!(title_width(1_700., 900., 680.), 680.);
         assert_eq!(title_width(1_200., 900., 480.), 480.);
+    }
+
+    #[test]
+    fn the_glass_has_the_shade_of_what_is_behind_it() {
+        assert_eq!(side_alpha(0.), 0.);
+        assert!((side_alpha(0.26) - 0.205).abs() < 1e-4);
+        assert_eq!(side_alpha(0.88), 0.98);
+        assert_eq!(side_alpha(1.2), 1.);
+        // From 40 % of a window 1,500 wide, over a picture 1,400 wide.
+        let bends = bends(600., 1_488., 1_400.);
+        assert_eq!(bends, [600., 0.66 * 1_400., 0.88 * 1_400., 1_400., 1_488.]);
+        // A bend in the corner is left out.
+        assert_eq!(
+            super::bends(530., 1_410., 1_400.),
+            [530., 0.66 * 1_400., 0.88 * 1_400., 1_410.]
+        );
     }
 }

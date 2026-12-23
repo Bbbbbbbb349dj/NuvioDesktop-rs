@@ -2,7 +2,7 @@
 //! on the GPUI thread. A profile owns the resulting atlas entries; failures are cached too.
 use super::rt;
 use gpui::{
-    App, Bounds, Canvas, DevicePixels, ObjectFit, Pixels, RenderImage, Size, Window, canvas, point,
+    App, Bounds, Canvas, DevicePixels, ObjectFit, Pixels, Point, RenderImage, Size, Window, canvas, point,
     prelude::*, px, size,
 };
 use nuvio_net::ImageCache;
@@ -26,6 +26,10 @@ const MAX_RGBA: usize = 80 * 1024 * 1024;
 /// and the page that was open. One takes 8 MB here and more on the graphics card, and the next featured
 /// title gets its picture ready while the one before it shows.
 const WIDE: usize = 2;
+/// How large the blurred picture behind a panel of glass is, and how much it is blurred: 33 dp of a
+/// picture about 1,400 dp wide, which is `blurRadius = 56.dp` as Skia counts it.
+const GLASS_EDGE: u32 = 256;
+const GLASS_BLUR: f32 = 6.;
 /// How large a picture as wide as the window is at most.
 const WIDE_EDGE: u32 = 1920;
 /// How many pictures are on their way at a time, which is mostly waiting for servers.
@@ -459,6 +463,45 @@ impl Artwork {
         self.placed(cache, (url, WIDE_EDGE, false), px(0.).into(), contain_high)
     }
 
+    /// The part of a backdrop behind a panel of glass, blurred: `whole` or covering a frame of this
+    /// `size`, of which the panel begins at `from`.
+    pub(super) fn glass(
+        &self,
+        cache: ImageCache,
+        url: String,
+        (from, frame): (Point<f32>, Size<f32>),
+        whole: bool,
+        radius: f32,
+    ) -> Canvas<()> {
+        self.placed(
+            cache,
+            (url, GLASS_EDGE, true),
+            px(radius).into(),
+            move |panel, picture| {
+                let frame = Bounds::new(
+                    panel.origin - point(px(from.x), px(from.y)),
+                    size(px(frame.width), px(frame.height)),
+                );
+                if whole {
+                    return contain_high(frame, picture);
+                }
+                let still = Pan {
+                    x: 0.,
+                    y: 0.,
+                    zoom: 1.,
+                    from_top: false,
+                };
+                still.cover(frame, picture)
+            },
+        )
+    }
+    /// Whether that picture is there.
+    pub(super) fn has_glass(&self, url: &str) -> bool {
+        let state = self.0.borrow();
+        let mut ready = state.ready.iter();
+        ready.any(|e| e.key.2 && e.key.1 == GLASS_EDGE && e.key.0 == url && e.image.is_some())
+    }
+
     /// A title's logo, against the left edge.
     pub(super) fn logo(&self, cache: ImageCache, url: String, edge: u32) -> Canvas<()> {
         self.placed(cache, (url, edge, false), px(0.).into(), contain_left)
@@ -511,28 +554,12 @@ struct Decoded {
     image: Arc<RenderImage>,
     dominant_rgb: Option<u32>,
 }
+/// `rememberPainterDominantColorState`: the color most of the picture has, as the release counts it.
 fn detail_swatch(image: &image::RgbaImage) -> Option<u32> {
-    // At most a 32x32 sample, using Android Palette's RGB555 bucket colors.
-    // Quantization avoids choosing arbitrary individual pixels in noisy artwork.
-    let mut frequency = std::collections::BTreeMap::<u32, usize>::new();
-    let (width, height) = image.dimensions();
-    let (sx, sy) = (width.div_ceil(32).max(1), height.div_ceil(32).max(1));
-    for y in (0..height).step_by(sy as usize) {
-        for x in (0..width).step_by(sx as usize) {
-            let [r, g, b, a] = image.get_pixel(x, y).0;
-            if a < 160 {
-                continue;
-            }
-            // Suppress black bars and white title overlays when there is a usable swatch.
-            let (low, high) = (r.min(g).min(b), r.max(g).max(b));
-            if high < 14 || low > 244 {
-                continue;
-            }
-            let rgb = (u32::from(r & 248) << 16) | (u32::from(g & 248) << 8) | u32::from(b & 248);
-            *frequency.entry(rgb).or_default() += 1;
-        }
-    }
-    frequency.into_iter().max_by_key(|(_, n)| *n).map(|(rgb, _)| rgb)
+    let color = |p: &image::Rgba<u8>| u32::from_be_bytes([p.0[3], p.0[0], p.0[1], p.0[2]]);
+    let pixels: Vec<u32> = image.pixels().map(color).collect();
+    let dominant = nuvio_core::palette::dominant_color(&pixels, image.width(), image.height());
+    dominant.map(|color| color & 0x00ff_ffff)
 }
 fn decode(bytes: Vec<u8>, edge: u32, blur: bool) -> Option<Decoded> {
     if bytes.len() > 24 * 1024 * 1024 {
@@ -554,7 +581,12 @@ fn decode(bytes: Vec<u8>, edge: u32, blur: bool) -> Option<Decoded> {
         .flatten();
     if blur {
         let scale = image.width().max(image.height()) as f32 / 384.;
-        image = image::imageops::blur(&image, (18. * scale).clamp(5., 36.));
+        let strength = if edge == GLASS_EDGE {
+            GLASS_BLUR
+        } else {
+            (18. * scale).clamp(5., 36.)
+        };
+        image = image::imageops::blur(&image, strength);
     }
     for p in image.pixels_mut() {
         p.0.swap(0, 2)

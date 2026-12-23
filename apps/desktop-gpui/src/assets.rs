@@ -189,6 +189,20 @@ fn rating_logo(name: &str) -> Option<&'static [u8]> {
 
 pub fn load_fonts(cx: &App) {
     UI_FONT.get_or_init(|| choose_ui_font(&cx.text_system().all_font_names()));
+    UI_FONT_HEIGHT.get_or_init(|| {
+        let system = cx.text_system();
+        let font = system.resolve_font(&gpui::font(ui_font_family()));
+        let size = gpui::px(100.);
+        let height = f32::from(system.ascent(font, size)) + f32::from(system.descent(font, size)).abs();
+        (height / 100.).clamp(1., 1.6)
+    });
+}
+
+static UI_FONT_HEIGHT: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+
+/// From the top to the bottom of a line of the app's font, as a share of its size.
+pub fn ui_font_height() -> f32 {
+    UI_FONT_HEIGHT.get().copied().unwrap_or(1.33)
 }
 
 pub fn ui_font_family() -> &'static str {

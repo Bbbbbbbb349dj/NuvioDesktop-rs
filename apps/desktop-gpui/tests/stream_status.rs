@@ -78,6 +78,11 @@ impl Render for Fixture {
                                     accent: rgb(0x99a9e3),
                                     muted: rgb(0xc3c5cd),
                                 },
+                                status::Parts {
+                                    text: &|size, line| div().text_size(px(size)).line_height(px(line)),
+                                    light: &|| div().size_full().bg(rgb(0x343434)).into_any_element(),
+                                    sweep: &|words| div().child(words).into_any_element(),
+                                },
                                 |_, fallback| SharedString::from(fallback),
                             ))
                             .child(
