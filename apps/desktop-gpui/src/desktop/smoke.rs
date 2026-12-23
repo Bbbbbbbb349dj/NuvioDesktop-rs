@@ -3040,8 +3040,9 @@ fn real_desktop_floating_video_lifecycle() {
         .unwrap();
     let placed = app
         .update_window(first, |_, w, _| {
+            let placed = w.window_bounds().get_bounds();
             w.resize(size(px(460.), px(250.)));
-            w.window_bounds().get_bounds()
+            placed
         })
         .unwrap();
     send_key(&mut app, first, "escape");
@@ -3078,6 +3079,7 @@ fn real_desktop_floating_video_lifecycle() {
     wait(&mut app, win, "floating video can reopen", |v| v.pip.is_some());
     let second = action(&mut app, win, |v, _| v.pip.unwrap());
     assert_ne!(second.window_id(), first.window_id());
+    // Every one starts at its own size again, as in the release.
     assert_eq!(
         app.update_window(second, |_, w, _| w.window_bounds().get_bounds().size)
             .unwrap(),

@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use crate::hud::caption_style::CaptionLook;
 use crate::presentation::{Viewport, frame_extent, frame_extent_with_captions};
+use crate::video_surface::VideoSurface;
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use nuvio_core::{PlayerInitConfig, PlayerPlaybackSnapshot};
@@ -290,6 +291,8 @@ pub struct Output {
     pub subtitle_cue_capture: Option<Arc<SubtitleCueCapture>>,
     pub caption_result: Option<(u64, bool)>,
     pub frame: Option<Arc<RenderImage>>,
+    /// The video's shape once a `VideoSurface` shows it, which then has no `frame`.
+    pub surface: Option<[i32; 2]>,
     pub playback: Arc<PlayerPlaybackSnapshot>,
     pub error: Option<&'static str>,
     pub video: Arc<video_diagnostics::VideoDiagnostics>,
@@ -297,6 +300,16 @@ pub struct Output {
     pub media: Arc<nuvio_core::player_media_info::PlayerMediaInfo>,
     pub skip_intervals: Arc<[SkipInterval]>,
     pub chapters: Arc<[chapters::PlayerChapter]>,
+}
+
+impl Output {
+    /// The video's shape once its first picture is there.
+    pub fn picture(&self) -> Option<[i32; 2]> {
+        self.surface.or_else(|| {
+            let size = self.frame.as_ref()?.size(0);
+            Some([size.width.0, size.height.0])
+        })
+    }
 }
 
 type Failure = &'static str;
@@ -700,19 +713,21 @@ pub fn open(source_url: String) -> Result<(Connection, OutputReceiver)> {
 }
 
 pub fn open_config(cfg: PlayerInitConfig) -> Result<(Connection, OutputReceiver)> {
-    open_config_with_tracks(cfg, None)
+    open_config_with_tracks(cfg, None, None)
 }
 
 pub fn open_config_with_tracks(
     cfg: PlayerInitConfig,
     tracks: Option<TrackPreferences>,
+    surface: Option<Arc<VideoSurface>>,
 ) -> Result<(Connection, OutputReceiver)> {
-    open_with_delivery(cfg, tracks, Policy::Bounded)
+    open_with_delivery(cfg, tracks, surface, Policy::Bounded)
 }
 
 fn open_with_delivery(
     cfg: PlayerInitConfig,
     tracks: Option<TrackPreferences>,
+    surface: Option<Arc<VideoSurface>>,
     policy: Policy,
 ) -> Result<(Connection, OutputReceiver)> {
     let (tx, rx) = mpsc::sync_channel(32);
@@ -742,6 +757,7 @@ fn open_with_delivery(
             if let Err(message) = play(
                 cfg,
                 tracks,
+                surface,
                 rx,
                 worker_pending,
                 sizes,
@@ -775,6 +791,8 @@ fn open_with_delivery(
 fn play(
     cfg: PlayerInitConfig,
     mut track_preferences: Option<TrackPreferences>,
+    // Released after the session, which draws into it.
+    surface: Option<Arc<VideoSurface>>,
     commands: mpsc::Receiver<Command>,
     deferred_commands: Overflow,
     mut viewport: watch::Receiver<Option<Viewport>>,
@@ -820,18 +838,31 @@ fn play(
     // Let integration tests decode and switch audio on hosts without a sound device.
     #[cfg(test)]
     profile.extra_options.push(("ao".into(), "null".into()));
-    // The portable renderer needs CPU-visible frames. mpv can select a
-    // copy-capable hardware decoder, with software fallback on unsupported hosts.
-    let hwdec = if cfg.decoder_priority == nuvio_core::DecoderPriority::Software
-        || std::env::var("NUVIO_GPUI_HWDEC").as_deref() == Ok("no")
-    {
-        "no"
-    } else {
-        "auto-copy"
-    };
-    profile.extra_options.push(("hwdec".into(), hwdec.into()));
-    let session =
-        MpvSession::prepare_render(api, &cfg, &profile).map_err(|_| "Could not initialize libmpv.")?;
+    let without_hwdec = std::env::var("NUVIO_GPUI_HWDEC").as_deref() == Ok("no");
+    #[cfg(windows)]
+    if let Some(surface) = &surface {
+        profile.unified_memory_gpu = surface.prepare();
+        profile.shader_cache_dir = crate::services::shader_cache();
+        profile.d3d11_available = true;
+    }
+    if surface.is_none() {
+        // The portable renderer needs CPU-visible frames. mpv can select a
+        // copy-capable hardware decoder, with software fallback on unsupported hosts.
+        let hwdec = if cfg.decoder_priority == nuvio_core::DecoderPriority::Software || without_hwdec {
+            "no"
+        } else {
+            "auto-copy"
+        };
+        profile.extra_options.push(("hwdec".into(), hwdec.into()));
+    } else if without_hwdec {
+        profile.extra_options.push(("hwdec".into(), "no".into()));
+    }
+    let session = match &surface {
+        Some(surface) => MpvSession::prepare_window(api, surface.id(), &cfg, &profile),
+        None => MpvSession::prepare_render(api, &cfg, &profile),
+    }
+    .map_err(|_| "Could not initialize libmpv.")?;
+    let windowed = surface.is_some();
 
     // mpv/render.h: creation, draws and destruction share one thread. Never
     // wait on a synchronous mpv client call from that thread.
@@ -841,65 +872,82 @@ fn play(
         let target = &size;
         let client = &session;
         let callback = wake.clone();
-        let renderer = thread::Builder::new()
-            .name("nuvio-mpv-video".into())
-            .spawn_scoped(scope, move || -> Result<()> {
-                let video = SoftwareRenderer::attach(client, callback)
-                    .map_err(|_| "This libmpv build cannot render software video.")?;
-                if ready.send(()).is_err() {
-                    return Ok(());
-                }
-                let mut first = true;
-                let mut metrics = diagnostics.then(crate::render_metrics::RenderMetrics::default);
-                let mut skipped = 0u64;
-                while pending.blocking_recv().is_some() {
-                    let Some([w, h]) = *target.lock().unwrap() else {
-                        break;
-                    };
-                    if w == 0 || h == 0 {
-                        video
-                            .skip()
-                            .map_err(|_| "Could not skip an unconfigured frame.")?;
-                        continue;
-                    }
-                    if !delivery.should_draw() {
-                        video.skip().map_err(|_| "Could not advance an unconsumed frame.")?;
-                        if diagnostics {
-                            skipped = skipped.saturating_add(1);
-                        }
-                        continue;
-                    }
-                    let tick = diagnostics.then(Instant::now);
-                    let mut pixels = RgbaImage::new(w as u32, h as u32);
+        let draw = move || -> Result<()> {
+            let video = SoftwareRenderer::attach(client, callback)
+                .map_err(|_| "This libmpv build cannot render software video.")?;
+            if ready.send(()).is_err() {
+                return Ok(());
+            }
+            let mut first = true;
+            let mut metrics = diagnostics.then(crate::render_metrics::RenderMetrics::default);
+            let mut skipped = 0u64;
+            while pending.blocking_recv().is_some() {
+                let Some([w, h]) = *target.lock().unwrap() else {
+                    break;
+                };
+                if w == 0 || h == 0 {
                     video
-                        .draw_rgb([w, h], w as usize * 4, pixels.as_mut())
-                        .map_err(|_| "Video rendering failed.")?;
-                    if first && diagnostics {
-                        eprintln!(
-                            "First software frame {w}x{h} after {} ms",
-                            started.elapsed().as_millis()
-                        );
-                        first = false;
-                    }
-                    // The GPUI atlas expects BGRA, despite image::Frame's RGBA type.
-                    opaque_bgra(pixels.as_mut());
-                    if let (Some(stats), Some(tick)) = (&mut metrics, tick) {
-                        stats.record(pixels.as_raw().len(), tick.elapsed());
-                    }
-                    let image = Arc::new(RenderImage::new([Frame::new(pixels)]));
-                    delivery.published(image.id);
-                    output.send_modify(|state| state.frame = Some(image));
+                        .skip()
+                        .map_err(|_| "Could not skip an unconfigured frame.")?;
+                    continue;
                 }
-                if let Some(stats) = metrics {
-                    eprintln!("CPU surface: frames={} BGRA-bytes={} prepare-total-ms={} prepare-max-us={} prepare-buckets={:?}", stats.frames, stats.bytes, stats.busy.as_millis(), stats.slowest.as_micros(), stats.buckets);
-                    eprintln!("CPU surface unread-backpressure-skips={skipped}");
+                if !delivery.should_draw() {
+                    video
+                        .skip()
+                        .map_err(|_| "Could not advance an unconsumed frame.")?;
+                    if diagnostics {
+                        skipped = skipped.saturating_add(1);
+                    }
+                    continue;
                 }
-                Ok(())
-            })
-            .map_err(|_| "Could not start the render thread.")?;
+                let tick = diagnostics.then(Instant::now);
+                let mut pixels = RgbaImage::new(w as u32, h as u32);
+                video
+                    .draw_rgb([w, h], w as usize * 4, pixels.as_mut())
+                    .map_err(|_| "Video rendering failed.")?;
+                if first && diagnostics {
+                    eprintln!(
+                        "First software frame {w}x{h} after {} ms",
+                        started.elapsed().as_millis()
+                    );
+                    first = false;
+                }
+                // The GPUI atlas expects BGRA, despite image::Frame's RGBA type.
+                opaque_bgra(pixels.as_mut());
+                if let (Some(stats), Some(tick)) = (&mut metrics, tick) {
+                    stats.record(pixels.as_raw().len(), tick.elapsed());
+                }
+                let image = Arc::new(RenderImage::new([Frame::new(pixels)]));
+                delivery.published(image.id);
+                output.send_modify(|state| state.frame = Some(image));
+            }
+            if let Some(stats) = metrics {
+                eprintln!(
+                    "CPU surface: frames={} BGRA-bytes={} prepare-total-ms={} prepare-max-us={} prepare-buckets={:?}",
+                    stats.frames,
+                    stats.bytes,
+                    stats.busy.as_millis(),
+                    stats.slowest.as_micros(),
+                    stats.buckets
+                );
+                eprintln!("CPU surface unread-backpressure-skips={skipped}");
+            }
+            Ok(())
+        };
+        let renderer = if windowed {
+            None
+        } else {
+            let renderer = thread::Builder::new()
+                .name("nuvio-mpv-video".into())
+                .spawn_scoped(scope, draw)
+                .map_err(|_| "Could not start the render thread.")?;
+            Some(renderer)
+        };
 
         let result = (|| {
-            attached.recv().map_err(|_| "Could not attach video.")?;
+            if !windowed {
+                attached.recv().map_err(|_| "Could not attach video.")?;
+            }
             if let Some(prefs) = track_preferences.as_ref()
                 && !prefs.audio_targets.is_empty()
             {
@@ -922,6 +970,7 @@ fn play(
             let mut chapter_duration = 0;
             let mut base_speed = None;
             let mut active_hold = 0;
+            let mut resize_mode = None;
             loop {
                 // Bound a drain so sustained input cannot starve the decoder event loop.
                 for _ in 0..16 {
@@ -980,7 +1029,7 @@ fn play(
                     active_hold = desired;
                     refresh = true;
                 }
-                if renderer.is_finished() {
+                if renderer.as_ref().is_some_and(|renderer| renderer.is_finished()) {
                     return Err("The video renderer stopped.");
                 }
                 let Some(event) = session.wait_event(0.02) else {
@@ -1030,6 +1079,13 @@ fn play(
                         // Publish fresh decoder metadata even on a paused video.
                         last_video_info = None;
                         refresh = true;
+                        output.send_if_modified(|out| {
+                            let changed = out.surface.is_some_and(|size| size != display_size) && w > 0;
+                            if changed {
+                                out.surface = Some(display_size);
+                            }
+                            changed
+                        });
                     }
                     MpvEvent::PlaybackRestart => {
                         if diagnostics {
@@ -1041,6 +1097,11 @@ fn play(
                             );
                         }
                         refresh = true;
+                        let (w, h) = session.video_size();
+                        if windowed && w > 0 && h > 0 {
+                            display_size = [w, h];
+                            output.send_if_modified(|out| out.surface.replace([w, h]).is_none());
+                        }
                     }
                     MpvEvent::PropertyChange { .. } => refresh = true,
                     _ => {}
@@ -1071,7 +1132,17 @@ fn play(
                 // A resize must wake the render thread even while paused. Never
                 // hold a viewport or extent lock while asking libmpv to draw.
                 let target = *viewport.borrow_and_update();
-                let extent = if visible_captions {
+                if windowed {
+                    // Its window has the size; only how the picture fills it is libmpv's.
+                    if let Some(mode) = target.map(|target| target.mode())
+                        && resize_mode.replace(mode) != Some(mode)
+                    {
+                        session.set_resize_mode(mode);
+                    }
+                }
+                let extent = if windowed {
+                    None
+                } else if visible_captions {
                     frame_extent_with_captions(display_size, target)
                 } else {
                     frame_extent(display_size, target)
@@ -1135,7 +1206,9 @@ fn play(
         })();
         *size.lock().unwrap() = None;
         let _ = wake.try_send(());
-        renderer.join().map_err(|_| "The video thread stopped.")??;
+        if let Some(renderer) = renderer {
+            renderer.join().map_err(|_| "The video thread stopped.")??;
+        }
         if diagnostics {
             eprintln!("Renderer closed");
         }
@@ -1240,7 +1313,9 @@ mod tests {
         for cycle in 1..=cycles {
             let start = Instant::now();
             let (commands, updates) = open(source(&path).unwrap().0).unwrap();
-            commands.set_viewport(Viewport::new(size.map(|v| v as f32), 1., false).unwrap());
+            commands.set_viewport(
+                Viewport::new(size.map(|v| v as f32), 1., nuvio_core::ResizeMode::Fit).unwrap(),
+            );
             let mut first = None;
             let mut last_image = None;
             let mut observed_images = Vec::new();
@@ -1338,8 +1413,8 @@ mod tests {
             let mut tracks =
                 TrackPreferences::new("fr".into(), Some("en".into()), language.into(), secondary);
             tracks.use_forced = use_forced;
-            let (connection, updates) = open_config_with_tracks(cfg, Some(tracks)).unwrap();
-            connection.set_viewport(Viewport::new([320., 180.], 1., false).unwrap());
+            let (connection, updates) = open_config_with_tracks(cfg, Some(tracks), None).unwrap();
+            connection.set_viewport(Viewport::new([320., 180.], 1., nuvio_core::ResizeMode::Fit).unwrap());
             wait_for(&updates, |o| {
                 o.playback
                     .audio_tracks
@@ -1556,7 +1631,7 @@ mod tests {
                 .success()
         );
         let (connection, updates) = open(source(target.to_str().unwrap()).unwrap().0).unwrap();
-        connection.set_viewport(Viewport::new([320., 180.], 1., false).unwrap());
+        connection.set_viewport(Viewport::new([320., 180.], 1., nuvio_core::ResizeMode::Fit).unwrap());
         wait_for(&updates, |o| {
             o.playback.position_ms > 200 && !o.skip_intervals.is_empty()
         });
@@ -1617,9 +1692,9 @@ mod tests {
                 decoder_priority: nuvio_core::DecoderPriority::Software,
                 ..Default::default()
             };
-            let (commands, updates) = open_with_delivery(config, None, policy).unwrap();
+            let (commands, updates) = open_with_delivery(config, None, None, policy).unwrap();
             let uhd = gpui::size(3840_u32.into(), 2160_u32.into());
-            commands.set_viewport(Viewport::new([3840., 2160.], 1., false).unwrap());
+            commands.set_viewport(Viewport::new([3840., 2160.], 1., nuvio_core::ResizeMode::Fit).unwrap());
             wait_for(&updates, |out| {
                 out.frame.as_ref().is_some_and(|frame| frame.size(0) == uhd)
             });
@@ -1665,7 +1740,7 @@ mod tests {
             commands.try_send(Command::SetPaused(true)).unwrap();
             wait_raw(&|out| out.playback.paused);
             let paused_position = updates.output.borrow().playback.position_ms;
-            commands.set_viewport(Viewport::new([640., 360.], 1., false).unwrap());
+            commands.set_viewport(Viewport::new([640., 360.], 1., nuvio_core::ResizeMode::Fit).unwrap());
             // Acknowledging the unread UHD frame must not strand the smaller
             // target, even when mpv cannot issue a new playing-frame callback.
             wait_for(&updates, |out| {
@@ -1713,7 +1788,7 @@ mod tests {
     fn real_uhd_surface() {
         let clip = std::env::var("NUVIO_TEST_UHD").unwrap();
         let (connection, updates) = open(source(&clip).unwrap().0).unwrap();
-        connection.set_viewport(Viewport::new([1920., 1080.], 2., false).unwrap());
+        connection.set_viewport(Viewport::new([1920., 1080.], 2., nuvio_core::ResizeMode::Fit).unwrap());
         wait_for(&updates, |out| {
             out.frame.as_ref().is_some_and(|image| {
                 image.size(0) == gpui::size(3840_u32.into(), 2160_u32.into())
@@ -1745,13 +1820,13 @@ mod tests {
             commands.tx.send(Command::Toggle).unwrap();
             wait_for(&updates, |out| out.playback.paused);
             // Resize while paused, as when moving the same session into PiP.
-            commands.set_viewport(Viewport::new([160., 90.], 1., false).unwrap());
+            commands.set_viewport(Viewport::new([160., 90.], 1., nuvio_core::ResizeMode::Fit).unwrap());
             wait_for(&updates, |out| {
                 out.frame
                     .as_ref()
                     .is_some_and(|im| im.size(0) == gpui::size(160_u32.into(), 90_u32.into()))
             });
-            commands.set_viewport(Viewport::new([480., 270.], 1., false).unwrap());
+            commands.set_viewport(Viewport::new([480., 270.], 1., nuvio_core::ResizeMode::Fit).unwrap());
             wait_for(&updates, |out| {
                 out.frame
                     .as_ref()

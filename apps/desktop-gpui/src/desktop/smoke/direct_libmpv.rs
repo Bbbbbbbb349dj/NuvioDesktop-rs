@@ -99,7 +99,7 @@ fn profile_direct_libmpv_lifetimes() {
             let outcome = (|| {
                 session.start_prepared(&config).ok()?;
                 let viewport =
-                    crate::presentation::Viewport::new([1024., 576.], 1., false).unwrap();
+                    crate::presentation::Viewport::new([1024., 576.], 1., nuvio_core::ResizeMode::Fit).unwrap();
                 while start.elapsed() < Duration::from_secs(8) && !worker.is_finished() {
                     let event = session.wait_event(0.02)?;
                     session.handle_event(&event);

@@ -47,6 +47,8 @@ fn running_out(part: f32) -> gpui::Canvas<()> {
 
 /// Where the prompts over the video go.
 pub(crate) struct Prompts {
+    /// How wide the one of the floating window may get, at its top left. It has no other.
+    pub(crate) floating: Option<f32>,
     pub(crate) pad: f32,
     pub(crate) bottom: f32,
     pub(crate) width: f32,
@@ -315,15 +317,17 @@ impl Player {
         let length = Duration::from_millis(220);
         let (lift, moving) = motion::glide(slot, lift, length, motion::ease_out, cx);
         let row = div()
-            .h(px(HEIGHT))
-            .px(px(18.))
+            .map(|row| match place.floating {
+                Some(_) => row.h(px(34.)).px(px(10.)),
+                None => row.h(px(HEIGHT)).px(px(18.)),
+            })
             .flex()
             .items_center()
             .gap(px(8.))
             .text_size(px(14.))
             .line_height(px(16.8))
             .child(crate::hud::icon("icon-skip-next", 20.))
-            .child(label);
+            .child(div().min_w_0().truncate().child(label));
         let progress = shown.map(running_out);
         let prompt = div()
             .id("skip-segment")
@@ -339,8 +343,10 @@ impl Player {
             }))
             .occlude()
             .absolute()
-            .left(px(place.pad))
-            .bottom(px(place.bottom + lift))
+            .map(|prompt| match place.floating {
+                Some(widest) => prompt.left(px(10.)).top(px(10.)).max_w(px(widest)),
+                None => prompt.left(px(place.pad)).bottom(px(place.bottom + lift)),
+            })
             .flex()
             .flex_col()
             .rounded(px(CORNER))
@@ -364,7 +370,9 @@ impl Player {
             any = true;
             layer = layer.child(prompt);
         }
-        if let Some(card) = self.next_episode_card(width, cx) {
+        if place.floating.is_none()
+            && let Some(card) = self.next_episode_card(width, cx)
+        {
             let skip_visible = std::mem::replace(&mut any, true);
             // `min(292px, …)`, and from 768 px `clamp(380px, 30vw, 460px)`.
             let wanted = if width >= 768. {

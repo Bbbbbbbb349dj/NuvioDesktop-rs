@@ -103,9 +103,10 @@ fn button(
         .flex_none()
         .justify_center()
         .rounded_full()
-        .when(!matches!(id, "open" | "playback" | "error-back"), |b| {
-            b.hover(|s| s.bg(rgba(0xffffff29)))
-        })
+        .when(
+            !matches!(id, "open" | "playback" | "error-back" | "unlock"),
+            |b| b.hover(|s| s.bg(rgba(0xffffff29))),
+        )
         .active(|s| s.opacity(0.7))
         .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
@@ -137,19 +138,62 @@ fn gradient(top: bool) -> Div {
 }
 
 impl Player {
-    fn landing(&self, detached: bool, cx: &Context<Self>) -> Div {
+    /// `PipPlaceholder.svelte`: what the main window has while the video is in the floating one.
+    fn floating_elsewhere(&self, cx: &Context<Self>) -> Div {
         let palette = theme::palette_for(AppTheme::default(), &Default::default());
-        let message = if detached {
-            "Playing in picture-in-picture"
-        } else {
-            self.landing_notice
-                .unwrap_or("Drop a video here or choose a file to play.")
-        };
-        let label = if detached {
-            "Return to player"
-        } else {
-            "Open video"
-        };
+        let (accent, strong, on_accent) = self.desktop.as_ref().map_or(
+            (
+                palette.secondary.to_rgb_u32(),
+                palette.secondary_variant.to_rgb_u32(),
+                palette.on_secondary.to_rgb_u32(),
+            ),
+            crate::desktop::accent_colors,
+        );
+        let label = crate::locale::tr(cx, "compose_player_pip_restore", "Restore to Main Player");
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .p(px(24.))
+            .bg(rgb(0x000000))
+            .child(
+                div()
+                    .text_color(rgb(0xffffff))
+                    .text_size(px(16.))
+                    .line_height(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_center()
+                    .child(crate::locale::tr(
+                        cx,
+                        "compose_player_pip_placeholder_title",
+                        "Video playing in Picture-in-Picture",
+                    )),
+            )
+            .child(
+                button("open", label, cx, |view, _, cx| view.close_pip(cx))
+                    .mt(px(12.))
+                    .min_h(px(40.))
+                    .px(px(24.))
+                    .py(px(8.))
+                    .bg(rgb(accent))
+                    .hover(|s| s.bg(rgb(strong)))
+                    .text_color(rgb(on_accent))
+                    .text_size(px(14.))
+                    .line_height(px(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(label),
+            )
+    }
+
+    fn landing(&self, cx: &Context<Self>) -> Div {
+        let palette = theme::palette_for(AppTheme::default(), &Default::default());
+        let message = self
+            .landing_notice
+            .unwrap_or("Drop a video here or choose a file to play.");
+        let label = "Open video";
         row()
             .size_full()
             .flex_col()
@@ -164,26 +208,17 @@ impl Player {
                     .child(message),
             )
             .child(
-                button("open", label, cx, move |view, _, cx| {
-                    if detached {
-                        view.close_pip(cx);
-                    } else {
-                        view.pick(cx);
-                    }
-                })
-                .px(px(20.))
-                .py(px(12.))
-                .gap(px(8.))
-                .bg(rgb(palette.secondary.to_rgb_u32()))
-                .hover(|s| s.bg(rgb(palette.secondary_variant.to_rgb_u32())))
-                .text_color(rgb(palette.on_secondary.to_rgb_u32()))
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(
-                    icon(if detached { "icon-pip" } else { "icon-play" }, 16.)
-                        .text_color(rgb(palette.on_secondary.to_rgb_u32())),
-                )
-                .child(label),
+                button("open", label, cx, move |view, _, cx| view.pick(cx))
+                    .px(px(20.))
+                    .py(px(12.))
+                    .gap(px(8.))
+                    .bg(rgb(palette.secondary.to_rgb_u32()))
+                    .hover(|s| s.bg(rgb(palette.secondary_variant.to_rgb_u32())))
+                    .text_color(rgb(palette.on_secondary.to_rgb_u32()))
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(icon("icon-play", 16.).text_color(rgb(palette.on_secondary.to_rgb_u32())))
+                    .child(label),
             )
     }
 
@@ -262,19 +297,9 @@ impl Player {
             .right(px(m.pad + inset))
             .gap(px(10.))
             .when(self.pip.is_some(), |row| {
-                row.child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .rounded_full()
-                        .bg(rgba(0x000000b3))
-                        .text_size(px(11.))
-                        .child("Not always on top"),
-                )
-                .child(circle(
-                    button("lock", "Lock player controls", cx, |view, _, _| {
-                        view.pip_locked = true
-                    }),
+                let label = crate::locale::tr(cx, "compose_player_lock_controls", "Lock player controls");
+                row.child(circle(
+                    button("lock", label, cx, |view, _, _| view.pip_locked = true),
                     "icon-lock",
                 ))
             })
@@ -286,14 +311,10 @@ impl Player {
                 ))
             })
             // The opening screen keeps only the two after it.
-            .when(self.output.frame.is_some() || self.pip.is_some(), |row| {
+            .when(self.output.picture().is_some() || self.pip.is_some(), |row| {
+                let label = crate::locale::tr(cx, "compose_player_picture_in_picture", "Picture in picture");
                 row.child(circle(
-                    button(
-                        "pip",
-                        "Floating video (not always on top)",
-                        cx,
-                        |v, window, cx| v.toggle_pip(window, cx),
-                    ),
+                    button("pip", label, cx, |v, window, cx| v.toggle_pip(window, cx)),
                     "icon-pip",
                 ))
             })
@@ -784,6 +805,15 @@ impl Player {
 
     fn pointer_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.hold_speed_motion(e, window);
+        if let Some(from) = self.pip_press {
+            let moved = |a: gpui::Pixels, b: gpui::Pixels| f32::from(a - b).abs() > 6.;
+            if e.pressed_button != Some(MouseButton::Left) {
+                self.pip_press = None;
+            } else if moved(e.position.x, from.x) || moved(e.position.y, from.y) {
+                self.pip_press = None;
+                crate::floating::drag(window);
+            }
+        }
         if let Some((left, width, _)) = self.volume_drag {
             if e.pressed_button == Some(MouseButton::Left) {
                 self.drag_volume(e.position.x.into(), left, width, cx);
@@ -803,8 +833,22 @@ impl Player {
         self.interact(cx);
     }
 
+    /// A press on the floating picture: its edges resize the window, and the rest moves it once
+    /// the pointer goes on.
+    fn press_floating(&mut self, e: &MouseDownEvent, _window: &mut Window, _: &mut Context<Self>) {
+        #[cfg(not(windows))]
+        if !self.pip_locked
+            && let Some(edge) = crate::floating::edge(e.position, _window.viewport_size())
+        {
+            _window.start_window_resize(edge);
+            return;
+        }
+        self.pip_press = Some(e.position);
+    }
+
     fn release(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_hold_speed();
+        self.pip_press = None;
         if let Some((left, width, _)) = self.volume_drag {
             self.drag_volume(e.position.x.into(), left, width, cx);
             self.volume_drag = None;
@@ -832,19 +876,26 @@ impl Render for Player {
             // render the app shell or share the decoder viewport with it.
             return div().id("retiring-floating-video").size_full().bg(rgb(0x000000));
         }
+        let detached = is_main && self.pip.is_some();
+        // The picture lies under the window: nothing may be painted where it shows.
+        let through = self.surface.is_some()
+            && self.commands.is_some()
+            && self.output.surface.is_some()
+            && self.output.error.is_none()
+            && !detached;
+        self.set_glass(window, is_main, through);
         if self.desktop.is_some() && self.commands.is_none() && self.output.error.is_none() {
             return crate::desktop::render(self, window, cx);
         }
         let viewport = window.viewport_size();
         let width: f32 = viewport.width.into();
         let height: f32 = viewport.height.into();
-        let detached = is_main && self.pip.is_some();
         let root = div()
             .id("player")
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(rgb(0x000000))
+            .when(!through, |root| root.bg(rgb(0x000000)))
             .font_family(crate::assets::ui_font_family())
             .text_color(rgb(0xffffff))
             .track_focus(&self.focus)
@@ -852,9 +903,6 @@ impl Render for Player {
             .on_key_up(cx.listener(Self::key_up))
             .on_drop(cx.listener(Self::drop_files));
         let mode = nuvio_player::mpv_session::effective_resize_mode(self.resize_mode, self.pip.is_some());
-        // Keep decoder samples aspect-correct. GPUI alone crops (Zoom) or
-        // stretches (Stretch); either needs enough source detail for both axes.
-        let cover = mode != nuvio_core::ResizeMode::Fit;
         let fit = match mode {
             nuvio_core::ResizeMode::Fit => ObjectFit::Contain,
             nuvio_core::ResizeMode::Zoom | nuvio_core::ResizeMode::Fill => ObjectFit::Cover,
@@ -869,25 +917,38 @@ impl Render for Player {
                 })
                 .child(self.playback_error(message, width, cx));
         }
-        if self.commands.is_none() || detached {
-            return root.child(self.landing(detached, cx));
+        if detached {
+            return root.child(self.floating_elsewhere(cx));
+        }
+        if self.commands.is_none() {
+            return root.child(self.landing(cx));
+        }
+        if let Some(frame) = &self.pip_frame {
+            frame.lock(self.pip_locked);
+            frame.follow(self.picture_ratio(), window, cx);
         }
 
-        if let Some(target) =
-            crate::presentation::Viewport::new([width, height], window.scale_factor(), cover)
+        if let Some(target) = crate::presentation::Viewport::new([width, height], window.scale_factor(), mode)
             && let Some(connection) = &self.commands
         {
             connection.set_viewport(target);
         }
+        if let Some(surface) = &self.surface
+            && let Some(host) = crate::video_surface::host(window)
+        {
+            let size = [width, height].map(|n| (n * window.scale_factor()).round() as i32);
+            surface.place(host, size);
+        }
+        let picture = self.output.picture().is_some();
         let visible = self.last_input.elapsed() < Duration::from_millis(3500)
             || self.panel.is_some()
             || self.playback_panel_open()
-            || (self.output.playback.loading && self.output.frame.is_none())
+            || (self.output.playback.loading && !picture)
             || self.output.playback.ended
             || self.volume_drag.is_some()
             || self.scrub_ms.is_some();
         let m = metrics(width);
-        if self.output.frame.is_none()
+        if !picture
             && self.output.playback.loading
             && self.interface.loading_overlay
             && self.pip.is_none()
@@ -914,53 +975,68 @@ impl Render for Player {
             .when_some(self.output.frame.clone(), |root, frame| {
                 root.child(img(frame).absolute().size_full().object_fit(fit))
             })
-            .when(
-                self.output.frame.is_none() && self.interface.loading_overlay,
-                |root| {
-                    let mut loading = div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap_3()
-                        .text_sm();
-                    if self.output.playback.loading {
-                        loading = loading.child(icon("nav-refresh", 20.));
-                        if self.interface.loading_status {
-                            loading = loading.child("Opening video…");
-                        }
-                    } else {
-                        loading = loading.child("No video");
+            .when(!picture && self.interface.loading_overlay, |root| {
+                let mut loading = div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .text_sm();
+                if self.output.playback.loading {
+                    loading = loading.child(icon("nav-refresh", 20.));
+                    if self.interface.loading_status {
+                        loading = loading.child("Opening video…");
                     }
-                    root.child(loading)
-                },
-            )
+                } else {
+                    loading = loading.child("No video");
+                }
+                root.child(loading)
+            })
             .child(
                 div()
                     .id("backdrop")
                     .absolute()
                     .size_full()
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::hold_speed_press))
+                    .when(self.pip.is_some(), |layer| {
+                        layer.on_mouse_down(MouseButton::Left, cx.listener(Self::press_floating))
+                    })
                     .on_click(cx.listener(Self::backdrop_click)),
             );
+        #[cfg(not(windows))]
+        let root = root.when(self.pip.is_some() && !self.pip_locked, |root| {
+            let at = window.mouse_position();
+            root.when_some(crate::floating::edge(at, viewport), |root, edge| {
+                root.cursor(crate::floating::cursor(edge))
+            })
+        });
+        if self
+            .pip_frame
+            .as_ref()
+            .is_some_and(crate::floating::Frame::resizing)
+        {
+            return root;
+        }
         if let Some(panel) = self.party_dock_overlay(width, cx) {
             return root.child(panel);
         }
         if self.pip_locked {
-            return root.child(row().absolute().size_full().justify_center().occlude().when(
-                self.last_input.elapsed() < Duration::from_millis(3500),
+            // The picture still moves the window; only the lock answers to a click.
+            let label = crate::locale::tr(cx, "compose_player_unlock_controls", "Unlock player controls");
+            return root.child(row().absolute().size_full().justify_center().when(
+                window.is_window_hovered() || self.last_input.elapsed() < Duration::from_millis(3500),
                 |row| {
                     row.child(
-                        button("unlock", "Unlock player controls", cx, |v, _, _| {
-                            v.pip_locked = false
-                        })
-                        .size(px(52.))
-                        .bg(rgba(0x121318d1))
-                        .border_1()
-                        .border_color(rgba(0xffffff38))
-                        .child(icon("icon-lock-open", 24.)),
+                        button("unlock", label, cx, |v, _, _| v.pip_locked = false)
+                            .size(px(52.))
+                            .bg(rgba(0x121318d1))
+                            .hover(|s| s.bg(rgba(0x1e202af2)))
+                            .border_1()
+                            .border_color(rgba(0xffffff38))
+                            .child(icon("icon-lock-open", 26.)),
                     )
                 },
             ));
@@ -1013,8 +1089,7 @@ impl Render for Player {
         })
         .flatten();
         let show_pause = self.interface.pause_overlay
-            && self.pip.is_none()
-            && self.output.frame.is_some()
+            && picture
             && self.output.playback.paused
             && !self.output.playback.ended
             && !self.output.playback.loading
@@ -1051,16 +1126,17 @@ impl Render for Player {
             });
         let root = root
             .when_some(
-                (self.pip.is_none() && self.panel.is_none() && !self.playback_panel_open())
+                (self.panel.is_none() && !self.playback_panel_open())
                     .then(|| {
                         let prompts = crate::desktop::Prompts {
+                            floating: self.pip.is_some().then_some(width - 2. * m.header - m.pad - 40.),
                             pad: m.pad,
                             // `--overlay-bottom`, with `--slider-touch` between 22 and 28 px.
                             bottom: m.bottom + (m.bottom / 2. + 14.) + 98.,
                             width,
                             height,
                             controls: transport,
-                            titled: transport && height > 210.,
+                            titled: transport && height > 210. && self.pip.is_none(),
                         };
                         self.playback_prompts(prompts, cx)
                     })

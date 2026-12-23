@@ -552,7 +552,7 @@ impl Player {
         });
         let p = &self.output.playback;
         if let Some(a) = self.desktop.as_mut() {
-            a.presence.observe(p, self.output.frame.is_some(), closing);
+            a.presence.observe(p, self.output.picture().is_some(), closing);
         }
         if self.output.frame.is_some()
             && let Some(active) = self.desktop.as_mut().and_then(|a| a.active.as_mut())

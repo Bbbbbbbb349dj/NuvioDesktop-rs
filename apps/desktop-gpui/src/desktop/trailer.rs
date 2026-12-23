@@ -7,7 +7,7 @@ use crate::{
     presentation::Viewport,
 };
 use gpui::{Canvas, Div, ObjectFit, canvas, point, px};
-use nuvio_core::{DecoderPriority, PlayerInitConfig, PlayerPlaybackSnapshot, meta::MetaTrailer};
+use nuvio_core::{DecoderPriority, PlayerInitConfig, PlayerPlaybackSnapshot, ResizeMode, meta::MetaTrailer};
 use services::trailer::Clip;
 use std::cell::Cell;
 
@@ -109,7 +109,8 @@ impl TrailerPreview {
     /// Tells the player how large the area is that the trailer fills, or fits in.
     pub(super) fn fit(&self, width: f32, height: f32, scale: f32, cover: bool) {
         let scale = scale.min(WIDEST / width.max(height).max(1.));
-        let Some(viewport) = Viewport::new([width, height], scale, cover) else {
+        let mode = if cover { ResizeMode::Zoom } else { ResizeMode::Fit };
+        let Some(viewport) = Viewport::new([width, height], scale, mode) else {
             return;
         };
         self.viewport.set(Some(viewport));
@@ -332,7 +333,7 @@ impl Player {
             return self.end_trailer(false, cx);
         }
         let known = preview.viewport.get();
-        if let Some(viewport) = known.or_else(|| Viewport::new([1_280., 720.], 1., false)) {
+        if let Some(viewport) = known.or_else(|| Viewport::new([1_280., 720.], 1., ResizeMode::Fit)) {
             commands.set_viewport(viewport);
         }
         preview.commands = Some(commands);

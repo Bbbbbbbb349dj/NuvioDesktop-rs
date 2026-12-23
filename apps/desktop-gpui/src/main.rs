@@ -5,6 +5,7 @@
 )]
 mod assets;
 mod desktop;
+mod floating;
 mod hold_speed;
 mod hud;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
@@ -21,6 +22,7 @@ mod render_metrics;
 mod services;
 mod shortcuts;
 mod ui_scale;
+mod video_surface;
 
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, ExternalPaths, FocusHandle, PathPromptOptions, Task, Window,
@@ -263,6 +265,12 @@ struct Player {
     desktop: Option<desktop::Desktop>,
     focus: FocusHandle,
     commands: Option<player::Connection>,
+    /// What libmpv draws into where it has a window of its own, under this one or the floating one.
+    surface: Option<std::sync::Arc<video_surface::VideoSurface>>,
+    /// The main window, for `surface`.
+    surface_host: Option<isize>,
+    /// Whether the main and the floating window let `surface` through.
+    glass: [bool; 2],
     updates: Option<Task<()>>,
     output: Output,
     title: String,
@@ -274,7 +282,9 @@ struct Player {
     closing_pip: bool,
     pip_open_task: Option<Task<()>>,
     pip_request: u64,
-    pip_bounds: Option<Bounds<gpui::Pixels>>,
+    pip_frame: Option<floating::Frame>,
+    /// Where the button went down on the floating picture, until it moves the window.
+    pip_press: Option<gpui::Point<gpui::Pixels>>,
     fullscreen_before_player: Option<bool>,
     picker_open: bool,
     control_notice: Option<(&'static str, Instant)>,
@@ -363,6 +373,7 @@ impl Player {
             })
             .detach();
         let main = window.window_handle();
+        let surface_host = video_surface::host(window);
         let weak = cx.weak_entity();
         cx.on_window_closed(move |cx, id| {
             if id == main.window_id() {
@@ -371,6 +382,8 @@ impl Player {
                 let _ = weak.update(cx, |this, cx| {
                     if this.pip.is_some_and(|pip| pip.window_id() == id) {
                         this.pip = None;
+                        this.pip_frame = None;
+                        this.pip_press = None;
                         this.closing_pip = false;
                         this.pip_locked = false;
                         this.interact(cx);
@@ -392,6 +405,9 @@ impl Player {
             desktop: None,
             focus,
             commands: None,
+            surface: None,
+            surface_host,
+            glass: [false; 2],
             updates: None,
             output: Output::default(),
             title: String::new(),
@@ -403,7 +419,8 @@ impl Player {
             closing_pip: false,
             pip_open_task: None,
             pip_request: 0,
-            pip_bounds: None,
+            pip_frame: None,
+            pip_press: None,
             fullscreen_before_player: None,
             picker_open: false,
             landing_notice: None,
@@ -478,6 +495,11 @@ impl Player {
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
+        self.end_playback(cx);
+        self.close_pip(cx);
+    }
+
+    fn end_playback(&mut self, cx: &mut Context<Self>) {
         self.cancel_hold_speed();
         self.hold_speed = Default::default();
         self.shortcuts = Default::default();
@@ -492,6 +514,7 @@ impl Player {
         self.local_sync.media = None;
         self.clear_playback_panel();
         self.commands = None;
+        self.release_surface(cx);
         self.cloud_file_lease = None;
         self.landing_notice = None;
         self.control_notice = None;
@@ -504,7 +527,35 @@ impl Player {
         self.subtitle_language = None;
         self.resize_mode = nuvio_core::ResizeMode::Fit;
         self.replace(Output::default(), cx);
-        self.close_pip(cx);
+    }
+
+    /// The last picture stays under the window until the window covers it with something else.
+    fn release_surface(&mut self, cx: &mut Context<Self>) {
+        if let Some(surface) = self.surface.take() {
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                drop(surface);
+            })
+            .detach();
+        }
+    }
+
+    /// Takes the picture out of the floating window, which is about to go with all it holds.
+    fn bring_surface_home(&self) {
+        if let (Some(surface), Some(main)) = (&self.surface, self.surface_host) {
+            surface.place(main, [1; 2]);
+        }
+    }
+
+    /// Lets the picture under this window through while the player shows it there.
+    fn set_glass(&mut self, window: &Window, main: bool, glass: bool) {
+        if std::mem::replace(&mut self.glass[usize::from(!main)], glass) != glass {
+            window.set_background_appearance(if glass {
+                gpui::WindowBackgroundAppearance::Transparent
+            } else {
+                gpui::WindowBackgroundAppearance::Opaque
+            });
+        }
     }
 
     fn open(&mut self, input: &str, cx: &mut Context<Self>) {
@@ -554,15 +605,14 @@ impl Player {
         cx: &mut Context<Self>,
     ) {
         self.end_home_preview(cx);
-        self.stop(cx);
+        // The next video goes on in the floating window.
+        self.end_playback(cx);
         self.title = title;
         let sync_media = desktop::caption_sync::eligible(&cfg);
-        let started = match tracks {
-            Some(tracks) => player::open_config_with_tracks(cfg, Some(tracks)),
-            None => player::open_config(cfg),
-        };
-        match started {
+        let surface = video_surface::VideoSurface::open(self.surface_host).map(std::sync::Arc::new);
+        match player::open_config_with_tracks(cfg, tracks, surface.clone()) {
             Ok((commands, mut updates)) => {
+                self.surface = surface;
                 let volume = self.volume.level();
                 if volume != 1. {
                     let _ = commands.try_send(Command::Volume(volume));
@@ -579,7 +629,10 @@ impl Player {
                     }
                 }));
             }
-            Err(error) => self.output.error = Some(error),
+            Err(error) => {
+                self.output.error = Some(error);
+                self.close_pip(cx);
+            }
         }
     }
 
@@ -699,13 +752,17 @@ impl Player {
         });
     }
 
-    fn remember_pip_bounds(&mut self, window: &Window) {
-        if self
-            .pip
-            .is_some_and(|handle| handle.window_id() == window.window_handle().window_id())
-        {
-            self.pip_bounds = Some(window.window_bounds().get_bounds());
-        }
+    fn is_floating(&self) -> bool {
+        self.pip.is_some()
+    }
+
+    /// The video's width over its height (`videoAspectRatio`).
+    fn picture_ratio(&self) -> f32 {
+        self.output
+            .picture()
+            .map(|[width, height]| width as f32 / height.max(1) as f32)
+            .filter(|ratio| ratio.is_finite() && *ratio > 0.)
+            .unwrap_or(floating::DEFAULT_RATIO)
     }
 
     fn close_pip(&mut self, cx: &mut Context<Self>) {
@@ -721,7 +778,7 @@ impl Player {
             let weak = cx.weak_entity();
             cx.defer(move |cx| {
                 let _ = pip.update(cx, |_, window, cx| {
-                    let _ = weak.update(cx, |v, _| v.remember_pip_bounds(window));
+                    let _ = weak.update(cx, |v, _| v.bring_surface_home());
                     window.remove_window();
                 });
             });
@@ -744,40 +801,36 @@ impl Player {
         self.pip_request = self.pip_request.wrapping_add(1);
         let request = self.pip_request;
         let entity = cx.entity();
-        let display = self
-            .pip_bounds
-            .and_then(|bounds| {
-                cx.displays()
-                    .into_iter()
-                    .find(|display| display.bounds().contains(&bounds.center()))
-            })
-            .or_else(|| parent.display(cx));
+        let display = parent.display(cx);
         let display_id = display.as_ref().map(|d| d.id());
-        let aspect = self
-            .output
-            .frame
-            .as_ref()
-            .map(|frame| {
-                let extent = frame.size(0);
-                extent.width.0 as f32 / extent.height.0.max(1) as f32
-            })
-            .filter(|ratio| ratio.is_finite() && *ratio > 0.)
-            .unwrap_or(16. / 9.);
-        let preferred = size(px(480.), px((480. / aspect).clamp(180., 720.)));
+        let ratio = self.picture_ratio();
         let bounds = display.map_or_else(
-            || Bounds::centered(display_id, preferred, cx),
-            |d| pip_placement(d.visible_bounds(), self.pip_bounds, preferred),
+            || Bounds::centered(display_id, size(px(480.), px(270.)), cx),
+            |d| floating::place(d.visible_bounds(), ratio),
+        );
+        let (main_host, active) = (self.surface_host, parent.is_window_active());
+        let title = locale::tr(
+            cx,
+            "compose_player_pip_window_title",
+            "Nuvio • Picture-in-Picture",
         );
         let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(320.), px(180.))),
+                window_min_size: Some(size(
+                    px(floating::PIP_MIN_WIDTH as f32),
+                    px(floating::PIP_MIN_HEIGHT as f32),
+                )),
                 kind: WindowKind::Floating,
                 display_id,
                 titlebar: Some(gpui::TitlebarOptions {
-                    title: Some("Nuvio • Floating video (not always on top)".into()),
+                    title: Some(title.into()),
+                    appears_transparent: true,
                     ..Default::default()
                 }),
+                window_decorations: Some(gpui::WindowDecorations::Client),
+                // On Windows its frame comes first (`floating.rs`).
+                show: !cfg!(windows),
                 ..Default::default()
             },
             move |window, cx| {
@@ -788,6 +841,7 @@ impl Player {
                     }
                     view.opening_pip = false;
                     view.pip = Some(window.window_handle());
+                    view.glass[1] = false;
                     view.closing_pip = false;
                     view.panel = None;
                     view.scrub_ms = None;
@@ -796,8 +850,8 @@ impl Player {
                     view.interact(cx);
                 });
                 let weak = entity.downgrade();
-                window.on_window_should_close(cx, move |window, cx| {
-                    let _ = weak.update(cx, |view, _| view.remember_pip_bounds(window));
+                window.on_window_should_close(cx, move |_, cx| {
+                    let _ = weak.update(cx, |view, _| view.bring_surface_home());
                     true
                 });
                 entity
@@ -805,10 +859,19 @@ impl Player {
         );
         self.pip_open_task = Some(cx.spawn(async move |this, cx| {
             let result = opening.await;
+            let host = result
+                .as_ref()
+                .ok()
+                .and_then(|pip| pip.update(cx, |_, window, _| video_surface::host(window)).ok()?);
+            let wanted = this.update(cx, |view, _| view.pip_request == request);
+            let frame = (result.is_ok() && wanted.unwrap_or(false))
+                .then(|| floating::Frame::new(host, main_host, active, ratio));
             let _ = this.update(cx, |view, cx| {
                 if view.pip_request == request {
                     view.opening_pip = false;
                     view.pip_open_task = None;
+                    view.pip_frame = frame;
+                    cx.notify();
                     if result.is_err() {
                         view.control_notice =
                             Some(("Floating video is unavailable on this desktop.", Instant::now()));
@@ -818,28 +881,4 @@ impl Player {
             });
         }));
     }
-}
-
-fn pip_placement(
-    display: Bounds<gpui::Pixels>,
-    remembered: Option<Bounds<gpui::Pixels>>,
-    preferred: gpui::Size<gpui::Pixels>,
-) -> Bounds<gpui::Pixels> {
-    let desired = remembered.map_or(preferred, |bounds| bounds.size);
-    let extent = size(
-        desired.width.max(px(320.)).min(display.size.width),
-        desired.height.max(px(180.)).min(display.size.height),
-    );
-    let right = display.origin.x + display.size.width - extent.width;
-    let bottom = display.origin.y + display.size.height - extent.height;
-    let origin = remembered.map_or(gpui::point(right - px(24.), bottom - px(24.)), |bounds| {
-        bounds.origin
-    });
-    Bounds::new(
-        gpui::point(
-            origin.x.clamp(display.origin.x, right),
-            origin.y.clamp(display.origin.y, bottom),
-        ),
-        extent,
-    )
 }

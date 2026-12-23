@@ -259,7 +259,7 @@ impl Player {
         }
         if self.output.error.is_some() {
             self.fall_back_to_next_stream(cx);
-        } else if self.output.frame.is_some() {
+        } else if self.output.picture().is_some() {
             self.clear_auto_stream();
             self.app().home.continue_resume = None;
         }

@@ -52,6 +52,16 @@ mod parts;
 mod party;
 pub(crate) use party::PlaybackDock;
 pub(crate) use playback_navigation::Prompts;
+
+/// The theme's accent, the stronger one under the pointer, and the colour of text on them.
+pub(crate) fn accent_colors(a: &Desktop) -> (u32, u32, u32) {
+    let colors = shell::colors(a);
+    (
+        colors.secondary.to_rgb_u32(),
+        colors.secondary_variant.to_rgb_u32(),
+        colors.on_secondary.to_rgb_u32(),
+    )
+}
 mod people;
 pub(crate) mod playback_navigation;
 pub(crate) mod playback_subtitles;

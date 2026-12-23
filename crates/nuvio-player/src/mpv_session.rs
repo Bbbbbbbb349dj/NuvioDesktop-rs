@@ -478,6 +478,17 @@ impl MpvSession {
         Self::prepare(api, None, cfg, profile, true)
     }
 
+    /// Create an idle player that draws into a window of the host's (`wid`), for a host that has
+    /// more to set before `start_prepared`.
+    pub fn prepare_window(
+        api: &'static MpvApi,
+        wid: i64,
+        cfg: &PlayerInitConfig,
+        profile: &MpvOptionsProfile,
+    ) -> Result<Self, PlayerError> {
+        Self::prepare(api, Some(wid), cfg, profile, false)
+    }
+
     fn prepare(
         api: &'static MpvApi,
         wid: Option<i64>,

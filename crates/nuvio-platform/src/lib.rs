@@ -10,6 +10,7 @@ pub mod controller;
 pub use nuvio_discord as discord;
 mod error;
 pub mod pip;
+pub mod pip_bounds;
 pub mod secret_store;
 mod sleep;
 

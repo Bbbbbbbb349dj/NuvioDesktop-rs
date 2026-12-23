@@ -339,7 +339,7 @@ impl Player {
     /// One click pauses and two change fullscreen, so the first waits for the second.
     pub(crate) fn backdrop_click(&mut self, e: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.interact(cx);
-        if self.consume_hold_click() {
+        if self.consume_hold_click() || self.pip_locked {
             self.shortcuts.tap = None;
             return;
         }

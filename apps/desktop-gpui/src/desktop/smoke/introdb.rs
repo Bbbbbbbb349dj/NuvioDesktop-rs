@@ -4,6 +4,7 @@ use crate::services::settings::{CHAPTERS, SKIP_INTRO};
 /// Whether something is offered over the video.
 fn prompted(player: &mut Player, cx: &mut Context<Player>) -> bool {
     let place = crate::desktop::Prompts {
+        floating: None,
         pad: 24.,
         bottom: 148.,
         width: 1024.,

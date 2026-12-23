@@ -26,7 +26,7 @@ impl Player {
     fn can_hold_speed(&self, window: &Window) -> bool {
         self.interface.hold_speed_enabled
             && self.commands.is_some()
-            && self.output.frame.is_some()
+            && self.output.picture().is_some()
             && self.output.error.is_none()
             && self.output.playback.is_playing()
             && self.main_window.window_id() == window.window_handle().window_id()

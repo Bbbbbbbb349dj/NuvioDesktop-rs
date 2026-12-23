@@ -74,6 +74,9 @@ impl Player {
     /// `pauseMetadataOverlay`, five seconds after a pause.
     pub(crate) fn pause_overlay(&self, pad: f32, width: f32, height: f32, cx: &Context<Self>) -> Option<Div> {
         let playing = self.playing()?;
+        // `.player.pip-mode .pause-*`: smaller, and without the description.
+        let floating = self.is_floating();
+        let (small, close) = (floating.then_some(11.), if floating { 2. } else { 10. });
         let measure = |low: f32, share: f32, high: f32| (width * share).clamp(low, high);
         let line = |size: f32, height: f32| div().text_size(px(size)).line_height(px(size * height));
         let logo = playing
@@ -83,23 +86,27 @@ impl Player {
             .and_then(|data| data.images.as_ref())
             .zip(playing.meta.logo.as_ref())
             .map(|(cache, url)| {
-                let (wide, tall) = ((width * 0.35).min(480.), (height * 0.15).clamp(120., 160.));
+                let (wide, tall) = if floating {
+                    ((width * 0.5).min(160.), 36.)
+                } else {
+                    ((width * 0.35).min(480.), (height * 0.15).clamp(120., 160.))
+                };
                 // The canvas centres its image, and the release puts it at the left edge.
                 let aspect = playing.app.artwork.aspect(url, 640).unwrap_or(wide / tall);
                 playing
                     .app
                     .artwork
                     .fitted(cache.clone(), url.clone(), 640, 0., ObjectFit::Contain)
-                    .mt(px(14.))
+                    .mt(px(if floating { 4. } else { 14. }))
                     .w(px((tall * aspect).min(wide)))
                     .h(px(tall))
             });
         let named = logo.is_none();
-        let title = line(measure(38., 0.032, 54.), 1.1)
+        let title = line(if floating { 15. } else { measure(38., 0.032, 54.) }, 1.1)
             .max_w(px((width * 0.35).min(540.)))
-            .mt(px(14.))
+            .mt(px(if floating { 4. } else { 14. }))
             .font_weight(FontWeight::EXTRA_BOLD)
-            .line_clamp(2)
+            .line_clamp(if floating { 1 } else { 2 })
             .child(playing.meta.name.clone());
         let code = playing
             .episode
@@ -115,6 +122,7 @@ impl Player {
             .and_then(|episode| filled(episode.overview.as_deref()))
             .or_else(|| filled(playing.meta.description.as_deref()))
             .or_else(|| filled(playing.row?.description.as_deref()))
+            .filter(|_| !floating)
             .map(str::to_owned);
         Some(
             div()
@@ -129,10 +137,10 @@ impl Player {
                 .flex_col()
                 .items_start()
                 .justify_end()
-                .px(px(pad))
-                .pb(px(100.))
+                .px(px(if floating { 14. } else { pad }))
+                .pb(px(if floating { 60. } else { 100. }))
                 .child(
-                    line(measure(17., 0.0125, 20.), 1.3)
+                    line(small.unwrap_or_else(|| measure(17., 0.0125, 20.)), 1.3)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(0xb8b8b8))
                         .child(crate::locale::tr(
@@ -144,16 +152,16 @@ impl Player {
                 .children(logo)
                 .when(named, |column| column.child(title))
                 .children(code.map(|text| {
-                    line(measure(18., 0.0125, 21.), 1.35)
-                        .mt(px(10.))
+                    line(small.unwrap_or_else(|| measure(18., 0.0125, 21.)), 1.35)
+                        .mt(px(close))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(0xd1d5db))
                         .child(text)
                 }))
                 .children(episode.map(|text| {
-                    line(measure(24., 0.018, 30.), 1.25)
+                    line(small.unwrap_or_else(|| measure(24., 0.018, 30.)), 1.25)
                         .max_w(px((width * 0.35).min(540.)))
-                        .mt(px(12.))
+                        .mt(px(if floating { 2. } else { 12. }))
                         .font_weight(FontWeight::BOLD)
                         .line_clamp(2)
                         .child(text)
