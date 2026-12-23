@@ -20,6 +20,8 @@ use crate::completion::{MIN_PROGRESS_QUERY_KEY, completion_threshold_percent, pl
 use crate::tracking_media::{
     TrackingHistoryItem, TrackingMutationResult, TrackingScrobbleAction, TrackingScrobbleEvent,
 };
+use crate::trakt_sync::history::should_sync_to_trakt_history;
+use crate::watched::WatchedItem;
 use indexmap::IndexMap;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -207,7 +209,16 @@ pub async fn clear_playback<E: MdbListHttpEngine>(
     Ok(())
 }
 
-/// `MdbListHistoryService.change` (`add` / `remove`): batches of 100 on the known coordinates.
+/// What may travel to MDBList as a watched mark: films and episodes. The mark that says a whole series
+/// is finished belongs to this app. Upstream sends it too, and once a single episode is taken off, it
+/// asks MDBList to forget them all.
+pub fn history_items(items: &[WatchedItem]) -> Vec<WatchedItem> {
+    let own = |item: &&WatchedItem| should_sync_to_trakt_history(item);
+    items.iter().filter(own).cloned().collect()
+}
+
+/// `MdbListHistoryService.change` (`add` / `remove`): batches of 100 on the known coordinates. A whole
+/// series is never removed, whoever asks for it.
 pub async fn change_history<E: MdbListHttpEngine>(
     sync: &MdbListSyncRepository<E>,
     scope: MdbListAuthScope,
@@ -229,7 +240,8 @@ pub async fn change_history<E: MdbListHttpEngine>(
                 let mapped: Vec<MdbListHistoryChange> = batch
                     .iter()
                     .filter_map(|item| {
-                        mutation_target(&snapshot, &item.media).map(|target| MdbListHistoryChange {
+                        let target = mutation_target(&snapshot, &item.media)?;
+                        (!remove || target.kind != MdbListItemType::Show).then(|| MdbListHistoryChange {
                             target,
                             watched_at: (!remove)
                                 .then(|| instant_string(item.watched_at_epoch_ms.unwrap_or(now))),
@@ -738,7 +750,6 @@ mod tests {
     /// GAW-01 (`docs/gpui/audits/2026-12-23-account-writes.md`). Taking one episode off a finished
     /// series also takes the mark of the series off, and `watched.rs` sends both here.
     #[tokio::test]
-    #[ignore = "GAW-01: fails until the mark of a series is kept out of the history of MDBList"]
     async fn one_unmarked_episode_leaves_the_rest_of_its_series_on_mdblist() {
         let harness = SyncHarness::new();
         harness.seed(&MdbListSyncSnapshot {
@@ -771,6 +782,18 @@ mod tests {
         let kept = harness.repository.current_snapshot().unwrap().watched.len();
         // Nothing asks MDBList to forget the series, and the other two episodes stay watched.
         assert_eq!((whole_shows, kept), (Vec::new(), 2));
+    }
+
+    #[test]
+    fn only_films_and_episodes_travel_as_marks() {
+        let mark = |kind, season, episode| WatchedItem::new("tt1", kind, "Title", season, episode);
+        let items = [
+            mark("movie", None, None),
+            mark("series", Some(1), Some(2)),
+            mark("series", None, None),
+            mark("anime", None, None),
+        ];
+        assert_eq!(history_items(&items), items[..2]);
     }
 
     #[test]

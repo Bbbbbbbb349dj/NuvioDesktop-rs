@@ -904,13 +904,17 @@ pub(crate) async fn delete_watched(app: &AppHandle, api: &Arc<ApiState>, items: 
 }
 
 async fn history_write(app: &AppHandle, api: &Arc<ApiState>, items: &[WatchedItem], remove: bool) {
+    let items = nuvio_trackers::mdblist::services::history_items(items);
+    if items.is_empty() {
+        return;
+    }
     let bound = bound(app, api);
     let Ok(scope) = writes_scope(&bound, api.profile()) else {
         return;
     };
     let projection = bound.sync.current_projection();
     let mut history = Vec::with_capacity(items.len());
-    for item in items {
+    for item in &items {
         let media = to_mdblist_numbering(app, api, watched_reference(item), &projection).await;
         history.push(TrackingHistoryItem::new(
             media,
