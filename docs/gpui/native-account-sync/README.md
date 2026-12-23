@@ -62,3 +62,9 @@ saved right before closing was sent, a change made while the server was down was
 and an empty second profile sent nothing. On 2026-12-23 a made-up media server of the account appeared on
 Home by itself with its sign-in, and a changed switch and its removal reached the account. No real account
 was used.
+
+## Separate registered add-on test (not a passing result)
+
+[Linux run 51095540799](https://github.com/haaihond/nuvio-gpui/actions/runs/51095540799) on temporary commit `684d89f` built the storage and sync test binaries. Compilation of the GPUI test binary stopped with one compiler error (exit 101), so the eight selected tests did not execute. Cargo's JSON diagnostic was redirected into the runner's temporary file and not retained. The generic log does not identify a source line or establish that login, profile selection, add-on readback or Home catalogs work. The candidate was not merged. It only proposed separate, read-only account metadata, not active providers.
+
+For an already authorized local checkout, omit `--message-format=json` for a normal diagnostic. If a local check also needs machine-readable executable paths, use `--message-format=json-render-diagnostics`: with an offline, dependency-free example on the pinned Cargo version, it preserved the actual Rust error code and line on stderr on failure and emitted one matching test executable as JSON on success. This is a diagnostic fix, not a reconstruction of the lost message. No workflow was rerun or changed.

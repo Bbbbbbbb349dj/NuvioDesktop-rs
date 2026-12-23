@@ -634,7 +634,7 @@ pub(in crate::desktop) fn render(
         }))
         .child(list);
     let bar = scrollbar::vertical("library-bar", scroll, scrollbar::Tone::themed(a));
-    let sidebar = a.appearance.layout == nuvio_core::settings::DesktopNavigationLayout::Sidebar;
+    let sidebar = super::super::shell::uses_sidebar(a, f32::from(window.viewport_size().width));
     let head = div()
         .flex_none()
         .pt(px(if sidebar { 10. } else { 0. }))

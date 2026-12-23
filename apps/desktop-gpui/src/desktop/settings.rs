@@ -307,7 +307,13 @@ fn category_button(index: usize, a: &Desktop, selected: bool, cx: &Context<Playe
     button
 }
 /// Adapt release SettingsScreen.kt's TabletSettingsScreen geometry to the native shell.
-pub(super) fn layout(content: Div, a: &Desktop, available_width: f32, cx: &Context<Player>) -> Div {
+pub(super) fn layout(
+    content: Div,
+    a: &Desktop,
+    available_width: f32,
+    sidebar: bool,
+    cx: &Context<Player>,
+) -> Div {
     let rtl = crate::locale::is_rtl(cx);
     let wide = available_width >= 960.;
     let selected = match &a.page {
@@ -315,11 +321,7 @@ pub(super) fn layout(content: Div, a: &Desktop, available_width: f32, cx: &Conte
         Page::Section(Section::Addons) => Category::Watch,
         _ => a.native_settings.category,
     };
-    let top = if a.appearance.layout == nuvio_core::settings::DesktopNavigationLayout::TopBar {
-        60.
-    } else {
-        112.
-    };
+    let top = if sidebar { 112. } else { 60. };
     let inset = if wide { 40. } else { 16. };
     let external_header = matches!(&a.page,Page::Setting(name) if !handles(name));
     let scroll_id = match &a.page {

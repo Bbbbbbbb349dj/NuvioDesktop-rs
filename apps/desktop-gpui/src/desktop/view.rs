@@ -217,23 +217,31 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     if state.input_handles.is_none() {
         state.input_handles = Some(super::focus::Inputs::new(window, cx));
     }
-    let a = v.desktop.as_ref().unwrap();
-    a.spatial.begin(a, window, cx);
     let width = f32::from(window.viewport_size().width);
     let height = f32::from(window.viewport_size().height);
+    let sidebar = super::shell::uses_sidebar(state, width);
+    let rail = if sidebar { super::shell::reserved(state) } else { 0. };
     let narrow = width < 700.;
-    let addon_page = matches!(a.page, Page::Section(Section::Addons));
-    let inline_addons = addon_page
-        && a.data.is_some()
-        && addons_inline(
-            width,
-            if a.appearance.layout == nuvio_core::settings::DesktopNavigationLayout::Sidebar {
-                super::shell::reserved(a)
-            } else {
-                0.
-            },
-        );
+    let addon_page = matches!(state.page, Page::Section(Section::Addons));
+    let inline_addons = addon_page && state.data.is_some() && addons_inline(width, rail);
     let standalone_addons = addon_page && !inline_addons;
+    let full_calendar = matches!(state.page, Page::Calendar);
+    let own_page = super::library::own_page(&state.page) || matches!(state.page, Page::EditProfile(_) | Page::Party);
+    let own_header = full_calendar || own_page;
+    let main = state
+        .data
+        .as_ref()
+        .and_then(|_| super::shell::main_tab(&state.page))
+        .filter(|_| !full_calendar && !own_page && !standalone_addons);
+    let side = main.is_some() && sidebar;
+    use super::profile_switcher::Place;
+    let place = main.map(|_| if side { Place::Sidebar } else { Place::TopBar });
+    state.switcher.keep_visible(place);
+    if place != Some(Place::TopBar) {
+        state.topbar.cancel_hidden_press();
+    }
+    let a: &Desktop = state;
+    a.spatial.begin(a, window, cx);
     let mut root = div()
         .id("nuvio-desktop")
         .size_full()
@@ -289,13 +297,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             match s {
                 Section::Home => {
                     let is_home = *s == Section::Home;
-                    let content_width = (width
-                        - if a.appearance.layout == nuvio_core::settings::DesktopNavigationLayout::Sidebar {
-                            super::shell::reserved(a)
-                        } else {
-                            0.
-                        })
-                    .max(1.);
+                    let content_width = (width - rail).max(1.);
                     let pad = super::home::padding(content_width);
                     if is_home {
                         let hero = super::home::hero(
@@ -307,7 +309,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                             cx,
                         );
                         p = col()
-                            .when(hero.is_none(), |p| p.pt(px(10.)))
+                            .when(hero.is_none() && sidebar, |p| p.pt(px(10.)))
                             .gap(px(18.))
                             .when_some(hero, |p, hero| p.child(hero))
                     }
@@ -354,24 +356,8 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     }
                     p
                 }
-                Section::Search => {
-                    let rail =
-                        if a.appearance.layout == nuvio_core::settings::DesktopNavigationLayout::Sidebar {
-                            super::shell::reserved(a)
-                        } else {
-                            0.
-                        };
-                    super::catalog::search_view(a, width - rail, window, cx)
-                }
-                Section::Library => {
-                    let rail =
-                        if a.appearance.layout == nuvio_core::settings::DesktopNavigationLayout::Sidebar {
-                            super::shell::reserved(a)
-                        } else {
-                            0.
-                        };
-                    super::library::saved::render(a, width - rail, height, window, cx)
-                }
+                Section::Search => super::catalog::search_view(a, width - rail, window, cx),
+                Section::Library => super::library::saved::render(a, width - rail, height, window, cx),
                 Section::Addons => {
                     let content = super::settings::addons::screen(a, cx);
                     if inline_addons {
@@ -380,16 +366,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                         addons_standalone(content, a, cx)
                     }
                 }
-                Section::Settings => super::settings::root(
-                    a,
-                    width
-                        - if a.appearance.layout == nuvio_core::settings::DesktopNavigationLayout::Sidebar {
-                            super::shell::reserved(a)
-                        } else {
-                            0.
-                        },
-                    cx,
-                ),
+                Section::Settings => super::settings::root(a, width - rail, cx),
             }
         }
         Page::Details(m) => super::details::screen(m, a, width, window, cx),
@@ -399,32 +376,17 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         }
         Page::Catalog(r) => super::catalog::screen(a, r, width, height, cx),
         Page::Setting(name) if super::settings::handles(name) => {
-            let rail = if a.appearance.layout == nuvio_core::settings::DesktopNavigationLayout::Sidebar {
-                super::shell::reserved(a)
-            } else {
-                0.
-            };
             super::settings::render(name, a, width - rail, cx)
         }
         Page::Setting(name) => col().child(heading(super::settings::page_caption(name, cx).to_owned())),
     };
-    let full_calendar = matches!(a.page, Page::Calendar);
-    let own_page =
-        super::library::own_page(&a.page) || matches!(a.page, Page::EditProfile(_) | Page::Party);
-    let own_header = full_calendar || own_page;
-    let main = a
-        .data
-        .as_ref()
-        .and_then(|_| super::shell::main_tab(&a.page))
-        .filter(|_| !full_calendar && !own_page && !standalone_addons);
-    let side =
-        main.is_some() && a.appearance.layout == nuvio_core::settings::DesktopNavigationLayout::Sidebar;
     let settings = super::settings::is_settings_page(&a.page);
     if settings && !standalone_addons {
         page = super::settings::layout(
             page,
             a,
-            width - if side { super::shell::reserved(a) } else { 0. },
+            width - if side { rail } else { 0. },
+            side,
             cx,
         );
     }
