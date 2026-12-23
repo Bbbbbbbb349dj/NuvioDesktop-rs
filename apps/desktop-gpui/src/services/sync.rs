@@ -8,8 +8,9 @@
 //! a document the account replaces as a whole (settings, keys, Home layout, collections) is read
 //! again before each send, so only what was changed here goes over it.
 //!
-//! Addons, plugins and media servers are not part of this yet.
+//! Addons and media servers are not part of this yet.
 mod documents;
+mod plugins;
 mod rows;
 mod settings;
 
@@ -181,6 +182,7 @@ struct Session {
     watched: rows::Watched,
     home: documents::Home,
     collections: documents::Collections,
+    plugins: plugins::Plugins,
     /// Whether the rows read at the start were handed on.
     named: bool,
     events: mpsc::UnboundedSender<Pulled>,
@@ -209,6 +211,7 @@ impl Session {
             watched: rows::Watched::open(&link)?,
             home: documents::Home::open(&link)?,
             collections: documents::Collections::open(&link)?,
+            plugins: plugins::Plugins::open(&link)?,
             named: false,
             seen: link.data.db.change_count()?,
             waited: 0,
@@ -230,6 +233,7 @@ impl Session {
             && self.watched.ready
             && self.home.ready
             && self.collections.ready
+            && self.plugins.ready
     }
 
     fn still_open(&self) -> Step {
@@ -286,18 +290,20 @@ impl Session {
         }
         self.report();
         let link = &self.link;
-        let (library, progress, watched, home, collections) = tokio::join!(
+        let (library, progress, watched, home, collections, plugins) = tokio::join!(
             self.library.first(link),
             self.progress.first(link),
             self.watched.first(link),
             self.home.first(link),
             self.collections.first(link),
+            self.plugins.first(link),
         );
         result = note(result, "library", library)?;
         result = note(result, "progress", progress)?;
         result = note(result, "watched history", watched)?;
         result = note(result, "Home layout", home)?;
         result = note(result, "collections", collections)?;
+        result = note(result, "plugins", plugins)?;
         if result.is_ok() {
             self.rested();
         }
@@ -368,7 +374,8 @@ impl Session {
         result = note(result, "progress", self.progress.send(link).await)?;
         result = note(result, "watched history", self.watched.send(link).await)?;
         result = note(result, "Home layout", self.home.send(link).await)?;
-        note(result, "collections", self.collections.send(link).await)?
+        result = note(result, "collections", self.collections.send(link).await)?;
+        note(result, "plugins", self.plugins.send(link).await)?
     }
 
     /// Tells the screens what the exchanges changed since the last report.

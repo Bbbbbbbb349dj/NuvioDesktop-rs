@@ -96,6 +96,8 @@ impl PlayerHost {
             changed();
         }
     }
+    /// The player's own list of releases follows the search's in the native app.
+    pub(crate) fn arrange_usenet_outcomes(&self, _: &AppHandle) {}
     /// The panel has its own translations, by the state's name.
     fn stream_info_label(&self, _key: &str, fallback: &str) -> String {
         fallback.to_owned()

@@ -110,7 +110,10 @@ pub(super) fn category(category: Category, a: &Desktop, cx: &Context<Player>) ->
 }
 
 /// `settingsFooterContent`: the brand, the credits and the version.
-pub(super) fn footer(cx: &gpui::App) -> Div {
+fn tier(a: &Desktop) -> Option<nuvio_sync::membership::MemberTier> {
+    a.data.as_ref()?.member_access().tier
+}
+pub(super) fn footer(a: &Desktop, cx: &gpui::App) -> Div {
     let small = || {
         words(12., 16.)
             .text_color(rgb(dialog::MUTED))
@@ -122,7 +125,14 @@ pub(super) fn footer(cx: &gpui::App) -> Div {
         .flex()
         .flex_col()
         .items_center()
-        .child(gpui::img("brand-mark.png").h(px(30.)).mb(px(10.)))
+        .child(
+            div()
+                .mb(px(10.))
+                .flex()
+                .items_center()
+                .child(gpui::img("brand-mark.png").h(px(30.)))
+                .children(member_badge::beside_name(tier(a), 30., cx)),
+        )
         .child(small().child(say(cx, "compose_about_made_with")))
         .child(small().child(concat!("Version ", env!("CARGO_PKG_VERSION"))))
 }
@@ -170,13 +180,13 @@ pub(super) fn layout(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         Row::open(
             "navigation-layout",
             say(cx, "settings_appearance_desktop_navigation"),
-            a.appearance.layout.label(),
+            say(cx, layout_name(a.appearance.layout)),
             |v, cx| v.ask_setting(navigation_layouts, cx),
         ),
         Row::open(
             "navigation-style",
             say(cx, style_title(a)),
-            a.appearance.style.label(),
+            say(cx, style_name(a.appearance.style)),
             |v, cx| v.ask_setting(navigation_styles, cx),
         ),
     ];
@@ -206,9 +216,24 @@ fn style_title(a: &Desktop) -> &'static str {
         DesktopNavigationLayout::TopBar => "settings_appearance_top_bar_style",
     }
 }
+fn layout_name(layout: DesktopNavigationLayout) -> &'static str {
+    match layout {
+        DesktopNavigationLayout::Sidebar => "settings_appearance_desktop_navigation_sidebar",
+        DesktopNavigationLayout::TopBar => "settings_appearance_desktop_navigation_top_bar",
+    }
+}
+fn style_name(style: NavBarStyle) -> &'static str {
+    match style {
+        NavBarStyle::Adaptive => "settings_nav_bar_style_adaptive",
+        NavBarStyle::Expanded => "settings_nav_bar_style_expanded",
+        NavBarStyle::Compact => "settings_nav_bar_style_compact",
+        NavBarStyle::Classic => "settings_nav_bar_style_classic",
+    }
+}
 fn navigation_layouts(a: &Desktop, cx: &Context<Player>) -> Dialog {
     let pick = |layout: DesktopNavigationLayout| {
-        Pick::new(layout.label(), a.appearance.layout == layout, move |v, cx| {
+        let name = say(cx, layout_name(layout));
+        Pick::new(name, a.appearance.layout == layout, move |v, cx| {
             v.set_appearance("desktop_navigation_layout", layout.name(), cx)
         })
     };
@@ -222,7 +247,8 @@ fn navigation_layouts(a: &Desktop, cx: &Context<Player>) -> Dialog {
 }
 fn navigation_styles(a: &Desktop, cx: &Context<Player>) -> Dialog {
     let pick = |style: NavBarStyle| {
-        Pick::new(style.label(), a.appearance.style == style, move |v, cx| {
+        let name = say(cx, style_name(style));
+        Pick::new(name, a.appearance.style == style, move |v, cx| {
             v.set_appearance("nav_bar_style", style.key(), cx)
         })
     };
@@ -286,13 +312,28 @@ pub(super) fn discovery(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
 pub(super) const RECENT_SEARCHES: &str = "recent_searches_enabled";
 
 pub(super) fn integrations(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    let tmdb = Row::open(
-        "TMDB",
-        say(cx, "compose_settings_page_tmdb_enrichment"),
-        say(cx, "settings_integrations_tmdb_description"),
-        |v, cx| v.open_metadata_preferences(cx),
-    );
-    let mut rows = vec![tmdb.logo("rating-tmdb.png")];
+    let mut rows = vec![
+        opens(
+            metadata::TMDB,
+            "compose_settings_page_tmdb_enrichment",
+            "settings_integrations_tmdb_description",
+            cx,
+        )
+        .logo("rating-tmdb.png"),
+        opens(
+            metadata::RATINGS,
+            "compose_settings_page_mdblist_ratings",
+            "settings_integrations_mdblist_description",
+            cx,
+        )
+        .logo("tracking/mdblist.svg"),
+        opens(
+            debrid::ROUTE,
+            "compose_settings_page_debrid",
+            "settings_integrations_debrid_description",
+            cx,
+        ),
+    ];
     if a.data
         .as_ref()
         .is_some_and(|data| data.engines.usenet.installed())
@@ -321,7 +362,7 @@ pub(super) fn about(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
     );
     let rows = vec![
         opens(
-            "Supporters & contributors",
+            supporters::ROUTE,
             "compose_settings_page_supporters_contributors",
             "about_supporters_contributors_subtitle",
             cx,
@@ -343,5 +384,5 @@ pub(super) fn about(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         cx,
     ))
     .children(release_check::rows(a, cx))
-    .child(footer(cx))
+    .child(footer(a, cx))
 }

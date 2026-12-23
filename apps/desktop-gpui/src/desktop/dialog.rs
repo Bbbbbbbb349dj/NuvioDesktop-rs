@@ -231,8 +231,17 @@ pub(super) fn buttons(id: &str, buttons: Vec<Button>, a: &Desktop, cx: &Context<
             let turning = toast::indicator_in(ink, "dialog-button-busy", 16., Duration::ZERO);
             turning.mr(px(8.)).opacity(0.38)
         });
-        div()
-            .id(ElementId::Name(format!("{id}-button-{i}").into()))
+        let frame = div().id(ElementId::Name(format!("{id}-button-{i}").into()));
+        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+        let frame = {
+            let label = button.label.clone();
+            let probe = gpui::canvas(
+                |_, _, _| (),
+                move |bounds, _, _, _| settings::fixture::capture(&label, bounds),
+            );
+            frame.relative().child(probe.absolute().inset_0())
+        };
+        frame
             .role(Role::Button)
             .aria_label(button.label.clone())
             .flex_1()

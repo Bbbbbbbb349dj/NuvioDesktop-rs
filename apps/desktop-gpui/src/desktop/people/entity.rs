@@ -79,8 +79,8 @@ fn initials(name: &str) -> String {
     if letters.is_empty() { "?".into() } else { letters }
 }
 
-/// The first poster of the kind of title the page was opened from, very faint behind it.
-fn behind(data: &TmdbEntityBrowseData, source: &str) -> Option<String> {
+/// The first title of the kind the page was opened from, whose poster is very faint behind it.
+fn behind(data: &TmdbEntityBrowseData, source: &str) -> Option<MetaPreview> {
     let films = source.trim().eq_ignore_ascii_case("movie");
     let wanted = if films {
         TmdbEntityMediaType::Movie
@@ -93,7 +93,7 @@ fn behind(data: &TmdbEntityBrowseData, source: &str) -> Option<String> {
         .iter()
         .find(|rail| rail.media_type == wanted)
         .and_then(of);
-    own.or_else(|| data.rails.first().and_then(of))?.poster
+    own.or_else(|| data.rails.first().and_then(of))
 }
 
 fn logo(url: &str, a: &Desktop, w: f32, h: f32) -> Option<Div> {
@@ -432,7 +432,12 @@ pub(super) fn render(
     };
     let ground = shell::colors(a).background.to_rgb_u32();
     let cache = a.data.as_ref().and_then(|d| d.images.as_ref());
-    let faint = cache.zip(behind(data, source)).map(|(cache, url)| {
+    let first = behind(data, source);
+    let own = first.as_ref().and_then(|title| a.own_title(title));
+    let poster = first
+        .as_ref()
+        .and_then(|title| a.own_or(own.as_ref(), title, 768, |title| title.poster.as_deref()));
+    let faint = cache.zip(poster.map(str::to_owned)).map(|(cache, url)| {
         let picture = a.artwork.panel(cache.clone(), url, 768, 0.).size_full();
         div().absolute().inset_0().opacity(0.1).child(picture)
     });

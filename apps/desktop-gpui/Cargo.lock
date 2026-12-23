@@ -4731,6 +4731,7 @@ dependencies = [
 name = "nuvio-gpui-tracking"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "futures",
  "gio",
  "gio-unix",
@@ -4739,6 +4740,7 @@ dependencies = [
  "log",
  "nuvio-addons",
  "nuvio-core",
+ "nuvio-engines",
  "nuvio-gpui-tracking-macros",
  "nuvio-metadata",
  "nuvio-net",

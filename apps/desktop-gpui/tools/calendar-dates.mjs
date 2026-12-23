@@ -9,6 +9,9 @@ const range = (count) => Array.from({ length: count }, (_, n) => n);
 const date = (month, day) => new Date(Date.UTC(2026, month, day));
 // 5 January 2026 is a Monday.
 const weekdays = range(7).map((n) => date(0, 5 + n));
+// 5 March 2026 at 09:06:07, morning and afternoon.
+const morning = new Date(Date.UTC(2026, 2, 5, 9, 6, 7));
+const afternoon = new Date(Date.UTC(2026, 2, 5, 16, 6, 7));
 
 function language(code) {
   const parts = (options, at) => new Intl.DateTimeFormat(code, { timeZone: "UTC", ...options }).formatToParts(at);
@@ -23,6 +26,20 @@ function language(code) {
     );
   const long = { weekday: "long", month: "long", day: "numeric" };
   const short = { weekday: "short", month: "short", day: "numeric" };
+  // A moment with its numbers left open: `{dd}` has two digits, `{H}` counts to 23 and `{h}` to 12.
+  const moment = (options) => {
+    const names = { day: "d", month: "M", year: "y", minute: "m", second: "s", dayPeriod: "a" };
+    const hours = parts(options, afternoon).some(({ type }) => type === "dayPeriod") ? "h" : "H";
+    return parts(options, morning)
+      .map(({ type, value }) => {
+        const name = type === "hour" ? hours : names[type];
+        if (!name) return value;
+        return `{${[...value].length === 2 && name !== "a" ? name.repeat(2) : name}}`;
+      })
+      .join("");
+  };
+  const time = { timeStyle: "short" };
+  const halves = parts(time, afternoon).some(({ type }) => type === "dayPeriod");
   const digits = new Intl.NumberFormat(code, { useGrouping: false }).format(1234567890);
   const locale = new Intl.Locale(code);
   return {
@@ -35,6 +52,10 @@ function language(code) {
     long: patterns(long),
     short_weekdays: weekdays.map((at) => part(short, at, "weekday")),
     short: patterns(short),
+    halves: halves ? [morning, afternoon].map((at) => part(time, at, "dayPeriod")) : [],
+    clock: moment(time),
+    stamp: moment({ dateStyle: "short", timeStyle: "short" }),
+    moment: moment({ dateStyle: "short", timeStyle: "medium" }),
   };
 }
 

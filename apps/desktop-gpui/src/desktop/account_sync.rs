@@ -88,6 +88,8 @@ impl Player {
             if guest {
                 data.tracking().history_read();
             }
+            // Old plugin repositories are updated once for a profile.
+            let _ = data.plugin_repositories().open().await;
             data.tracking().start().await
         });
         cx.spawn(async move |this, cx| {
@@ -108,6 +110,29 @@ impl Player {
                     });
                     continue;
                 }
+                if let Event::Attempt | Event::Tuning = event {
+                    let _ = this.update(cx, |v, cx| {
+                        if let Some(a) = v.desktop.as_mut() {
+                            let usenet = a.data.as_ref().map(|data| &data.engines.usenet);
+                            let said = usenet.and_then(|usenet| usenet.attempt());
+                            if let Some(said) = said.filter(|_| event == Event::Attempt) {
+                                a.notify(said);
+                            }
+                            cx.notify();
+                        }
+                    });
+                    continue;
+                }
+                if let Event::Toast(key) = event {
+                    let _ = this.update(cx, |v, cx| {
+                        let text = crate::locale::resource(cx, key, "").to_owned();
+                        if let Some(a) = v.desktop.as_mut() {
+                            a.notify(text);
+                            cx.notify();
+                        }
+                    });
+                    continue;
+                }
                 cx.background_executor().timer(SETTLE).await;
                 let mut news = vec![event];
                 while let Ok(more) = events.try_recv() {
@@ -119,6 +144,34 @@ impl Player {
                 {
                     return;
                 }
+            }
+        })
+        .detach();
+    }
+
+    /// Asks what the membership includes now, and every quarter of an hour (`ensureStarted`).
+    pub(super) fn follow_membership(&mut self, cx: &mut Context<Self>) {
+        const AGAIN: Duration = Duration::from_secs(15 * 60);
+        let Some(accounts) = self.cloud() else { return };
+        let Some(data) = self.app().data.clone() else {
+            return;
+        };
+        // The check does not keep the profile open.
+        let opening = Arc::downgrade(&data.db);
+        drop(data);
+        cx.spawn(async move |this, cx| {
+            loop {
+                let accounts = accounts.clone();
+                let open = this.update(cx, |v, _| {
+                    let data = v.desktop.as_ref().and_then(|a| a.data.clone());
+                    data.filter(|data| Weak::ptr_eq(&Arc::downgrade(&data.db), &opening))
+                });
+                let Ok(Some(data)) = open else { return };
+                let asked = rt().spawn(async move { data.verify_membership(&accounts, false).await });
+                if asked.await.unwrap_or(false) {
+                    let _ = this.update(cx, |v, cx| v.membership_changed(cx));
+                }
+                cx.background_executor().timer(AGAIN).await;
             }
         })
         .detach();
@@ -137,7 +190,17 @@ impl Player {
         for event in news {
             match event {
                 Event::Changed(more) => changed = changed.and(*more),
-                Event::Accounts | Event::Ratings | Event::Step(_) | Event::Calendar(_) | Event::Speech => {}
+                Event::Accounts
+                | Event::Attempt
+                | Event::Plugins
+                | Event::Tuning
+                | Event::Usenet
+                | Event::Ratings
+                | Event::Speech
+                | Event::Debrid
+                | Event::Step(_)
+                | Event::Toast(_)
+                | Event::Calendar(_) => {}
             }
         }
         if changed.library
@@ -152,6 +215,15 @@ impl Player {
         if open && news.contains(&Event::Accounts) {
             self.read_trackers(cx);
         }
+        if open && news.contains(&Event::Debrid) {
+            self.read_debrid(cx);
+        }
+        if open && news.contains(&Event::Plugins) {
+            self.plugin_news(cx);
+        }
+        if open && news.contains(&Event::Usenet) {
+            self.usenet_news(cx);
+        }
         if open && (news.contains(&Event::Accounts) || news.contains(&Event::Ratings)) {
             self.read_title_again(cx);
         }
@@ -160,6 +232,7 @@ impl Player {
 
     /// The window is in front again.
     pub(crate) fn window_returned(&mut self) {
+        nuvio_gpui_tracking::usenet_in_front(true);
         if let Some(sync) = self.desktop.as_ref().and_then(|a| a.sync.as_ref()) {
             sync.foreground();
         }
@@ -171,6 +244,7 @@ impl Player {
         a.leave_account();
         before_exit(join_all(std::mem::take(&mut a.finishing)).map(|_| ()));
         before_exit(a.download_queue.end());
+        before_exit(nuvio_gpui_tracking::end_usenet());
         if let Some(presence) = a.presence.release() {
             before_exit(async move {
                 let _ = rt().spawn_blocking(move || presence.shutdown()).await;

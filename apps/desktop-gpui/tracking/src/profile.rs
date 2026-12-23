@@ -17,7 +17,7 @@ use nuvio_trackers::{
     watched::WatchedItem,
 };
 use std::sync::{
-    Arc, Mutex, PoisonError,
+    Arc, Mutex, OnceLock, PoisonError,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -46,6 +46,8 @@ pub struct ContinueWatching {
 pub struct Profile {
     pub(crate) app: AppHandle,
     pub(crate) api: Arc<ApiState>,
+    /// The same on the plugin repositories in use, which can be another profile's.
+    pub(crate) plugins: OnceLock<Arc<ApiState>>,
     background: Mutex<Vec<tokio::task::AbortHandle>>,
     /// Nuvio's own history is all here. A profile of an account has to read it first.
     history_read: AtomicBool,
@@ -57,6 +59,7 @@ impl Drop for Profile {
             task.abort();
         }
         crate::trakt::clear_local_state(&self.app);
+        crate::news::leave(self);
         self.app.state::<Shell>().open(None);
     }
 }
@@ -84,6 +87,7 @@ impl Profile {
         Self {
             app,
             api,
+            plugins: OnceLock::new(),
             background: Mutex::default(),
             history_read: AtomicBool::new(false),
         }
@@ -122,6 +126,11 @@ impl Profile {
     /// Reads the source in use once per change of source.
     pub async fn follow_source(&self) {
         let _ = crate::source_coordinator::watch_source_ensure_started(self.app(), self.api()).await;
+    }
+
+    /// Lets Continue Watching ask again for the details it keeps (`invalidateMetadata`).
+    pub fn forget_row_details(&self) {
+        crate::watch_progress::clear_enrichment_cache(&self.app, &self.api, self.api.profile());
     }
 
     pub fn settings(&self) -> TrackingSettings {

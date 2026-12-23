@@ -11,9 +11,14 @@ pub(crate) enum Edit {
     Landscape(bool),
     LandscapeLogo(bool),
     LibraryBadge(bool),
+    Moving(nuvio_core::poster::AnimatedArtworkMode),
     Labels(bool),
     Radius(i32),
     HeroLink(bool),
+    Trailer(bool),
+    TrailerSound(bool),
+    /// The second a trailer over a card starts at.
+    TrailerStart(i32),
     HomeBackground(nuvio_core::meta_screen::MetaScreenBackgroundMode),
     /// The cards as they come. What has a page of its own stays.
     Reset,
@@ -37,9 +42,15 @@ impl Data {
             Edit::Landscape(enabled) => ("catalogLandscapeModeEnabled", enabled.into()),
             Edit::LandscapeLogo(enabled) => ("alwaysShowLandscapeClearlogo", enabled.into()),
             Edit::LibraryBadge(enabled) => ("showLibraryBadge", enabled.into()),
+            Edit::Moving(mode) => ("animatedArtworkMode", serde_json::to_value(mode).map_err(err)?),
             Edit::Labels(visible) => ("hideLabelsEnabled", (!visible).into()),
             Edit::Radius(r) if (0..=32).contains(&r) => ("cornerRadiusDp", r.into()),
             Edit::HeroLink(enabled) => ("homeHeroTrailerEnabled", enabled.into()),
+            Edit::Trailer(enabled) => ("hoverPreviewTrailerEnabled", enabled.into()),
+            Edit::TrailerSound(enabled) => ("hoverPreviewTrailerSoundEnabled", enabled.into()),
+            Edit::TrailerStart(second) if (0..=5).contains(&second) => {
+                ("hoverPreviewTrailerStartSeconds", second.into())
+            }
             Edit::HomeBackground(mode) => (
                 "homeBackgroundMode",
                 match mode {

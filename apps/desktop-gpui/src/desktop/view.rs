@@ -250,9 +250,6 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .tab_stop(false)
         .track_focus(&v.focus)
         .on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, window, cx| {
-            if v.addon_removal_key(event, window, cx) {
-                return;
-            }
             if v.switcher_key(event, cx) {
                 cx.stop_propagation();
                 return;
@@ -285,10 +282,8 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         Page::Starting => super::startup::screen(a, cx),
         Page::Auth => super::auth::render(a, width, height, cx),
         Page::People(page) => super::people::render(page, a, (width, height), window, cx),
-        Page::MetadataPreferences => super::people::preferences(a, cx),
         Page::Profiles(s) => super::profile_picker::render(s, a, window, cx),
         Page::EditProfile(d) => super::profile_editor::view(d, a, width, window, cx),
-        Page::TrackingConsent(m, checked) => super::account_view::consent(m, *checked, cx),
         Page::Section(s) => {
             let mut p = col().child(heading(s.caption(cx)));
             match s {
@@ -378,7 +373,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     super::library::saved::render(a, width - rail, height, window, cx)
                 }
                 Section::Addons => {
-                    let content = super::addons::render_content(a, cx, inline_addons);
+                    let content = super::settings::addons::screen(a, cx);
                     if inline_addons {
                         content
                     } else {
@@ -590,10 +585,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             a, width, height, window, cx,
         )));
     root.relative()
-        .when_some(super::poster_preview::overlay(a, width, height, cx), |r, p| {
-            r.child(p)
-        })
-        .children(modal(super::addons::removal_dialog(a, cx)))
+        .children(super::poster_preview::overlay(a, (width, height), window, cx))
         .children(modal(super::streams::overlay(a, window, cx)))
         .children(modal(super::settings::trackers::overlay(a, window, cx)))
         .children(modal(super::settings::controls::overlay(a, window, cx)))

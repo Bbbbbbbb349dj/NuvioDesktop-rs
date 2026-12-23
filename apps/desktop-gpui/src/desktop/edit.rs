@@ -28,19 +28,14 @@ impl Fields {
         self.pending_focus.set(true);
         self.reversed = false;
         *self.layout.borrow_mut() = None;
+        self.area.reset();
         self.selection = n..n;
         self.marked = None
     }
     pub(super) fn protected(f: Field) -> bool {
         matches!(
             f,
-            Field::Password
-                | Field::MetadataKey
-                | Field::Pin
-                | Field::UsenetSecret
-                | Field::SettingSecret
-                | Field::ServerPassword
-                | Field::ServerUsername
+            Field::Password | Field::MetadataKey | Field::Pin | Field::SettingSecret | Field::ServerPassword
         )
     }
     pub(super) fn pointer(&mut self, field: Field, index: usize, extend: bool) {
@@ -66,6 +61,16 @@ impl Fields {
         if insert.chars().any(|ch| ch.is_control()) {
             return;
         }
+        self.put(field, range, insert, marked)
+    }
+    /// The same with any letters: a text of several lines has their ends in it too.
+    fn put(
+        &mut self,
+        field: Field,
+        range: Option<Range<usize>>,
+        insert: &str,
+        marked: Option<Option<Range<usize>>>,
+    ) {
         let current = self.get(field);
         let range = range
             .or_else(|| self.marked.clone())
@@ -117,6 +122,11 @@ impl Fields {
                 }
                 "v" => {
                     if let Some(value) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                        if field == Field::SettingArea {
+                            let value = value.replace("\r\n", "\n").replace(['\r', '\t'], " ");
+                            self.put(field, None, &value, None);
+                            return true;
+                        }
                         self.edit(field, None, value.trim_end_matches(['\n', '\r']), None)
                     }
                 }
@@ -135,6 +145,23 @@ impl Fields {
         let before = s[..bytes.start].chars().next_back().map_or(0, char::len_utf16);
         let after = s[bytes.end..].chars().next().map_or(0, char::len_utf16);
         match key {
+            "enter" if field == Field::SettingArea => self.put(field, None, "\n", None),
+            "up" | "down" if field == Field::SettingArea => {
+                let caret = if self.reversed { units.start } else { units.end };
+                let lines = self.layout.borrow().clone();
+                let target = lines.and_then(|lines| lines.beside(field, caret, key == "up"));
+                self.pointer(field, target.unwrap_or(caret), shift);
+            }
+            "home" | "end" if field == Field::SettingArea => {
+                let caret = offset(s, if self.reversed { units.start } else { units.end });
+                let line = if key == "home" {
+                    s[..caret].rfind('\n').map_or(0, |at| at + 1)
+                } else {
+                    s[caret..].find('\n').map_or(s.len(), |at| caret + at)
+                };
+                let target = s[..line].encode_utf16().count();
+                self.pointer(field, target, shift);
+            }
             "backspace" | "delete" => {
                 let range = if !units.is_empty() {
                     units
@@ -301,5 +328,8 @@ mod tests {
         f.edit(Field::Search, None, "\n", None);
         assert_eq!(f.search, "A日本Z");
         assert_eq!(normalized("🦉a", 1..2), (0..4, 0..2));
+        f.focus_on(Field::SettingArea);
+        f.put(Field::SettingArea, None, "a\nb", None);
+        assert_eq!((f.setting_value.as_str(), f.selection.clone()), ("a\nb", 3..3));
     }
 }

@@ -1,269 +1,105 @@
-//! Volatile, selected-profile Usenet measurements. Only numeric aggregate counts,
-//! opaque attribution keys and typed engine timing fields are held here.
-use super::{Access, now};
-use nuvio_engines::usenet::{
-    model::{UsenetProvider, UsenetSourceConfiguration},
-    source_stats::{UsenetSourceStats, UsenetStatsStorage},
-    startup_report::UsenetStartupReport,
-    stats_models::{
-        ContentKind, IndexerStatsUi, ProviderStatsUi, RequestOutcome, SearchOutcome, StatsContent,
-        StatsPeriod, UsenetStatsRecorder,
-    },
+//! What the statistics page says about each source (`usenet_stats`). The counts are the app's own and
+//! stay on this device; they name no release.
+use super::{Data, Result};
+use nuvio_engines::usenet::stats_models::{
+    IndexerStatsUi, ProviderStatsUi, StatsBar, StatsBarSource, StatsContent, StatsPeriod, stats_bars,
 };
-use std::{
-    hash::{BuildHasher, RandomState},
-    sync::{Arc, Mutex},
-};
+use std::collections::HashMap;
 
-#[derive(Default)]
-struct Volatile;
-impl UsenetStatsStorage for Volatile {
-    fn load(&self) -> Option<String> {
-        None
-    }
-    fn save(&self, _: &str) {}
-    fn clear(&self) {}
-    fn load_preference(&self, _: &str) -> Option<String> {
-        None
-    }
-    fn save_preference(&self, _: &str, _: &str) {}
-}
-
-fn counts() -> UsenetSourceStats {
-    UsenetSourceStats::new(
-        Arc::new(Volatile),
-        Arc::new(now),
-        Arc::new(|_| 0),
-        Arc::new(|_| {}),
-    )
-}
-
-pub(super) struct Measurements {
-    stats: UsenetSourceStats,
-    epoch: u64,
-    hash: RandomState,
-    report: Option<UsenetStartupReport>,
-}
-
-impl Default for Measurements {
-    fn default() -> Self {
-        Self {
-            stats: counts(),
-            epoch: 0,
-            hash: RandomState::new(),
-            report: None,
-        }
-    }
-}
-
+/// `UsenetStatsSnapshot`: the counts by the id of the source, and the bars that compare them.
+#[derive(Clone, Debug)]
 pub(crate) struct Snapshot {
     pub period: StatsPeriod,
     pub content: StatsContent,
-    pub indexers: Vec<(usize, IndexerStatsUi)>,
-    pub providers: Vec<(usize, ProviderStatsUi)>,
+    pub indexers: HashMap<String, IndexerStatsUi>,
+    pub providers: HashMap<String, ProviderStatsUi>,
+    pub played: Vec<StatsBar>,
+    pub grabs: Vec<StatsBar>,
+    pub articles: Vec<StatsBar>,
 }
 
-pub(super) struct Operation {
-    measurements: Arc<Mutex<Measurements>>,
-    epoch: u64,
-    // These are keyed, process-local identifiers, never original server URLs.
-    providers: Vec<(u64, UsenetProvider)>,
-}
-
-impl Access {
-    pub(super) fn measure(&self, config: &UsenetSourceConfiguration) -> Arc<Operation> {
-        let state = self.measurements.lock().unwrap_or_else(|e| e.into_inner());
-        let providers = config
-            .providers
-            .iter()
-            .take(32)
-            .map(|p| {
-                let hash = state.hash.hash_one(p.server_url());
-                (
-                    hash,
-                    UsenetProvider {
-                        id: format!("{:016x}", state.hash.hash_one(&p.id)),
-                        host: format!("{hash:016x}.invalid"),
-                        ..Default::default()
-                    },
-                )
-            })
-            .collect::<Vec<_>>();
-        Arc::new(Operation {
-            measurements: self.measurements.clone(),
-            epoch: state.epoch,
-            providers,
-        })
-    }
-
-    pub(crate) fn measurements(&self, config: &UsenetSourceConfiguration) -> Snapshot {
-        let state = self.measurements.lock().unwrap_or_else(|e| e.into_inner());
-        let stats = &state.stats;
+impl Data {
+    /// `None` where built-in Usenet does not run.
+    pub(crate) fn usenet_counts(&self) -> Result<Option<Snapshot>> {
+        let Some(stats) = self.tracking().usenet().counts() else {
+            return Ok(None);
+        };
+        let sources = self.usenet_profile_config()?;
+        stats.load();
+        stats.flush();
         let (period, content) = (stats.period(), stats.content());
-        let indexers = config
-            .indexers
-            .iter()
-            .take(32)
-            .enumerate()
-            .map(|(i, indexer)| {
-                let key = format!("{:016x}", state.hash.hash_one(&indexer.id));
-                (
-                    i + 1,
-                    IndexerStatsUi::new(
-                        stats.indexer(&key, period, content),
-                        stats.indexer_today(&key, content),
-                        stats.indexer_since(&key),
-                    ),
-                )
-            })
-            .collect();
-        let providers = config
-            .providers
-            .iter()
-            .take(32)
-            .enumerate()
-            .map(|(i, provider)| {
-                let key = format!("{:016x}", state.hash.hash_one(&provider.id));
-                (
-                    i + 1,
-                    ProviderStatsUi::new(stats.provider(&key, period, content), stats.provider_since(&key)),
-                )
-            })
-            .collect();
-        Snapshot {
+        let mut indexers = HashMap::new();
+        let (mut played, mut grabs) = (vec![], vec![]);
+        for source in &sources.indexers {
+            let id = &source.id;
+            let counts = stats.indexer(id, period, content);
+            let bar = |value: Option<i32>| StatsBarSource {
+                id: id.clone(),
+                name: source.name.clone(),
+                value: i64::from(value.unwrap_or(0)),
+            };
+            played.push(bar(counts.as_ref().map(|counts| counts.played)));
+            grabs.push(bar(counts.as_ref().map(|counts| counts.grabs)));
+            let today = stats.indexer_today(id, content);
+            let shown = IndexerStatsUi::new(counts, today, stats.indexer_since(id));
+            indexers.insert(id.clone(), shown);
+        }
+        let (mut providers, mut articles) = (HashMap::new(), vec![]);
+        for source in &sources.providers {
+            let id = &source.id;
+            let counts = stats.provider(id, period, content);
+            articles.push(StatsBarSource {
+                id: id.clone(),
+                name: source.name.clone(),
+                value: counts.as_ref().map_or(0, |counts| counts.articles),
+            });
+            providers.insert(id.clone(), ProviderStatsUi::new(counts, stats.provider_since(id)));
+        }
+        Ok(Some(Snapshot {
             period,
             content,
             indexers,
             providers,
+            played: stats_bars(played),
+            grabs: stats_bars(grabs),
+            articles: stats_bars(articles),
+        }))
+    }
+    pub(crate) fn set_usenet_period(&self, period: StatsPeriod) {
+        if let Some(stats) = self.tracking().usenet().counts() {
+            stats.set_period(period);
         }
     }
-
-    pub(crate) fn set_measurement_filters(&self, period: Option<StatsPeriod>, content: Option<StatsContent>) {
-        let state = self.measurements.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(period) = period {
-            state.stats.set_period(period);
-        }
-        if let Some(content) = content {
-            state.stats.set_content(content);
+    pub(crate) fn set_usenet_content(&self, content: StatsContent) {
+        if let Some(stats) = self.tracking().usenet().counts() {
+            stats.set_content(content);
         }
     }
-
-    pub(crate) fn reset_measurements(&self) {
-        let mut state = self.measurements.lock().unwrap_or_else(|e| e.into_inner());
-        let (period, content) = (state.stats.period(), state.stats.content());
-        state.epoch = state.epoch.wrapping_add(1);
-        state.stats = counts();
-        state.stats.set_period(period);
-        state.stats.set_content(content);
-    }
-
-    pub(crate) fn last_startup_report(&self) -> Option<UsenetStartupReport> {
-        self.measurements
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .report
-            .clone()
+    pub(crate) fn reset_usenet_counts(&self) {
+        if let Some(stats) = self.tracking().usenet().counts() {
+            stats.reset();
+        }
     }
 }
 
-impl Operation {
-    fn with(&self, f: impl FnOnce(&mut Measurements)) {
-        let mut state = self.measurements.lock().unwrap_or_else(|e| e.into_inner());
-        if state.epoch == self.epoch {
-            f(&mut state);
-        }
-    }
-
-    pub(super) fn received_report(&self, raw: &str) {
-        if raw.len() <= 128 * 1024
-            && let Some(report) = UsenetStartupReport::parse(raw)
-            && report.total_ms.is_some()
-        {
-            self.with(|state| state.report = Some(report));
-        }
-    }
-
-    fn result(&self, url: Option<&str>, f: impl FnOnce(&UsenetSourceStats, Option<&str>)) {
-        self.with(|s| {
-            let key = url.map(|u| format!("{:016x}", s.hash.hash_one(u)));
-            f(&s.stats, key.as_deref());
-        });
-    }
-}
-impl UsenetStatsRecorder for Operation {
-    fn indexer_request(&self, id: &str, kind: Option<ContentKind>, outcome: RequestOutcome, ms: i64) {
-        self.with(|s| {
-            s.stats
-                .indexer_request(&format!("{:016x}", s.hash.hash_one(id)), kind, outcome, ms)
-        });
-    }
-    fn indexer_search(&self, id: &str, kind: ContentKind, outcome: SearchOutcome, releases: i32) {
-        self.with(|s| {
-            s.stats
-                .indexer_search(&format!("{:016x}", s.hash.hash_one(id)), kind, outcome, releases)
-        });
-    }
-    fn remember(&self, urls: &[String], id: &str, kind: Option<ContentKind>) {
-        self.with(|s| {
-            let keys = urls
-                .iter()
-                .take(512)
-                .map(|url| format!("{:016x}", s.hash.hash_one(url)))
-                .collect::<Vec<_>>();
-            s.stats
-                .remember(&keys, &format!("{:016x}", s.hash.hash_one(id)), kind);
-        });
-    }
-    fn grabbed(&self, url: Option<&str>) {
-        self.result(url, |stats, key| stats.grabbed(key));
-    }
-    fn played(&self, url: Option<&str>) {
-        self.result(url, |stats, key| stats.played(key));
-    }
-    fn unavailable(&self, url: Option<&str>) {
-        self.result(url, |stats, key| stats.unavailable(key));
-    }
-    fn provider_session(
-        &self,
-        servers: &[String],
-        kind: Option<ContentKind>,
-        body: &str,
-        refused: bool,
-        failure: Option<&str>,
-    ) {
-        if body.len() > 128 * 1024 || servers.len() > 128 {
-            return;
-        }
-        self.with(|s| {
-            let providers = self.providers.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>();
-            let opaque = servers
-                .iter()
-                .map(|u| {
-                    let key = s.hash.hash_one(u);
-                    self.providers
-                        .iter()
-                        .find(|(hash, _)| *hash == key)
-                        .map_or_else(String::new, |(_, p)| p.server_url())
-                })
-                .collect::<Vec<_>>();
-            s.stats.know_providers(&providers);
-            s.stats.provider_session(&opaque, kind, body, refused, failure);
-        });
-    }
-}
-
+/// Counts something for the first sources, as a search and a session do.
 #[cfg(test)]
-pub(crate) fn fixture_sample(access: &Access, config: &UsenetSourceConfiguration) {
-    let source = access.measure(config);
-    let id = &config.indexers[0].id;
-    let urls = vec!["http://127.0.0.1/fixture?nzb=PRIVATE".to_owned()];
-    source.indexer_request(id, Some(ContentKind::Movie), RequestOutcome::Answered, 17);
-    source.indexer_search(id, ContentKind::Movie, SearchOutcome::Answered, 8);
-    source.remember(&urls, id, Some(ContentKind::Movie));
-    source.grabbed(Some(&urls[0]));
-    source.played(Some(&urls[0]));
-    source.received_report(r#"{ "marksMs": {"first_frame": 120}, "untrusted": "PRIVATE" }"#);
-    source.provider_session(
+pub(crate) fn fixture_sample(data: &Data) {
+    use nuvio_engines::usenet::stats_models::{
+        ContentKind, RequestOutcome, SearchOutcome, UsenetStatsRecorder,
+    };
+    let config = data.usenet_profile_config().unwrap();
+    let stats = data.tracking().usenet().counts().unwrap();
+    stats.load();
+    let indexer = &config.indexers[0].id;
+    let urls = vec!["http://127.0.0.1/fixture".to_owned()];
+    stats.indexer_request(indexer, Some(ContentKind::Movie), RequestOutcome::Answered, 17);
+    stats.indexer_search(indexer, ContentKind::Movie, SearchOutcome::Answered, 8);
+    stats.remember(&urls, indexer, Some(ContentKind::Movie));
+    stats.grabbed(Some(&urls[0]));
+    stats.played(Some(&urls[0]));
+    stats.know_providers(&config.providers);
+    stats.provider_session(
         &[config.providers[0].server_url()],
         Some(ContentKind::Movie),
         r#"{"providers":[{"server":0,"articles":3,"bytes":4096,"ttfbMs":23}]}"#,
@@ -271,45 +107,69 @@ pub(crate) fn fixture_sample(access: &Access, config: &UsenetSourceConfiguration
         None,
     );
 }
+/// Makes built-in Usenet available without an engine that runs.
+#[cfg(test)]
+pub(crate) fn fixture_engine() {
+    let engine = std::env::current_exe().ok();
+    let cache = std::env::temp_dir().join("nuvio-gpui-usenet-tests");
+    nuvio_gpui_tracking::install_usenet(move || engine.clone(), cache);
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nuvio_engines::usenet::model::UsenetIndexer;
+    use nuvio_engines::usenet::model::{UsenetIndexer, UsenetProvider, UsenetSourceConfiguration};
 
     #[test]
-    fn aggregate_by_scope_and_reset_discards_in_flight_events() {
-        let config = UsenetSourceConfiguration {
-            indexers: vec![UsenetIndexer::default()],
-            providers: vec![UsenetProvider::default()],
+    fn the_counts_follow_the_filters_and_go_when_they_are_reset() {
+        use nuvio_storage::secrets::{AesGcmCipher, SecretProtection};
+        fixture_engine();
+        let keys = SecretProtection::required(Some(std::sync::Arc::new(AesGcmCipher::new(&[0x31; 32]))));
+        let db = nuvio_storage::Database::open_in_memory_with_protection(keys).unwrap();
+        let data = crate::services::library::test_profile_data(std::sync::Arc::new(db), 2).unwrap();
+        let second = UsenetIndexer {
+            name: "Second".into(),
+            api_url: "http://127.0.0.1:2".into(),
             ..Default::default()
         };
-        let current = Access::default();
-        let other = Access::default();
-        fixture_sample(&current, &config);
-        let sample = current.measurements(&config);
-        assert_eq!(sample.indexers[0].1.counts.unwrap().played, 1);
-        assert_eq!(sample.providers[0].1.counts.unwrap().articles, 3);
-        assert_eq!(current.last_startup_report().unwrap().total_ms, Some(120.0));
-        assert!(other.measurements(&config).providers[0].1.counts.is_none());
-        assert!(other.last_startup_report().is_none());
-        current.set_measurement_filters(Some(StatsPeriod::Last7Days), Some(StatsContent::Shows));
-        assert!(current.measurements(&config).indexers[0].1.counts.is_none());
-        let stale = current.measure(&config);
-        current.reset_measurements();
-        stale.indexer_search(
-            &config.indexers[0].id,
-            ContentKind::Show,
-            SearchOutcome::Answered,
-            7,
+        let config = UsenetSourceConfiguration {
+            indexers: vec![
+                UsenetIndexer {
+                    name: "First".into(),
+                    api_url: "http://127.0.0.1:1".into(),
+                    ..Default::default()
+                },
+                second,
+            ],
+            providers: vec![UsenetProvider {
+                name: "Made up".into(),
+                host: "127.0.0.1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        data.save_usenet_profile_config(&config).unwrap();
+        fixture_sample(&data);
+        let read = || data.usenet_counts().unwrap().unwrap();
+        let shown = read();
+        let of = |shown: &Snapshot| shown.indexers[&config.indexers[0].id].counts;
+        let counts = of(&shown).unwrap();
+        assert_eq!((counts.searches, counts.grabs, counts.played), (1, 1, 1));
+        assert_eq!(
+            shown.providers[&config.providers[0].id].counts.unwrap().bytes,
+            4096
         );
-        let after = current.measurements(&config);
+        assert_eq!(shown.grabs.len(), 2);
+        // One provider has nothing to be compared with.
+        assert!(shown.articles.is_empty());
+        data.set_usenet_content(StatsContent::Shows);
+        assert!(of(&read()).is_none());
+        data.set_usenet_content(StatsContent::All);
+        data.set_usenet_period(StatsPeriod::Last7Days);
+        assert_eq!(of(&read()).unwrap().searches, 1);
+        data.reset_usenet_counts();
+        let after = read();
         assert_eq!(after.period, StatsPeriod::Last7Days);
-        assert_eq!(after.content, StatsContent::Shows);
-        assert!(after.indexers[0].1.counts.is_none());
-        current.set_measurement_filters(None, Some(StatsContent::All));
-        assert!(current.measurements(&config).providers[0].1.counts.is_none());
-        let typed = serde_json::to_string(&current.last_startup_report()).unwrap();
-        assert!(!typed.contains("PRIVATE"));
+        assert!(of(&after).is_none() && after.providers[&config.providers[0].id].counts.is_none());
     }
 }

@@ -14,7 +14,7 @@ impl Desktop {
     }
 
     /// Runs `work` after the changes that are being saved.
-    fn after_saving<T: Send + 'static>(
+    pub(super) fn after_saving<T: Send + 'static>(
         &mut self,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> tokio::sync::oneshot::Receiver<T> {

@@ -20,6 +20,18 @@ pub(crate) enum Event {
     Accounts,
     /// The user's own ratings are different.
     Ratings,
+    /// The debrid accounts, their settings or a sign-in are different.
+    Debrid,
+    /// The plugin repositories or their providers are different.
+    Plugins,
+    /// Built-in Usenet tries another release (`usenet::Access::attempt`).
+    Attempt,
+    /// The tuner of the Usenet providers is further (`nuvio_gpui_tracking::tuning`).
+    Tuning,
+    /// The Usenet statistics, the limits of its indexers or the last start are different.
+    Usenet,
+    /// Something could not be done, by the name of its text.
+    Toast(&'static str),
     /// What another player waits for before it opens a stream.
     Step(Option<&'static str>),
     /// The dates of the calendar are being read, or some are there. The flag says that it is done.
@@ -52,6 +64,9 @@ impl Host for Bridge {
         Box::pin(async move { data.meta(&kind, &id).await })
     }
     fn event(&self, name: &str, payload: serde_json::Value) {
+        if name == "debrid-changed" {
+            self.data.debrid.changed(&payload);
+        }
         let Some(event) = event(name, &payload) else {
             return;
         };
@@ -91,6 +106,14 @@ fn event(name: &str, payload: &serde_json::Value) -> Option<Event> {
             return Some(Event::Accounts);
         }
         "tracking-ratings" => return Some(Event::Ratings),
+        "debrid-changed" => return Some(Event::Debrid),
+        "plugins-state" => return Some(Event::Plugins),
+        "usenet-tune-progress" => return Some(Event::Tuning),
+        "usenet-stats" | "usenet-indexer-status" | "usenet-startup-report" => return Some(Event::Usenet),
+        "servers-toast" => {
+            const FAILED: &str = "servers_watched_failed";
+            return (payload.as_str() == Some(FAILED)).then_some(Event::Toast(FAILED));
+        }
         "external-player-overlay" => {
             let step = payload
                 .as_str()
@@ -102,6 +125,16 @@ fn event(name: &str, payload: &serde_json::Value) -> Option<Event> {
         _ => return None,
     };
     (changed != none).then_some(Event::Changed(changed))
+}
+
+impl Slot {
+    /// Tells the screens of something that the services do not tell themselves.
+    pub(crate) fn tell(&self, event: Event) {
+        let listener = self.listener.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(listener) = listener.as_ref() {
+            let _ = listener.send(event);
+        }
+    }
 }
 
 impl Data {

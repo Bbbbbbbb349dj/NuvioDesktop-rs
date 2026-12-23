@@ -12,6 +12,7 @@ starts it with the profile and shows what it brings.
 | Progress, watched history | when the profile opens, then with the activity | rows changed or removed here |
 | Home layout | when the profile opens | order, names, hidden rows and the two switches |
 | Collections | when the profile opens | the list |
+| Plugin repositories | when the profile opens | the ones added or removed here, over the newest list |
 
 The activity is read every 15 minutes, and 2.5 seconds after the window returns if it was not read in
 the last two minutes. Changes are looked for every half second and sent once a turn passes without a
@@ -19,7 +20,8 @@ new one. A failed exchange is tried again after 15 seconds, then after twice as 
 15 minutes. Leaving the profile, signing out or closing the app sends what is left, for 3 seconds at
 most.
 
-Not part of it yet: addons, plugins, media servers and calendar series.
+Not part of it yet: addons, media servers and calendar series. The code and the settings of plugins stay on
+this computer, as in the release.
 
 ## What keeps the account safe
 

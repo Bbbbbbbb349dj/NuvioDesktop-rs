@@ -10,6 +10,7 @@ use crate::{
 use gpui::{
     AnyElement, Bounds, MouseButton, Pixels, canvas, linear_color_stop, linear_gradient, relative, rgba,
 };
+use nuvio_core::poster::AnimatedArtworkMode;
 use std::{cell::Cell, rc::Rc};
 
 /// The numbers of the card depth while they are tuned.
@@ -101,13 +102,46 @@ pub(super) fn hover(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         )
         .enabled(on),
     ];
-    let trailer = vec![Row::switch(
-        "home-hero-trailer",
-        say(cx, "settings_home_hero_trailer_enabled"),
-        say(cx, "settings_home_hero_trailer_enabled_description"),
-        style.home_hero_trailer_enabled,
-        |on, v, cx| v.apply_poster_style(Edit::HeroLink(on), cx),
-    )];
+    let plays = on && style.hover_preview_trailer_enabled;
+    let start = Slider::new(
+        style.hover_preview_trailer_start_seconds as f32,
+        0.0..=5.,
+        1.,
+        |value, _| format!("{} s", value.round()),
+        |value, v, cx| v.apply_poster_style(Edit::TrailerStart(value.round() as i32), cx),
+    );
+    let trailer = vec![
+        Row::switch(
+            "preview-trailer",
+            say(cx, "settings_hover_preview_trailer_enabled"),
+            say(cx, "settings_hover_preview_trailer_enabled_description"),
+            style.hover_preview_trailer_enabled,
+            |on, v, cx| v.apply_poster_style(Edit::Trailer(on), cx),
+        )
+        .enabled(on),
+        Row::switch(
+            "preview-trailer-sound",
+            say(cx, "settings_hover_preview_trailer_sound_enabled"),
+            say(cx, "settings_hover_preview_trailer_sound_enabled_description"),
+            style.hover_preview_trailer_sound_enabled,
+            |on, v, cx| v.apply_poster_style(Edit::TrailerSound(on), cx),
+        )
+        .enabled(plays),
+        Row::slider(
+            "preview-trailer-start",
+            say(cx, "settings_hover_preview_trailer_start_time"),
+            say(cx, "settings_hover_preview_trailer_start_time_description"),
+            start,
+        )
+        .enabled(plays),
+        Row::switch(
+            "home-hero-trailer",
+            say(cx, "settings_home_hero_trailer_enabled"),
+            say(cx, "settings_home_hero_trailer_enabled_description"),
+            style.home_hero_trailer_enabled,
+            |on, v, cx| v.apply_poster_style(Edit::HeroLink(on), cx),
+        ),
+    ];
     p.child(section(title, behavior, a, cx)).child(section(
         say(cx, "settings_hover_preview_section_trailer"),
         trailer,
@@ -131,6 +165,20 @@ const RADII: Options = &[
     (8, "settings_poster_radius_classic"),
     (12, "settings_poster_radius_rounded"),
     (16, "settings_poster_radius_pill"),
+];
+const MOVING: Options = &[
+    (
+        AnimatedArtworkMode::Always as i32,
+        "settings_poster_animated_artwork_always",
+    ),
+    (
+        AnimatedArtworkMode::OnHover as i32,
+        "settings_poster_animated_artwork_on_hover",
+    ),
+    (
+        AnimatedArtworkMode::Off as i32,
+        "settings_poster_animated_artwork_off",
+    ),
 ];
 const EDGES: Options = &[
     (28, "settings_card_depth_edge_subtle"),
@@ -282,8 +330,24 @@ pub(super) fn screen(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
             "settings_poster_show_library_badge",
             style.show_library_badge,
             Edit::LibraryBadge,
+        ))
+        .child(choices(
+            "poster-moving",
+            "settings_poster_animated_artwork",
+            style.animated_artwork_mode as i32,
+            MOVING,
+            a,
+            cx,
+            |value, v, cx| {
+                use AnimatedArtworkMode::{Always, Off, OnHover};
+                let chosen = [Always, OnHover, Off]
+                    .into_iter()
+                    .find(|mode| *mode as i32 == value);
+                v.apply_poster_style(Edit::Moving(chosen.unwrap_or_default()), cx)
+            },
         ));
     p.child(headed(say(cx, "settings_poster_card_style"), Some(reset)).child(cards))
+        .child(own_posters::section(&d.own_posters, a, cx))
         .child(depth(&d.card_depth, a, cx))
 }
 

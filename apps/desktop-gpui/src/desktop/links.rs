@@ -19,6 +19,7 @@ impl Player {
         self.start_sync(cx);
         self.start_tracking(cx);
         self.begin_party(cx);
+        self.follow_membership(cx);
         self.read_looks(cx);
         if self.pending_link.is_some() {
             self.app().navigate(Page::Section(Section::Home), false);

@@ -498,7 +498,10 @@ impl Player {
             episode.title.clone().into()
         };
         let released = if aired {
-            episode.released.as_deref().and_then(series::formatted_date)
+            episode
+                .released
+                .as_deref()
+                .map(|raw| crate::locale_format::release_date(cx, raw))
         } else {
             Some(crate::locale::tr(cx, "player_next_episode_unaired", "Unaired").to_owned())
         };

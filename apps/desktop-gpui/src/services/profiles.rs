@@ -39,6 +39,8 @@ pub(crate) struct Looks {
     pub(crate) avatars: Vec<Look>,
     /// `None` when the membership does not have them.
     pub(crate) backgrounds: Option<Vec<Look>>,
+    /// What the account is called for its membership.
+    pub(crate) tier: Option<nuvio_sync::membership::MemberTier>,
     /// Pictures that need no profile to be open.
     pub(crate) images: Option<ImageCache>,
 }
@@ -83,14 +85,16 @@ impl Looks {
             images: images(&avatars).ok(),
             avatars,
             backgrounds: None,
+            tier: None,
         })
     }
 
     /// Adds what the membership has. Whatever cannot be read now is left out.
     pub(crate) async fn with_membership(mut self, accounts: &Accounts) -> Self {
-        let Some(access) = access(accounts).await else {
+        let Some(access) = access(accounts, false).await else {
             return self;
         };
+        self.tier = access.tier;
         let Ok(folder) = folder() else { return self };
         if access.includes(CosmeticEntitlement::ProfileAvatars)
             && let Ok(mut items) = accounts.get_member_profile_avatar_catalog().await
@@ -184,17 +188,19 @@ fn images(avatars: &[Look]) -> Result<ImageCache> {
 
 /// What the membership of the account has (`MemberAccessRepository`), asked again only when the
 /// last answer is old. Without an answer nothing is promised.
-async fn access(accounts: &Accounts) -> Option<MemberAccess> {
+pub(super) async fn access(accounts: &Accounts, again: bool) -> Option<MemberAccess> {
     static LAST: Mutex<Option<(String, Instant, MemberAccess)>> = Mutex::new(None);
     let user = accounts.current_user().await.filter(|user| !user.is_anonymous)?;
     let last = LAST.lock().unwrap_or_else(PoisonError::into_inner).clone();
     if let Some((id, at, access)) = last
+        && !again
         && id == user.id
         && at.elapsed() < VERIFIED_FOR
     {
         return Some(access);
     }
-    let access = accounts.get_member_access().await.ok()?;
+    let asked = accounts.as_user(&user, accounts.get_member_access());
+    let access = asked.await.ok()?;
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     *last = Some((user.id, Instant::now(), access.clone()));
     Some(access)

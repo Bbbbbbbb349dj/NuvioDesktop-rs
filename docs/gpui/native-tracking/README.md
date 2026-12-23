@@ -5,12 +5,17 @@ the Tauri modules (`trakt*.rs`, `simkl*.rs`, `mdblist*.rs`, `watch_progress.rs`,
 `library_membership.rs`, `library_status.rs`, `related.rs`, `tracking*.rs`) without changing them, against a small stand-in for the parts
 of Tauri they use. A fix in one of those files reaches both apps.
 
+The same crate compiles the calendar, the similar titles, shuffling, the external players, debrid
+(`debrid.rs`), media servers (`servers*.rs` without the relay of their playback), plugins (`plugins.rs`)
+and Usenet (`usenet*.rs`).
+
 | File | Role |
 | --- | --- |
 | `tracking/src/lib.rs` | which files are compiled, and the parts of the Tauri app they expect |
 | `tracking/src/host.rs` | state, events and the runtime; the account is never reached from here |
 | `tracking/src/profile.rs` | `Profile`: what the native app asks of the services |
 | `tracking/src/library.rs`, `title.rs` | the library, wherever it is kept, and what a title's page needs |
+| `tracking/src/server.rs`, `plugin.rs`, `news.rs` | media servers, plugins and Usenet, as the native app uses them |
 | `src/services/tracking.rs` | opens the services with the profile and turns their events into `Event` |
 | `src/services/tracking/playback.rs` | tells the services what is being played |
 | `src/services/tracking/library.rs` | saving, removing and the lists of a title |
@@ -47,7 +52,6 @@ Sessions, choices and caches are stored where the release stores them, so both a
 ## Not part of it yet
 
 - Finding out that the network is back does not read the source again.
-- Marks for titles of a media server do not reach the server.
 - Addons that ask for library events hear about saved titles, not about watched marks
   (`services/library_events.rs`).
 - The watched threshold is set with two buttons instead of a slider.

@@ -64,7 +64,6 @@ fn hints(a: &Desktop, cx: &App) -> Vec<Hint> {
         // Not part of the app yet, for the release.
         Page::Starting
         | Page::Auth
-        | Page::TrackingConsent(..)
         | Page::Profiles(_)
         | Page::EditProfile(_) => Vec::new(),
         _ => {

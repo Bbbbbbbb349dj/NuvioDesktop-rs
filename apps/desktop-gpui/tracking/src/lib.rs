@@ -15,14 +15,24 @@ extern crate self as tauri;
 pub use {gio, glib};
 
 mod host;
-pub use host::{AppHandle, Emitter, Event, Host, Listener, Manager, State, async_runtime};
+pub use host::{ActiveApi, AppHandle, Emitter, Event, Host, Listener, Manager, State, async_runtime};
 mod library;
 pub use library::{LISTS_CHANGED, Library, Lists, Saved, Section};
 mod schedule;
 pub use schedule::Schedule;
+mod news;
+pub use news::{
+    FallbackReason, OpenFailure, Opened, TunePhase, TuneProgress, Usenet, end_usenet, install_usenet,
+    release_usenet, stop_tuning, tuning, usenet_in_front, usenet_plays,
+};
+mod plugin;
+pub use plugin::{AddPluginRepositoryResult, PluginRuntimeResult, PluginScraper, Plugins, PluginsUiState};
+mod server;
+pub(crate) use server::marks as servers_watched;
+pub use server::{SERVER_REQUEST_CANCELLED, ServerSource};
 mod title;
-pub use title::{EpisodeScope, EpisodeWatched, TitleWatched};
 pub use nuvio_gpui_tracking_macros::command;
+pub use title::{EpisodeScope, EpisodeWatched, TitleWatched};
 mod profile;
 pub use profile::{
     ContinueWatching, MdbListLibraryListOption, Profile, REMOVAL_CONFIRMATION_REQUIRED, trakt_api,
@@ -38,6 +48,7 @@ fallback! {
     audiosync "../../../desktop/src-tauri/src/audiosync.rs",
     calendar "../../../desktop/src-tauri/src/calendar.rs",
     controller_sound "../../../desktop/src-tauri/src/controller_sound.rs",
+    debrid "../../../desktop/src-tauri/src/debrid.rs",
     external_player "../../../desktop/src-tauri/src/external_player.rs",
     library_membership "../../../desktop/src-tauri/src/library_membership.rs",
     library_status "../../../desktop/src-tauri/src/library_status.rs",
@@ -46,7 +57,14 @@ fallback! {
     mdblist_ratings "../../../desktop/src-tauri/src/mdblist_ratings.rs",
     mdblist_tracking "../../../desktop/src-tauri/src/mdblist_tracking.rs",
     media_roots "../../../desktop/src-tauri/src/media_roots.rs",
+    plugins "../../../desktop/src-tauri/src/plugins.rs",
     related "../../../desktop/src-tauri/src/related.rs",
+    server_marks "../../../desktop/src-tauri/src/servers_watched.rs",
+    servers "../../../desktop/src-tauri/src/servers.rs",
+    servers_matcher "../../../desktop/src-tauri/src/servers_matcher.rs",
+    servers_plex "../../../desktop/src-tauri/src/servers_plex.rs",
+    servers_silo "../../../desktop/src-tauri/src/servers_silo.rs",
+    servers_streams "../../../desktop/src-tauri/src/servers_streams.rs",
     shuffle "../../../desktop/src-tauri/src/shuffle.rs",
     simkl "../../../desktop/src-tauri/src/simkl.rs",
     simkl_library "../../../desktop/src-tauri/src/simkl_library.rs",
@@ -61,6 +79,9 @@ fallback! {
     trakt_library "../../../desktop/src-tauri/src/trakt_library.rs",
     trakt_progress "../../../desktop/src-tauri/src/trakt_progress.rs",
     trakt_watched "../../../desktop/src-tauri/src/trakt_watched.rs",
+    usenet "../../../desktop/src-tauri/src/usenet.rs",
+    usenet_platform "../../../desktop/src-tauri/src/usenet_platform.rs",
+    usenet_storage "../../../desktop/src-tauri/src/usenet_storage.rs",
     watch_progress "../../../desktop/src-tauri/src/watch_progress.rs",
     watched "../../../desktop/src-tauri/src/watched.rs",
 }
@@ -88,6 +109,17 @@ pub(crate) mod api {
 
     /// `LibraryRemovalConfirmationRequiredException`, as `api.rs` marks it.
     pub const REMOVAL_CONFIRMATION_REQUIRED: &str = "removal-confirmation-required:";
+
+    /// `api.rs`: whether results carry their size as a badge.
+    pub(crate) struct StreamBadgeSettings {
+        pub show_file_size_badges: bool,
+    }
+    pub(crate) fn load_stream_badge_settings(state: &ApiState) -> StreamBadgeSettings {
+        let saved = state.get_setting("show_file_size_badges").ok().flatten();
+        StreamBadgeSettings {
+            show_file_size_badges: saved.and_then(|on| on.trim().parse().ok()).unwrap_or(true),
+        }
+    }
 
     /// `api.rs`: how subtitles are chosen.
     pub(crate) struct SubtitleSettings {
@@ -212,6 +244,17 @@ pub(crate) mod api {
     }
 
     pub async fn fetch_meta(state: &ApiState, kind: &str, id: &str) -> Result<MetaDetails, String> {
+        use nuvio_engines::servers::models::ServerItemRef;
+        if let Some(item) = ServerItemRef::parse(Some(id)) {
+            let asked = crate::servers::call(state, &item.connection_id, |provider, session| {
+                let item = item.item_id.clone();
+                async move { provider.details(&session, &item).await }
+            });
+            let details = asked
+                .await
+                .map_err(|error| crate::servers::server_error_code(&error))?;
+            return Ok(details.meta);
+        }
         state.host.details(kind.to_owned(), id.to_owned()).await
     }
     /// The dates of a series are read past every cache.
@@ -244,6 +287,15 @@ pub(crate) mod api {
             .database()
             .load_library(state.profile())
             .map_err(|error| error.to_string())
+    }
+}
+
+pub(crate) mod cloud {
+    /// The native account sync finds changes by itself (`services/sync.rs`).
+    #[derive(Default)]
+    pub(crate) struct CloudSync;
+    impl CloudSync {
+        pub(crate) fn changed(&self, _: &crate::AppHandle, _: crate::api::Change) {}
     }
 }
 
@@ -289,6 +341,17 @@ pub use player_host::{
 
 pub(crate) mod stream_auto_play {
     use nuvio_core::stream_auto_play::cache;
+
+    /// The native app keeps the last link itself (`services/last_link.rs`).
+    #[derive(serde::Deserialize)]
+    pub struct LinkCacheTarget {}
+    pub(crate) fn save_link(
+        _: &crate::api::ApiState,
+        _: &LinkCacheTarget,
+        _: cache::CachedStreamLink,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 
     /// `BingeGroupCacheRepository.save`.
     pub(crate) fn save_binge_group(
@@ -391,23 +454,29 @@ impl Default for audiosync::AudioSyncShell {
     }
 }
 
-/// The native app does not ask a media server to draw subtitles into the picture.
+pub(crate) mod stream_search {
+    pub(crate) const LOG: &str = "nuvio::streams";
+}
+
+/// Playing from a server and downloading from it are the native app's (`services/media_servers.rs`).
 pub(crate) mod servers_playback {
+    use nuvio_core::streams::StreamItem;
+    use nuvio_engines::servers::{ServerError, ServerFailure};
+    use std::sync::Arc;
     pub(crate) struct Track {
         pub selected: bool,
     }
+    /// The native app does not ask a media server to draw subtitles into the picture.
     pub(crate) fn burn_in_subtitles(_: Option<&str>) -> Vec<Track> {
         Vec::new()
     }
-}
-
-pub(crate) mod servers {
-    pub(crate) fn api_http() -> nuvio_net::HttpClient {
-        static CLIENT: std::sync::OnceLock<nuvio_net::HttpClient> = std::sync::OnceLock::new();
-        CLIENT
-            .get_or_init(|| nuvio_net::HttpClient::api(nuvio_net::NetConfig::default()).expect("API HTTP client"))
-            .clone()
+    pub(crate) async fn prepare(
+        _: &Arc<crate::api::ApiState>,
+        _: StreamItem,
+    ) -> Result<StreamItem, ServerError> {
+        Err(ServerError::Failure(ServerFailure::Unsupported))
     }
+    pub(crate) use prepare as prepare_download;
 }
 
 /// Addons that ask for playback and library events are served by the native app
@@ -431,35 +500,6 @@ pub(crate) mod addon_events {
         _: AddonLibraryAction,
         _: &[String],
     ) {
-    }
-}
-
-/// Marks on media servers are not carried over yet.
-pub(crate) mod servers_watched {
-    use crate::api::ApiState;
-    use nuvio_trackers::watched::WatchedItem;
-    use std::sync::Arc;
-
-    pub(crate) fn is_server_item(item: &WatchedItem) -> bool {
-        nuvio_core::library::is_server_item_id(Some(&item.id))
-    }
-    pub(crate) async fn apply(
-        _: &Arc<ApiState>,
-        _: Option<&crate::AppHandle>,
-        _: i32,
-        _: &[WatchedItem],
-        _: bool,
-    ) {
-    }
-    pub(crate) fn mirror(
-        _: &Arc<ApiState>,
-        _: Option<&crate::AppHandle>,
-        _: &tokio::runtime::Handle,
-        _: i32,
-        _: &[WatchedItem],
-        _: bool,
-    ) -> Result<Option<tokio::task::JoinHandle<()>>, String> {
-        Ok(None)
     }
 }
 

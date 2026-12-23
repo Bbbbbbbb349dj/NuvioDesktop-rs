@@ -232,37 +232,33 @@ pub fn order_catalogs(settings: &HomeCatalogSettings, catalogs: &mut [Catalog]) 
     }
 }
 
-/// Scoped appearance as used by the shipping desktop client. An unverified GPUI session only
-/// receives shared standard palettes and the permitted solid custom palette.
+/// The theme of a profile. Some of them, and those of several colours, are for members.
 #[derive(Clone, Debug)]
 pub struct ThemeProfile {
     pub palette: nuvio_core::theme::ThemePalette,
     pub selected: nuvio_core::theme::AppTheme,
     pub options: Vec<nuvio_core::theme::AppTheme>,
-    custom: nuvio_core::theme::CustomThemeColors,
+    /// The user's own colours, as many as the profile can have.
+    pub custom: nuvio_core::theme::CustomThemeColors,
 }
 impl ThemeProfile {
     pub fn load(db: &nuvio_storage::Database, profile: i32) -> Result<Self> {
         use nuvio_core::theme::{AppTheme, CustomThemeColors, palette_for};
-        use nuvio_sync::membership::{
-            MemberAccess, available_app_themes, resolve_app_theme, resolve_custom_theme_colors,
-        };
+        use nuvio_sync::membership::{available_app_themes, resolve_app_theme, resolve_custom_theme_colors};
         let get = |key| db.get_setting(&profile_setting_key(key, profile)).map_err(err);
         let selected = get("theme.key")?.as_deref().and_then(AppTheme::from_key);
         let custom = CustomThemeColors::decode(get("theme.custom")?.as_deref());
-        // Do not trust a cached palette or saved identity as proof of supporter entitlements.
-        let access = MemberAccess::none();
+        // What the membership does not include is not shown, and stays as it was saved.
+        let access = super::membership::known(db);
         let selected = resolve_app_theme(selected, &access);
-        let palette = palette_for(selected, &resolve_custom_theme_colors(custom, access.tier));
+        let custom = resolve_custom_theme_colors(custom, access.tier);
+        let palette = palette_for(selected, &custom);
         Ok(Self {
             selected,
             palette,
             options: available_app_themes(&access),
             custom,
         })
-    }
-    pub fn custom_color(&self) -> u32 {
-        self.custom.second
     }
 }
 
@@ -433,20 +429,12 @@ impl Data {
         ThemeProfile::load(&self.db, self.profile)
     }
 
-    pub fn set_native_custom_theme(&self, color: u32) -> Result<ThemeProfile> {
-        use nuvio_core::theme::{AppTheme, CustomThemeColors};
-        if color > 0xffffff {
-            return Err("Use a six-digit RGB color.".into());
-        }
-        let current = ThemeProfile::load(&self.db, self.profile)?;
-        // Preserve the other clients' untouched gradient stops. The solid middle-stop policy
-        // is applied at read/render time, not by erasing out-of-scope stored values.
-        let custom = CustomThemeColors {
-            second: color,
-            ..current.custom
-        };
-        self.put_preference("theme.custom", Some(&custom.encode()))?;
-        self.set_native_theme(AppTheme::Custom)
+    pub fn set_native_custom_theme(
+        &self,
+        colors: nuvio_core::theme::CustomThemeColors,
+    ) -> Result<ThemeProfile> {
+        self.put_preference("theme.custom", Some(&colors.encode()))?;
+        self.set_native_theme(nuvio_core::theme::AppTheme::Custom)
     }
 
     /// The filter of the existing provider credential records is boolean-only; no token, slug,
@@ -662,7 +650,7 @@ mod tests {
         );
     }
     #[test]
-    fn unverified_theme_access_uses_standard_palettes_without_overwriting_supporter_settings() {
+    fn a_membership_that_is_gone_hides_its_themes_and_keeps_what_was_saved() {
         use nuvio_core::theme::{AppTheme, CustomThemeColors};
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
         let local = Data::new(db.clone(), 1, 1).unwrap();
@@ -680,20 +668,22 @@ mod tests {
         other
             .put_preference("theme.custom", Some(&custom.encode()))
             .unwrap();
-        let new = other.set_native_custom_theme(0xa1b2c3).unwrap();
-        assert_eq!(new.selected, AppTheme::Custom);
-        assert_eq!(new.custom.first, custom.first);
-        assert_eq!(new.custom.third, custom.third);
-        assert!(
-            new.palette
-                .accent_gradient
-                .iter()
-                .all(|c| c.to_rgb_u32() == 0xa1b2c3)
-        );
+        // Without a membership the middle one is the only colour.
+        let shown = ThemeProfile::load(&other.db, 2).unwrap();
+        assert_eq!(shown.custom, CustomThemeColors::solid(0x334455));
+        let solid = CustomThemeColors::solid(0xa1b2c3);
+        let new = other.set_native_custom_theme(solid).unwrap();
+        assert_eq!((new.selected, new.custom), (AppTheme::Custom, solid));
+        let access = r#"{"tier":"SUPPORTER","entitlements":["GOLD_THEME"]}"#;
+        local.db.set_setting("membership.access", access).unwrap();
+        let member = ThemeProfile::load(&local.db, 1).unwrap();
         assert_eq!(
-            ThemeProfile::load(&local.db, 1).unwrap().selected,
-            AppTheme::White
+            (member.selected, member.options[0]),
+            (AppTheme::Gold, AppTheme::Gold)
         );
+        assert!(!member.options.contains(&AppTheme::Jade));
+        let new = other.set_native_custom_theme(custom).unwrap();
+        assert_eq!(new.palette.accent_gradient.len(), 3);
     }
 }
 

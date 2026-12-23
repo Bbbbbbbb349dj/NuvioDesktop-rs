@@ -1,7 +1,7 @@
 //! Native Settings routes. Actions are limited to preferences consumed by this client and
 //! account operations backed by the existing isolated Rust repositories.
 use super::{
-    view::{button, col, heading, muted, row},
+    view::{col, muted, row},
     *,
 };
 use crate::services::{
@@ -16,6 +16,7 @@ use nuvio_player::next_episode::NextEpisodeThresholdMode;
 use nuvio_sync::User;
 use std::cell::OnceCell;
 
+pub(super) mod addons;
 #[path = "attributions.rs"]
 mod attributions;
 mod badges;
@@ -24,42 +25,52 @@ mod captions;
 pub(super) mod cards;
 mod catalogs;
 pub(super) mod controls;
+mod debrid;
 #[path = "home_layout.rs"]
 mod home_layout;
 mod labels;
 mod look;
-#[path = "membership.rs"]
-mod membership;
 mod menus;
 #[path = "meta_layout.rs"]
 mod meta_layout;
+mod metadata;
+mod older;
 mod outside;
+mod own_posters;
 mod pieces;
 mod playback;
+pub(super) mod plugins;
 #[path = "release_check.rs"]
 mod release_check;
 mod saved;
 mod search;
+pub(super) mod servers;
+mod sign_in;
+pub(super) mod supporters;
 mod system;
 pub(super) mod trackers;
+pub(super) mod usenet;
 mod watching;
-
-#[path = "plugin_inventory.rs"]
-mod plugin_inventory;
 
 #[derive(Default)]
 pub(super) struct Screen {
     category: Category,
     category_focus: OnceCell<[FocusHandle; CATEGORIES.len()]>,
     content_focus: OnceCell<FocusHandle>,
-    installed_plugins: Option<crate::services::plugin_inventory::Inventory>,
-    plugin_confirmation: Option<plugin_inventory::Confirmation>,
-    pub(super) plugin_preview: plugin_inventory::preview::Ui,
+    pub(super) plugins: plugins::Ui,
+    pub(super) addons: addons::Ui,
     pub(super) stream_appearance: Option<StreamAppearance>,
     watching_cleared: bool,
+    older: older::Ui,
+    /// The address of the user's posters as the page read it.
+    own_posters: String,
     discord_allowed: Option<bool>,
     pub(super) trackers: trackers::Ui,
     pub(super) controls: controls::Ui,
+    debrid: debrid::Ui,
+    metadata: metadata::Ui,
+    pub(super) servers: servers::Ui,
+    pub(super) usenet: usenet::Ui,
     values: Option<Values>,
     /// How many changes were made to them.
     changes: u64,
@@ -83,7 +94,7 @@ pub(super) struct Screen {
     pub(super) home_display_editor: Option<String>,
     continue_prefs: Option<nuvio_trackers::preferences::ContinueWatchingPreferences>,
     account: Option<(User, bool)>,
-    pub(super) membership: crate::services::membership::Summary,
+    pub(super) supporters: supporters::Ui,
 }
 
 impl Screen {
@@ -94,9 +105,6 @@ impl Screen {
     fn content_focus(&self, cx: &gpui::App) -> &FocusHandle {
         self.content_focus
             .get_or_init(|| cx.focus_handle().tab_stop(false))
-    }
-    pub(super) fn discard_plugin_confirmation(&mut self) -> bool {
-        self.plugin_confirmation.take().is_some()
     }
     /// What is wrong with the text of the open dialog.
     pub(super) fn error(&self) -> &str {
@@ -150,7 +158,6 @@ impl Category {
 fn category_for(name: &str) -> Category {
     match name {
         "Account" | "Profiles" => Category::You,
-        plugin_inventory::preview::ROUTE => Category::Services,
         "Appearance"
         | "Detail Page"
         | "Streams"
@@ -159,11 +166,10 @@ fn category_for(name: &str) -> Category {
         | "Layout"
         | "Home Layout"
         | "Continue Watching" => Category::Look,
-        "Integrations" | "Tracking" | "Plugins" | "TMDB" | "Metadata" | "Usenet" | "Usenet sorting"
-        | "Usenet statistics" | "Usenet diagnostics" | "Debrid" => Category::Services,
-        "About" | "Advanced" | "Gamepad" | "Licenses & attributions" | "Supporters & contributors" => {
-            Category::System
+        "Integrations" | "Tracking" | metadata::TMDB | metadata::RATINGS | usenet::ALL | debrid::ROUTE => {
+            Category::Services
         }
+        "About" | "Advanced" | "Gamepad" | "Licenses & attributions" | supporters::ROUTE => Category::System,
         _ => Category::Watch,
     }
 }
@@ -481,10 +487,6 @@ fn screen_heading(name: &str, a: &Desktop, cx: &Context<Player>) -> Div {
     )
 }
 
-pub(super) fn plugin_catalog_preview_route() -> &'static str {
-    plugin_inventory::preview::ROUTE
-}
-
 pub(super) fn handles(page: &str) -> bool {
     matches!(
         page,
@@ -499,11 +501,12 @@ pub(super) fn handles(page: &str) -> bool {
             | "Streams"
             | "Appearance"
             | "P2P streaming"
-            | "Usenet"
-            | "Usenet sorting"
-            | "Usenet statistics"
-            | "Usenet diagnostics"
-            | "Media servers"
+            | usenet::ALL
+            | usenet::SORTING
+            | usenet::STATS
+            | usenet::DIAGNOSTICS
+            | servers::ALL
+            | servers::ONE
             | "Tracking"
             | "Playback"
             | "Stream selection"
@@ -516,12 +519,14 @@ pub(super) fn handles(page: &str) -> bool {
             | "Skip segments"
             | "Content discovery"
             | "Integrations"
-            | "Plugins"
-            | plugin_inventory::preview::ROUTE
+            | debrid::ROUTE
+            | metadata::TMDB
+            | metadata::RATINGS
+            | plugins::ROUTE
             | "Advanced"
             | "About"
             | "Licenses & attributions"
-            | "Supporters & contributors"
+            | supporters::ROUTE
     )
 }
 
@@ -558,12 +563,7 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
     a.native_settings.category = category_for(page);
     a.navigate(Page::Setting(page.into()), true);
     match page {
-        "Plugins" => {
-            a.native_settings.installed_plugins = None;
-            view.job(async move { data.installed_plugins() }, cx, |v, state, _| {
-                v.app().native_settings.installed_plugins = Some(state);
-            });
-        }
+        plugins::ROUTE => plugins::load(view, cx),
         "Content discovery" => playback::load(view, cx),
         page if playback::is(page) => playback::load(view, cx),
         "Streams" => badges::load(view, cx),
@@ -583,6 +583,13 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
             });
         }
         "Tracking" => view.load_trackers(cx),
+        supporters::ROUTE => supporters::load(view, cx),
+        debrid::ROUTE => view.load_debrid(cx),
+        servers::ALL | servers::ONE => view.load_servers(cx),
+        page if usenet::is(page) => usenet::load(view, page, cx),
+        metadata::TMDB => metadata::load(view, metadata::TMDB, cx),
+        metadata::RATINGS => metadata::load(view, metadata::RATINGS, cx),
+        "Poster customization" => own_posters::opened(a),
         "Detail Page" => {
             view.job(async move { Ok(data.offers_shuffle()) }, cx, |v, offers, _| {
                 v.app().native_settings.shuffles = Some(offers)
@@ -590,6 +597,7 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
         }
         "Advanced" => {
             a.native_settings.watching_cleared = false;
+            a.native_settings.older.opened();
             a.native_settings.discord_allowed = None;
             view.job(
                 async move {
@@ -638,6 +646,11 @@ pub(super) fn reread(view: &mut Player, page: &str, cx: &mut Context<Player>) {
         "Content discovery" => playback::load(view, cx),
         page if playback::is(page) => playback::load(view, cx),
         "Streams" => badges::load(view, cx),
+        debrid::ROUTE => view.read_debrid(cx),
+        page if usenet::is(page) => view.read_usenet(cx),
+        metadata::TMDB => metadata::read(view, metadata::TMDB, cx),
+        metadata::RATINGS => metadata::read(view, metadata::RATINGS, cx),
+        "Poster customization" => own_posters::reread(a),
         "Continue Watching" => view.read_for_page(
             here,
             Data::continue_preferences,
@@ -737,16 +750,6 @@ impl Player {
     }
 }
 
-fn section(name: &str) -> Div {
-    col().gap_1().child(
-        div()
-            .mt_2()
-            .mb_1()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(0xbdbdbd))
-            .child(name.to_owned()),
-    )
-}
 pub(super) fn activate_key(event: &KeyDownEvent) -> bool {
     let mods = event.keystroke.modifiers;
     !event.is_held
@@ -855,12 +858,12 @@ pub(super) fn root(a: &Desktop, available_width: f32, cx: &Context<Player>) -> D
     } else if wide {
         body = body
             .child(menus::category(a.native_settings.category, a, cx))
-            .child(menus::footer(cx));
+            .child(menus::footer(a, cx));
     } else {
         for (category, _, _) in CATEGORIES {
             body = body.child(menus::category(category, a, cx));
         }
-        body = body.child(menus::footer(cx));
+        body = body.child(menus::footer(a, cx));
     }
     col().w_full().gap(px(18.)).child(head).child(body)
 }
@@ -902,22 +905,22 @@ pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context
             look::screen(p, a, available_width - around, cx)
         }
         "Layout" => menus::layout(p, a, cx),
-        "Usenet" => p.child(super::usenet::render(a, cx)),
-        "Usenet sorting" => p.child(super::usenet::render_sorting(a, cx)),
-        "Usenet statistics" => p.child(super::usenet::render_statistics(a, cx)),
-        "Usenet diagnostics" => p.child(super::usenet::render_diagnostics(a)),
-        "Media servers" => p.child(super::media_servers::render(a, cx)),
+        page if usenet::is(page) => usenet::screen(page, p, a, cx),
+        servers::ALL => servers::all(p, a, cx),
+        servers::ONE => servers::one(p, a, cx),
         "Tracking" => trackers::screen(p, a, cx),
 
         "Content discovery" => menus::discovery(p, a, cx),
         "Playback" => p.child(playback::root(a, cx)),
         page if playback::is(page) => playback::screen(page, p, a, cx),
         "Advanced" => system::advanced(p, a, cx),
-        "Plugins" => plugin_inventory::screen(p, a, cx),
-        plugin_inventory::preview::ROUTE => plugin_inventory::preview::screen(p, a, cx),
+        plugins::ROUTE => plugins::screen(p, a, cx),
         "Integrations" => menus::integrations(p, a, cx),
+        debrid::ROUTE => debrid::screen(p, a, cx),
+        metadata::TMDB => metadata::tmdb(p, a, cx),
+        metadata::RATINGS => metadata::ratings(p, a, cx),
         "About" => menus::about(p, a, cx),
-        "Supporters & contributors" => membership::view(p, a, cx),
+        supporters::ROUTE => supporters::screen(p, a, cx),
         "Licenses & attributions" => attributions::screen(p, a, cx),
 
         _ => p,
@@ -1084,56 +1087,51 @@ pub(super) mod fixture {
             }],
             ..Default::default()
         };
+        use crate::services::usenet::measurements;
+        measurements::fixture_engine();
+        let here = |a: &Desktop, page: &str| matches!(&a.page, Page::Setting(open) if open == page);
         update(&mut app, win, |v, cx| {
             let data = v.app().data.as_ref().unwrap();
             data.save_usenet_profile_config(&config).unwrap();
-            crate::services::usenet::measurements::fixture_sample(&data.engines.usenet, &config);
-            v.open_setting("Usenet", cx);
+            measurements::fixture_sample(data);
+            v.open_setting(usenet::ALL, cx);
         });
+        press(&mut app, win, "usenet-statistics");
+        wait(&mut app, win, |a| here(a, usenet::STATS));
+        let read = |a: &Desktop| a.data.as_ref().unwrap().usenet_counts().unwrap().unwrap();
+        let (indexer, provider) = (&config.indexers[0].id, &config.providers[0].id);
+        let searches = |a: &Desktop| read(a).indexers[indexer].counts.map(|counts| counts.searches);
         wait(&mut app, win, |a| {
-            !a.loading && matches!(&a.page, Page::Setting(s) if s == "Usenet")
+            read(a).providers[provider]
+                .counts
+                .is_some_and(|counts| counts.bytes == 4096)
         });
-        press(&mut app, win, "Statistics");
-        wait(&mut app, win, |a| {
-            !a.loading && matches!(&a.page, Page::Setting(s) if s == "Usenet statistics")
-        });
-        let read = |app: &mut HeadlessAppContext| {
-            update(app, win, |v, _| {
-                v.app()
-                    .data
-                    .as_ref()
-                    .unwrap()
-                    .engines
-                    .usenet
-                    .measurements(&config)
-            })
-        };
-        assert_eq!(read(&mut app).providers[0].1.counts.unwrap().bytes, 4096);
         draw(&mut app, win);
         app.capture_screenshot(win.into())
             .unwrap()
             .save(scratch.join("usenet-statistics-native.png"))
             .unwrap();
-        press(&mut app, win, "TV shows");
-        assert!(read(&mut app).indexers[0].1.counts.is_none());
+        press(&mut app, win, "usenet-content");
+        press(&mut app, win, "Shows");
+        wait(&mut app, win, |a| searches(a).is_none());
+        press(&mut app, win, "usenet-content");
         press(&mut app, win, "Movies");
-        assert_eq!(read(&mut app).indexers[0].1.counts.unwrap().searches, 1);
-        press(&mut app, win, "Reset statistics");
-        press(&mut app, win, "Cancel reset");
-        assert_eq!(read(&mut app).indexers[0].1.counts.unwrap().searches, 1);
-        press(&mut app, win, "Reset statistics");
-        press(&mut app, win, "Clear statistics");
-        assert!(read(&mut app).indexers[0].1.counts.is_none());
-        update(&mut app, win, |v, cx| v.back_screen(cx));
-        wait(&mut app, win, |a| {
-            !a.loading && matches!(&a.page, Page::Setting(s) if s == "Usenet")
+        wait(&mut app, win, |a| searches(a) == Some(1));
+        press(&mut app, win, "usenet-reset");
+        assert!(update(&mut app, win, |v, cx| {
+            let asks = v.app().native_settings.controls.modal();
+            v.drop_setting_dialog(cx);
+            asks
+        }));
+        assert!(update(&mut app, win, |v, _| searches(v.app()) == Some(1)));
+        update(&mut app, win, |v, _| {
+            v.app().data.as_ref().unwrap().reset_usenet_counts()
         });
-        press(&mut app, win, "Diagnostics");
-        wait(
-            &mut app,
-            win,
-            |a| matches!(&a.page, Page::Setting(s) if s == "Usenet diagnostics"),
-        );
+        wait(&mut app, win, |a| searches(a).is_none());
+        update(&mut app, win, |v, cx| v.back_screen(cx));
+        wait(&mut app, win, |a| here(a, usenet::ALL));
+        press(&mut app, win, "usenet-last-startup");
+        wait(&mut app, win, |a| here(a, usenet::DIAGNOSTICS));
         draw(&mut app, win);
         app.capture_screenshot(win.into())
             .unwrap()
@@ -1168,49 +1166,33 @@ pub(super) mod fixture {
             .unwrap();
         app.simulate_window_scale_factor_change(win.into(), 1.0);
         wait(&mut app, win, |a| !a.loading && a.data.is_some());
-        // The parent Usenet route is opened on synthetic standalone storage; the
-        // sorting destination and every edit below use actual painted controls.
-        update(&mut app, win, |v, cx| v.open_setting("Usenet", cx));
-        wait(&mut app, win, |a| {
-            !a.loading && matches!(&a.page, Page::Setting(s) if s == "Usenet")
-        });
-        press(&mut app, win, "Sorting");
-        wait(&mut app, win, |a| {
-            !a.loading && matches!(&a.page, Page::Setting(s) if s == "Usenet sorting")
-        });
-        let read = |app: &mut HeadlessAppContext| {
-            update(app, win, |v, _| {
-                v.app().data.as_ref().unwrap().usenet_sorting().unwrap()
-            })
+        use nuvio_engines::usenet::ranking::{editing::starting_draft, profile::StreamRankingKey};
+        update(&mut app, win, |v, cx| v.open_setting(usenet::ALL, cx));
+        press(&mut app, win, "usenet-customize");
+        wait(
+            &mut app,
+            win,
+            |a| matches!(&a.page, Page::Setting(open) if open == usenet::SORTING),
+        );
+        let read = |a: &Desktop| a.data.as_ref().unwrap().usenet_profile_config().unwrap();
+        let initial = update(&mut app, win, |v, _| read(v.app()));
+        let order = |config: &nuvio_engines::usenet::model::UsenetSourceConfiguration| {
+            starting_draft(&config.ranking, config.sort).sort
         };
-        let initial = read(&mut app);
-        press(&mut app, win, "Move Size up");
-        press(&mut app, win, "1. Size");
-        assert_eq!(read(&mut app), initial);
-        press(&mut app, win, "Discard sorting changes");
-        assert_eq!(read(&mut app), initial);
-        draw(&mut app, win);
-        assert!(POSITIONS.with_borrow(|seen| seen.contains_key("1. Resolution")));
-        press(&mut app, win, "Move Size up");
-        press(&mut app, win, "1. Size");
-        press(&mut app, win, "Save sorting");
-        wait(&mut app, win, |a| {
-            !a.loading && a.notice.as_deref() == Some("Usenet sorting saved for this profile.")
-        });
-        let ranking = read(&mut app).ranking.profile().unwrap();
-        assert_eq!(
-            ranking.sort[0],
-            nuvio_engines::usenet::ranking::profile::StreamRankingSort::ascending(
-                nuvio_engines::usenet::ranking::profile::StreamRankingKey::Size
-            )
-        );
-        assert!(
-            crate::services::usenet::sorting_preview(&ranking)
-                .unwrap()
-                .results[0]
-                .title
-                .contains("1080p")
-        );
+        let before = order(&initial);
+        let at = before
+            .iter()
+            .position(|one| one.key == StreamRankingKey::Size)
+            .unwrap();
+        let up = format!("usenet-priority-up-{at}");
+        press(&mut app, win, &up);
+        assert_eq!(update(&mut app, win, |v, _| read(v.app())), initial);
+        press(&mut app, win, "Discard changes");
+        press(&mut app, win, &up);
+        press(&mut app, win, "Save");
+        wait(&mut app, win, |a| read(a) != initial);
+        let after = order(&update(&mut app, win, |v, _| read(v.app())));
+        assert_eq!((after[at - 1], after[at]), (before[at], before[at - 1]));
         press(&mut app, win, "Preview sorting");
         draw(&mut app, win);
         app.capture_screenshot(win.into())
@@ -1221,22 +1203,10 @@ pub(super) mod fixture {
 
     #[test]
     #[ignore = "run tools/verify-desktop.sh with native fonts and isolated storage"]
-    fn real_desktop_plugin_catalog_preview_is_explicit_and_never_fetches_code() {
-        use gpui::EntityInputHandler;
-        use std::{
-            io::{BufRead, BufReader, Write},
-            net::TcpListener,
-        };
+    fn real_desktop_plugins_are_installed_tested_and_switched_off() {
         let scratch = PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
-        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
-        socket.set_nonblocking(true).unwrap();
-        let port = socket.local_addr().unwrap().port();
-        let address = format!("http://127.0.0.1:{port}/fixture");
-        let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
-        let host = Host::Local(db.clone());
-        let scope = nuvio_core::plugins::stored_plugin_state_key(1);
-        let raw = r#"{"pluginsEnabled":false,"repositories":[],"scrapers":[],"opaque":{"keep":true}}"#;
-        db.set_setting(&scope, raw).unwrap();
+        let port = crate::services::plugins::fixture_repository();
+        let host = Host::Local(Arc::new(nuvio_storage::Database::open_in_memory().unwrap()));
         let mut app = HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
             Arc::new(crate::assets::Assets),
@@ -1252,222 +1222,29 @@ pub(super) mod fixture {
                 })
             })
             .unwrap();
-        app.simulate_window_scale_factor_change(win.into(), 1.);
-        wait(&mut app, win, |a| !a.loading && a.data.is_some());
-        update(&mut app, win, |v, cx| {
-            v.app().native_settings.plugin_preview.policy.literal_fixture_port = Some(port);
-            v.open_setting("Plugins", cx);
-        });
-        wait(&mut app, win, |a| {
-            !a.loading && a.native_settings.installed_plugins.is_some()
-        });
-        assert_eq!(
-            socket.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        press(&mut app, win, "Preview repository metadata");
-        let prepare = |app: &mut HeadlessAppContext| {
-            press(app, win, "Plugin repository URL");
-            app.update_window(win.into(), |v, w, cx| {
-                v.downcast::<Player>().ok().unwrap().update(cx, |v, cx| {
-                    assert_eq!(v.app().fields.focus, Some(Field::PluginRepository));
-                    v.replace_text_in_range(None, &address, w, cx);
-                });
-            })
-            .unwrap();
-            press(app, win, "Review repository URL");
-            draw(app, win);
-            assert!(POSITIONS.with_borrow(|seen| seen.contains_key("Fetch metadata")));
-        };
-        prepare(&mut app);
-        assert_eq!(
-            socket.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        press(&mut app, win, "Cancel preview");
-        assert_eq!(
-            socket.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        prepare(&mut app);
-        draw(&mut app, win);
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(scratch.join("plugin-catalog-consent-native.png"))
-            .unwrap();
-        let server = std::thread::spawn(move || {
-            let start = Instant::now();
-            let (mut conn, _) = loop {
-                match socket.accept() {
-                    Ok(ok) => break ok,
-                    Err(e)
-                        if e.kind() == std::io::ErrorKind::WouldBlock
-                            && start.elapsed() < Duration::from_secs(8) =>
-                    {
-                        std::thread::sleep(Duration::from_millis(5))
-                    }
-                    Err(e) => panic!("Plugin fixture accept: {e}"),
-                }
-            };
-            conn.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            let mut reader = BufReader::new(&conn);
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            assert_eq!(line.trim(), "GET /fixture/manifest.json HTTP/1.1");
-            loop {
-                line.clear();
-                assert!(reader.read_line(&mut line).unwrap() > 0);
-                if line.trim().is_empty() {
-                    break;
-                }
-            }
-            let body = r#"{"name":"Fixture catalog","version":"1.0","scrapers":[{"id":"demo","name":"Demo provider","version":"2.0","filename":"do-not-fetch.js","logo":"http://127.0.0.1:1/do-not-load.png"}]}"#;
-            write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-            socket
-        });
-        press(&mut app, win, "Fetch metadata");
-        wait(&mut app, win, |a| {
-            !a.loading && a.native_settings.plugin_preview.reviewed_for_test()
-        });
-        draw(&mut app, win);
-        assert!(POSITIONS.with_borrow(|seen| seen.contains_key("Preview another URL")));
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(scratch.join("plugin-catalog-preview-native.png"))
-            .unwrap();
-        let socket = server.join().unwrap();
-        assert_eq!(
-            socket.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        assert_eq!(db.get_setting(&scope).unwrap().as_deref(), Some(raw));
-    }
-
-    #[test]
-    #[ignore = "run tools/verify-desktop.sh with native fonts and isolated storage"]
-    fn real_desktop_plugins_inventory_and_fallback_revoke() {
-        let scratch = PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
-        let root = scratch.join("stored-plugin-ui");
-        let data = rt()
-            .block_on(Host::configured(&root, "", "").unwrap().select(1, ""))
-            .unwrap();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let repo = format!(
-            "http://{}/manifest.json?secret=private-fixture",
-            listener.local_addr().unwrap()
-        );
-        let installed = serde_json::json!({
-            "pluginsEnabled":true, "groupStreamsByRepository":true,
-            "repositories":[{"name":"Owner repository","manifestUrl":repo,"version":"1.0.0"}],
-            "scrapers":[{"id":"owner_provider","repositoryUrl":repo,"name":"Owner provider","version":"1.0.0",
-                "manifestEnabled":true,"enabled":true,"hasSettings":true,"supportedTypes":["movie","anime"],
-                "code":"inert legacy fixture is never evaluated","futureDetail":{"keep":true}}],
-            "futureField":{"keep":12}
-        });
-        let key = nuvio_core::plugins::stored_plugin_state_key(1);
-        data.db.set_setting(&key, &installed.to_string()).unwrap();
-
-        let mut app = HeadlessAppContext::with_platform(
-            gpui_platform::current_platform(true).text_system(),
-            Arc::new(crate::assets::Assets),
-            gpui_platform::current_headless_renderer,
-        );
-        app.update(|cx| crate::assets::load_fonts(cx));
-        let win = app
-            .open_window(size(px(1100.), px(860.)), move |w, cx| {
-                cx.new(|cx| {
-                    let mut v = Player::new(w, cx);
-                    v.start_host(move || Host::configured(&root, "", ""), cx);
-                    v
-                })
-            })
-            .unwrap();
         app.simulate_window_scale_factor_change(win.into(), 1.0);
         wait(&mut app, win, |a| !a.loading && a.data.is_some());
-        update(&mut app, win, |v, cx| v.section(Section::Settings, cx));
-        press(&mut app, win, "Watch");
-        press(&mut app, win, "Content & Discovery");
-        press(&mut app, win, "Plugins");
-        wait(&mut app, win, |a| {
-            !a.loading
-                && a.native_settings
-                    .installed_plugins
-                    .as_ref()
-                    .is_some_and(|p| p.repositories.len() == 1)
+        update(&mut app, win, |v, cx| v.open_setting(plugins::ROUTE, cx));
+        wait(&mut app, win, |a| a.native_settings.plugins.shown().is_some());
+        update(&mut app, win, |v, cx| {
+            *v.app().fields.get_mut(Field::PluginRepository) = format!("http://127.0.0.1:{port}");
+            cx.notify();
         });
+        press(&mut app, win, "Install Plugin Repository");
+        let shown = |a: &Desktop| {
+            let state = a.native_settings.plugins.shown()?;
+            state.scrapers.first().map(|one| one.enabled)
+        };
+        wait(&mut app, win, |a| shown(a) == Some(true));
+        press(&mut app, win, "Test Provider");
+        wait(&mut app, win, |a| a.native_settings.plugins.tested() == Some(1));
         draw(&mut app, win);
         app.capture_screenshot(win.into())
             .unwrap()
-            .save(scratch.join("plugins-inventory.png"))
+            .save(scratch.join("plugins-native.png"))
             .unwrap();
-        press(&mut app, win, "Turn off all plugins");
-        press(&mut app, win, "Cancel");
-        assert!(data.installed_plugins().unwrap().fallback_enabled);
-        press(&mut app, win, "Owner provider");
-        press(&mut app, win, "Turn off");
-        wait(&mut app, win, |a| {
-            !a.loading
-                && a.native_settings
-                    .installed_plugins
-                    .as_ref()
-                    .is_some_and(|p| !p.repositories[0].providers[0].fallback_enabled)
-        });
-        let after: serde_json::Value =
-            serde_json::from_str(&data.db.get_setting(&key).unwrap().unwrap()).unwrap();
-        assert_eq!(after["scrapers"][0]["enabled"], false);
-        assert_eq!(after["scrapers"][0]["code"], installed["scrapers"][0]["code"]);
-        assert_eq!(
-            after["scrapers"][0]["futureDetail"],
-            installed["scrapers"][0]["futureDetail"]
-        );
-        assert_eq!(after["futureField"], installed["futureField"]);
-        assert!(data.installed_plugins().unwrap().fallback_enabled);
-        press(&mut app, win, "Turn off all plugins");
-        press(&mut app, win, "Turn off");
-        wait(&mut app, win, |a| {
-            !a.loading
-                && a.native_settings
-                    .installed_plugins
-                    .as_ref()
-                    .is_some_and(|p| !p.fallback_enabled)
-        });
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        draw(&mut app, win);
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(scratch.join("plugins-permissions-revoked.png"))
-            .unwrap();
-        press(&mut app, win, "Remove Owner repository…");
-        draw(&mut app, win);
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(scratch.join("plugins-remove-confirmation.png"))
-            .unwrap();
-        press(&mut app, win, "Cancel");
-        assert_eq!(data.installed_plugins().unwrap().repositories.len(), 1);
-        press(&mut app, win, "Remove Owner repository…");
-        press(&mut app, win, "Remove repository");
-        wait(&mut app, win, |a| {
-            !a.loading
-                && a.native_settings
-                    .installed_plugins
-                    .as_ref()
-                    .is_some_and(|plugins| plugins.repositories.is_empty())
-        });
-        let value: serde_json::Value =
-            serde_json::from_str(&data.db.get_setting(&key).unwrap().unwrap()).unwrap();
-        assert_eq!(value["repositories"], serde_json::json!([]));
-        assert_eq!(value["scrapers"], serde_json::json!([]));
-        assert_eq!(value["pluginsEnabled"], false);
-        assert_eq!(value["futureField"], installed["futureField"]);
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
+        press(&mut app, win, "Demo provider");
+        wait(&mut app, win, |a| shown(a) == Some(false));
     }
 
     #[test]
@@ -2961,7 +2738,8 @@ pub(super) mod fixture {
         assert_eq!(
             service::ThemeProfile::load(&data.db, data.profile)
                 .unwrap()
-                .custom_color(),
+                .custom
+                .second,
             0x123abc
         );
         // Keep the compact capture in the same default palette as the packaged reference.

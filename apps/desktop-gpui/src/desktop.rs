@@ -2,8 +2,6 @@
 //! including its PiP window, so switching views never starts a second decoder.
 mod account;
 mod account_sync;
-mod account_view;
-mod addons;
 mod art;
 mod ash;
 mod auth;
@@ -46,10 +44,13 @@ mod library_lists;
 mod links;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod localized_stream_details_fixture;
+#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod media_servers;
+mod member_badge;
 mod motion;
 mod navigation;
 mod next_episode;
+mod own_posters;
 mod parts;
 mod party;
 pub(crate) use playback_navigation::Prompts;
@@ -114,12 +115,12 @@ mod state_card;
 mod streams;
 mod stretch;
 mod submit_segment;
+mod text_area;
 mod text_field;
 mod toast;
 mod tooltip;
 mod topbar;
 mod trailer;
-mod usenet;
 mod view;
 mod zoom_menu;
 use crate::{
@@ -187,7 +188,6 @@ impl Section {
 #[derive(Clone)]
 enum Page {
     People(Arc<people::BrowsePage>),
-    MetadataPreferences,
     Calendar,
     Starting,
     Party,
@@ -205,17 +205,16 @@ enum Page {
     Catalog(Arc<Rail>),
     Setting(String),
     EditProfile(nuvio_sync::ProfileDraft),
-    TrackingConsent(Arc<nuvio_core::addons::AddonManifest>, bool),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
     ServerAddress,
     ServerUsername,
     ServerPassword,
-    UsenetValue,
-    UsenetSecret,
     SettingText,
     SettingSecret,
+    /// The same text over several lines.
+    SettingArea,
     SettingsSearch,
     HomeDisplayName,
     CloudLibrarySearch,
@@ -238,7 +237,7 @@ enum Field {
     MetadataKey,
 }
 /// How many fields a form can have.
-const FORM: usize = 29;
+const FORM: usize = 38;
 #[derive(Default)]
 struct Fields {
     auth_edit_epoch: auth_interaction::EditEpoch,
@@ -246,14 +245,13 @@ struct Fields {
     server_address: String,
     server_username: String,
     server_password: String,
-    usenet_value: String,
     setting_value: String,
     theme_color: String,
     settings_search: String,
     home_display_name: String,
     cloud_library_search: String,
     plugin_repository: String,
-    form: [String; FORM],
+    form: std::collections::BTreeMap<u8, String>,
     party_code: String,
     party_message: String,
     playback_party_message: String,
@@ -261,6 +259,7 @@ struct Fields {
     segment_end: String,
     reversed: bool,
     layout: std::rc::Rc<std::cell::RefCell<Option<text_field::Layout>>>,
+    area: text_area::Scroll,
     selection: std::ops::Range<usize>,
     marked: Option<std::ops::Range<usize>>,
     focus: Option<Field>,
@@ -284,8 +283,7 @@ impl Fields {
 
     fn get(&self, f: Field) -> &str {
         match f {
-            Field::UsenetValue | Field::UsenetSecret => &self.usenet_value,
-            Field::SettingText | Field::SettingSecret => &self.setting_value,
+            Field::SettingText | Field::SettingSecret | Field::SettingArea => &self.setting_value,
             Field::ServerAddress => &self.server_address,
             Field::ServerUsername => &self.server_username,
             Field::ServerPassword => &self.server_password,
@@ -303,7 +301,7 @@ impl Fields {
             Field::HomeDisplayName => &self.home_display_name,
             Field::CloudLibrarySearch => &self.cloud_library_search,
             Field::PluginRepository => &self.plugin_repository,
-            Field::Form(place) => &self.form[place as usize],
+            Field::Form(place) => self.form.get(&place).map_or("", String::as_str),
             Field::PartyMessage => &self.party_message,
             Field::PlaybackPartyMessage => &self.playback_party_message,
             Field::SegmentStart => &self.segment_start,
@@ -312,8 +310,7 @@ impl Fields {
     }
     fn get_mut(&mut self, f: Field) -> &mut String {
         match f {
-            Field::UsenetValue | Field::UsenetSecret => &mut self.usenet_value,
-            Field::SettingText | Field::SettingSecret => &mut self.setting_value,
+            Field::SettingText | Field::SettingSecret | Field::SettingArea => &mut self.setting_value,
             Field::ServerAddress => &mut self.server_address,
             Field::ServerUsername => &mut self.server_username,
             Field::ServerPassword => &mut self.server_password,
@@ -331,7 +328,7 @@ impl Fields {
             Field::HomeDisplayName => &mut self.home_display_name,
             Field::CloudLibrarySearch => &mut self.cloud_library_search,
             Field::PluginRepository => &mut self.plugin_repository,
-            Field::Form(place) => &mut self.form[place as usize],
+            Field::Form(place) => self.form.entry(place).or_default(),
             Field::PartyMessage => &mut self.party_message,
             Field::PlaybackPartyMessage => &mut self.playback_party_message,
             Field::SegmentStart => &mut self.segment_start,
@@ -340,9 +337,7 @@ impl Fields {
     }
 }
 pub struct Desktop {
-    media_servers: media_servers::Ui,
     calendar: calendar::Screen,
-    usenet_settings: usenet::Ui,
     poster_width_options: bool,
     stream_filter: Option<String>,
     /// The page scroller of the screens that keep no position of their own.
@@ -378,12 +373,10 @@ pub struct Desktop {
     profile_hover: Option<i32>,
     download_queue: library::DownloadQueue,
     native_settings: settings::Screen,
-    metadata_preferences: Option<services::people::MetadataPreferences>,
     party: party::Ui,
     playback_navigation: playback_navigation::Navigation,
     preview: poster_preview::Preview,
     hovers: poster_card::Hovers,
-    covers: library::folder_card::Covers,
     /// The open title's page, the button the pointer rests on, and the sheet that shuffles it.
     details_ui: details::Ui,
     titles: Vec<details::kept::Kept>,
@@ -435,7 +428,6 @@ pub struct Desktop {
     /// The collection that is about to be deleted, once that is confirmed.
     collection_delete: Option<(nuvio_core::collections::Collection, gpui::FocusHandle)>,
     addons: Vec<ManagedAddon>,
-    addon_remove: Option<addons::Removal>,
     pub(crate) library_events: services::library_events::Session,
     library_lists: library_lists::Ui,
     rating: Option<rating_sheet::Sheet>,
@@ -473,10 +465,7 @@ impl Drop for Desktop {
 impl Desktop {
     fn new() -> Self {
         Self {
-            media_servers: Default::default(),
             calendar: Default::default(),
-            usenet_settings: Default::default(),
-            metadata_preferences: None,
             native_settings: Default::default(),
             party: Default::default(),
             playback_navigation: Default::default(),
@@ -511,7 +500,6 @@ impl Desktop {
             comments: Default::default(),
             preview: Default::default(),
             hovers: Default::default(),
-            covers: Default::default(),
             details_ui: Default::default(),
             titles: Vec::new(),
             tip: Default::default(),
@@ -556,7 +544,6 @@ impl Desktop {
             looks: Default::default(),
             collection_delete: None,
             addons: vec![],
-            addon_remove: None,
             library_events: Default::default(),
             library_lists: Default::default(),
             rating: None,
@@ -789,81 +776,7 @@ impl Player {
         );
     }
 
-    fn install(&mut self, cx: &mut Context<Self>) {
-        let a = self.app();
-        let Some(d) = a.data.clone() else { return };
-        let url = a.fields.addon.trim().to_owned();
-        self.job(
-            async move {
-                d.own_addons()?;
-                d.addons()
-                    .ensure_not_installed(&url)
-                    .map_err(|_| "Invalid URL or addon already installed.")?;
-                let manifest = d
-                    .client
-                    .fetch_manifest(&url, true)
-                    .await
-                    .map_err(|_| "Could not load addon manifest.")?;
-                if manifest.is_tracking_addon() {
-                    return Ok(Err(manifest));
-                }
-                d.addons()
-                    .install_inspected(manifest, true)
-                    .map_err(|_| "Could not install addon.")?;
-                Ok(Ok(d.addon_list()?))
-            },
-            cx,
-            |v, result, cx| {
-                let a = v.app();
-                match result {
-                    Err(manifest) => a.navigate(Page::TrackingConsent(Arc::new(manifest), false), true),
-                    Ok(rows) => {
-                        a.addons = rows;
-                        a.fields.addon.clear();
-                    }
-                }
-                cx.notify()
-            },
-        )
-    }
-    fn toggle_addon(&mut self, row: ManagedAddon, cx: &mut Context<Self>) {
-        let a = self.app();
-        let Some(d) = a.data.clone() else { return };
-        if row.enabled {
-            a.library_events.revoke(&row.manifest_url);
-        }
-        self.job(
-            async move {
-                d.own_addons()?;
-                d.addons()
-                    .set_enabled(&row.manifest_url, !row.enabled)
-                    .map_err(|_| "Could not change addon.".into())
-            },
-            cx,
-            |v, rows, _| v.app().addons = rows,
-        )
-    }
     fn open_setting(&mut self, name: &str, cx: &mut Context<Self>) {
-        if name == "Media servers" {
-            self.open_media_servers(cx);
-            return;
-        }
-
-        if matches!(name, "Usenet statistics" | "Usenet diagnostics") {
-            self.open_usenet_measurements(name, cx);
-            return;
-        }
-
-        if name == "Usenet sorting" {
-            self.open_usenet_sorting(cx);
-            return;
-        }
-
-        if name == "Usenet" {
-            self.open_usenet_settings(cx);
-            return;
-        }
-
         if settings::open(self, name, cx) {
             return;
         }
@@ -896,7 +809,17 @@ impl Player {
             Field::Search => self.on_query_edit(cx),
             Field::HomeDisplayName => self.catalog_name_edited(cx),
             Field::ThemeColor => self.theme_color_edited(cx),
-            Field::SettingText | Field::SettingSecret => self.setting_text_edited(),
+            Field::PluginRepository => self.plugin_address_edited(),
+            Field::Addon => self.addon_address_edited(),
+            Field::SettingText | Field::SettingSecret | Field::SettingArea => {
+                self.setting_text_edited();
+                self.server_field_edited(field);
+                settings::usenet::edited(self, field, cx);
+            }
+            Field::ServerAddress | Field::ServerUsername | Field::ServerPassword => {
+                self.server_field_edited(field)
+            }
+            Field::Form(_) => settings::usenet::edited(self, field, cx),
             Field::PartyCode => self.party_code_edited(cx),
             _ => {}
         }
@@ -911,11 +834,6 @@ impl Player {
         if key == "escape" && self.app().native_settings.home_display_editor.is_some() {
             self.cancel_home_display_name(cx);
             cx.stop_propagation();
-            return;
-        }
-        if key == "escape" && self.app().native_settings.discard_plugin_confirmation() {
-            cx.stop_propagation();
-            cx.notify();
             return;
         }
         if key == "escape" && self.close_rating(window, cx) {
@@ -1104,11 +1022,10 @@ impl Player {
                     Field::Name | Field::ProfileAvatar => self.save_profile(cx),
                     Field::MetadataKey => self.save_metadata_key(cx),
                     Field::ThemeColor => self.save_theme_color(cx),
-                    Field::ServerAddress => self.app().fields.focus_on(Field::ServerUsername),
-                    Field::ServerUsername => self.app().fields.focus_on(Field::ServerPassword),
-                    Field::ServerPassword => self.connect_media_server(cx),
-                    Field::UsenetValue | Field::UsenetSecret => self.apply_usenet_field(cx),
-                    Field::SettingText | Field::SettingSecret => self.submit_setting(cx),
+                    Field::ServerAddress | Field::ServerUsername | Field::ServerPassword => {
+                        self.submit_setting(cx)
+                    }
+                    Field::SettingText | Field::SettingSecret | Field::SettingArea => self.submit_setting(cx),
                     Field::PartyCode => self.join_party(cx),
                     Field::PartyMessage => self.send_party_message(f),
                     // These are written over the player, which has keys of its own.
@@ -1116,7 +1033,7 @@ impl Player {
                     Field::SettingsSearch => {} // The results follow what is typed.
                     Field::HomeDisplayName => self.save_home_display_name(cx),
                     Field::Addon => self.install(cx),
-                    Field::PluginRepository => self.review_plugin_catalog_url(cx),
+                    Field::PluginRepository => self.add_plugin_repository(cx),
                     Field::Form(_) => self.submit_form(cx),
                     Field::Email => self.app().fields.focus_on(Field::Password),
                     Field::Password => self.login(false, cx),

@@ -115,6 +115,12 @@ impl Profile {
     pub fn ratings_settings(&self) -> MdbListSettings {
         crate::mdblist_ratings::load(&self.app, &self.api)
     }
+    pub async fn change_ratings_settings(
+        &self,
+        patch: crate::mdblist_ratings::MdbListSettingsPatch,
+    ) -> Result<MdbListSettings, String> {
+        crate::mdblist_ratings::mdblist_settings_update(self.app(), self.api(), patch).await
+    }
     /// Those ratings for one title, or none when they take too long.
     pub async fn ratings(
         &self,

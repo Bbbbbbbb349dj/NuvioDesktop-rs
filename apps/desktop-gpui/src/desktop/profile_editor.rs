@@ -1,6 +1,7 @@
 //! A profile of the account, or the one of this device: its name, picture, background and PIN
 //! (`ProfileEditScreen`).
 use super::{
+    art::Plays,
     parts::{card, field, icon, note, press, primary, switch, words},
     *,
 };
@@ -57,7 +58,8 @@ pub(super) fn picture(picture: &Picture, edge: u32, radius: f32, a: &Desktop) ->
         Picture::Link(link) => {
             let open = a.data.as_ref().and_then(|data| data.images.clone());
             let images = a.looks.images.clone().or(open)?;
-            let picture = a.artwork.panel(images, link.clone(), edge, radius);
+            let art = a.artwork.playing(Plays::Always);
+            let picture = art.panel(images, link.clone(), edge, radius);
             picture.size_full().into_any_element()
         }
         Picture::File(file) => {

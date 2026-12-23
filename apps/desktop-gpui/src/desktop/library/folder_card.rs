@@ -1,64 +1,10 @@
 //! The folders of a collection as cards (`HomeCollectionRowSection.kt`, `CollectionFolderCard`).
-use super::super::{motion, poster_card, shell, spatial, view::home_shelf};
+use super::super::{art::Plays, motion, poster_card, shell, spatial, view::home_shelf};
 use super::*;
-use gpui::{ElementId, ObjectFit, RenderImage, SharedString, canvas};
-use nuvio_net::ImageCache;
-use std::{cell::RefCell, rc::Rc};
+use gpui::{ElementId, SharedString};
 
 const TEXT: f32 = 1.08;
 const GAP: f32 = 10.;
-/// Larger moving covers stay still: every picture of one is kept in memory while it plays.
-const LARGEST: usize = 8 * 1024 * 1024;
-const KEPT: usize = 2;
-
-/// A moving cover by its address; it has no picture while it is on its way or when it has none.
-type Cover = (String, Option<Arc<RenderImage>>);
-
-/// The moving covers that played last.
-#[derive(Clone, Default)]
-pub(in crate::desktop) struct Covers(Rc<RefCell<Vec<Cover>>>);
-impl Covers {
-    fn get(&self, url: &str) -> Option<Arc<RenderImage>> {
-        let covers = self.0.borrow();
-        covers.iter().find(|(known, _)| known == url)?.1.clone()
-    }
-    fn load(&self, url: String, cache: ImageCache, cx: &mut gpui::App) {
-        let mut covers = self.0.borrow_mut();
-        if covers.iter().any(|(known, _)| *known == url) {
-            return;
-        }
-        if covers.len() >= KEPT
-            && let (_, Some(old)) = covers.remove(0)
-        {
-            cx.defer(move |cx| cx.drop_image(old, None));
-        }
-        covers.push((url.clone(), None));
-        let (weak, svg) = (Rc::downgrade(&self.0), cx.svg_renderer());
-        let address = url.clone();
-        let read = rt().spawn(async move {
-            let file = cache.get(&address).await.ok()?;
-            let format = match file.bytes.get(..4)? {
-                b"GIF8" => gpui::ImageFormat::Gif,
-                b"RIFF" => gpui::ImageFormat::Webp,
-                _ => return None,
-            };
-            (file.bytes.len() <= LARGEST).then_some(())?;
-            let decode = move || gpui::Image::from_bytes(format, file.bytes).to_image_data(svg);
-            tokio::task::spawn_blocking(decode).await.ok()?.ok()
-        });
-        cx.spawn(async move |cx| {
-            let picture = read.await.ok().flatten();
-            let Some(covers) = weak.upgrade() else { return };
-            cx.update(|cx| {
-                if let Some(cover) = covers.borrow_mut().iter_mut().find(|(known, _)| *known == url) {
-                    cover.1 = picture;
-                    cx.refresh_windows();
-                }
-            });
-        })
-        .detach();
-    }
-}
 
 fn given(url: Option<&String>) -> Option<&str> {
     url.map(|url| url.trim()).filter(|url| !url.is_empty())
@@ -151,30 +97,9 @@ fn card(
         cover = cover.child(sign);
     }
     if let Some((cache, (url, _))) = cache.zip(moving.filter(|(_, always)| *always || grown > 0.)) {
-        cover = match a.covers.get(url) {
-            Some(picture) => cover.child(
-                gpui::img(picture)
-                    .id("moving-cover")
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .rounded(px(radius))
-                    .object_fit(ObjectFit::Cover),
-            ),
-            None => {
-                let (covers, url) = (a.covers.clone(), url.to_owned());
-                cover.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |_, (), _, cx| {
-                            covers.load(url, cache, cx);
-                        },
-                    )
-                    .absolute()
-                    .size_0(),
-                )
-            }
-        };
+        let art = a.artwork.playing(Plays::Always);
+        let picture = art.panel(cache, url.to_owned(), 512, radius);
+        cover = cover.child(picture.absolute().inset_0().size_full());
     }
     cover = cover
         .children(poster_card::depth(

@@ -385,6 +385,7 @@ impl Player {
             } else {
                 v.release_space();
                 v.end_home_preview(cx);
+                nuvio_gpui_tracking::usenet_in_front(false);
             }
             cx.notify();
         })

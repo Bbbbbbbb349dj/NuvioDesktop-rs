@@ -34,6 +34,8 @@ pub trait Host: Send + Sync {
 pub struct ApiState {
     session: u64,
     profile: i32,
+    /// Whose settings are read and written: the open profile's.
+    settings_profile: i32,
     addon_profile: i32,
     database: Arc<Database>,
     client: AddonClient,
@@ -56,6 +58,7 @@ impl ApiState {
         Self {
             session: SESSION.fetch_add(1, Ordering::Relaxed),
             profile,
+            settings_profile: profile,
             addon_profile,
             database,
             client,
@@ -63,6 +66,21 @@ impl ApiState {
             related: Default::default(),
             details: Mutex::default(),
             host,
+        }
+    }
+    /// The same profile where it uses the plugin repositories of `owner`.
+    pub(crate) fn on_plugins_of(&self, owner: i32) -> Self {
+        Self {
+            session: self.session,
+            profile: owner,
+            settings_profile: self.settings_profile,
+            addon_profile: self.addon_profile,
+            database: self.database.clone(),
+            client: self.client.clone(),
+            tmdb: self.tmdb.clone(),
+            related: Default::default(),
+            details: Mutex::default(),
+            host: self.host.clone(),
         }
     }
     pub(crate) fn session_id(&self) -> u64 {
@@ -84,15 +102,16 @@ impl ApiState {
         AddonRepository::new(self.database.clone(), self.addon_profile)
     }
     pub(crate) fn get_setting(&self, key: &str) -> Result<Option<String>, StorageError> {
-        self.database.get_setting(&profile_setting_key(key, self.profile))
+        self.database
+            .get_setting(&profile_setting_key(key, self.settings_profile))
     }
     pub(crate) fn set_setting(&self, key: &str, value: &str) -> Result<(), StorageError> {
         self.database
-            .set_setting(&profile_setting_key(key, self.profile), value)
+            .set_setting(&profile_setting_key(key, self.settings_profile), value)
     }
     pub(crate) fn remove_setting(&self, key: &str) -> Result<(), StorageError> {
         self.database
-            .remove_setting(&profile_setting_key(key, self.profile))
+            .remove_setting(&profile_setting_key(key, self.settings_profile))
     }
     pub(crate) fn store_get(&self, key: &str) -> Result<Option<String>, StorageError> {
         self.database.get_setting(key)
@@ -112,6 +131,9 @@ impl ApiState {
             details.remove(0);
         }
         details.push((key, meta.clone()));
+    }
+    pub(crate) fn cached_meta(&self, kind: &str, id: &str) -> Option<MetaDetails> {
+        self.shuffle_cached_meta(kind, id)
     }
     pub(crate) fn shuffle_cached_meta(&self, kind: &str, id: &str) -> Option<MetaDetails> {
         let key = format!("{kind}:{id}");
@@ -177,6 +199,12 @@ impl AppHandle {
             host,
         }
     }
+    /// How this app names itself to the services it signs in to.
+    pub(crate) fn package_info(&self) -> PackageInfo {
+        PackageInfo {
+            version: env!("CARGO_PKG_VERSION"),
+        }
+    }
     pub(crate) fn host(&self) -> &dyn Host {
         &*self.host
     }
@@ -188,6 +216,10 @@ impl AppHandle {
             listener(Event);
         }
     }
+}
+
+pub(crate) struct PackageInfo {
+    pub(crate) version: &'static str,
 }
 
 /// An event the included modules listen to. None of them reads its payload.
@@ -213,6 +245,7 @@ impl<T> Deref for State<'_, T> {
 
 pub trait Manager {
     fn state<T: Default + Send + Sync + 'static>(&self) -> State<'_, T>;
+    /// Every state is there, since it is made when it is first asked for.
     fn try_state<T: Default + Send + Sync + 'static>(&self) -> Option<State<'_, T>> {
         Some(self.state())
     }
@@ -303,6 +336,10 @@ pub mod async_runtime {
         ) -> std::task::Poll<Self::Output> {
             std::pin::Pin::new(&mut self.0).poll(cx)
         }
+    }
+    /// Not from inside the runtime.
+    pub fn block_on<F: Future>(work: F) -> F::Output {
+        runtime().block_on(work)
     }
     pub fn spawn_blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> {
         JoinHandle(runtime().spawn_blocking(work))

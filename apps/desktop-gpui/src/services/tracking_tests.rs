@@ -163,6 +163,8 @@ fn news_of_the_services_reach_the_screens_they_concern() {
     assert_eq!(event("cloud-sync", &json!({"library": false})), None);
     assert_eq!(event("simkl-auth-changed", &Value::Null), Some(Event::Accounts));
     assert_eq!(event("tracking-ratings", &Value::Null), Some(Event::Ratings));
+    let failed = "servers_watched_failed";
+    assert_eq!(event("servers-toast", &failed.into()), Some(Event::Toast(failed)));
     assert_eq!(event("something-else", &Value::Null), None);
 }
 

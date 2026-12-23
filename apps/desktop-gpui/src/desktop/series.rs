@@ -96,22 +96,6 @@ fn season_image(m: &MetaDetails, season: i32) -> Option<&str> {
                 .and_then(|v| v.season_poster.as_deref())
         })
 }
-pub(super) fn formatted_date(raw: &str) -> Option<String> {
-    let head = raw.split('T').next()?;
-    let mut parts = head.split('-');
-    let year = parts.next()?.parse::<i32>().ok()?;
-    let month = parts.next()?.parse::<usize>().ok()?;
-    let day = parts.next()?.parse::<u32>().ok()?;
-    if year < 1 || !(1..=31).contains(&day) || parts.next().is_some() {
-        return None;
-    }
-    let month = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ]
-    .get(month.checked_sub(1)?)?;
-    Some(format!("{day} {month} {year}"))
-}
-
 #[derive(Clone, Copy)]
 struct Size {
     w: f32,
@@ -215,7 +199,7 @@ fn art(a: &Desktop, url: Option<&str>, width: f32, height: f32, radius: f32, blu
             let frame = if blur {
                 a.artwork.spoiler_panel(cache, url.to_owned(), 768, radius)
             } else {
-                a.artwork.panel(cache, url.to_owned(), 768, radius)
+                a.card_art().panel(cache, url.to_owned(), 768, radius)
             };
             art.child(frame.w(px(width)).h(px(height)))
         },
@@ -338,7 +322,8 @@ fn card(
                 .child(overview.clone()),
         );
     }
-    let date = ep.released.as_deref().and_then(formatted_date);
+    let date = ep.released.as_deref().filter(|raw| !raw.trim().is_empty());
+    let date = date.map(|raw| crate::locale_format::release_date(cx, raw));
     let runtime = ep.runtime.filter(|m| *m > 0).map(|m| format!("{m}m"));
     let rating = ep
         .rating
@@ -494,7 +479,7 @@ fn card(
             }
         }));
     let (episode, source, picture) = (ep.id.clone(), key.clone(), thumb.map(str::to_owned));
-    let (artwork, cache) = (a.artwork.clone(), a.data.as_ref().and_then(|d| d.images.clone()));
+    let (artwork, cache) = (a.card_art(), a.data.as_ref().and_then(|d| d.images.clone()));
     let name = ep.title.clone();
     let item = zoom_menu::opens(
         item,
@@ -559,7 +544,7 @@ pub(super) fn render(a: &Desktop, m: &Arc<MetaDetails>, width: f32, pad: f32, cx
         return col()
             .px(px(pad))
             .child(crate::locale::tr(cx, "compose_player_episodes", "Episodes"))
-            .child("The provider did not supply episode numbers.");
+            .child(crate::locale::resource(cx, "details_series_missing_numbers", ""));
     };
     let inner = width - pad * 2.;
     let list = a.data.as_ref().is_some_and(|d| {

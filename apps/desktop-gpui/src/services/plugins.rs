@@ -1,6 +1,5 @@
 //! The profile's installed plugin providers as stream sources (`PluginRepository.executeScraper`).
-//! Installing and updating them stays with the shared inventory; this only reads and runs what the
-//! user enabled.
+//! The repositories they come from are the release's own code (`nuvio-gpui-tracking`).
 use super::{Data, Result, err};
 use nuvio_core::{
     plugins::{
@@ -160,6 +159,11 @@ pub(super) fn sorted(mut streams: Vec<StreamItem>) -> Vec<StreamItem> {
 }
 
 impl Data {
+    /// The repositories of the profile, or those of the first one where it uses them.
+    pub(crate) fn plugin_repositories(&self) -> nuvio_gpui_tracking::Plugins<'_> {
+        self.tracking().plugins(self.plugin_profile)
+    }
+
     /// The enabled providers for a media type, with the code they were installed with.
     pub(super) fn plugin_groups(&self, kind: &str) -> Result<Vec<Group>> {
         Ok(self
@@ -223,5 +227,66 @@ impl Data {
         .into_iter()
         .map(|result| stream(result, scraper, group))
         .collect()
+    }
+}
+
+/// A repository on this computer with one provider, for its port.
+#[cfg(test)]
+pub(crate) fn fixture_repository() -> u16 {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut line);
+            let body = if line.contains("manifest.json") {
+                r#"{"name": "Demo", "version": "1.2", "scrapers": [{"id": "demo", "name": "Demo provider",
+                    "version": "3", "filename": "demo.js", "supportedTypes": ["movie"], "enabled": true,
+                    "hasSettings": true}]}"#
+            } else {
+                r#"module.exports.getStreams = async (id) => [{ title: "Film " + id, url: "https://media.example.invalid/a.mp4" }];
+                   module.exports.onSettings = async () => [{ type: "text", key: "host", label: "Host" }];"#
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    port
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nuvio_gpui_tracking::AddPluginRepositoryResult as Added;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_repository_is_added_tested_switched_off_and_removed() {
+        let port = fixture_repository();
+        let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
+        let mut data = crate::services::library::test_profile_data(db, 2).unwrap();
+        // This profile uses the repositories of the first one.
+        data.plugin_profile = 1;
+        let plugins = data.plugin_repositories();
+        let address = format!("http://127.0.0.1:{port}");
+        assert!(matches!(plugins.add(&address).await, Ok(Added::Success(one)) if one.name == "Demo"));
+        let again = plugins.add(&format!("{address}/manifest.json")).await;
+        assert!(matches!(again, Ok(Added::Error(why)) if why == "plugins_repository_already_installed"));
+        assert_eq!(data.enabled_plugin_names(), ["Demo provider"]);
+        let state = plugins.now().await.unwrap();
+        let id = state.scrapers[0].id.clone();
+        assert!(state.scrapers[0].has_settings);
+        assert_eq!(plugins.test(&id).await.unwrap()[0].title, "Film 603");
+        assert!(plugins.layout(&id).await.unwrap().unwrap().contains("Host"));
+        plugins.save_settings(&id, r#"{"host":"here"}"#.into()).unwrap();
+        assert_eq!(plugins.settings(&id).unwrap().unwrap(), r#"{"host":"here"}"#);
+        let state = plugins.enable_provider(&id, false).await.unwrap();
+        assert!(!state.scrapers[0].enabled && data.enabled_plugin_names().is_empty());
+        let state = plugins.remove(&state.repositories[0].manifest_url).await.unwrap();
+        assert!(state.repositories.is_empty() && state.scrapers.is_empty());
+        assert!(data.db.get_setting("plugins_state_2").unwrap().is_none());
     }
 }

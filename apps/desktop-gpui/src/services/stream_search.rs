@@ -19,6 +19,7 @@ use nuvio_engines::{
         streams::{BUILT_IN_USENET_GROUP_ID, BUILT_IN_USENET_GROUP_NAME},
     },
 };
+use nuvio_gpui_tracking::ServerSource;
 use std::{
     collections::HashSet,
     sync::{Arc, Mutex, PoisonError},
@@ -31,7 +32,6 @@ const COMPLETED_TTL: Duration = Duration::from_secs(15 * 60);
 /// `MAX_SESSIONS`.
 const MAX_SESSIONS: usize = 12;
 pub(super) const EMBEDDED_GROUP_ID: &str = "embedded";
-const MEDIA_SERVER_GROUP_ID: &str = "builtin:media-server";
 
 /// `AddonStreamGroup`: one source and what it has answered so far.
 #[derive(Clone, Debug, PartialEq)]
@@ -256,6 +256,8 @@ struct Search {
     addons: Vec<AddonTarget>,
     usenet: Option<StreamTarget>,
     plugins: Vec<plugins::Group>,
+    /// Media servers that may have the title.
+    servers: Vec<ServerSource>,
     /// Season and episode, when the title is one.
     numbers: (Option<i32>, Option<i32>),
     debrid: Arc<DebridSettings>,
@@ -278,12 +280,22 @@ impl Search {
                     .map(|group| Group::loading(&group.id, &group.name)),
             )
             .chain(
+                self.servers
+                    .iter()
+                    .map(|server| Group::loading(&server.id, &server.name)),
+            )
+            .chain(
                 self.usenet
                     .iter()
                     .map(|_| Group::loading(BUILT_IN_USENET_GROUP_ID, BUILT_IN_USENET_GROUP_NAME)),
             )
             .collect();
-        order_addon_streams(groups, &self.installed_order, &HashSet::new())
+        order_addon_streams(groups, &self.installed_order, &self.preferred())
+    }
+    /// `preferredGroupIds`.
+    fn preferred(&self) -> HashSet<String> {
+        let preferred = self.servers.iter().filter(|server| server.preferred);
+        preferred.map(|server| server.id.clone()).collect()
     }
 
     fn apply(&self, publisher: &Arc<watch::Sender<State>>, answer: Answer) {
@@ -299,7 +311,7 @@ impl Search {
             state.groups = order_addon_streams(
                 std::mem::take(&mut state.groups),
                 &self.installed_order,
-                &HashSet::new(),
+                &self.preferred(),
             );
             state.matching += usize::from(rules.is_some());
         });
@@ -409,6 +421,19 @@ impl Search {
         }
     }
 
+    async fn ask_server(&self, server: &ServerSource) -> Answer {
+        let asked = self
+            .data
+            .server_results(&self.meta, &self.video, &server.id, self.numbers, self.force);
+        let found = asked.await;
+        Answer {
+            id: server.id.clone(),
+            failed: found.is_err(),
+            streams: found.unwrap_or_default(),
+            loading: false,
+        }
+    }
+
     async fn run(self, publisher: Arc<watch::Sender<State>>) {
         let mut sources: FuturesUnordered<BoxFuture<'_, ()>> = FuturesUnordered::new();
         let publisher = &publisher;
@@ -420,6 +445,9 @@ impl Search {
         }
         for group in &self.plugins {
             sources.push(search.ask_plugins(group, publisher).boxed());
+        }
+        for server in &self.servers {
+            sources.push(async move { search.apply(publisher, search.ask_server(server).await) }.boxed());
         }
         if let Some(target) = &self.usenet {
             sources.push(
@@ -530,10 +558,10 @@ impl Data {
         if ServerItemRef::is_server_id(Some(&meta.id)) || ServerItemRef::is_server_id(Some(video)) {
             // A private server id is never sent as lookup input to remote addons.
             let streams = self.media_server_streams(meta, video).await?;
-            let name = streams.first().map(|row| row.addon_name.clone()).unwrap_or_default();
+            let first = streams.first();
             return Ok(settled(Group {
-                id: MEDIA_SERVER_GROUP_ID.into(),
-                name,
+                id: first.map(|row| row.addon_id.clone()).unwrap_or_default(),
+                name: first.map(|row| row.addon_name.clone()).unwrap_or_default(),
                 streams: Arc::new(streams),
                 loading: false,
                 failed: false,
@@ -578,8 +606,19 @@ impl Data {
         if let Some(rules) = &badges {
             rules.prepare();
         }
+        let episode = meta.videos.iter().find(|episode| episode.id == video);
+        let numbers = episode.map_or((None, None), |episode| (episode.season, episode.episode));
+        let servers = {
+            let (data, kind, video) = (self.clone(), meta.kind.clone(), video.to_owned());
+            let find = move || {
+                let (season, episode) = numbers;
+                data.tracking().server_sources(&kind, &video, season, episode)
+            };
+            tokio::task::spawn_blocking(find).await.unwrap_or_default()
+        };
         // `sourceConfiguration`: changes whenever the queried sources or the debrid account do.
         let mut setup: Vec<String> = addons.iter().map(|addon| addon.id.clone()).collect();
+        setup.extend(servers.iter().map(|server| server.id.clone()));
         setup.extend(usenet.as_ref().map(StreamTarget::configuration_key));
         setup.extend(plugins.iter().map(|group| {
             let scrapers: Vec<_> = group.scrapers.iter().map(|scraper| scraper.id.as_str()).collect();
@@ -605,28 +644,28 @@ impl Data {
             addons,
             usenet,
             plugins,
-            numbers: meta
-                .videos
-                .iter()
-                .find(|episode| episode.id == video)
-                .map_or((None, None), |episode| (episode.season, episode.episode)),
+            servers,
+            numbers,
             debrid,
             badges,
             installed_order,
             force,
         };
-        let access = self.engines.usenet.clone();
+        let (access, servers) = (self.engines.usenet.clone(), self.engines.servers.clone());
         Ok(self.searches.join(
             key,
             force,
             Instant::now(),
-            // Built-in Usenet rows stand for releases kept in a bounded list of their own.
+            // Built-in Usenet rows stand for releases kept in a bounded list of their own, and those
+            // of media servers for what was found on them.
             move |state| {
-                state
-                    .groups
-                    .iter()
-                    .filter(|group| group.id == BUILT_IN_USENET_GROUP_ID && !group.loading)
-                    .all(|group| group.streams.iter().all(|row| access.can_play(row)))
+                let mut answered = state.groups.iter().filter(|group| !group.loading);
+                answered.all(|group| {
+                    let usenet = group.id == BUILT_IN_USENET_GROUP_ID;
+                    let server = group.id.starts_with("server:");
+                    let known = |row| (!usenet || access.can_play(row)) && (!server || servers.can_play(row));
+                    group.streams.iter().all(known)
+                })
             },
             move |publisher| {
                 publisher.send_modify(|state| state.groups = search.placeholders());

@@ -17,6 +17,8 @@ const MUTED: u32 = 0x969ca3;
 /// The app's text scale over the release's `sp`.
 const SP: f32 = 1.08;
 const GROWTH: f32 = 0.045;
+/// How large the picture of a card is at most.
+const EDGE: u32 = 512;
 
 /// `rememberContinueWatchingLayout`: the sizes that follow the page's width.
 #[derive(Clone, Copy)]
@@ -161,7 +163,7 @@ impl Picture {
         }
         if self.blurred {
             let radius = f32::from(corners.top_left);
-            let panel = self.artwork.spoiler_panel(cache, url, 512, radius);
+            let panel = self.artwork.spoiler_panel(cache, url, EDGE, radius);
             return panel.size_full().into_any_element();
         }
         let fit = if self.contained {
@@ -169,7 +171,7 @@ impl Picture {
         } else {
             ObjectFit::Cover
         };
-        let picture = self.artwork.fitted_corners(cache, url, 512, corners, fit);
+        let picture = self.artwork.fitted_corners(cache, url, EDGE, corners, fit);
         picture.size_full().into_any_element()
     }
 }
@@ -510,8 +512,12 @@ pub(super) fn card(
     };
     let radius = style.corner_radius_dp.clamp(0, 40) as f32;
     let date = text::card_date(item, cx);
-    let art = artwork(item, prefs.style, prefs.use_episode_thumbnails, date.is_some());
-    let hidden = spoils(item, art, prefs.blur_next_up, prefs.use_episode_thumbnails);
+    let own = a.data.as_ref().and_then(|data| data.own_posters.watching(item));
+    let art = a.own_or(own.as_ref(), item, EDGE, |item| {
+        artwork(item, prefs.style, prefs.use_episode_thumbnails, date.is_some())
+    });
+    let shown = own.as_ref().unwrap_or(item);
+    let hidden = spoils(shown, art, prefs.blur_next_up, prefs.use_episode_thumbnails);
     let title = text::episode_title(item, cx);
     let cache = a.data.as_ref().and_then(|d| d.images.clone());
     let face = Face {
@@ -521,7 +527,7 @@ pub(super) fn card(
         width,
         radius,
         picture: cache.zip(art).map(|(cache, url)| Picture {
-            artwork: a.artwork.clone(),
+            artwork: a.card_art(),
             cache,
             url: url.to_owned(),
             blurred: hidden,

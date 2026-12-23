@@ -40,6 +40,8 @@ struct Ask {
     show: Show<Dialog>,
     /// What Enter does in its text field.
     submit: Option<Act>,
+    /// What follows once it is gone, however it was closed.
+    closed: Option<Act>,
     focus: FocusHandle,
 }
 impl Ui {
@@ -56,7 +58,9 @@ pub(super) fn say(cx: &gpui::App, key: &str) -> &'static str {
 }
 /// The same with what is missing in it.
 pub(super) fn fill(cx: &gpui::App, key: &str, args: &[crate::locale_format::Arg]) -> String {
-    crate::locale_format::text(cx, key, say(cx, key), args)
+    let text = crate::locale_format::text(cx, key, say(cx, key), args);
+    debug_assert!(!text.contains("%1$"), "{key} is filled with something else");
+    text
 }
 
 enum Icon {
@@ -68,6 +72,8 @@ enum Kind {
     Open(Act),
     Switch { on: bool, run: Flip },
     Slider(Slider),
+    /// Only says something.
+    Note,
 }
 /// One row of a card.
 pub(super) struct Row {
@@ -174,6 +180,15 @@ impl Row {
     ) -> Self {
         Self::new(id, title, about, Kind::Slider(slider))
     }
+    /// `DebridInfoRow`: a line that says something about the rows.
+    pub(super) fn note(id: &'static str, text: impl Into<SharedString>) -> Self {
+        Self::new(id, text, "", Kind::Note)
+    }
+    /// What is chosen, at the end of the row.
+    pub(super) fn value(mut self, value: impl Into<SharedString>) -> Self {
+        self.value = Some(value.into()).filter(|value: &SharedString| !value.is_empty());
+        self
+    }
     pub(super) fn icon(mut self, icon: &'static str) -> Self {
         self.icon = Some(Icon::Glyph(icon));
         self
@@ -181,11 +196,6 @@ impl Row {
     /// The logo of a service, in its own colours.
     pub(super) fn logo(mut self, path: &'static str) -> Self {
         self.icon = Some(Icon::Logo(path));
-        self
-    }
-    /// What is chosen now, at the end of the row.
-    pub(super) fn value(mut self, value: impl Into<SharedString>) -> Self {
-        self.value = Some(value.into());
         self
     }
     pub(super) fn enabled(mut self, enabled: bool) -> Self {
@@ -257,7 +267,10 @@ pub(super) fn plain_card(rows: Vec<Row>, a: &Desktop, cx: &Context<Player>) -> D
 pub(super) fn line_of(row: Row, a: &Desktop, cx: &Context<Player>) -> AnyElement {
     line(row, false, false, a, cx)
 }
-fn line(row: Row, first: bool, last: bool, a: &Desktop, cx: &Context<Player>) -> AnyElement {
+pub(super) fn line(row: Row, first: bool, last: bool, a: &Desktop, cx: &Context<Player>) -> AnyElement {
+    if matches!(row.kind, Kind::Note) {
+        return note(row.title).px(px(20.)).py(px(14.)).into_any_element();
+    }
     let rtl = crate::locale::is_rtl(cx);
     let accent = shell::colors(a).secondary.to_rgb_u32();
     let ring = rgb(shell::colors(a).focus_ring.to_rgb_u32());
@@ -316,6 +329,15 @@ fn line(row: Row, first: bool, last: bool, a: &Desktop, cx: &Context<Player>) ->
             .bg(rgba(accent << 8 | 31))
             .child(glyph)
     });
+    let value = row.value.map(|value| {
+        words(14., 20.)
+            .flex_none()
+            .max_w(gpui::relative(0.5))
+            .truncate()
+            .text_color(rgb(TEXT))
+            .font_weight(FontWeight::MEDIUM)
+            .child(value)
+    });
     let texts = div()
         .flex_1()
         .min_w_0()
@@ -335,13 +357,7 @@ fn line(row: Row, first: bool, last: bool, a: &Desktop, cx: &Context<Player>) ->
         .when(!row.enabled && !switches, |s| s.opacity(0.52))
         .children(icon)
         .child(texts)
-        .children(row.value.map(|value| {
-            words(14., 20.)
-                .flex_none()
-                .text_color(rgb(TEXT))
-                .font_weight(FontWeight::MEDIUM)
-                .child(value)
-        }));
+        .children(value);
     let (frame, act): (_, Act) = match row.kind {
         Kind::Open(run) => (frame.role(Role::Button), run),
         Kind::Switch { on, run } => {
@@ -356,7 +372,7 @@ fn line(row: Row, first: bool, last: bool, a: &Desktop, cx: &Context<Player>) ->
                 .child(knob);
             (frame, Rc::new(move |v, cx| run(!on, v, cx)))
         }
-        Kind::Slider(_) => unreachable!("drawn above"),
+        Kind::Slider(_) | Kind::Note => unreachable!("drawn above"),
     };
     if !row.enabled {
         return frame.into_any_element();
@@ -680,14 +696,44 @@ impl Player {
         show: impl Fn(&Desktop, &Context<Player>) -> Dialog + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.open_setting_dialog(Rc::new(show), None, cx);
+        self.open_setting_dialog(Rc::new(show), None, None, cx);
     }
-    fn open_setting_dialog(&mut self, show: Show<Dialog>, submit: Option<Act>, cx: &mut Context<Self>) {
+    /// A dialog of several steps with fields of its own: what Enter does in them, and what follows
+    /// once it is closed.
+    pub(super) fn ask_sheet(
+        &mut self,
+        show: impl Fn(&Desktop, &Context<Player>) -> Dialog + 'static,
+        submit: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+        closed: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_setting_dialog(Rc::new(show), None, Some(Rc::new(closed)), cx);
+        if let Some(ask) = self.app().native_settings.controls.asks.last_mut() {
+            ask.submit = Some(Rc::new(submit));
+        }
+    }
+    /// The same with what follows once it is closed.
+    pub(super) fn ask_until(
+        &mut self,
+        show: impl Fn(&Desktop, &Context<Player>) -> Dialog + 'static,
+        closed: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_setting_dialog(Rc::new(show), None, Some(Rc::new(closed)), cx);
+    }
+    fn open_setting_dialog(
+        &mut self,
+        show: Show<Dialog>,
+        submit: Option<Act>,
+        closed: Option<Act>,
+        cx: &mut Context<Self>,
+    ) {
         let (focus, window) = (cx.focus_handle(), self.main_window);
         let typing = submit.is_some();
         self.app().native_settings.controls.asks.push(Ask {
             show,
             submit,
+            closed,
             focus: focus.clone(),
         });
         // The text field takes the focus by itself.
@@ -706,9 +752,23 @@ impl Player {
         submit: impl Fn(&mut Player, &mut Context<Player>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.app().fields.get_mut(Field::SettingText).clear();
-        self.open_setting_dialog(Rc::new(show), Some(Rc::new(submit)), cx);
-        self.app().fields.focus_on(Field::SettingText);
+        self.ask_in(Field::SettingText, String::new(), show, submit, cx);
+    }
+    /// A dialog with `field` in it, which has `text` in it already.
+    pub(super) fn ask_in(
+        &mut self,
+        field: Field,
+        text: String,
+        show: impl Fn(&Desktop, &Context<Player>) -> Dialog + 'static,
+        submit: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let a = self.app();
+        a.native_settings.controls.reveal = false;
+        a.native_settings.text_error.clear();
+        *a.fields.get_mut(field) = text;
+        self.open_setting_dialog(Rc::new(show), Some(Rc::new(submit)), None, cx);
+        self.app().fields.focus_on(field);
     }
 
     /// Asks for a text. `save` gets it, without the spaces around it, and closes the dialog.
@@ -775,7 +835,7 @@ impl Player {
                 ..Default::default()
             }
         };
-        self.open_setting_dialog(Rc::new(show), Some(submit), cx);
+        self.open_setting_dialog(Rc::new(show), Some(submit), None, cx);
         self.app().fields.focus_on(field);
     }
     /// A new text has not been found wrong yet.
@@ -800,6 +860,9 @@ impl Player {
         if ui.asking && ui.controls.modal() {
             return true;
         }
+        if usenet::holds(self, cx) {
+            return true;
+        }
         if !self.drop_setting_dialog(cx) {
             return false;
         }
@@ -817,9 +880,15 @@ impl Player {
         if closed.submit.is_some() {
             a.fields.get_mut(Field::SettingText).clear();
         }
-        if matches!(a.fields.focus, Some(Field::SettingText | Field::SettingSecret)) {
+        if matches!(
+            a.fields.focus,
+            Some(Field::SettingText | Field::SettingSecret | Field::SettingArea | Field::Form(_))
+        ) {
             a.fields.focus = None;
             a.fields.marked = None;
+        }
+        if let Some(then) = closed.closed {
+            then(self, cx);
         }
         cx.notify();
         true
@@ -856,7 +925,11 @@ pub(super) fn outlined(
     let accent = shell::colors(a).secondary.to_rgb_u32() << 8 | 191;
     let active = a.fields.focus == Some(field);
     let floats = active || !hint.is_empty() || !a.fields.get(field).is_empty();
-    let secret = field == Field::SettingSecret;
+    // Without a title there is no way to show it either.
+    let secret = matches!(
+        field,
+        Field::SettingSecret | Field::MetadataKey | Field::ServerPassword
+    ) && !title.is_empty();
     let label = if floats { words(12., 16.) } else { words(15., 22.) };
     let label = label
         .absolute()
@@ -904,7 +977,35 @@ pub(super) fn outlined(
         .top(px(4.))
         .right(px(4.))
     });
-    div().relative().w_full().child(input).child(label).children(eye)
+    let label = (!title.is_empty()).then_some(label);
+    div()
+        .relative()
+        .w_full()
+        .child(input)
+        .children(label)
+        .children(eye)
+}
+
+/// The outlined field over several lines.
+pub(super) fn text_box(
+    id: &'static str,
+    label: &str,
+    heights: (f32, f32),
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
+    let active = a.fields.focus == Some(Field::SettingArea);
+    let accent = shell::colors(a).secondary.to_rgb_u32() << 8 | 191;
+    super::super::text_area::area(Field::SettingArea, id, label, heights, a, cx)
+        .p(px(15.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(if active { rgba(accent) } else { rgba(0x49454f6b) })
+        .when(active, |s| s.border_2().p(px(14.)))
+        .bg(dialog::surface(a))
+        .text_color(rgb(TEXT))
+        .text_size(px(16. * dialog::SCALE))
+        .line_height(px(24. * dialog::SCALE))
 }
 
 /// An `IconButton`: 24 px in 48.

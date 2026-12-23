@@ -107,10 +107,7 @@ impl Data {
     pub(crate) fn server_catalogs(&self) -> Result<Vec<Catalog>> {
         let (mut rows, mut libraries) = (Vec::new(), Vec::new());
         for server in self.server_records()? {
-            if !server.enabled
-                || !valid_id(&server.id)
-                || !matches!(server.provider_id.as_str(), JELLYFIN_ID | EMBY_ID | PLEX_ID)
-            {
+            if !server.enabled || server_provider_by_id(&server.provider_id).is_none() {
                 continue;
             }
             let name = text(&server.name, "");
@@ -177,36 +174,29 @@ impl Data {
     /// `catalogPage`.
     pub(crate) async fn server_page(&self, catalog: Catalog, skip: u32) -> Result<Rail> {
         let id = connection(&catalog).unwrap_or_default().to_owned();
-        let (api, session) = self.server_session(&id)?;
         let start = skip as usize;
-        let page = match catalog.entry.id.strip_prefix(COLLECTION) {
-            _ if catalog.entry.id == RESUME => {
+        let list = catalog.entry.id.as_str();
+        let asked = self.on_server(&id, |api, session| async move {
+            if list == RESUME {
                 let items = if start == 0 {
-                    api.resume_items(&session, PAGE).await.map_err(safe_error)?
+                    api.resume_items(&session, PAGE).await?
                 } else {
                     Vec::new()
                 };
-                nuvio_engines::servers::models::ServerPage {
+                return Ok(nuvio_engines::servers::models::ServerPage {
                     total_count: Some(items.len() as _),
                     items,
-                }
+                });
             }
-            Some(collection) => api
-                .collection_page(&session, collection, start, PAGE)
-                .await
-                .map_err(safe_error)?,
-            None => {
-                let library = session
-                    .connection
-                    .libraries
-                    .iter()
-                    .find(|library| library.id == catalog.entry.id && library.selected)
-                    .ok_or("That server library is not selected.")?;
-                api.library_page(&session, library, start, PAGE)
-                    .await
-                    .map_err(safe_error)?
+            if let Some(collection) = list.strip_prefix(COLLECTION) {
+                return api.collection_page(&session, collection, start, PAGE).await;
             }
-        };
+            let mut libraries = session.connection.libraries.iter();
+            let library = libraries.find(|library| library.id == list && library.selected);
+            let library = library.ok_or(ServerError::Failure(ServerFailure::NotFound))?;
+            api.library_page(&session, library, start, PAGE).await
+        });
+        let (page, session) = asked.await?;
         let loaded = page.items.len();
         let next = start + loaded;
         let more = loaded > 0
@@ -330,6 +320,7 @@ pub(super) fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nuvio_engines::servers::JELLYFIN_ID;
 
     fn session(catalog_metadata: bool) -> ServerSession {
         let connection = serde_json::json!({
@@ -352,7 +343,7 @@ mod tests {
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
         let data = Data::new(db.clone(), 1, 1).unwrap();
         assert!(data.server_catalogs().unwrap().is_empty());
-        data.persist_server_list(&[session(false).connection]).unwrap();
+        data.seed_servers(&[session(false).connection], "secret");
         let rows = data.server_catalogs().unwrap();
         let keys: Vec<_> = rows.iter().map(catalog_key).collect();
         assert_eq!(keys, ["server:c1:resume", "server:c1:l1"]);

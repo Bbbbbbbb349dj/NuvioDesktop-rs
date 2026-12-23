@@ -179,7 +179,7 @@ fn image(
             |e, (cache, url)| {
                 e.child(
                     div().absolute().inset_0().child(
-                        a.artwork
+                        a.card_art()
                             .panel(cache.clone(), url.into(), 384, radius)
                             .size_full(),
                     ),
@@ -570,14 +570,11 @@ fn rails(
             let scroll = handle.clone();
             let count = rows.len();
             let title = m.name.clone();
-            let poster = if landscape {
-                m.landscape_poster
-                    .as_deref()
-                    .or(m.banner.as_deref())
-                    .or(m.poster.as_deref())
-            } else {
-                m.poster.as_deref()
-            };
+            let own = a.own_title(m);
+            let poster = a.own_or(own.as_ref(), m, 384, |m| {
+                let wide = m.landscape_poster.as_deref().or(m.banner.as_deref());
+                wide.filter(|_| landscape).or(m.poster.as_deref())
+            });
             cards = cards.child(
                 column().flex_none().w(px(stride)).child(
                     action(

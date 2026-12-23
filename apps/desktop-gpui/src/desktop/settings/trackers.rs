@@ -697,7 +697,7 @@ fn mdblist_card(a: &Accounts, cx: &Context<Player>) -> Div {
         Some(say(cx, "settings_mdblist_syncing").to_owned())
     } else {
         let at = state.last_synced_at_epoch_ms.filter(|_| connected);
-        let at = at.map(crate::locale_format::date_time);
+        let at = at.map(|at| crate::locale_format::moment_text(cx, at, crate::locale_format::Moment::Stamp));
         at.map(|at| fill(cx, "settings_mdblist_last_synced", &[&at]))
     };
     parts.extend(status.map(|status| strip(status, false).into_any_element()));

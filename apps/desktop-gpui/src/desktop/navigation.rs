@@ -11,14 +11,6 @@ impl Desktop {
             self.party.leave_page();
             self.fields.party_code.clear();
         }
-        if !matches!(&page,Page::Setting(name) if name=="Supporters & contributors") {
-            self.native_settings.membership = Default::default();
-        }
-        self.native_settings.discard_plugin_confirmation();
-        if !matches!(&page, Page::Setting(s) if s == settings::plugin_catalog_preview_route()) {
-            self.native_settings.plugin_preview.clear();
-            self.fields.plugin_repository.clear();
-        }
         self.native_settings.home_display_editor = None;
         self.fields.home_display_name.clear();
         self.presence.end();
@@ -51,18 +43,15 @@ impl Desktop {
             self.home.continue_resume = None;
         }
         self.cancel();
-        if !matches!(page, Page::MetadataPreferences) {
-            self.fields.metadata_key.clear();
-        }
+        self.fields.metadata_key.clear();
         if !matches!(&page,Page::Setting(name) if name=="Media servers") {
             self.fields.server_address.clear();
             self.fields.server_username.clear();
             self.fields.server_password.clear();
         }
 
-        if !matches!(&page,Page::Setting(name) if name=="Usenet") {
-            self.usenet_settings = usenet::Ui::default();
-            self.fields.usenet_value.clear();
+        if !matches!(&page, Page::Setting(name) if settings::usenet::is(name)) {
+            self.native_settings.usenet = Default::default();
         }
 
         // A title that was still loading is not a page to come back to.
@@ -111,7 +100,6 @@ impl Player {
         a.navigate(Page::Section(s), false);
         a.back.clear();
         a.addons.clear();
-        a.addon_remove = None;
         // A tab keeps what it showed; only what changed since then is read again.
         match s {
             Section::Home => self.show_home(cx),
@@ -120,9 +108,12 @@ impl Player {
                 self.resume_search(cx)
             }
             Section::Library => self.refresh_library(cx),
-            Section::Addons => self.job(async move { d.addon_list() }, cx, |v, rows, _| {
-                v.app().addons = rows
-            }),
+            Section::Addons => {
+                settings::addons::load(self, cx);
+                self.job(async move { d.addon_list() }, cx, |v, rows, _| {
+                    v.app().addons = rows
+                })
+            }
             Section::Settings => cx.notify(),
         }
     }
@@ -190,18 +181,10 @@ impl Player {
                 }
                 _ => None,
             };
-            let restore_usenet = matches!(&p, Page::Setting(s) if s == "Usenet")
-                .then(|| a.data.clone())
-                .flatten();
             a.navigate(p, false);
             self.rejoin_streams(cx);
-            if let Some(data) = restore_usenet {
-                if data.db.provider_credentials_available() {
-                    self.job(async move { data.usenet_profile_config() }, cx, |v, config, _| {
-                        v.app().usenet_settings.restore_sources(config);
-                    });
-                }
-            } else if home {
+            settings::usenet::resume(self, cx);
+            if home {
                 self.show_home(cx);
             } else if library::saved::shown_on(&self.app().page) {
                 self.refresh_library(cx)

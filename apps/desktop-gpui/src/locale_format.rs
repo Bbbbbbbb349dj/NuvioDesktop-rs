@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 #[path = "locale_dates.rs"]
 mod dates;
-pub(crate) use dates::{Skeleton, date_text, first_weekday};
+pub(crate) use dates::{Moment, Skeleton, date_text, first_weekday, moment_text};
 
 pub(crate) enum Arg<'a> {
     Number(i32),
@@ -20,6 +20,18 @@ pub(crate) fn text(cx: &App, key: &str, english: &'static str, args: &[Arg<'_>])
 /// What the shared code says, in the interface's language: it names a text and what is missing in it
 /// (`nuvio_core::ui_text`), possibly inside of a longer message.
 pub(crate) fn message(cx: &App, raw: &str) -> String {
+    resolved(raw, |key| Some(crate::locale::resource(cx, key, "")))
+}
+/// The same away from the interface.
+pub(crate) fn spoken(raw: &str) -> String {
+    resolved(raw, crate::locale::spoken)
+}
+/// A release resource with what is missing in it, away from the interface.
+pub(crate) fn spoken_text(key: &str, args: &[Arg<'_>]) -> String {
+    let pattern = crate::locale::spoken(key).unwrap_or(key);
+    format_pattern(pattern, args).unwrap_or_else(|| pattern.to_owned())
+}
+fn resolved(raw: &str, find: impl Fn(&str) -> Option<&'static str>) -> String {
     use nuvio_core::ui_text::{END, SEPARATOR, START};
     let mut shown = String::new();
     let mut rest = raw;
@@ -33,9 +45,11 @@ pub(crate) fn message(cx: &App, raw: &str) -> String {
         let args: Vec<_> = parts
             .map(|part| part.parse().map_or(Arg::Text(part), Arg::Number))
             .collect();
-        match crate::locale::resource(cx, key, "") {
-            "" => shown.push_str(key),
-            pattern => shown.push_str(&text(cx, key, pattern, &args)),
+        match find(key).filter(|pattern| !pattern.is_empty()) {
+            None => shown.push_str(key),
+            Some(pattern) => {
+                shown.push_str(&format_pattern(pattern, &args).unwrap_or_else(|| pattern.to_owned()))
+            }
         }
         rest = after;
     }
@@ -72,14 +86,6 @@ fn format_pattern(pattern: &str, args: &[Arg<'_>]) -> Option<String> {
     }
     result.push_str(remaining);
     used.iter().all(|value| *value).then_some(result)
-}
-
-/// A moment in this computer's time, to the minute.
-pub(crate) fn date_time(epoch_ms: i64) -> String {
-    use chrono::{Local, TimeZone};
-    let at = Local.timestamp_millis_opt(epoch_ms).single();
-    at.map(|at| at.format("%Y-%m-%d %H:%M").to_string())
-        .unwrap_or_default()
 }
 
 /// `formatReleaseDateForDisplay`: a date as `d MMMM y` in the interface language, and anything
