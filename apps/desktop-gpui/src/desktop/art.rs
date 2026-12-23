@@ -16,6 +16,7 @@ use std::{
 };
 
 mod moving;
+mod scale;
 
 /// How much stays of what is out of sight. What is on screen always does: a page with more pictures
 /// than this would otherwise load them again and again.
@@ -36,7 +37,31 @@ const WIDE_EDGE: u32 = 1920;
 const PENDING: usize = 16;
 /// How many are decoded at a time, which takes a processor core and the whole picture's memory.
 static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+/// An address, the edge of the square its picture fits in, and whether it is blurred.
 type Key = (String, u32, bool);
+/// Instead of an edge: the picture is made for one place on screen, as wide and as tall as the rest of
+/// it says, so that it is drawn pixel by pixel.
+const PLACE: u32 = 1 << 31;
+/// The place these bounds are on a screen of this scale.
+fn place_of(bounds: Bounds<Pixels>, scale: f32) -> u32 {
+    let side = |length: Pixels, most: f32| (f32::from(length) * scale).floor().clamp(1., most) as u32;
+    PLACE | side(bounds.size.width, 32_767.) << 16 | side(bounds.size.height, 65_535.)
+}
+fn room_of(edge: u32) -> (u32, u32) {
+    if edge & PLACE == 0 {
+        return (edge, edge);
+    }
+    ((edge ^ PLACE) >> 16, edge & 0xffff)
+}
+/// A picture that was made for its place, moved by less than a pixel so that it is on whole ones.
+fn on_pixels(placed: Bounds<Pixels>, picture: Size<DevicePixels>, scale: f32) -> Bounds<Pixels> {
+    let whole = |at: Pixels| px((f32::from(at) * scale).round() / scale);
+    let side = |side: DevicePixels| px(i32::from(side) as f32 / scale);
+    Bounds::new(
+        point(whole(placed.origin.x), whole(placed.origin.y)),
+        size(side(picture.width), side(picture.height)),
+    )
+}
 struct Entry {
     key: Key,
     /// The last frame it was drawn in.
@@ -296,7 +321,8 @@ impl Artwork {
     /// The best image of this artwork already decoded for the profile. Starts no request.
     pub(super) fn decoded(&self, url: &str) -> Option<Arc<RenderImage>> {
         let state = self.0.borrow();
-        let images = state.ready.iter().filter(|e| !e.key.2 && e.key.0 == url);
+        let images = state.ready.iter();
+        let images = images.filter(|e| !e.key.2 && e.key.1 & PLACE == 0 && e.key.0 == url);
         images
             .filter_map(|e| Some((e.key.1, e.image.clone()?)))
             .max_by_key(|(edge, _)| *edge)
@@ -383,6 +409,7 @@ impl Artwork {
                     .ready
                     .iter()
                     .filter(|entry| entry.key.0 == url && !entry.key.2 && entry.image.is_some())
+                    .filter(|entry| entry.key.1 & PLACE == 0)
                     .max_by_key(|entry| entry.key.1)
                     .and_then(|entry| entry.image.clone());
                 if let Some(image) = image {
@@ -504,7 +531,80 @@ impl Artwork {
 
     /// A title's logo, against the left edge.
     pub(super) fn logo(&self, cache: ImageCache, url: String, edge: u32) -> Canvas<()> {
-        self.placed(cache, (url, edge, false), px(0.).into(), contain_left)
+        self.sharp(cache, url, edge, contain_left)
+    }
+
+    /// A title's logo, in the middle of its place.
+    pub(super) fn middle_logo(&self, cache: ImageCache, url: String, edge: u32) -> Canvas<()> {
+        self.sharp(cache, url, edge, |bounds, picture| {
+            ObjectFit::Contain.get_bounds(bounds, picture)
+        })
+    }
+
+    /// A picture with fine lines: made for exactly the place it has. Until it is, and while that
+    /// changes, the one that fits in `edge` stands for it.
+    fn sharp(
+        &self,
+        cache: ImageCache,
+        url: String,
+        edge: u32,
+        place: impl Fn(Bounds<Pixels>, Size<DevicePixels>) -> Bounds<Pixels> + 'static,
+    ) -> Canvas<()> {
+        let state = self.clone();
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window: &mut Window, cx| {
+                if !window.content_mask().bounds.intersects(&bounds) {
+                    return;
+                }
+                let key = (url.clone(), edge, false);
+                let Some(still) = state.lookup(key.clone(), &cache, cx) else {
+                    return;
+                };
+                let scale = window.scale_factor();
+                let own = state.made_for(&url, place_of(bounds, scale), &cache, cx);
+                let (data, exact) = match own.filter(|_| !state.moves(&key)) {
+                    Some((data, exact)) => (data, exact),
+                    None => (still, false),
+                };
+                let mut placement = place(bounds, data.size(0));
+                if exact {
+                    placement = on_pixels(placement, data.size(0), scale);
+                }
+                let _ = window.paint_image(bounds, placement, px(0.).into(), data, 0, false);
+            },
+        )
+    }
+
+    fn moves(&self, key: &Key) -> bool {
+        let state = self.0.borrow();
+        state.ready.iter().any(|e| e.key == *key && e.moving.is_some())
+    }
+
+    /// The picture made for this place and whether it is that one, not one for a place of another
+    /// size. One is made at a time: a window that is made larger asks for many.
+    fn made_for(
+        &self,
+        url: &str,
+        place: u32,
+        cache: &ImageCache,
+        cx: &mut App,
+    ) -> Option<(Arc<RenderImage>, bool)> {
+        let key = (url.to_owned(), place, false);
+        let ask = {
+            let state = self.0.borrow();
+            let busy = || state.pending.iter().any(|key| key.0 == url && key.1 & PLACE != 0);
+            state.ready.iter().any(|e| e.key == key) || !busy()
+        };
+        if ask && let Some(image) = self.lookup(key, cache, cx) {
+            return Some((image, true));
+        }
+        let mut state = self.0.borrow_mut();
+        let frame = state.frame;
+        let mut others = state.ready.iter_mut().rev();
+        let other = others.find(|e| e.key.0 == url && e.key.1 & PLACE != 0 && e.image.is_some())?;
+        other.frame = frame;
+        Some((other.image.clone()?, false))
     }
 
     /// Gets a picture ready that is not on screen yet.
@@ -548,6 +648,41 @@ impl Artwork {
         )
     }
 }
+thread_local! {
+    /// What `bundled` made: each for a place of its own size.
+    static BUNDLED: RefCell<std::collections::HashMap<(&'static str, u32), Arc<RenderImage>>> = RefCell::default();
+}
+/// A picture that comes with the app, in the middle of its place and made for its size.
+pub(super) fn bundled(path: &'static str) -> Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window: &mut Window, cx| {
+            let scale = window.scale_factor();
+            let place = place_of(bounds, scale);
+            let known = BUNDLED.with_borrow(|made| made.get(&(path, place)).cloned());
+            let made = || {
+                let file = cx.asset_source().load(path).ok()??;
+                let picture = image::load_from_memory(&file).ok()?;
+                let to = scale::fit((picture.width(), picture.height()), room_of(place));
+                let made = drawable(scale::scaled(picture, to));
+                BUNDLED.with_borrow_mut(|all| all.insert((path, place), made.clone()));
+                Some(made)
+            };
+            if let Some(data) = known.or_else(made) {
+                let placement = ObjectFit::Contain.get_bounds(bounds, data.size(0));
+                let placement = on_pixels(placement, data.size(0), scale);
+                let _ = window.paint_image(placement, placement, px(0.).into(), data, 0, false);
+            }
+        },
+    )
+}
+/// GPUI takes blue first.
+fn drawable(mut picture: image::RgbaImage) -> Arc<RenderImage> {
+    for p in picture.pixels_mut() {
+        p.0.swap(0, 2)
+    }
+    Arc::new(RenderImage::new([image::Frame::new(picture)]))
+}
 struct Decoded {
     bytes: usize,
     moving: Option<Arc<[u8]>>,
@@ -555,7 +690,7 @@ struct Decoded {
     dominant_rgb: Option<u32>,
 }
 /// `rememberPainterDominantColorState`: the color most of the picture has, as the release counts it.
-fn detail_swatch(image: &image::RgbaImage) -> Option<u32> {
+fn detail_swatch(image: &impl image::GenericImageView<Pixel = image::Rgba<u8>>) -> Option<u32> {
     let color = |x, y| {
         let [r, g, b, a] = image.get_pixel(x, y).0;
         u32::from_be_bytes([a, r, g, b])
@@ -577,10 +712,17 @@ fn decode(bytes: Vec<u8>, edge: u32, blur: bool) -> Option<Decoded> {
     limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
     let original = reader.decode().ok()?;
-    let mut image = original.thumbnail(edge, edge).to_rgba8();
-    let dominant_rgb = (edge == WIDE_EDGE && !blur)
-        .then(|| detail_swatch(&image))
-        .flatten();
+    let from = (original.width(), original.height());
+    let to = scale::fit(from, room_of(edge));
+    // The color is that of the picture as it came, unless it is larger than it is needed.
+    let counts = edge == WIDE_EDGE && !blur;
+    let own = (counts && to.0 >= from.0).then(|| detail_swatch(&original));
+    let mut image = if blur {
+        original.thumbnail(edge, edge).into_rgba8()
+    } else {
+        scale::scaled(original, to)
+    };
+    let dominant_rgb = own.or_else(|| counts.then(|| detail_swatch(&image))).flatten();
     if blur {
         let scale = image.width().max(image.height()) as f32 / 384.;
         let strength = if edge == GLASS_EDGE {
@@ -590,16 +732,13 @@ fn decode(bytes: Vec<u8>, edge: u32, blur: bool) -> Option<Decoded> {
         };
         image = image::imageops::blur(&image, strength);
     }
-    for p in image.pixels_mut() {
-        p.0.swap(0, 2)
-    }
     // A page's backdrop and a hidden picture stay still.
     let moving = (edge < WIDE_EDGE && !blur && moving::moves(&file)).then_some(file);
     let bytes = image.as_raw().len() + moving.as_ref().map_or(0, |file| file.len());
     Some(Decoded {
         bytes,
         moving,
-        image: Arc::new(RenderImage::new([image::Frame::new(image)])),
+        image: drawable(image),
         dominant_rgb,
     })
 }

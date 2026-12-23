@@ -1,6 +1,7 @@
 //! What other services think of a title (`DetailRatingsRow.svelte`).
-use gpui::{App, Div, FontWeight, ObjectFit, div, img, prelude::*, px, rgb};
+use gpui::{App, Div, FontWeight, div, prelude::*, px, rgb};
 use nuvio_core::meta::MetaExternalRating;
+use nuvio_trackers::mdblist::ratings::{RottenTomatoesStatus as Status, rotten_tomatoes_status};
 
 const TEXT: f32 = 1.08;
 /// The yellow of IMDb's own rating.
@@ -25,8 +26,7 @@ impl Scale {
 struct Service {
     key: &'static str,
     name: &'static str,
-    /// Without a logo in this repository the service goes by its name.
-    logo: Option<(&'static str, f32)>,
+    logo: (&'static str, f32),
     color: u32,
     scale: Scale,
 }
@@ -36,50 +36,56 @@ fn service(source: &str) -> Option<Service> {
         "imdb" => (
             "source_imdb",
             "IMDb",
-            Some(("rating-imdb.png", 30.)),
+            ("rating-imdb.png", 30.),
             IMDB,
             Scale::Decimal,
         ),
         "tmdb" => (
             "source_tmdb",
             "TMDB",
-            Some(("rating-tmdb.png", 16.)),
+            ("rating-tmdb.png", 16.),
             0x01b4e4,
             Scale::Whole,
         ),
         "trakt" => (
             "source_trakt",
             "Trakt",
-            Some(("rating-trakt.png", 16.)),
+            ("rating-trakt.png", 16.),
             0xed1c24,
             Scale::Whole,
         ),
         "letterboxd" => (
             "source_letterboxd",
             "Letterboxd",
-            Some(("rating-letterboxd.png", 16.)),
+            ("rating-letterboxd.png", 16.),
             0x00e054,
             Scale::Decimal,
         ),
         "metacritic" => (
             "source_metacritic",
             "Metacritic",
-            Some(("rating-metacritic.png", 16.)),
+            ("rating-metacritic.png", 16.),
             0xffcc33,
             Scale::Whole,
         ),
-        "mal" => ("source_mal", "MyAnimeList", None, 0x2e51a2, Scale::Decimal),
+        "mal" => (
+            "source_mal",
+            "MyAnimeList",
+            ("rating-mal.png", 16.),
+            0x2e51a2,
+            Scale::Decimal,
+        ),
         "tomatoes" => (
             "source_rotten_tomatoes",
             "Rotten Tomatoes",
-            None,
+            ("rating-tomatoes-fresh.png", 16.),
             0xfa320a,
             Scale::Percent,
         ),
         "audience" => (
             "rating_audience_score",
             "Audience Score",
-            None,
+            ("rating-audience-hot.png", 16.),
             0xfa320a,
             Scale::Percent,
         ),
@@ -94,12 +100,21 @@ fn service(source: &str) -> Option<Service> {
     })
 }
 
-fn logo(path: &'static str, width: f32) -> impl IntoElement {
-    img(path)
-        .flex_none()
-        .w(px(width))
-        .h(px(16.))
-        .object_fit(ObjectFit::Contain)
+/// `RatingVisuals.logoFor` with its size: the two that were awarded something are larger.
+fn mark(rating: &MetaExternalRating, service: &Service) -> (&'static str, f32, f32) {
+    let (path, width) = service.logo;
+    match rotten_tomatoes_status(rating) {
+        Some(Status::CertifiedFresh) => ("rating-tomatoes-certified.png", 24., 24.),
+        Some(Status::VerifiedHot) => ("rating-audience-verified.png", 24., 24.),
+        Some(Status::Rotten) => ("rating-tomatoes-rotten.png", 16., 16.),
+        Some(Status::Stale) => ("rating-audience-stale.png", 16., 16.),
+        Some(Status::Fresh | Status::Hot) | None => (path, width, 16.),
+    }
+}
+
+fn logo((path, width, height): (&'static str, f32, f32)) -> Div {
+    let picture = super::art::bundled(path).size_full();
+    div().flex_none().w(px(width)).h(px(height)).child(picture)
 }
 
 /// IMDb's logo with its rating (`HeroImdbRating`).
@@ -110,7 +125,7 @@ pub(super) fn imdb(rating: String) -> Div {
         .items_center()
         .gap(px(5.))
         .text_color(rgb(IMDB))
-        .child(logo("rating-imdb.png", 30.))
+        .child(logo(("rating-imdb.png", 30., 16.)))
         .child(rating)
 }
 
@@ -118,13 +133,8 @@ pub(super) fn imdb(rating: String) -> Div {
 pub(super) fn row(ratings: &[MetaExternalRating], cx: &App) -> Div {
     let entries = ratings.iter().filter_map(|rating| {
         let service = service(&rating.source)?;
-        let mark = match service.logo {
-            Some((path, width)) => logo(path, width).into_any_element(),
-            None => div()
-                .text_size(px(12. * TEXT))
-                .child(crate::locale::tr(cx, service.key, service.name))
-                .into_any_element(),
-        };
+        let name = crate::locale::tr(cx, service.key, service.name);
+        let mark = logo(mark(rating, &service)).id(service.key).aria_label(name);
         let value = div()
             .text_size(px(14. * TEXT))
             .line_height(px(20. * TEXT))
@@ -153,5 +163,34 @@ mod tests {
         assert_eq!(show("metacritic", 81.5), "82");
         assert_eq!(show("tomatoes", 93.), "93%");
         assert!(service("other").is_none());
+    }
+    #[test]
+    fn rotten_tomatoes_have_a_picture_for_each_state() {
+        let of = |source: &str, value, is_certified| {
+            let rating = MetaExternalRating {
+                source: source.into(),
+                value,
+                is_certified,
+            };
+            mark(&rating, &service(source).unwrap())
+        };
+        assert_eq!(of("tomatoes", 92., true).0, "rating-tomatoes-certified.png");
+        assert_eq!(of("tomatoes", 92., false).0, "rating-tomatoes-fresh.png");
+        assert_eq!(of("tomatoes", 41., true).0, "rating-tomatoes-rotten.png");
+        assert_eq!(
+            of("audience", 95., true),
+            ("rating-audience-verified.png", 24., 24.)
+        );
+        assert_eq!(of("audience", 70., true).0, "rating-audience-hot.png");
+        assert_eq!(of("audience", 12., false).0, "rating-audience-stale.png");
+        assert_eq!(of("imdb", 8., false), ("rating-imdb.png", 30., 16.));
+        for source in ["imdb", "tmdb", "trakt", "letterboxd", "metacritic", "mal"] {
+            let path = of(source, 50., false).0;
+            assert!(
+                gpui::AssetSource::load(&crate::assets::Assets, path)
+                    .unwrap()
+                    .is_some()
+            );
+        }
     }
 }

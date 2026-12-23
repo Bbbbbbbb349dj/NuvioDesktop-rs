@@ -177,12 +177,20 @@ fn server_logo(name: &str) -> Option<&'static [u8]> {
 
 /// The logos of the services that rate titles.
 fn rating_logo(name: &str) -> Option<&'static [u8]> {
+    // The release's own, for four pixels to a dp (`drawable-xxxhdpi`).
     Some(match name {
-        "imdb.png" => include_bytes!("../../desktop/ui/public/images/rating_imdb.png"),
-        "tmdb.png" => include_bytes!("../../desktop/ui/public/images/rating_tmdb.png"),
-        "trakt.png" => include_bytes!("../../desktop/ui/public/images/rating_trakt.png"),
-        "letterboxd.png" => include_bytes!("../../desktop/ui/public/images/rating_letterboxd.png"),
-        "metacritic.png" => include_bytes!("../../desktop/ui/public/images/rating_metacritic.png"),
+        "imdb.png" => include_bytes!("../assets/ratings/imdb.png"),
+        "tmdb.png" => include_bytes!("../assets/ratings/tmdb.png"),
+        "trakt.png" => include_bytes!("../assets/ratings/trakt.png"),
+        "letterboxd.png" => include_bytes!("../assets/ratings/letterboxd.png"),
+        "metacritic.png" => include_bytes!("../assets/ratings/metacritic.png"),
+        "mal.png" => include_bytes!("../assets/ratings/mal.png"),
+        "tomatoes-fresh.png" => include_bytes!("../assets/ratings/tomatoes-fresh.png"),
+        "tomatoes-certified.png" => include_bytes!("../assets/ratings/tomatoes-certified.png"),
+        "tomatoes-rotten.png" => include_bytes!("../assets/ratings/tomatoes-rotten.png"),
+        "audience-hot.png" => include_bytes!("../assets/ratings/audience-hot.png"),
+        "audience-verified.png" => include_bytes!("../assets/ratings/audience-verified.png"),
+        "audience-stale.png" => include_bytes!("../assets/ratings/audience-stale.png"),
         _ => return None,
     })
 }

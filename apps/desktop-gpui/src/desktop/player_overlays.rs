@@ -1,7 +1,7 @@
 //! What the player says about the title it has open: the opening screen, the pause screen and the
 //! lines above the timeline (`openingOverlay`, `pauseMetadataOverlay`, `metadata`).
 use super::*;
-use gpui::{Div, FontWeight, ObjectFit, div, linear_color_stop, linear_gradient, px, rgb, rgba};
+use gpui::{Div, FontWeight, div, linear_color_stop, linear_gradient, px, rgb, rgba};
 use nuvio_core::meta::MetaVideo;
 
 /// The title, the episode and the result being played.
@@ -99,7 +99,7 @@ impl Player {
                 playing
                     .app
                     .artwork
-                    .fitted(cache.clone(), url.clone(), 640, 0., ObjectFit::Contain)
+                    .middle_logo(cache.clone(), url.clone(), 640)
                     .mt(px(if floating { 4. } else { 14. }))
                     .w(px((tall * aspect).min(wide)))
                     .h(px(tall))
