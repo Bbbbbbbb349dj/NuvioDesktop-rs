@@ -257,7 +257,7 @@ fn sources(saved: &Saved, a: &Desktop, cx: &Context<Player>) -> Div {
         config.enabled,
         move |on, v, cx| {
             if on && !accepted {
-                v.ask_setting(notice, cx);
+                v.ask_setting(|_, cx| notice(accept, cx), cx);
             } else {
                 v.change_usenet(move |config| config.enabled = on, |_, _, _| {}, cx);
             }
@@ -394,8 +394,15 @@ fn status_text(status: &UsenetIndexerStatus, cx: &gpui::App) -> Option<String> {
     })
 }
 
+fn accept(v: &mut Player, cx: &mut Context<Player>) {
+    let accept = |config: &mut UsenetSourceConfiguration| {
+        config.enabled = true;
+        config.first_use_accepted = true;
+    };
+    v.change_usenet(accept, |_, _, _| {}, cx);
+}
 /// `UsenetNoticeDialog`, before built-in Usenet is first switched on in a profile.
-fn notice(_: &Desktop, cx: &Context<Player>) -> Dialog {
+pub(super) fn notice(accept: fn(&mut Player, &mut Context<Player>), cx: &Context<Player>) -> Dialog {
     let body = words(14., 20.)
         .id("usenet-notice")
         .max_h(px(360.))
@@ -409,13 +416,9 @@ fn notice(_: &Desktop, cx: &Context<Player>) -> Dialog {
             dialog::Button::plain(say(cx, "usenet_cancel"), |v, window, cx| {
                 v.close_setting_dialog(window, cx);
             }),
-            dialog::Button::accent(say(cx, "usenet_notice_turn_on"), |v, window, cx| {
+            dialog::Button::accent(say(cx, "usenet_notice_turn_on"), move |v, window, cx| {
                 v.close_setting_dialog(window, cx);
-                let accept = |config: &mut UsenetSourceConfiguration| {
-                    config.enabled = true;
-                    config.first_use_accepted = true;
-                };
-                v.change_usenet(accept, |_, _, _| {}, cx);
+                accept(v, cx);
             }),
         ],
         ..Default::default()

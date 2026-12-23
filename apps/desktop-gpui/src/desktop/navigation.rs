@@ -106,7 +106,6 @@ impl Player {
         a.navigate(Page::Section(s), false);
         a.back.clear();
         a.addons.clear();
-        a.addon_remove = None;
         // A tab keeps what it showed; only what changed since then is read again.
         match s {
             Section::Home => self.show_home(cx),
@@ -115,9 +114,12 @@ impl Player {
                 self.resume_search(cx)
             }
             Section::Library => self.refresh_library(cx),
-            Section::Addons => self.job(async move { d.addon_list() }, cx, |v, rows, _| {
-                v.app().addons = rows
-            }),
+            Section::Addons => {
+                settings::addons::load(self, cx);
+                self.job(async move { d.addon_list() }, cx, |v, rows, _| {
+                    v.app().addons = rows
+                })
+            }
             Section::Settings => cx.notify(),
         }
     }

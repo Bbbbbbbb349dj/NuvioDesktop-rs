@@ -123,34 +123,4 @@ impl Player {
             },
         )
     }
-    pub(super) fn consent_install(
-        &mut self,
-        manifest: Arc<nuvio_core::addons::AddonManifest>,
-        cx: &mut Context<Self>,
-    ) {
-        let a = self.app();
-        if !matches!(&a.page,Page::TrackingConsent(m,true) if Arc::ptr_eq(m,&manifest)) {
-            return;
-        }
-        let Some(d) = a.data.clone() else { return };
-        self.job(
-            async move {
-                d.own_addons()?;
-                d.addons()
-                    .install_inspected((*manifest).clone(), true)
-                    .map_err(|_| "Could not install this addon.")?;
-                Ok((d.addon_list()?, d, manifest))
-            },
-            cx,
-            |v, (addons, d, manifest), cx| {
-                let a = v.app();
-                a.library_events.grant(&d, &manifest);
-                a.back.pop();
-                a.navigate(Page::Section(Section::Addons), false);
-                a.addons = addons;
-                a.fields.addon.clear();
-                cx.notify()
-            },
-        )
-    }
 }

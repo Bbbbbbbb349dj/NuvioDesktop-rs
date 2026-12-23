@@ -2,8 +2,6 @@
 //! including its PiP window, so switching views never starts a second decoder.
 mod account;
 mod account_sync;
-mod account_view;
-mod addons;
 mod art;
 mod ash;
 mod auth;
@@ -180,7 +178,6 @@ enum Page {
     Catalog(Arc<Rail>),
     Setting(String),
     EditProfile(nuvio_sync::ProfileDraft),
-    TrackingConsent(Arc<nuvio_core::addons::AddonManifest>, bool),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
@@ -405,7 +402,6 @@ pub struct Desktop {
     /// The collection that is about to be deleted, once that is confirmed.
     collection_delete: Option<(nuvio_core::collections::Collection, gpui::FocusHandle)>,
     addons: Vec<ManagedAddon>,
-    addon_remove: Option<addons::Removal>,
     pub(crate) library_events: services::library_events::Session,
     library_lists: library_lists::Ui,
     rating: Option<rating_sheet::Sheet>,
@@ -521,7 +517,6 @@ impl Desktop {
             looks: Default::default(),
             collection_delete: None,
             addons: vec![],
-            addon_remove: None,
             library_events: Default::default(),
             library_lists: Default::default(),
             rating: None,
@@ -753,60 +748,6 @@ impl Player {
         );
     }
 
-    fn install(&mut self, cx: &mut Context<Self>) {
-        let a = self.app();
-        let Some(d) = a.data.clone() else { return };
-        let url = a.fields.addon.trim().to_owned();
-        self.job(
-            async move {
-                d.own_addons()?;
-                d.addons()
-                    .ensure_not_installed(&url)
-                    .map_err(|_| "Invalid URL or addon already installed.")?;
-                let manifest = d
-                    .client
-                    .fetch_manifest(&url, true)
-                    .await
-                    .map_err(|_| "Could not load addon manifest.")?;
-                if manifest.is_tracking_addon() {
-                    return Ok(Err(manifest));
-                }
-                d.addons()
-                    .install_inspected(manifest, true)
-                    .map_err(|_| "Could not install addon.")?;
-                Ok(Ok(d.addon_list()?))
-            },
-            cx,
-            |v, result, cx| {
-                let a = v.app();
-                match result {
-                    Err(manifest) => a.navigate(Page::TrackingConsent(Arc::new(manifest), false), true),
-                    Ok(rows) => {
-                        a.addons = rows;
-                        a.fields.addon.clear();
-                    }
-                }
-                cx.notify()
-            },
-        )
-    }
-    fn toggle_addon(&mut self, row: ManagedAddon, cx: &mut Context<Self>) {
-        let a = self.app();
-        let Some(d) = a.data.clone() else { return };
-        if row.enabled {
-            a.library_events.revoke(&row.manifest_url);
-        }
-        self.job(
-            async move {
-                d.own_addons()?;
-                d.addons()
-                    .set_enabled(&row.manifest_url, !row.enabled)
-                    .map_err(|_| "Could not change addon.".into())
-            },
-            cx,
-            |v, rows, _| v.app().addons = rows,
-        )
-    }
     fn open_setting(&mut self, name: &str, cx: &mut Context<Self>) {
         if settings::open(self, name, cx) {
             return;
@@ -841,6 +782,7 @@ impl Player {
             Field::HomeDisplayName => self.catalog_name_edited(cx),
             Field::ThemeColor => self.theme_color_edited(cx),
             Field::PluginRepository => self.plugin_address_edited(),
+            Field::Addon => self.addon_address_edited(),
             Field::SettingText | Field::SettingSecret | Field::SettingArea => {
                 self.setting_text_edited();
                 self.server_field_edited(field);

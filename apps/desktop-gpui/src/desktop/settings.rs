@@ -16,6 +16,7 @@ use nuvio_player::next_episode::NextEpisodeThresholdMode;
 use nuvio_sync::User;
 use std::cell::OnceCell;
 
+pub(super) mod addons;
 #[path = "attributions.rs"]
 mod attributions;
 mod badges;
@@ -56,6 +57,7 @@ pub(super) struct Screen {
     category_focus: OnceCell<[FocusHandle; CATEGORIES.len()]>,
     content_focus: OnceCell<FocusHandle>,
     pub(super) plugins: plugins::Ui,
+    pub(super) addons: addons::Ui,
     pub(super) stream_appearance: Option<StreamAppearance>,
     watching_cleared: bool,
     discord_allowed: Option<bool>,

@@ -298,43 +298,45 @@ fn real_desktop_addon_delete_dialog() {
     save(&mut app, "before");
     click(&mut app, "trash");
     wait(&mut app, win, "delete dialog opened", |a| {
-        a.addon_remove.is_some()
+        a.native_settings.controls.modal()
     });
     save(&mut app, "open");
     assert_eq!(data.addon_list().unwrap(), original);
-    click(&mut app, "no");
+    super::settings::fixture::press(&mut app, win, "No");
     wait(&mut app, win, "No closes dialog", |a| {
-        a.addon_remove.is_none() && !a.loading
+        !a.native_settings.controls.modal() && !a.loading
     });
     save(&mut app, "dismissed");
     assert_eq!(data.addon_list().unwrap(), original);
 
     click(&mut app, "trash");
-    wait(&mut app, win, "dialog for keyboard", |a| a.addon_remove.is_some());
+    wait(&mut app, win, "dialog for keyboard", |a| {
+        a.native_settings.controls.modal()
+    });
     key(&mut app, "enter");
     assert!(
-        action(&mut app, win, |v, _| v.app().addon_remove.is_some()),
+        action(&mut app, win, |v, _| v.app().native_settings.controls.modal()),
         "default focus is not destructive"
     );
     key(&mut app, "tab");
     key(&mut app, "escape");
     wait(&mut app, win, "Escape dismisses without mutation", |a| {
-        a.addon_remove.is_none()
+        !a.native_settings.controls.modal()
     });
     assert_eq!(data.addon_list().unwrap(), original);
 
     click(&mut app, "trash");
     wait(&mut app, win, "dialog prior to concurrent edit", |a| {
-        a.addon_remove.is_some()
+        a.native_settings.controls.modal()
     });
     data.addons()
         .rename(&url, Some("Changed by a concurrent test writer"))
         .unwrap();
-    click(&mut app, "yes");
+    super::settings::fixture::press(&mut app, win, "Yes");
     wait(&mut app, win, "stale confirmation refused", |a| {
         !a.loading
-            && a.addon_remove.is_none()
-            && a.notice.as_deref().is_some_and(|s| s.contains("addon changed"))
+            && !a.native_settings.controls.modal()
+            && a.native_settings.addons.message().contains("addon changed")
     });
     assert_eq!(
         data.addon_list().unwrap()[0].user_set_name.as_deref(),
@@ -351,16 +353,16 @@ fn real_desktop_addon_delete_dialog() {
     data.db.save_addons(2, std::slice::from_ref(&other)).unwrap();
     click(&mut app, "trash");
     wait(&mut app, win, "updated confirmation opened", |a| {
-        a.addon_remove.is_some()
+        a.native_settings.controls.modal()
     });
-    click(&mut app, "yes");
+    super::settings::fixture::press(&mut app, win, "Yes");
     wait(
         &mut app,
         win,
         "Yes removes only confirmed addon and returns to list",
         |a| {
             matches!(a.page, Page::Section(Section::Addons))
-                && a.addon_remove.is_none()
+                && !a.native_settings.controls.modal()
                 && !a.loading
                 && a.addons.is_empty()
         },
@@ -661,21 +663,15 @@ fn real_desktop_search_and_addon_management() {
         v.app().fields.addon = format!("{}/tracking/manifest.json", server.base);
         v.install(cx);
     });
-    wait(&mut app, win, "consent gate", |a| {
-        matches!(a.page, Page::TrackingConsent(_, false))
-    });
+    wait(&mut app, win, "consent gate", |a| a.native_settings.addons.asks());
     assert_eq!(
         data.addon_list().unwrap().len(),
         1,
         "unapproved tracking manifest must never be stored"
     );
     action(&mut app, win, |v, cx| {
-        let Page::TrackingConsent(m, checked) = &mut v.app().page else {
-            panic!()
-        };
-        *checked = true;
-        let m = m.clone();
-        v.consent_install(m, cx)
+        v.app().native_settings.addons.agree();
+        v.accept_tracking_addon(cx)
     });
     wait(&mut app, win, "approved tracking installation", |a| {
         matches!(a.page, Page::Section(Section::Addons)) && a.addons.len() == 2 && !a.loading
@@ -708,13 +704,18 @@ fn real_desktop_search_and_addon_management() {
     wait(&mut app, win, "refresh preserves order", |a| {
         !a.loading && a.addons[0].manifest_url == tracking
     });
-    app.update_window(win.into(), |root, w, cx| {
-        root.downcast::<Player>().ok().unwrap().update(cx, |v, cx| {
-            v.begin_addon_removal(&tracking, w, cx);
-            v.remove_addon(w, cx);
-        })
-    })
-    .unwrap();
+    action(&mut app, win, |v, cx| {
+        let mut rows = v.app().addons.iter();
+        let row = rows.find(|row| row.manifest_url == tracking).unwrap();
+        let expected = nuvio_storage::StoredAddon {
+            manifest_url: row.manifest_url.clone(),
+            manifest: row.manifest.clone(),
+            user_set_name: row.user_set_name.clone(),
+            enabled: row.enabled,
+        };
+        v.drop_setting_dialog(cx);
+        v.remove_addon(expected, cx);
+    });
     wait(&mut app, win, "confirmed removal", |a| {
         !a.loading && a.addons.len() == 1
     });
