@@ -1,7 +1,7 @@
 # Trailers behind Home and the page of a title
 
-One small player (`desktop/trailer.rs`) serves both places, and the sheet of a title's
-[trailers](../native-details-trailer/README.md). It never writes to the watch history, and the film's
+One small player (`desktop/trailer.rs`) serves both places, the preview of a card under the pointer, and the
+sheet of a title's [trailers](../native-details-trailer/README.md). It never writes to the watch history, and the film's
 own player closes it.
 
 - **Home:** with **Home Layout → Hero trailers** on, the trailer of the featured title starts 800 ms
@@ -10,7 +10,10 @@ own player closes it.
 - **Page of a title:** with **Hero Trailer Playback** on, it plays over the picture and waits while the
   page is scrolled past it. The shades fall to 30 % meanwhile, as in the release.
 
-Both start without sound. The choice of sound is kept for each of the two places until the app closes.
+- **Preview of a card:** it plays there from the second that is chosen, and the trailer behind the page stops
+  meanwhile. The release has a player for each and lets both go on.
+
+The two behind a page start without sound. The choice of sound is kept for each of the two places until the app closes.
 
 `services/trailer.rs` finds the video. An MP4 on the host of the addon that names it is fetched whole, up
 to 24 MB, without anything that tells who asked. Any other trailer goes through the release's

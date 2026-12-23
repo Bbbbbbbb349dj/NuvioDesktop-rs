@@ -1,45 +1,24 @@
-# Supporter membership (read-only)
+# Supporter membership
 
-The installed 0.1.44-beta package includes the original Settings classes
-SupportersContributorsPageKt and SupporterMembershipCardKt, and the companion
-MemberAccessRemoteDataSource, MembershipOverviewRemoteDataSource, and
-ProfileBackgroundRepository. The Tauri fallback opens Supporters & Contributors
-from Settings → About and shows a membership status card and Refresh. Its other
-supporter/contributor listings and billing actions are separate features.
+What the account's membership includes is read once the profile opens and every 15 minutes while the app is
+open, and kept for the next start. Signing out removes it with the rest of the account's data. An answer that
+does not come changes nothing. Guests ask nothing.
 
-Native Settings → About → Supporters & Contributors opens a read-only membership
-card. An explicit Refresh uses the existing authenticated member-access and
-overview RPCs, pinned to the same registered identity, through the existing
-nuvio-sync transport and response decoders. Before and after the operation,
-the client verifies the selected profile and that its local session is valid.
-Guest and unconfigured installs do not make a membership request. Returned access
-must agree with the active overview; expired, missing, inconsistent, or failed
-responses have no cosmetic indicators. An already displayed time-limited status
-is checked against the clock when rendered. State is cleared when leaving the
-page or changing profile; there is no entitlement cache.
+| Part | Where |
+| --- | --- |
+| Reading and keeping it, and the supporters wall | `services/membership.rs` |
+| The badge beside the name, in the profile picker and under the settings | `desktop/member_badge.rs` |
+| Gold, Rose Gold and gradients of the user's own | `desktop/settings/look.rs` |
+| Settings → About → Supporters & contributors | `desktop/settings/supporters.rs` |
 
-The cosmetic list is descriptive only. No account grants, profile mutation, theme
-unlock, avatar/background download, publisher/billing link, or purchase or
-subscription flow is added. No data from a real account was used, and this work
-does not certify paid membership billing, original full-page visual parity, or
-membership background/avatar playback. The integrated synthetic regression
-targets scoped_membership_reads_only_the_confirmed_registered_account (real
-loopback GET-free authenticated RPCs) and
-membership_presentation_never_lists_cosmetics_for_missing_expired_or_mismatched_response.
+- **Themes:** a member without a chosen theme gets Gold, as in the release. When the membership ends the
+  theme falls back without changing what is stored.
+- **The page:** the membership with what it includes, the people on the wall and the details of each. The
+  buttons open the release's own addresses in the browser; nothing is bought inside the app.
+- **Contributors:** the release has no address for the list, so both apps say that it did not load.
 
-**M8 local verification:** the shared confirmed-account RPC fixture and GPUI presentation test both passed. These establish the disposable transport and presentation contracts separately, not a registered-user GUI sign-in or a real supporter account.
+## Checks
 
-## Native About regression
-
-The two offline fixtures click About's native **Supporters & contributors**
-row. A disposable standalone local profile offers no Refresh. An anonymous
-Cloud-shell profile created through the normal local SQLite Guest path
-clicks Refresh, renders the registered-account requirement, and makes no
-connection even to its literal-loopback endpoint. The fixture has no
-production fallback; no OS credential is accessed or written. Registered
-GUI coverage remains separate from the scoped transport and parser tests;
-no entitlement or billing action is exercised.
-
-Raw frames: `membership-local-no-refresh-native.png`,
-`membership-guest-passive-native.png`, and
-`membership-guest-refresh-sign-in-native.png`.
+`cargo test membership` covers what is kept, what a guest does not ask, how the wall is read, and the themes of a
+membership that ended. On 2026-12-23 the Windows app was used with a made-up account: the badge, the themes with a
+gradient of its own, the page, the wall and the details. No real membership was looked at.
