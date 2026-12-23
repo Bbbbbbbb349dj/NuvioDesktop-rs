@@ -575,6 +575,29 @@ impl Data {
         );
         Ok(resolve_stream_resume_state(p.as_ref(), None, None, false))
     }
+    /// Where this is taken up again: a media server may know a later place than this profile.
+    pub(crate) async fn resume_with_server(
+        &self,
+        s: &WatchProgressPlaybackSession,
+        row: &StreamItem,
+    ) -> Result<StreamResumeState> {
+        let mut resume = self.resume(s)?;
+        if media_servers::Access::recognizes(row) {
+            let saved = nuvio_trackers::identity::resolve_progress_for_video(
+                &self.shown_progress()?,
+                &s.video_id,
+                Some(&s.parent_meta_id),
+                s.season_number,
+                s.episode_number,
+            );
+            let saved = saved.map(|entry| entry.last_updated_epoch_ms);
+            let newer = self.newer_server_position(row, &s.parent_meta_id, &s.video_id, saved);
+            if let Some(position) = newer.await {
+                (resume.position_ms, resume.progress_fraction) = (Some(position), None);
+            }
+        }
+        Ok(resume)
+    }
     /// Keeps where a playback is, in the profile and in the service that has its progress
     /// (`record_playback`).
     pub(crate) fn record(&self, s: &WatchProgressPlaybackSession, look: &tracking::Look) -> Result<()> {

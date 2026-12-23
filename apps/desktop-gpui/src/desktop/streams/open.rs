@@ -374,7 +374,7 @@ impl Player {
             async move {
                 let setup = async move {
                     futures::future::join_all(writes).await;
-                    let mut resume = d.resume(&s)?;
+                    let mut resume = d.resume_with_server(&s, &row).await?;
                     if saved_resume.as_ref().is_some_and(|saved| saved.restart) {
                         resume.position_ms = Some(0);
                         resume.progress_fraction = None;

@@ -152,7 +152,8 @@ impl Data {
             });
         }
         if super::usenet::Access::is_private_row(row) {
-            let lease = self.prepare_usenet(row, media, video, season, episode).await?;
+            let mut lease = self.prepare_usenet(row, media, video, season, episode).await?;
+            let link = lease.kept.take();
             return Ok(Prepared {
                 url: lease.url.clone(),
                 file: None,
@@ -160,7 +161,7 @@ impl Data {
                 torrent: None,
                 usenet: Some(lease),
                 server: None,
-                link: None,
+                link,
             });
         }
         if super::media_servers::Access::recognizes(row) {

@@ -3,7 +3,7 @@
 use crate::{
     AppHandle, Host, Manager, Profile, host::Shell, usenet as repository, usenet_platform as platform,
 };
-use nuvio_core::{meta::MetaDetails, streams::StreamItem};
+use nuvio_core::{meta::MetaDetails, stream_auto_play::cache::CachedStreamLink, streams::StreamItem};
 pub use nuvio_engines::usenet::fallback::{FallbackReason, UsenetFallbackFailure as OpenFailure};
 pub use nuvio_engines::usenet::tuning::{TunePhase, TuneProgress};
 use nuvio_engines::usenet::{
@@ -187,6 +187,9 @@ impl Usenet<'_> {
             platform::PlayerFallback::NotApplicable => Broke::Nothing,
         }
     }
+    fn active(&self) -> crate::host::ActiveApi {
+        crate::host::ActiveApi::from_shared(self.0.api.clone())
+    }
     fn shell(&self) -> crate::State<'static, Shell> {
         shared().app.state()
     }
@@ -240,6 +243,18 @@ impl Usenet<'_> {
             prepared: take("prepared"),
             current: take("current"),
         })
+    }
+    /// What Reuse Last Link keeps of a listed release: its address without the key of its indexer.
+    pub fn kept(&self, listed: StreamItem) -> Option<CachedStreamLink> {
+        let target = crate::stream_auto_play::LinkCacheTarget::default();
+        platform::usenet_remember_for_reuse(self.active(), target.clone(), listed).ok()?;
+        target.kept.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+    /// The release again, with today's sources. `None` when it cannot open, or failed since.
+    pub fn restored(&self, kept: CachedStreamLink, series: bool) -> Option<StreamItem> {
+        let release = platform::usenet_restore_for_reuse(self.active(), kept, series)?;
+        let sources = repository::sources(&self.0.api);
+        Some(repository::release_from_webview(release, &sources))
     }
     /// Opens the first of the listed releases ahead, where the user wants that.
     pub async fn open_ahead(

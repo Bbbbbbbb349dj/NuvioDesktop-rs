@@ -363,14 +363,21 @@ pub use player_host::{
 pub(crate) mod stream_auto_play {
     use nuvio_core::stream_auto_play::cache;
 
-    /// The native app keeps the last link itself (`services/last_link.rs`).
-    #[derive(serde::Deserialize)]
-    pub struct LinkCacheTarget {}
+    /// The native app keeps the last link itself (`services/last_link.rs`): it is left here.
+    #[derive(Clone, Default, serde::Deserialize)]
+    pub struct LinkCacheTarget {
+        #[serde(skip)]
+        pub kept: std::sync::Arc<std::sync::Mutex<Option<cache::CachedStreamLink>>>,
+    }
     pub(crate) fn save_link(
         _: &crate::api::ApiState,
-        _: &LinkCacheTarget,
-        _: cache::CachedStreamLink,
+        target: &LinkCacheTarget,
+        link: cache::CachedStreamLink,
     ) -> Result<(), String> {
+        *target
+            .kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(link);
         Ok(())
     }
 

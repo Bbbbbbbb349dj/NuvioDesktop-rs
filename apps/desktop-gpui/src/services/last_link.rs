@@ -44,10 +44,10 @@ impl Data {
         if entry.is_none() {
             let _ = self.db.remove_setting(&key);
         }
-        entry
-            // A release from the built-in search needs its indexer data, which is not kept here.
-            .filter(|entry| entry.nzb_url.is_none())
-            .map(restore)
+        match entry {
+            Some(kept) if kept.nzb_url.is_some() => self.kept_usenet(meta, video, kept),
+            entry => entry.map(restore),
+        }
     }
 
     pub(crate) fn keep_link(&self, meta: &MetaDetails, video: &str, mut link: CachedStreamLink) {

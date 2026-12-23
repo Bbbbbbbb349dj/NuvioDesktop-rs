@@ -10,6 +10,7 @@ use crate::locale_format::{Arg, spoken, spoken_text};
 use nuvio_core::{
     meta::MetaDetails,
     paths::{HostOs, app_dir},
+    stream_auto_play::cache::CachedStreamLink,
     streams::{StreamBehaviorHints, StreamItem},
 };
 use nuvio_engines::usenet::{
@@ -33,6 +34,8 @@ use std::{
 pub(crate) mod measurements;
 
 const SOURCE_PREFIX: &str = "gpui-usenet:";
+/// One that was kept from the last time, and that no search has to list.
+const KEPT_PREFIX: &str = "gpui-usenet:kept:";
 const MAX_PENDING: usize = 160;
 type Cache = Arc<Mutex<VecDeque<Candidate>>>;
 
@@ -66,6 +69,10 @@ struct Candidate {
     release: StreamItem,
 }
 impl Candidate {
+    fn is_kept(&self) -> bool {
+        let token = self.display.stream_type.as_deref();
+        token.is_some_and(|token| token.starts_with(KEPT_PREFIX))
+    }
     /// `row` stands for it. Its badges may have changed since: they are matched and arranged later.
     fn is(&self, row: &StreamItem) -> bool {
         let badges = self.display.badges.clone();
@@ -104,6 +111,8 @@ impl StreamTarget {
 /// An opened release. Its session ends with it.
 pub struct Lease {
     pub url: String,
+    /// What Reuse Last Link keeps of it.
+    pub kept: Option<CachedStreamLink>,
 }
 impl Drop for Lease {
     fn drop(&mut self) {
@@ -268,7 +277,7 @@ impl Access {
         items: Vec<StreamItem>,
     ) -> Vec<StreamItem> {
         let mut cache = self.entries();
-        cache.retain(|candidate| candidate.media != m.id || candidate.video != video);
+        cache.retain(|known| known.is_kept() || known.media != m.id || known.video != video);
         items
             .into_iter()
             .take(MAX_PENDING)
@@ -310,7 +319,7 @@ impl Access {
         let entries = self.entries();
         let listed = entries
             .iter()
-            .filter(|known| known.media == media && known.video == video);
+            .filter(|known| !known.is_kept() && known.media == media && known.video == video);
         listed.map(|known| known.release.clone()).collect()
     }
     fn take_for_playback(
@@ -485,6 +494,7 @@ impl Data {
         // The session ends with this, also when its address is refused.
         let lease = Lease {
             url: opened.prepared.url.unwrap_or_default(),
+            kept: usenet.kept(opened.current),
         };
         if !engine_urls::is_session(&lease.url)
             || !nuvio_core::media_source::is_allowed_player_source(&lease.url)
@@ -492,6 +502,45 @@ impl Data {
             return Err("The Usenet engine did not provide a valid local playback route.".into());
         }
         Ok(lease)
+    }
+
+    /// A release that was kept from the last time (`restoreForReuse`), as a row that opens it.
+    pub(super) fn kept_usenet(
+        &self,
+        m: &MetaDetails,
+        video: &str,
+        kept: CachedStreamLink,
+    ) -> Option<StreamItem> {
+        let access = &self.engines.usenet;
+        let config = sources(self)
+            .ok()
+            .flatten()
+            .filter(|config| config.ready() && config.first_use_accepted)?;
+        let series = !m.kind.eq_ignore_ascii_case("movie");
+        let release = self.tracking().usenet().restored(kept, series)?;
+        let display = StreamItem {
+            name: release_label(release.name.clone(), &config),
+            title: release_label(release.title.clone(), &config),
+            description: release_label(release.description.clone(), &config),
+            addon_id: BUILT_IN_USENET_GROUP_ID.into(),
+            addon_name: BUILT_IN_USENET_GROUP_NAME.into(),
+            stream_type: Some(format!("{KEPT_PREFIX}{}", uuid::Uuid::new_v4())),
+            behavior_hints: StreamBehaviorHints {
+                video_size: release.behavior_hints.video_size,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut cache = access.entries();
+        cache.retain(|known| !(known.is_kept() && known.media == m.id && known.video == video));
+        cache.push_back(Candidate {
+            display: display.clone(),
+            media: m.id.clone(),
+            video: video.into(),
+            config: Arc::new(config),
+            release,
+        });
+        Some(display)
     }
 
     /// `usenet_after_error`: asks the engine why `url` broke, and opens the release after it.
@@ -503,7 +552,7 @@ impl Data {
     ) -> After {
         match self.tracking().usenet().broke(url, numbers).await {
             Broke::Next(url) => {
-                let lease = Lease { url };
+                let lease = Lease { url, kept: None };
                 if !engine_urls::is_session(&lease.url) {
                     return After::Nothing;
                 }

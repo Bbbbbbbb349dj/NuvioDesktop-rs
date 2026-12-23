@@ -527,6 +527,30 @@ impl Data {
         })
     }
 
+    /// `newerResumePositionMs`: how far this was watched on the server, when that was after
+    /// `saved_at`. It is not waited for long.
+    pub(super) async fn newer_server_position(
+        &self,
+        row: &StreamItem,
+        media: &str,
+        video: &str,
+        saved_at: Option<i64>,
+    ) -> Option<i64> {
+        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+        let (target, _) = self.chosen(row, media, video).ok()?;
+        let asked = self.on_server(&target.item.connection_id, |api, session| {
+            let item = target.item.item_id.clone();
+            async move { api.details(&session, &item).await }
+        });
+        let (details, _) = tokio::time::timeout(PATIENCE, asked).await.ok()?.ok()?;
+        let state = details.user_states.into_iter().next()?;
+        let there = !state.played && state.position_ms > 0 && state.duration_ms > 0;
+        let played = state.last_played_epoch_ms.filter(|_| there)?;
+        saved_at
+            .is_none_or(|saved| saved < played)
+            .then_some(state.position_ms)
+    }
+
     pub async fn prepare_media_server(
         &self,
         row: &StreamItem,
@@ -673,7 +697,8 @@ pub(crate) mod tests {
             let search_hits = Arc::new(AtomicUsize::new(0));
             let searched = search_hits.clone();
             let worker = std::thread::spawn(move || {
-                let item = json!({"Id":"fixture-movie","Name":"Native server fixture","Type":"Movie","ProductionYear":2026,"Overview":"Local synthetic media",
+                let item = json!({"Id":"fixture-movie","Name":"Native server fixture","Type":"Movie","ProductionYear":2026,"Overview":"Local synthetic media","RunTimeTicks":72_000_000_000_i64,
+                    "UserData":{"PlaybackPositionTicks":3_000_000_000_i64,"Played":false,"LastPlayedDate":"2026-12-20T10:00:00.0000000Z"},
                     "MediaSources":[{"Id":"fixture-source","Name":"Generated media","Path":"/synthetic/fixture.mp4","Container":"mp4","SupportsDirectPlay":true,"SupportsDirectStream":true,"MediaStreams":[]}]});
                 while !finished.load(Ordering::Relaxed) {
                     let Ok((mut stream, _)) = socket.accept() else {
@@ -888,6 +913,35 @@ pub(crate) mod tests {
                 .is_empty()
         );
         assert_eq!(fixture.search_hits.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn a_later_place_on_the_server_is_where_it_goes_on() {
+        let _turn = TURN.lock().await;
+        let fixture = Fixture::serve(Vec::new());
+        let protection = nuvio_storage::secrets::SecretProtection::required(Some(Arc::new(
+            nuvio_storage::secrets::AesGcmCipher::new(&[0x4c; 32]),
+        )));
+        let db = Arc::new(nuvio_storage::Database::open_in_memory_with_protection(protection).unwrap());
+        let data = Data::new(db, 3, 3).unwrap();
+        data.connect_media_server(JELLYFIN_ID, &fixture.base, "fixture-user", "local-password")
+            .await
+            .unwrap();
+        let (sections, _) = data.search_media_servers("private movie").await.unwrap();
+        let id = &sections[0].items[0].id;
+        let title = Arc::new(data.meta("movie", id).await.unwrap());
+        let (rows, _) = data.streams(&title, &title.id).await.unwrap();
+        let row = rows.iter().find(|row| Access::recognizes(row)).unwrap();
+        // 2026-12-20 10:00 UTC, and five minutes into the film.
+        let (played, place) = (1_797_760_800_000, 300_000);
+        for (saved, expected) in [
+            (None, Some(place)),
+            (Some(played - 1), Some(place)),
+            (Some(played), None),
+        ] {
+            let found = data.newer_server_position(row, &title.id, &title.id, saved);
+            assert_eq!(found.await, expected, "{saved:?}");
+        }
     }
 
     #[tokio::test]
