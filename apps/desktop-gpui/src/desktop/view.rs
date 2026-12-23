@@ -663,6 +663,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .when_some(super::addons::removal_dialog(a, cx), |r, modal| r.child(modal))
         .when_some(super::streams::overlay(a, window, cx), |r, modal| r.child(modal))
         .children(super::settings::trackers::overlay(a, window, cx))
+        .children(super::settings::controls::overlay(a, window, cx))
         .children(super::rating_sheet::overlay(a, cx))
         .children(super::library_lists::overlay(a, window, cx))
         .when_some(super::resume_launch::overlay(a, player_idle, width, height, cx), |r, prompt| {

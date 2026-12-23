@@ -38,6 +38,7 @@ impl Fields {
                 | Field::MetadataKey
                 | Field::Pin
                 | Field::UsenetSecret
+                | Field::SettingSecret
                 | Field::ServerPassword
                 | Field::ServerUsername
         )

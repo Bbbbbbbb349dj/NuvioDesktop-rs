@@ -34,6 +34,7 @@ impl Player {
             a.stream_page = Default::default();
         }
         a.stream_fetch = streams::status::FetchState::Loading;
+        self.read_external_players(cx);
         let auto = if refresh { None } else { self.begin_auto_choice(&m, &video) };
         self.follow_streams(d, m, video, refresh, auto, cx);
         self.open_kept_link(cx);
@@ -290,6 +291,9 @@ impl Player {
         cx: &mut Context<Self>,
     ) {
         let (position, play_when_ready) = start;
+        let asked = self.app().stream_page.asked.take();
+        // Another source for what already plays here stays here.
+        let may_leave = self.commands.is_none();
         let Some(d) = self.app().data.clone() else { return };
         if row.behavior_hints.clear_keys.is_some() {
             self.app().notice = Some("Protected playback is not available in this frontend yet.".into());
@@ -390,16 +394,22 @@ impl Player {
                             s.episode_number,
                         )
                         .await?;
-                    let tracking = d.watch_playback(&s);
+                    let start = position.unwrap_or(resume.position_ms.unwrap_or_default());
+                    let outside = if may_leave {
+                        d.open_outside(&row, &prepared, &s, start, asked).await
+                    } else {
+                        None
+                    };
+                    let tracking = outside.is_none().then(|| d.watch_playback(&s));
                     let presence_allowed = discord::allowed(&d).unwrap_or(false);
-                    Ok::<_, String>((d, s, resume, prefs, prepared, tracking, presence_allowed))
+                    Ok::<_, String>((d, s, resume, prefs, prepared, (outside, tracking), presence_allowed))
                 }
                 .await;
                 Ok(setup)
             },
             cx,
             move |v, setup, cx| {
-                let (d, s, resume, prefs, prepared, tracking, presence_allowed) = match setup {
+                let (d, s, resume, prefs, prepared, (outside, tracking), presence_allowed) = match setup {
                     Ok(value) => value,
                     Err(error) if automatic => {
                         v.attempt_auto_stream(Some(error), cx);
@@ -412,6 +422,10 @@ impl Player {
                 };
                 if let Some(link) = prepared.link.clone() {
                     d.keep_link(&m, &vid, link);
+                }
+                if let Some(opened) = outside {
+                    v.opened_outside(opened, prepared.usenet, cx);
+                    return;
                 }
                 let auto_stream = if automatic {
                     let Some(run) = v.app().auto_stream.take() else {
@@ -503,7 +517,7 @@ impl Player {
                         _server: prepared.server,
                         writer,
                         sink: tx,
-                        tracking: Some(tracking),
+                        tracking,
                         last: Instant::now(),
                         paused: false,
                     });

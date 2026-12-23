@@ -8,6 +8,7 @@ use nuvio_core::{
 use nuvio_player::{
     languages::{self, audio_option, subtitle_option},
     next_episode::{NextEpisodeThresholdMode, UpNextSettings},
+    skip_intro::{AutoSkipSegmentType, SkipSegmentsSettings},
 };
 use nuvio_storage::profile_setting_key;
 
@@ -56,8 +57,6 @@ pub struct PlaybackPreferences {
     pub subtitle_strip_sdh: bool,
     pub subtitle_use_forced: bool,
     pub subtitle_show_preferred: bool,
-    pub external_local_enabled: bool,
-    pub external_players: Vec<super::external_player::Kind>,
 }
 pub(crate) fn device_caption_languages() -> Vec<String> {
     sys_locale::get_locales()
@@ -74,42 +73,6 @@ impl PlaybackPreferences {
             &device_caption_languages(),
         )
     }
-
-    pub(crate) fn can_filter_captions(&self) -> bool {
-        self.caption_filter_targets()
-            .iter()
-            .any(|target| target != subtitle_option::FORCED)
-    }
-}
-#[derive(Clone)]
-pub enum PlaybackSetting {
-    Decoder(DecoderPriority),
-    PrimaryAudio(&'static str),
-    SecondaryAudio(Option<&'static str>),
-    Subtitle(&'static str),
-    SecondarySubtitle(Option<&'static str>),
-    LoadingOverlay(bool),
-    LoadingStatus(bool),
-    PauseOverlay(bool),
-    ChapterTitle(bool),
-    HoldSpeedEnabled(bool),
-    HoldSpeed(f32),
-    SubtitleStripSdh(bool),
-    SubtitleFontSize(i32),
-    SubtitleBold(bool),
-    SubtitleBottomOffset(i32),
-    SubtitleUseForced(bool),
-    SubtitleShowPreferred(bool),
-    SkipIntro(bool),
-    IntroDbLookup(bool),
-    Chapters(bool),
-    UpNextAuto(bool),
-    StillWatching(bool),
-    StillWatchingThreshold(i32),
-    ExternalLocal(bool),
-    UpNextMode(NextEpisodeThresholdMode),
-    UpNextPercent(f32),
-    UpNextMinutes(f32),
 }
 pub use nuvio_core::badges::StreamBadgePlacement;
 
@@ -191,30 +154,35 @@ impl Data {
     }
 }
 
-const LOADING_OVERLAY: &str = "show_loading_overlay";
-const LOADING_STATUS: &str = "show_player_loading_status";
-const PAUSE_OVERLAY: &str = "pause_overlay_enabled";
-const CHAPTER_TITLE: &str = "chapter_title_enabled";
-const HOLD_ENABLED: &str = "hold_to_speed_enabled";
-const HOLD_VALUE: &str = "hold_to_speed_value";
+pub(crate) const LOADING_OVERLAY: &str = "show_loading_overlay";
+pub(crate) const LOADING_STATUS: &str = "show_player_loading_status";
+pub(crate) const PAUSE_OVERLAY: &str = "pause_overlay_enabled";
+pub(crate) const CHAPTER_TITLE: &str = "chapter_title_enabled";
+pub(crate) const HOLD_ENABLED: &str = "hold_to_speed_enabled";
+pub(crate) const HOLD_VALUE: &str = "hold_to_speed_value";
 
-const AUDIO: &str = "preferred_audio_language";
-const AUDIO_SECONDARY: &str = "secondary_preferred_audio_language";
-const SUBTITLE_STRIP_SDH: &str = "subtitle_strip_sdh";
-const SUBTITLE_USE_FORCED: &str = "subtitle_use_forced_subtitles";
-const SUBTITLE_SHOW_PREFERRED: &str = "subtitle_show_only_preferred_languages";
-const SUBTITLE: &str = "preferred_subtitle_language";
-const SUBTITLE_SECONDARY: &str = "secondary_preferred_subtitle_language";
+pub(crate) const AUDIO: &str = "preferred_audio_language";
+pub(crate) const AUDIO_SECONDARY: &str = "secondary_preferred_audio_language";
+pub(crate) const SUBTITLE_STRIP_SDH: &str = "subtitle_strip_sdh";
+pub(crate) const SUBTITLE_USE_FORCED: &str = "subtitle_use_forced_subtitles";
+pub(crate) const SUBTITLE_SHOW_PREFERRED: &str = "subtitle_show_only_preferred_languages";
+pub(crate) const SUBTITLE: &str = "preferred_subtitle_language";
+pub(crate) const SUBTITLE_SECONDARY: &str = "secondary_preferred_subtitle_language";
 pub(crate) const INTRODB_LOOKUP: &str = "gpui_introdb_public_lookup";
-const SKIP_INTRO: &str = "skip_intro_enabled";
-const CHAPTERS: &str = "android_exo_chapters_enabled";
-const STILL_WATCHING: &str = "still_watching_enabled";
-const STILL_WATCHING_THRESHOLD: &str = "still_watching_episode_threshold";
-const UP_NEXT_AUTO: &str = "stream_auto_play_next_episode_enabled";
-const UP_NEXT_FALLBACK: &str = "stream_auto_play_next_episode_fallback_enabled";
-const UP_NEXT_MODE: &str = "next_episode_threshold_mode";
-const UP_NEXT_PERCENT: &str = "next_episode_threshold_percent_v2";
-const UP_NEXT_MINUTES: &str = "next_episode_threshold_minutes_before_end_v2";
+pub(crate) const SKIP_INTRO: &str = "skip_intro_enabled";
+pub(crate) const AUTO_SKIP: &str = "auto_skip_segment_types";
+/// The switch there was before each kind of segment got its own.
+pub(crate) const AUTO_SKIP_CREDITS: &str = "auto_skip_movie_credits";
+pub(crate) const DECODER: &str = "decoder_priority";
+pub(crate) const CHAPTERS: &str = "android_exo_chapters_enabled";
+pub(crate) const STILL_WATCHING: &str = "still_watching_enabled";
+pub(crate) const STILL_WATCHING_THRESHOLD: &str = "still_watching_episode_threshold";
+pub(crate) const UP_NEXT_AUTO: &str = "stream_auto_play_next_episode_enabled";
+pub(crate) const UP_NEXT_FALLBACK: &str = "stream_auto_play_next_episode_fallback_enabled";
+pub(crate) const UP_NEXT_PRELOAD: &str = "preload_next_episode_sources";
+pub(crate) const UP_NEXT_MODE: &str = "next_episode_threshold_mode";
+pub(crate) const UP_NEXT_PERCENT: &str = "next_episode_threshold_percent_v2";
+pub(crate) const UP_NEXT_MINUTES: &str = "next_episode_threshold_minutes_before_end_v2";
 pub(crate) const HOME_CATALOG: &str = "home_catalog_settings";
 
 fn language(word: &str, options: &[&str]) -> Option<String> {
@@ -225,9 +193,46 @@ fn language(word: &str, options: &[&str]) -> Option<String> {
         languages::normalize_language_code(&v)
     }
 }
-fn secondary_subtitle_language(code: &str) -> Option<String> {
-    languages::normalize_language_code(code)
-        .filter(|value| !SUBTITLE_OPTIONS.contains(&value.as_str()) && value != audio_option::DEFAULT)
+/// `normalizeLanguageCode` of a saved choice; the choices that are not a language stay as they are.
+pub(crate) fn audio_language(code: &str) -> Option<String> {
+    language(code, AUDIO_OPTIONS)
+}
+pub(crate) fn subtitle_language(code: &str) -> Option<String> {
+    language(code, SUBTITLE_OPTIONS)
+}
+/// `autoSkipSegmentTypes`: what is skipped without asking.
+pub(crate) fn auto_skipped(read: impl Fn(&str) -> Option<String>) -> Vec<AutoSkipSegmentType> {
+    match read(AUTO_SKIP) {
+        Some(saved) => SkipSegmentsSettings::decode_auto_skip_csv(Some(&saved)),
+        None if read(AUTO_SKIP_CREDITS).is_some_and(|on| on.trim() == "true") => {
+            vec![AutoSkipSegmentType::MovieCredits]
+        }
+        None => Vec::new(),
+    }
+}
+/// The "Up next" choices, within their limits.
+pub(crate) fn up_next(read: impl Fn(&str) -> Option<String>) -> UpNextSettings {
+    let defaults = UpNextSettings::default();
+    let flag = |key, unset| read(key).and_then(|v| v.trim().parse().ok()).unwrap_or(unset);
+    UpNextSettings {
+        auto_play_next_episode_enabled: flag(UP_NEXT_AUTO, defaults.auto_play_next_episode_enabled),
+        auto_play_next_episode_fallback_enabled: flag(
+            UP_NEXT_FALLBACK,
+            defaults.auto_play_next_episode_fallback_enabled,
+        ),
+        threshold_mode: read(UP_NEXT_MODE)
+            .as_deref()
+            .map(NextEpisodeThresholdMode::parse)
+            .unwrap_or_default(),
+        threshold_percent: number(read(UP_NEXT_PERCENT), defaults.threshold_percent),
+        threshold_minutes_before_end: number(read(UP_NEXT_MINUTES), defaults.threshold_minutes_before_end),
+        still_watching_enabled: flag(STILL_WATCHING, defaults.still_watching_enabled),
+        still_watching_episode_threshold: read(STILL_WATCHING_THRESHOLD)
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(defaults.still_watching_episode_threshold),
+        preload_next_episode_sources: flag(UP_NEXT_PRELOAD, defaults.preload_next_episode_sources),
+    }
+    .clamped()
 }
 const AUDIO_OPTIONS: &[&str] = &[
     audio_option::DEFAULT,
@@ -358,7 +363,6 @@ impl Data {
     }
 
     pub fn native_playback_settings(&self) -> Result<PlaybackPreferences> {
-        let defaults = UpNextSettings::default();
         let flag = |key, fallback| {
             Ok::<_, String>(
                 self.preference(key)?
@@ -366,7 +370,6 @@ impl Data {
                     .unwrap_or(fallback),
             )
         };
-        let allow_external = self.external_players_enabled()?;
         let interface = PlaybackInterface::default();
         Ok(PlaybackPreferences {
             interface: PlaybackInterface {
@@ -377,14 +380,8 @@ impl Data {
                 hold_speed_enabled: flag(HOLD_ENABLED, interface.hold_speed_enabled)?,
                 hold_speed: number(self.preference(HOLD_VALUE)?, interface.hold_speed).clamp(1., 4.),
             },
-            external_local_enabled: allow_external,
-            external_players: if allow_external {
-                super::external_player::available()
-            } else {
-                vec![]
-            },
             decoder_priority: self
-                .preference("decoder_priority")?
+                .preference(DECODER)?
                 .and_then(|v| v.trim().parse().ok())
                 .map(DecoderPriority::from_i32)
                 .unwrap_or_default(),
@@ -398,21 +395,21 @@ impl Data {
             primary_audio: self
                 .preference(AUDIO)?
                 .as_deref()
-                .and_then(|v| language(v, AUDIO_OPTIONS))
+                .and_then(audio_language)
                 .unwrap_or_else(|| audio_option::DEVICE.into()),
             secondary_audio: self
                 .preference(AUDIO_SECONDARY)?
                 .as_deref()
-                .and_then(|v| language(v, AUDIO_OPTIONS)),
+                .and_then(audio_language),
             primary_subtitle: self
                 .preference(SUBTITLE)?
                 .as_deref()
-                .and_then(|v| language(v, SUBTITLE_OPTIONS))
+                .and_then(subtitle_language)
                 .unwrap_or_else(|| subtitle_option::NONE.into()),
             secondary_subtitle: self
                 .preference(SUBTITLE_SECONDARY)?
                 .as_deref()
-                .and_then(secondary_subtitle_language),
+                .and_then(subtitle_language),
             skip_intro: flag(SKIP_INTRO, true)?,
             introdb: flag(INTRODB_LOOKUP, false)?,
             chapters: flag(CHAPTERS, true)?,
@@ -427,137 +424,8 @@ impl Data {
             subtitle_use_forced: flag(SUBTITLE_USE_FORCED, true)?,
             subtitle_show_preferred: flag(SUBTITLE_SHOW_PREFERRED, false)?,
             search_seconds: self.stream_policy()?.timeout_seconds,
-            threshold: UpNextSettings {
-                auto_play_next_episode_enabled: flag(UP_NEXT_AUTO, false)?,
-                auto_play_next_episode_fallback_enabled: flag(UP_NEXT_FALLBACK, true)?,
-
-                threshold_mode: self
-                    .preference(UP_NEXT_MODE)?
-                    .as_deref()
-                    .map(NextEpisodeThresholdMode::parse)
-                    .unwrap_or_default(),
-                threshold_percent: number(self.preference(UP_NEXT_PERCENT)?, defaults.threshold_percent),
-                threshold_minutes_before_end: number(
-                    self.preference(UP_NEXT_MINUTES)?,
-                    defaults.threshold_minutes_before_end,
-                ),
-                still_watching_enabled: flag(STILL_WATCHING, defaults.still_watching_enabled)?,
-                still_watching_episode_threshold: self
-                    .preference(STILL_WATCHING_THRESHOLD)?
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(defaults.still_watching_episode_threshold),
-                preload_next_episode_sources: flag(
-                    "preload_next_episode_sources",
-                    defaults.preload_next_episode_sources,
-                )?,
-            }
-            .clamped(),
+            threshold: up_next(|key| self.preference(key).ok().flatten()),
         })
-    }
-
-    pub fn set_native_playback(&self, change: PlaybackSetting) -> Result<PlaybackPreferences> {
-        let (key, value) = match change {
-            PlaybackSetting::Decoder(d) => ("decoder_priority", Some(d.as_i32().to_string())),
-            PlaybackSetting::PrimaryAudio(x) => (
-                AUDIO,
-                Some(language(x, AUDIO_OPTIONS).ok_or("Unknown language.")?),
-            ),
-            PlaybackSetting::SecondaryAudio(x) => (
-                AUDIO_SECONDARY,
-                x.map(|v| language(v, AUDIO_OPTIONS).ok_or("Unknown language."))
-                    .transpose()?,
-            ),
-            PlaybackSetting::Subtitle(x) => (
-                SUBTITLE,
-                Some(language(x, SUBTITLE_OPTIONS).ok_or("Unknown language.")?),
-            ),
-            PlaybackSetting::SecondarySubtitle(value) => (
-                SUBTITLE_SECONDARY,
-                value
-                    .map(|code| secondary_subtitle_language(code).ok_or("Unknown subtitle language."))
-                    .transpose()?,
-            ),
-            PlaybackSetting::LoadingOverlay(on) => (LOADING_OVERLAY, Some(on.to_string())),
-            PlaybackSetting::LoadingStatus(on) => (LOADING_STATUS, Some(on.to_string())),
-            PlaybackSetting::PauseOverlay(on) => (PAUSE_OVERLAY, Some(on.to_string())),
-            PlaybackSetting::ChapterTitle(on) => (CHAPTER_TITLE, Some(on.to_string())),
-            PlaybackSetting::HoldSpeedEnabled(on) => (HOLD_ENABLED, Some(on.to_string())),
-            PlaybackSetting::HoldSpeed(speed) if HOLD_SPEED_OPTIONS.contains(&speed) => {
-                (HOLD_VALUE, Some(speed.to_string()))
-            }
-            PlaybackSetting::SubtitleFontSize(value) => (
-                nuvio_core::subtitle_style::FONT_SIZE_SP_KEY,
-                Some(
-                    value
-                        .clamp(
-                            nuvio_core::subtitle_style::FONT_SIZE_MIN_SP,
-                            nuvio_core::subtitle_style::FONT_SIZE_MAX_SP,
-                        )
-                        .to_string(),
-                ),
-            ),
-            PlaybackSetting::SubtitleBold(value) => {
-                (nuvio_core::subtitle_style::BOLD_KEY, Some(value.to_string()))
-            }
-            PlaybackSetting::SubtitleBottomOffset(value) => (
-                nuvio_core::subtitle_style::BOTTOM_OFFSET_KEY,
-                Some(
-                    value
-                        .clamp(0, nuvio_core::subtitle_style::BOTTOM_OFFSET_MAX)
-                        .to_string(),
-                ),
-            ),
-            PlaybackSetting::SubtitleStripSdh(x) => (SUBTITLE_STRIP_SDH, Some(x.to_string())),
-            PlaybackSetting::SubtitleUseForced(x) => (SUBTITLE_USE_FORCED, Some(x.to_string())),
-            PlaybackSetting::SubtitleShowPreferred(x) => (SUBTITLE_SHOW_PREFERRED, Some(x.to_string())),
-            PlaybackSetting::IntroDbLookup(x) => (INTRODB_LOOKUP, Some(x.to_string())),
-            PlaybackSetting::SkipIntro(x) => (SKIP_INTRO, Some(x.to_string())),
-            PlaybackSetting::Chapters(x) => (CHAPTERS, Some(x.to_string())),
-            PlaybackSetting::ExternalLocal(on) => (super::external_player::ENABLED_KEY, Some(on.to_string())),
-            PlaybackSetting::StillWatching(on) => (STILL_WATCHING, Some(on.to_string())),
-            PlaybackSetting::StillWatchingThreshold(n) => (
-                STILL_WATCHING_THRESHOLD,
-                Some(
-                    UpNextSettings {
-                        still_watching_episode_threshold: n,
-                        ..Default::default()
-                    }
-                    .clamped()
-                    .still_watching_episode_threshold
-                    .to_string(),
-                ),
-            ),
-            PlaybackSetting::UpNextAuto(on) => (UP_NEXT_AUTO, Some(on.to_string())),
-            PlaybackSetting::UpNextMode(x) => (UP_NEXT_MODE, Some(x.as_str().into())),
-            PlaybackSetting::UpNextPercent(x) if x.is_finite() => (
-                UP_NEXT_PERCENT,
-                Some(
-                    UpNextSettings {
-                        threshold_percent: x,
-                        ..Default::default()
-                    }
-                    .clamped()
-                    .threshold_percent
-                    .to_string(),
-                ),
-            ),
-            PlaybackSetting::UpNextMinutes(x) if x.is_finite() => (
-                UP_NEXT_MINUTES,
-                Some(
-                    UpNextSettings {
-                        threshold_minutes_before_end: x,
-                        ..Default::default()
-                    }
-                    .clamped()
-                    .threshold_minutes_before_end
-                    .to_string(),
-                ),
-            ),
-            PlaybackSetting::HoldSpeed(_) => return Err("Choose a supported hold speed.".into()),
-            _ => return Err("Invalid Up Next duration.".into()),
-        };
-        self.put_preference(key, value.as_deref())?;
-        self.native_playback_settings()
     }
 
     pub fn native_home_settings(&self) -> Result<HomeCatalogSettings> {
@@ -688,12 +556,16 @@ mod tests {
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
         let a = Data::new(db.clone(), 1, 1).unwrap();
         let b = Data::new(db.clone(), 2, 1).unwrap();
-        a.set_native_playback(PlaybackSetting::Decoder(DecoderPriority::Software))
-            .unwrap();
-        let after = a
-            .set_native_playback(PlaybackSetting::PrimaryAudio("eng"))
-            .unwrap();
+        a.set(DECODER, DecoderPriority::Software.as_i32());
+        a.set(AUDIO, "eng");
+        a.set(UP_NEXT_PERCENT, 200.);
+        let after = a.native_playback_settings().unwrap();
         assert_eq!(after.primary_audio, "en");
+        assert_eq!(after.decoder_priority, DecoderPriority::Software);
+        assert!(after.threshold.threshold_percent < 200.);
+        a.set(UP_NEXT_PERCENT, f32::NAN);
+        let after = a.native_playback_settings().unwrap();
+        assert!(after.threshold.threshold_percent.is_finite());
         assert_eq!(
             db.get_setting(&profile_setting_key("decoder_priority", 1))
                 .unwrap()
@@ -704,16 +576,19 @@ mod tests {
             b.native_playback_settings().unwrap().decoder_priority,
             DecoderPriority::Auto
         );
-        let max = a
-            .set_native_playback(PlaybackSetting::UpNextPercent(200.))
-            .unwrap()
-            .threshold
-            .threshold_percent;
-        assert!(max < 200.);
-        assert!(
-            a.set_native_playback(PlaybackSetting::UpNextPercent(f32::NAN))
-                .is_err()
-        );
+    }
+    #[test]
+    fn the_old_credits_switch_counts_until_a_kind_is_chosen() {
+        let saved = |list: Option<&'static str>| {
+            auto_skipped(move |key| match key {
+                AUTO_SKIP => list.map(str::to_owned),
+                AUTO_SKIP_CREDITS => Some("true".into()),
+                _ => None,
+            })
+        };
+        assert_eq!(saved(None), [AutoSkipSegmentType::MovieCredits]);
+        assert_eq!(saved(Some("")), []);
+        assert_eq!(saved(Some("INTRO")).len(), 1);
     }
     #[test]
     fn toggling_catalog_order_does_not_replace_other_supported_home_settings() {

@@ -5,10 +5,21 @@ use gpui::{
     linear_color_stop, linear_gradient, px, rgb, rgba, svg,
 };
 
-pub(super) const SURFACE: u32 = 0x151515;
 pub(super) const TEXT: u32 = 0xf5f7f8;
 pub(super) const TEXT_SECONDARY: u32 = 0xb8bec5;
 pub(super) const MUTED: u32 = 0x969ca3;
+pub(super) const DANGER: u32 = 0xe36a8a;
+/// `--nuvio-font-scale` of the desktop release.
+pub(super) const SCALE: f32 = 1.08;
+
+/// `--nuvio-surface`.
+pub(super) fn surface(a: &Desktop) -> gpui::Rgba {
+    rgb(shell::colors(a).background_elevated.to_rgb_u32())
+}
+/// A text of `size` over `height`, before the desktop's text scale.
+pub(super) fn words(size: f32, height: f32) -> Div {
+    div().text_size(px(size * SCALE)).line_height(px(height * SCALE))
+}
 
 /// The title and its text: titleLarge, and bodyMedium that scrolls past 360 dp.
 pub(super) struct Question {
@@ -79,6 +90,9 @@ impl Button {
 pub(super) struct Choice {
     pub(super) id: String,
     pub(super) label: String,
+    /// Said under the label, when there is something to say.
+    pub(super) about: String,
+    pub(super) leading: Option<AnyElement>,
     pub(super) chosen: bool,
     pub(super) enabled: bool,
     pub(super) one_of_many: bool,
@@ -97,6 +111,12 @@ pub(super) fn choice(
     } else {
         rgba(MUTED << 8 | 97)
     };
+    let about = (!choice.about.is_empty()).then(|| {
+        words(12., 16.)
+            .text_color(rgb(MUTED))
+            .font_weight(FontWeight::NORMAL)
+            .child(choice.about.clone())
+    });
     div()
         .id(ElementId::Name(choice.id.into()))
         .role(if choice.one_of_many {
@@ -105,6 +125,7 @@ pub(super) fn choice(
             Role::CheckBox
         })
         .aria_label(choice.label.clone())
+        .aria_description(choice.about.clone())
         .aria_selected(choice.chosen)
         .flex_none()
         .w_full()
@@ -121,8 +142,8 @@ pub(super) fn choice(
         } else {
             rgba(0xf5f7f80f)
         })
-        .text_size(px(15.))
-        .line_height(px(22.))
+        .text_size(px(15. * SCALE))
+        .line_height(px(22. * SCALE))
         .text_color(ink)
         .when(choice.chosen, |row| row.font_weight(FontWeight::SEMIBOLD))
         .when(choice.enabled, |row| {
@@ -131,7 +152,17 @@ pub(super) fn choice(
                 .cursor_pointer()
                 .on_click(cx.listener(move |v, _, _, cx| run(v, cx)))
         })
-        .child(div().flex_1().min_w_0().child(choice.label))
+        .children(choice.leading)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(div().child(choice.label))
+                .children(about),
+        )
         .when(choice.chosen, |row| {
             let check = svg().path("material:check").size(px(20.));
             row.child(check.text_color(rgb(accent)))
@@ -142,7 +173,7 @@ pub(super) fn choice(
 pub(super) struct Panel {
     pub(super) id: &'static str,
     pub(super) title: SharedString,
-    pub(super) text: AnyElement,
+    pub(super) text: Option<AnyElement>,
     pub(super) body: Option<AnyElement>,
     pub(super) buttons: Vec<Button>,
 }
@@ -164,7 +195,7 @@ where
     let ask = Panel {
         id: question.id,
         title: question.title,
-        text: question.message.into_any_element(),
+        text: Some(question.message.into_any_element()),
         body: None,
         buttons: vec![
             Button::plain(cancel.label, cancel.run),
@@ -179,13 +210,14 @@ pub(super) fn buttons(id: &str, buttons: Vec<Button>, a: &Desktop, cx: &Context<
     let colors = shell::colors(a);
     let ring = rgb(colors.focus_ring.to_rgb_u32());
     let button = |(i, button): (usize, Button)| {
-        let (fill, ink) = match button.look {
-            Look::Plain => (rgba(0xf5f7f814), rgb(TEXT)),
-            Look::Accent => (
-                rgb(colors.secondary.to_rgb_u32()),
-                rgb(colors.on_secondary.to_rgb_u32()),
-            ),
-            Look::Danger => (rgb(0x93000a), rgb(0xffdad6)),
+        let on_accent = rgb(colors.on_secondary.to_rgb_u32());
+        let (fill, faint, ink) = match button.look {
+            Look::Plain => (TEXT << 8 | 20, TEXT << 8 | 8, rgb(TEXT)),
+            Look::Accent => {
+                let accent = colors.secondary.to_rgb_u32() << 8;
+                (accent | 255, accent | 97, on_accent)
+            }
+            Look::Danger => (DANGER << 8 | 255, DANGER << 8 | 97, on_accent),
         };
         let (run, enabled) = (button.run, button.enabled);
         div()
@@ -202,12 +234,11 @@ pub(super) fn buttons(id: &str, buttons: Vec<Button>, a: &Desktop, cx: &Context<
             .rounded(px(16.))
             .border_2()
             .border_color(rgba(0))
-            .bg(fill)
+            .bg(rgba(if enabled { fill } else { faint }))
             .text_color(ink)
-            .text_size(px(14.))
-            .line_height(px(18.))
+            .text_size(px(14. * SCALE))
+            .line_height(px(18. * SCALE))
             .font_weight(FontWeight::SEMIBOLD)
-            .when(!enabled, |button| button.opacity(0.6))
             .when(enabled, |button| {
                 button
                     .tab_index(0)
@@ -215,9 +246,37 @@ pub(super) fn buttons(id: &str, buttons: Vec<Button>, a: &Desktop, cx: &Context<
                     .cursor_pointer()
                     .on_click(cx.listener(move |v, _, window, cx| run(v, window, cx)))
             })
-            .child(div().min_w_0().truncate().child(button.label))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .when(!enabled, |label| label.opacity(0.38))
+                    .child(button.label),
+            )
     };
     div().children(buttons.into_iter().enumerate().map(button))
+}
+
+/// Whether one of the labels is wider than its share of a row of `width` (`DialogButtons.svelte`).
+fn crowded(buttons: &[Button], width: f32, window: &Window) -> bool {
+    const GAP: f32 = 10.;
+    let count = buttons.len().max(1) as f32;
+    let share = (width - GAP * (count - 1.)) / count;
+    let mut font = window.text_style().font();
+    font.weight = FontWeight::SEMIBOLD;
+    buttons.iter().any(|button| {
+        let run = gpui::TextRun {
+            len: button.label.len(),
+            font: font.clone(),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let text = window.text_system();
+        let label = text.shape_line(button.label.clone(), px(14. * SCALE), &[run], None);
+        f32::from(label.width) + 36. > share
+    })
 }
 
 pub(super) fn panel(
@@ -229,27 +288,26 @@ pub(super) fn panel(
     cx: &Context<Player>,
 ) -> Stateful<Div> {
     let width = (f32::from(window.viewport_size().width) - 48.).min(460.);
-    // Two labels fit side by side in the full width; a narrow window stacks them, the
-    // confirming one on top.
-    let narrow = width < 340.;
+    // Labels that do not fit side by side are stacked, the confirming one on top.
     let mut answers = panel.buttons;
-    if narrow {
+    let stacked = crowded(&answers, width - 40., window);
+    if stacked {
         answers.reverse();
     }
-    let buttons = buttons(panel.id, answers, a, cx);
-    let buttons = if narrow {
-        buttons.flex().flex_col()
-    } else {
-        buttons.flex()
-    };
-    let text = div()
-        .id("dialog-message")
-        .max_h(px(360.))
-        .overflow_y_scroll()
-        .text_size(px(14.))
-        .line_height(px(20.))
-        .text_color(rgb(TEXT_SECONDARY))
-        .child(panel.text);
+    let buttons = (!answers.is_empty()).then(|| {
+        let row = buttons(panel.id, answers, a, cx).flex().pt(px(8.)).gap(px(10.));
+        if stacked { row.flex_col() } else { row }
+    });
+    let text = panel.text.map(|text| {
+        div()
+            .id("dialog-message")
+            .max_h(px(360.))
+            .overflow_y_scroll()
+            .text_size(px(14. * SCALE))
+            .line_height(px(20. * SCALE))
+            .text_color(rgb(TEXT_SECONDARY))
+            .child(text)
+    });
     div()
         .id(ElementId::Name(format!("{}-layer", panel.id).into()))
         .absolute()
@@ -289,21 +347,19 @@ pub(super) fn panel(
                         .w_full()
                         .p(px(19.))
                         .rounded(px(27.))
-                        .bg(rgb(SURFACE))
+                        .bg(surface(a))
                         .text_color(rgb(TEXT))
                         .flex()
                         .flex_col()
                         .gap(px(12.))
                         .child(
-                            div()
-                                .text_size(px(18.))
-                                .line_height(px(24.))
+                            words(18., 24.)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(panel.title),
                         )
-                        .child(text)
+                        .children(text)
                         .children(panel.body)
-                        .child(buttons.pt(px(8.)).gap(px(10.))),
+                        .children(buttons),
                 ),
         )
 }

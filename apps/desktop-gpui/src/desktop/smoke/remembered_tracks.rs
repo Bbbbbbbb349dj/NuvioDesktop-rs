@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Panel, services::settings::PlaybackSetting};
+use crate::Panel;
 
 const TITLE: &str = "tt0000001";
 
@@ -202,11 +202,9 @@ fn real_desktop_explicit_embedded_tracks_survive_source_and_profile_reopen() {
     {
         let host = Host::configured(&config, "", "").unwrap();
         let data = rt().block_on(host.select(1, "")).unwrap();
-        data.set_native_playback(PlaybackSetting::PrimaryAudio("en"))
-            .unwrap();
-        data.set_native_playback(PlaybackSetting::Subtitle("en")).unwrap();
-        data.set_native_playback(PlaybackSetting::SubtitleUseForced(false))
-            .unwrap();
+        data.set(crate::services::settings::AUDIO, "en");
+        data.set(crate::services::settings::SUBTITLE, "en");
+        data.set(crate::services::settings::SUBTITLE_USE_FORCED, false);
         rt().block_on(
             data.addons()
                 .install(&data.client, &format!("{}/manifest.json", provider.base), true),

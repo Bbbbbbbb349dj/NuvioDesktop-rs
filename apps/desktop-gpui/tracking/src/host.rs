@@ -26,6 +26,8 @@ pub trait Host: Send + Sync {
     ) -> futures::future::BoxFuture<'static, Result<MetaDetails, String>>;
     /// Something a screen may show has changed. The names are the fallback app's events.
     fn event(&self, name: &str, payload: serde_json::Value);
+    /// Where files go that may be deleted at any time.
+    fn cache_dir(&self) -> Option<std::path::PathBuf>;
 }
 
 /// `ApiState`: the open profile.
@@ -76,7 +78,10 @@ impl ApiState {
         &self.client
     }
     pub(crate) fn addon_list(&self) -> Result<Vec<ManagedAddon>, nuvio_addons::AddonError> {
-        AddonRepository::new(self.database.clone(), self.addon_profile).load()
+        self.repository().load()
+    }
+    pub(crate) fn repository(&self) -> AddonRepository {
+        AddonRepository::new(self.database.clone(), self.addon_profile)
     }
     pub(crate) fn get_setting(&self, key: &str) -> Result<Option<String>, StorageError> {
         self.database.get_setting(&profile_setting_key(key, self.profile))
@@ -171,6 +176,9 @@ impl AppHandle {
             listeners: Arc::default(),
             host,
         }
+    }
+    pub(crate) fn host(&self) -> &dyn Host {
+        &*self.host
     }
     /// Lets the included modules know of something that happened outside them.
     pub(crate) fn tell(&self, event: &str) {
@@ -292,6 +300,9 @@ pub mod async_runtime {
         ) -> std::task::Poll<Self::Output> {
             std::pin::Pin::new(&mut self.0).poll(cx)
         }
+    }
+    pub fn spawn_blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> {
+        JoinHandle(runtime().spawn_blocking(work))
     }
     pub fn spawn<F>(work: F) -> JoinHandle<F::Output>
     where

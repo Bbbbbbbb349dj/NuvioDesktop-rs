@@ -190,6 +190,8 @@ enum Field {
     ServerPassword,
     UsenetValue,
     UsenetSecret,
+    SettingText,
+    SettingSecret,
     SettingsSearch,
     HomeDisplayName,
     CloudLibrarySearch,
@@ -215,6 +217,7 @@ struct Fields {
     server_username: String,
     server_password: String,
     usenet_value: String,
+    setting_value: String,
     theme_color: String,
     settings_search: String,
     home_display_name: String,
@@ -254,6 +257,7 @@ impl Fields {
     fn get(&self, f: Field) -> &str {
         match f {
             Field::UsenetValue | Field::UsenetSecret => &self.usenet_value,
+            Field::SettingText | Field::SettingSecret => &self.setting_value,
             Field::ServerAddress => &self.server_address,
             Field::ServerUsername => &self.server_username,
             Field::ServerPassword => &self.server_password,
@@ -278,6 +282,7 @@ impl Fields {
     fn get_mut(&mut self, f: Field) -> &mut String {
         match f {
             Field::UsenetValue | Field::UsenetSecret => &mut self.usenet_value,
+            Field::SettingText | Field::SettingSecret => &mut self.setting_value,
             Field::ServerAddress => &mut self.server_address,
             Field::ServerUsername => &mut self.server_username,
             Field::ServerPassword => &mut self.server_password,
@@ -321,6 +326,10 @@ pub struct Desktop {
     auto_stream: Option<source_policy::Run>,
     stream_menu: Option<usize>,
     stream_page: streams::PageState,
+    /// The player streams may open in instead of this one.
+    external: services::external_player::Preference,
+    /// Keeps the engine serving what the other player plays.
+    external_lease: Option<services::usenet::Lease>,
     details_menu: bool,
     comments: comments::Comments,
     details: services::details::DetailsState,
@@ -455,6 +464,8 @@ impl Desktop {
             auto_stream: None,
             stream_menu: None,
             stream_page: Default::default(),
+            external: Default::default(),
+            external_lease: None,
             details_menu: false,
             comments: Default::default(),
             preview: Default::default(),
@@ -874,6 +885,10 @@ impl Player {
             cx.stop_propagation();
             return;
         }
+        if key == "escape" && self.close_setting_dialog(window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if key == "escape" && self.close_tracker_dialog(window, cx) {
             cx.stop_propagation();
             return;
@@ -1039,6 +1054,7 @@ impl Player {
                     Field::ServerUsername => self.app().fields.focus_on(Field::ServerPassword),
                     Field::ServerPassword => self.connect_media_server(cx),
                     Field::UsenetValue | Field::UsenetSecret => self.apply_usenet_field(cx),
+                    Field::SettingText | Field::SettingSecret => self.submit_setting(cx),
                     Field::PartyCode | Field::PartyMessage => self.party_submit(cx),
                     Field::PlaybackPartyMessage => {} // Submission is playback-dock scoped.
                     Field::SettingsSearch => settings::submit_search(self, cx),

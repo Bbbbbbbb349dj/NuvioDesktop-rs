@@ -172,11 +172,16 @@ fn menu(a: &Desktop, window: &Window, cx: &Context<Player>) -> Option<Stateful<D
     };
     let row = rows.get(index)?;
     let binding = BoundRow::new(a, meta, video, index, row)?;
-    let mut items: Vec<(&'static str, &'static str, Run)> = vec![(
+    let mut items: Vec<(&'static str, &'static str, Run)> = Vec::new();
+    if let Some(text) = crate::desktop::external_player::menu_text(row, &a.external) {
+        let label = crate::locale::resource(cx, text, "");
+        items.push(("external", label, Player::open_in_other_player));
+    }
+    items.push((
         "copy",
         crate::locale::tr(cx, "streams_copy_link", "Copy stream link"),
         Player::copy_stream_link,
-    )];
+    ));
     if crate::desktop::library::stream_download_offered(row, a) {
         items.push((
             "download",
@@ -214,7 +219,7 @@ fn menu(a: &Desktop, window: &Window, cx: &Context<Player>) -> Option<Stateful<D
         .rounded(px(8.))
         .border_1()
         .border_color(rgba(0x9698a48c))
-        .bg(rgb(dialog::SURFACE))
+        .bg(dialog::surface(a))
         .text_color(rgb(dialog::TEXT))
         .shadow_lg()
         .children(items.into_iter().map(|(id, label, run)| {

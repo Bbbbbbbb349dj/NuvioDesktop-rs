@@ -404,8 +404,8 @@ fn lists(picker: &Picker, a: &Desktop, window: &Window, cx: &Context<Player>) ->
     let muted = rgb(dialog::MUTED);
     let line = |size: f32, height: f32| {
         div()
-            .text_size(px(size))
-            .line_height(px(height))
+            .text_size(px(size * dialog::SCALE))
+            .line_height(px(height * dialog::SCALE))
             .text_color(muted)
     };
     let groups = groups(&picker.tabs);
@@ -437,6 +437,8 @@ fn lists(picker: &Picker, a: &Desktop, window: &Window, cx: &Context<Player>) ->
                 let option = dialog::Choice {
                     id: format!("list-{key}"),
                     label: list_title(&key, &tab.title, cx),
+                    about: String::new(),
+                    leading: None,
                     chosen: picker.chosen.get(&key) == Some(&true),
                     enabled: !picker.pending,
                     one_of_many: tab.selection_group.is_some(),
@@ -468,13 +470,15 @@ fn lists(picker: &Picker, a: &Desktop, window: &Window, cx: &Context<Player>) ->
     let panel = dialog::Panel {
         id: "library-lists",
         title: picker.item.name.clone().into(),
-        text: div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(line(14., 20.).child(subtitle))
-            .children(error)
-            .into_any_element(),
+        text: Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(line(14., 20.).child(subtitle))
+                .children(error)
+                .into_any_element(),
+        ),
         body: Some(body),
         buttons: vec![
             dialog::Button::plain(tr(cx, "action_cancel", "Cancel"), close).enabled(!picker.pending),
@@ -512,7 +516,7 @@ fn question(removal: &Removal, a: &Desktop, window: &Window, cx: &Context<Player
     let panel = dialog::Panel {
         id: "library-removal",
         title: title.into(),
-        text: message.into_any_element(),
+        text: Some(message.into_any_element()),
         body: None,
         buttons: vec![
             dialog::Button::plain(tr(cx, "action_cancel", "Cancel"), close).enabled(!removal.busy),

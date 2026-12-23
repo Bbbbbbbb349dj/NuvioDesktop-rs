@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::settings::{INTRODB_LOOKUP, PlaybackSetting};
+use crate::services::settings::{CHAPTERS, SKIP_INTRO};
 
 #[test]
 #[ignore = "real native skip click, generated media and loopback IntroDB"]
@@ -44,8 +44,8 @@ fn real_desktop_introdb_catalog_skip() {
     let data = rt()
         .block_on(Host::configured(&root, "", "").unwrap().select(1, ""))
         .unwrap();
-    data.set_native_playback(PlaybackSetting::Chapters(false))
-        .unwrap();
+    data.set(CHAPTERS, false);
+    data.set(SKIP_INTRO, false);
     assert!(!data.introdb_allowed().unwrap());
     let mut app = HeadlessAppContext::with_platform(
         gpui_platform::current_platform(true).text_system(),
@@ -119,11 +119,10 @@ fn real_desktop_introdb_catalog_skip() {
     assert!(!action(&mut app, win, |p, cx| p
         .playback_prompts(24., 172., 1024., cx)
         .is_some()));
-    data.set_native_playback(PlaybackSetting::IntroDbLookup(true))
-        .unwrap();
+    data.set(SKIP_INTRO, true);
     assert!(
         data.db
-            .get_setting(&nuvio_storage::profile_setting_key(INTRODB_LOOKUP, 2))
+            .get_setting(&nuvio_storage::profile_setting_key(SKIP_INTRO, 2))
             .unwrap()
             .is_none()
     );

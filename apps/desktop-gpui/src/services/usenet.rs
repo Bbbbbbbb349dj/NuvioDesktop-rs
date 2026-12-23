@@ -341,6 +341,11 @@ impl Data {
         Ok(())
     }
 
+    /// Built-in Usenet is there and switched on, so it can offer streams.
+    pub(crate) fn usenet_streams(&self) -> bool {
+        self.engines.usenet.installed() && self.usenet_profile_config().is_ok_and(|config| config.enabled)
+    }
+
     /// `UsenetStreamSource.create`: the search for this title, or `None` when built-in Usenet is
     /// off, incomplete or cannot search it.
     pub(super) fn usenet_stream_target(&self, m: &MetaDetails, video: &str) -> Option<StreamTarget> {

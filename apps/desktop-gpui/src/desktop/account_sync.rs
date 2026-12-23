@@ -92,6 +92,15 @@ impl Player {
         });
         cx.spawn(async move |this, cx| {
             while let Some(event) = events.recv().await {
+                if let Event::Step(step) = event {
+                    let _ = this.update(cx, |v, cx| {
+                        if let Some(a) = v.desktop.as_mut() {
+                            a.stream_page.step = step;
+                            cx.notify();
+                        }
+                    });
+                    continue;
+                }
                 cx.background_executor().timer(SETTLE).await;
                 let mut news = vec![event];
                 while let Ok(more) = events.try_recv() {
@@ -121,7 +130,7 @@ impl Player {
         for event in news {
             match event {
                 Event::Changed(more) => changed = changed.and(*more),
-                Event::Accounts | Event::Ratings => {}
+                Event::Accounts | Event::Ratings | Event::Step(_) => {}
             }
         }
         if changed.library

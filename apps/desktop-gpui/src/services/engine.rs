@@ -32,6 +32,10 @@ impl EngineAccess {
     pub fn torrent_available(&self) -> bool {
         self.library.is_some()
     }
+    /// The profile's choice, which is stored by who changes it.
+    pub(crate) fn allow_torrents(&mut self, allow: bool) {
+        self.enabled = allow;
+    }
     pub fn torrent_enabled(&self) -> bool {
         self.enabled && self.torrent_available()
     }

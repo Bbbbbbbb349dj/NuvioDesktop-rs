@@ -349,8 +349,8 @@ fn stack(gap: f32) -> Div {
 }
 fn line(size: f32, height: f32, text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(size))
-        .line_height(px(height))
+        .text_size(px(size * dialog::SCALE))
+        .line_height(px(height * dialog::SCALE))
         .child(text.into())
 }
 fn strong(title: impl Into<SharedString>) -> Div {
@@ -409,8 +409,8 @@ fn pill(
         .border_color(edge)
         .bg(fill)
         .text_color(ink)
-        .text_size(px(14.))
-        .line_height(px(18.))
+        .text_size(px(14. * dialog::SCALE))
+        .line_height(px(18. * dialog::SCALE))
         .font_weight(FontWeight::SEMIBOLD)
         .map(|s| pressable(s, enabled, run, cx))
         .when(!enabled, |s| s.opacity(0.6))
@@ -440,8 +440,8 @@ fn footer(links: Vec<Link>, cx: &Context<Player>) -> Div {
             .px(px(2.))
             .py(px(10.))
             .rounded(px(6.))
-            .text_size(px(12.))
-            .line_height(px(14.))
+            .text_size(px(12. * dialog::SCALE))
+            .line_height(px(14. * dialog::SCALE))
             .font_weight(FontWeight::SEMIBOLD)
             .when(!alone, |s| {
                 let s = s.flex_1().flex_grow(share);
@@ -1189,7 +1189,7 @@ pub(in crate::desktop) fn overlay(
     let panel = dialog::Panel {
         id: "tracking-dialog",
         title: title.into(),
-        text: stack(10.).children(texts).into_any_element(),
+        text: Some(stack(10.).children(texts).into_any_element()),
         body: body.map(IntoElement::into_any_element),
         buttons,
     };

@@ -492,7 +492,10 @@ fn subtitle_delay_ms(session: &MpvSession) -> i32 {
 struct CaptionStyles {
     look: CaptionLook,
     strip_sdh: bool,
+    /// The last font of the user that was asked for, with the folder mpv reads it from.
+    font: std::cell::RefCell<Option<(String, PreparedFont)>>,
 }
+type PreparedFont = Option<(String, tempfile::TempDir)>;
 impl TrackPreferences {
     fn new(
         audio: String,
@@ -541,6 +544,7 @@ impl TrackPreferences {
                 ass: prefs.ass_subtitle_style,
             },
             strip_sdh: prefs.subtitle_strip_sdh,
+            font: Default::default(),
         });
         tracks
     }
@@ -583,8 +587,17 @@ impl TrackPreferences {
     fn style(&self, session: &MpvSession, ass: bool) {
         let Some(style) = &self.style else { return };
         let configured = if ass { &style.look.ass } else { &style.look.plain };
-        let (mut paint, appearance) = nuvio_core::subtitle_style::mpv_style(configured);
+        let (mut paint, mut appearance) = nuvio_core::subtitle_style::mpv_style(configured);
         paint.strip_sdh = style.strip_sdh;
+        let id = &configured.appearance.font_id;
+        let mut font = style.font.borrow_mut();
+        if font.as_ref().is_none_or(|(kept, _)| kept != id) {
+            *font = Some((id.clone(), crate::services::subtitle_fonts::prepare(id)));
+        }
+        if let Some((_, Some((family, folder)))) = font.as_ref() {
+            appearance.font.clone_from(family);
+            appearance.fonts_dir = folder.path().to_string_lossy().into_owned();
+        }
         session.apply_subtitle_appearance(&appearance);
         session.apply_subtitle_style(&paint);
     }
@@ -1343,7 +1356,6 @@ mod tests {
     #[test]
     #[ignore = "requires libmpv and generated local media from tools/test-playback.sh"]
     fn real_profile_strip_sdh_keeps_dialogue() {
-        use crate::services::settings::PlaybackSetting;
         let clip = std::env::var("NUVIO_TEST_CLIP").unwrap();
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
         let data = crate::services::library::test_profile_data(db, 1).unwrap();
@@ -1361,9 +1373,8 @@ mod tests {
             .extra_options
             .extend([("vo".into(), "null".into()), ("ao".into(), "null".into())]);
         for strip in [false, true] {
-            let prefs = data
-                .set_native_playback(PlaybackSetting::SubtitleStripSdh(strip))
-                .unwrap();
+            data.set(crate::services::settings::SUBTITLE_STRIP_SDH, strip);
+            let prefs = data.native_playback_settings().unwrap();
             let tracks = TrackPreferences::from_profile(prefs);
             let session = MpvSession::start(api, None, &cfg, &options).unwrap();
             tracks.style(&session, false);
@@ -1396,18 +1407,14 @@ mod tests {
     #[test]
     #[ignore = "requires libmpv and generated local media from tools/test-playback.sh"]
     fn real_profile_plain_subtitle_rendering_controls() {
-        use crate::services::settings::PlaybackSetting;
         let clip = std::env::var("NUVIO_TEST_CLIP").unwrap();
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
         let data = crate::services::library::test_profile_data(db.clone(), 1).unwrap();
         let sibling = crate::services::library::test_profile_data(db, 2).unwrap();
-        data.set_native_playback(PlaybackSetting::SubtitleFontSize(28))
-            .unwrap();
-        data.set_native_playback(PlaybackSetting::SubtitleBold(true))
-            .unwrap();
-        let prefs = data
-            .set_native_playback(PlaybackSetting::SubtitleBottomOffset(60))
-            .unwrap();
+        data.set(nuvio_core::subtitle_style::FONT_SIZE_SP_KEY, 28);
+        data.set(nuvio_core::subtitle_style::BOLD_KEY, true);
+        data.set(nuvio_core::subtitle_style::BOTTOM_OFFSET_KEY, 60);
+        let prefs = data.native_playback_settings().unwrap();
         let unrelated = sibling.native_playback_settings().unwrap();
         assert_eq!(
             (

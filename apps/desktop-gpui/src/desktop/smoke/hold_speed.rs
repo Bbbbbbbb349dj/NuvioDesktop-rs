@@ -1,5 +1,5 @@
 use super::*;
-use crate::{player::Command, services::settings::PlaybackSetting};
+use crate::player::Command;
 use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
 
 #[test]
@@ -11,9 +11,8 @@ fn real_desktop_hold_to_speed_restores_manual_rate_after_release_and_drag() {
     let clip = base.join("clip.mp4");
     let host = Host::configured(&root, "", "").unwrap();
     let data = rt().block_on(host.select(1, "")).unwrap();
-    data.set_native_playback(PlaybackSetting::HoldSpeedEnabled(true))
-        .unwrap();
-    data.set_native_playback(PlaybackSetting::HoldSpeed(2.5)).unwrap();
+    data.set(crate::services::settings::HOLD_ENABLED, true);
+    data.set(crate::services::settings::HOLD_VALUE, 2.5);
     let mut app = HeadlessAppContext::with_platform(
         gpui_platform::current_platform(true).text_system(),
         Arc::new(crate::assets::Assets),

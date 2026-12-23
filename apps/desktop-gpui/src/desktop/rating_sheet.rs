@@ -315,7 +315,7 @@ pub(super) fn overlay(a: &Desktop, cx: &Context<Player>) -> Option<Stateful<Div>
     }
     let palette = shell::colors(a);
     let accent = palette.secondary.to_rgb_u32();
-    let line = |size: f32, height: f32| div().text_size(px(size)).line_height(px(height));
+    let line = dialog::words;
     let muted = rgb(dialog::MUTED);
     let score = div()
         .flex()
@@ -413,7 +413,7 @@ pub(super) fn overlay(a: &Desktop, cx: &Context<Player>) -> Option<Stateful<Div>
             div()
                 .w_full()
                 .rounded(px(27.))
-                .bg(rgb(dialog::SURFACE))
+                .bg(dialog::surface(a))
                 .text_color(rgb(TEXT))
                 .flex()
                 .flex_col()

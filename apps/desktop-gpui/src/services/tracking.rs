@@ -20,6 +20,8 @@ pub(crate) enum Event {
     Accounts,
     /// The user's own ratings are different.
     Ratings,
+    /// What another player waits for before it opens a stream.
+    Step(Option<&'static str>),
 }
 
 type Listener = Arc<Mutex<Option<UnboundedSender<Event>>>>;
@@ -54,8 +56,20 @@ impl Host for Bridge {
             let _ = listener.send(event);
         }
     }
+    fn cache_dir(&self) -> Option<std::path::PathBuf> {
+        let cache = dirs::cache_dir()?;
+        Some(nuvio_core::paths::app_dir(
+            &cache,
+            nuvio_core::paths::HostOs::current(),
+        ))
+    }
 }
 
+const STEPS: [&str; 3] = [
+    "streams_loading_subtitles",
+    "player_external_loading_subtitles",
+    "player_external_downloading_subtitles",
+];
 fn event(name: &str, payload: &serde_json::Value) -> Option<Event> {
     let flag = |name: &str| payload.get(name).and_then(serde_json::Value::as_bool) == Some(true);
     let none = Pulled::default();
@@ -73,6 +87,12 @@ fn event(name: &str, payload: &serde_json::Value) -> Option<Event> {
             return Some(Event::Accounts);
         }
         "tracking-ratings" => return Some(Event::Ratings),
+        "external-player-overlay" => {
+            let step = payload
+                .as_str()
+                .and_then(|step| STEPS.into_iter().find(|known| *known == step));
+            return Some(Event::Step(step));
+        }
         _ => return None,
     };
     (changed != none).then_some(Event::Changed(changed))

@@ -353,7 +353,7 @@ mod tests {
     use super::*;
     #[test]
     fn preferred_addon_filter_is_profile_scoped_and_keeps_unknown() {
-        use crate::services::settings::PlaybackSetting;
+        use crate::services::settings as keys;
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
         let primary = crate::services::library::test_profile_data(db.clone(), 1).unwrap();
         let other = crate::services::library::test_profile_data(db, 2).unwrap();
@@ -371,32 +371,25 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let updated = primary
-            .set_native_playback(PlaybackSetting::SubtitleShowPreferred(true))
-            .unwrap();
-        assert!(!updated.can_filter_captions());
+        primary.set(keys::SUBTITLE_SHOW_PREFERRED, true);
+        let updated = primary.native_playback_settings().unwrap();
+        assert!(updated.caption_filter_targets().is_empty());
         assert_eq!(preferred_choices(&primary, fixture()).len(), 3);
-        let updated = primary
-            .set_native_playback(PlaybackSetting::SecondarySubtitle(Some("en")))
-            .unwrap();
-        assert!(updated.can_filter_captions()); // Off still allows a secondary list filter, not startup captions.
+        primary.set(keys::SUBTITLE_SECONDARY, "en");
+        let updated = primary.native_playback_settings().unwrap();
+        assert_eq!(updated.caption_filter_targets(), ["en"]); // Off still allows a secondary list filter, not startup captions.
         let visible = preferred_choices(&primary, fixture());
         assert_eq!(
             visible.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
             ["eng", "und"]
         );
         assert_eq!(preferred_choices(&other, fixture()).len(), 3);
-        let changed = primary
-            .set_native_playback(PlaybackSetting::SubtitleStripSdh(true))
-            .unwrap();
+        primary.set(keys::SUBTITLE_STRIP_SDH, true);
+        let changed = primary.native_playback_settings().unwrap();
         assert!(changed.subtitle_strip_sdh);
         assert!(changed.subtitle_use_forced);
-        assert!(
-            !primary
-                .set_native_playback(PlaybackSetting::SubtitleUseForced(false))
-                .unwrap()
-                .subtitle_use_forced
-        );
+        primary.set(keys::SUBTITLE_USE_FORCED, false);
+        assert!(!primary.native_playback_settings().unwrap().subtitle_use_forced);
         assert!(!other.native_playback_settings().unwrap().subtitle_strip_sdh);
     }
     #[test]

@@ -92,6 +92,10 @@ pub(super) struct PageState {
     pub(super) playing: Option<StreamItem>,
     /// Playback started by itself, so Back from it does not stop at the list.
     replaced: bool,
+    /// The player the next stream was asked to open in.
+    pub(super) asked: Option<services::external_player::Which>,
+    /// What another player waits for.
+    pub(super) step: Option<&'static str>,
 }
 impl PageState {
     pub(super) fn waiting_for_consent(&self) -> bool {
@@ -187,6 +191,9 @@ impl Opening {
 /// `streamLoadingMessage`: the screen covers the list while a match is looked for or prepared.
 fn opening_message(a: &Desktop) -> Option<(&'static str, &'static str)> {
     let preparing = ("player_loading_preparing", "Preparing stream…");
+    if let Some(step) = a.stream_page.step.filter(|_| a.loading) {
+        return Some((step, "Loading subtitles from addons…"));
+    }
     match (a.stream_opening.filter(|_| a.loading), &a.auto_stream) {
         (Some(Opening::Debrid), _) => Some(("debrid_resolving_stream", "Resolving debrid stream")),
         (Some(Opening::Usenet), _) => Some(("usenet_opening", "Opening Usenet stream…")),

@@ -24,52 +24,11 @@ use std::{sync::Arc, time::Duration};
 const UNLIMITED: i32 = i32::MAX;
 const UNLIMITED_FALLBACK: Duration = Duration::from_secs(60);
 
-pub const PRESETS: [(&str, &str); 4] = [
-    ("4K", r"(2160p|4k)"),
-    ("1080p", r"(1080p|full\s*hd)"),
-    ("720p", r"(720p|webrip|web-dl)"),
-    ("English", r"(\beng\b|english)"),
-];
-
-#[derive(Clone, Copy)]
-pub enum Change {
-    Manual,
-    First,
-    Preset(&'static str),
-    Scope(Scope),
-    Fallback(bool),
-}
-
 impl Data {
     pub fn stream_policy(&self) -> Result<Settings> {
         // Loss of the database or malformed values must never opt anybody into autoplay.
         self.preference(keys::MODE)?;
         Ok(Settings::load(|key| self.preference(key).ok().flatten()).0)
-    }
-
-    pub fn set_stream_policy(&self, change: Change) -> Result<Settings> {
-        let current = self.stream_policy()?;
-        let mut next = current.clone();
-        match change {
-            Change::Manual => next.mode = Mode::Manual,
-            Change::First => next.mode = Mode::FirstStream,
-            Change::Preset(pattern) => {
-                if !PRESETS.iter().any(|(_, known)| *known == pattern) {
-                    return Err("Unknown stream match preset.".into());
-                }
-                // Persist the validated pattern before opting into the rule.
-                next.regex = pattern.into();
-                next.mode = Mode::RegexMatch;
-            }
-            Change::Scope(scope) => next.source = scope,
-            Change::Fallback(enabled) => next.fallback_on_failure = enabled,
-        }
-        let mut writes = next.writes(&current);
-        writes.sort_by_key(|(key, _)| *key == keys::MODE);
-        for (key, value) in writes {
-            self.put_preference(key, Some(&value))?;
-        }
-        self.stream_policy()
     }
 
     /// The choice to make for a title about to be searched, or `None` when the user picks. A
@@ -536,7 +495,7 @@ mod tests {
         let rule = |source| {
             policy(|settings| {
                 settings.mode = Mode::RegexMatch;
-                settings.regex = PRESETS[1].1.into();
+                settings.regex = r"(1080p|full\s*hd)".into();
                 settings.source = source;
             })
         };
@@ -554,7 +513,7 @@ mod tests {
         ]);
         let none = policy(|settings| {
             settings.mode = Mode::RegexMatch;
-            settings.regex = PRESETS[0].1.into();
+            settings.regex = "(2160p|4k)".into();
         });
         assert_eq!(none.on_results(&sources(false)), Choice::List);
     }

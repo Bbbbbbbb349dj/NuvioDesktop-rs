@@ -162,6 +162,19 @@ pub(super) fn sorted(mut streams: Vec<StreamItem>) -> Vec<StreamItem> {
 impl Data {
     /// The enabled providers for a media type, with the code they were installed with.
     pub(super) fn plugin_groups(&self, kind: &str) -> Result<Vec<Group>> {
+        Ok(self
+            .plugins()?
+            .map_or_else(Vec::new, |state| groups(&state, kind)))
+    }
+
+    /// The providers the user enabled, by name.
+    pub(crate) fn enabled_plugin_names(&self) -> Vec<String> {
+        let scrapers = self.plugins().ok().flatten().map(|state| state.scrapers);
+        let enabled = scrapers.into_iter().flatten().filter(|scraper| scraper.enabled);
+        enabled.map(|scraper| scraper.name).collect()
+    }
+
+    fn plugins(&self) -> Result<Option<PluginsUiState>> {
         let owner = self.plugin_profile;
         let Some(stored) = self
             .db
@@ -169,12 +182,12 @@ impl Data {
             .map_err(err)?
             .and_then(|raw| serde_json::from_str::<StoredPluginsState>(raw.trim()).ok())
         else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         let (state, _) = PluginsUiState::restore(Some(stored), |scraper| {
             self.db.get_setting(&code_key(owner, scraper)).ok().flatten()
         });
-        Ok(groups(&state, kind))
+        Ok(Some(state))
     }
 
     /// `PluginRepository.executeScraper`: one provider's results for a title or episode.

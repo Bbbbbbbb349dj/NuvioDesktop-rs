@@ -1,4 +1,4 @@
-//! Trakt, Simkl and MDBList for the native app.
+//! Trakt, Simkl, MDBList and external players for the native app.
 //!
 //! The modules marked `#[path]` are the fallback desktop app's own files, compiled here as they
 //! are. Both apps follow the same rules that way, and a fix there reaches the native app with the
@@ -6,7 +6,13 @@
 //! profile, its shared state, events and background tasks.
 #![allow(dead_code, unused_imports, clippy::all)]
 // The included files say `tauri::` for what `host.rs` provides.
+#[cfg(target_os = "linux")]
+extern crate self as gtk;
+extern crate self as nuvio_platform;
+extern crate self as rfd;
 extern crate self as tauri;
+#[cfg(target_os = "linux")]
+pub use {gio, glib};
 
 mod host;
 pub use host::{AppHandle, Emitter, Event, Host, Listener, Manager, State, async_runtime};
@@ -26,12 +32,14 @@ macro_rules! fallback {
     };
 }
 fallback! {
+    external_player "../../../desktop/src-tauri/src/external_player.rs",
     library_membership "../../../desktop/src-tauri/src/library_membership.rs",
     library_status "../../../desktop/src-tauri/src/library_status.rs",
     mdblist "../../../desktop/src-tauri/src/mdblist.rs",
     mdblist_library "../../../desktop/src-tauri/src/mdblist_library.rs",
     mdblist_ratings "../../../desktop/src-tauri/src/mdblist_ratings.rs",
     mdblist_tracking "../../../desktop/src-tauri/src/mdblist_tracking.rs",
+    media_roots "../../../desktop/src-tauri/src/media_roots.rs",
     related "../../../desktop/src-tauri/src/related.rs",
     shuffle "../../../desktop/src-tauri/src/shuffle.rs",
     simkl "../../../desktop/src-tauri/src/simkl.rs",
@@ -72,6 +80,24 @@ pub(crate) mod api {
     /// `LibraryRemovalConfirmationRequiredException`, as `api.rs` marks it.
     pub const REMOVAL_CONFIRMATION_REQUIRED: &str = "removal-confirmation-required:";
 
+    /// The languages subtitles are wanted in.
+    pub(crate) struct SubtitleSettings {
+        pub preferred_language: String,
+        pub secondary_language: Option<String>,
+    }
+    pub(crate) fn load_subtitle_settings(state: &ApiState) -> Result<SubtitleSettings, String> {
+        let read = |key: &str| {
+            let saved = state.get_setting(key).map_err(|error| error.to_string())?;
+            let normal = nuvio_player::languages::normalize_language_code;
+            Ok::<_, String>(saved.as_deref().and_then(normal))
+        };
+        let none = nuvio_player::languages::subtitle_option::NONE;
+        Ok(SubtitleSettings {
+            preferred_language: read("preferred_subtitle_language")?.unwrap_or_else(|| none.into()),
+            secondary_language: read("secondary_preferred_subtitle_language")?,
+        })
+    }
+
     pub async fn fetch_meta(state: &ApiState, kind: &str, id: &str) -> Result<MetaDetails, String> {
         state.host.details(kind.to_owned(), id.to_owned()).await
     }
@@ -101,6 +127,84 @@ pub(crate) mod api {
             .database()
             .load_library(state.profile())
             .map_err(|error| error.to_string())
+    }
+}
+
+/// Only what decides whether an external player can open what is playing.
+pub mod player_host {
+    pub struct PlayerOpenRequest {
+        pub source: String,
+        pub source_audio_url: Option<String>,
+        pub headers: Vec<(String, String)>,
+        pub stream: Option<nuvio_core::streams::StreamItem>,
+        pub progress: Option<nuvio_trackers::WatchProgressPlaybackSession>,
+        pub behavior_hints: nuvio_core::streams::StreamBehaviorHints,
+        pub torrent: Option<()>,
+    }
+}
+
+pub(crate) mod stream_auto_play {
+    use nuvio_core::stream_auto_play::cache;
+
+    /// `BingeGroupCacheRepository.save`.
+    pub(crate) fn save_binge_group(
+        state: &crate::api::ApiState,
+        content_id: &str,
+        binge_group: &str,
+        filename: Option<&str>,
+        info_hash: Option<&str>,
+    ) {
+        let [group_key, filename_key, info_hash_key] = cache::binge_group_keys(content_id);
+        let _ = state.set_setting(&group_key, binge_group);
+        for (key, value) in [(filename_key, filename), (info_hash_key, info_hash)] {
+            let _ = match value.filter(|value| !value.trim().is_empty()) {
+                Some(value) => state.set_setting(&key, value),
+                None => state.remove_setting(&key),
+            };
+        }
+    }
+}
+
+pub(crate) mod downloads {
+    /// The native app keeps no subtitles next to its downloads.
+    pub(crate) fn local_subtitles_for_uri(_: &str) -> Vec<nuvio_core::streams::StreamSubtitle> {
+        Vec::new()
+    }
+}
+
+/// The languages of the device, `nuvio-platform`'s function of that name.
+pub fn device_language_tags() -> Vec<String> {
+    sys_locale::get_locales().take(16).collect()
+}
+
+/// `local_data_subdir`: what may be deleted at any time.
+pub(crate) fn local_data_subdir(app: &AppHandle, name: &str) -> Option<std::path::PathBuf> {
+    app.host().cache_dir().map(|dir| dir.join(name))
+}
+
+/// The native app asks for the file itself and leaves it here, for the included module that would
+/// ask with `rfd`.
+#[derive(Clone, Default)]
+pub struct FileDialog;
+static PICKED: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+pub fn picked(file: std::path::PathBuf) {
+    *PICKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(file);
+}
+impl FileDialog {
+    pub fn new() -> Self {
+        Self
+    }
+    pub fn add_filter(self, _: &str, _: &[&str]) -> Self {
+        self
+    }
+    pub fn pick_file(&self) -> Option<std::path::PathBuf> {
+        PICKED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+    pub fn pick_folder(&self) -> Option<std::path::PathBuf> {
+        None
     }
 }
 
@@ -138,7 +242,16 @@ pub(crate) mod servers {
 /// Addons that ask for playback and library events are served by the native app
 /// (`services/library_events.rs`).
 pub(crate) mod addon_events {
-    use nuvio_addons::events::AddonLibraryAction;
+    use nuvio_addons::events::{AddonLibraryAction, AddonPlayerAction};
+    pub(crate) fn dispatch_player(
+        _: &crate::AppHandle,
+        _: &str,
+        _: &str,
+        _: AddonPlayerAction,
+        _: i64,
+        _: i64,
+    ) {
+    }
     pub(crate) fn dispatch_library(_: &crate::AppHandle, _: &str, _: &str, _: AddonLibraryAction) {}
     pub(crate) fn dispatch_library_videos(
         _: &crate::AppHandle,

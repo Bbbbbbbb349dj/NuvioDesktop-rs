@@ -16,6 +16,8 @@ impl Inputs {
             Field::ServerPassword,
             Field::UsenetValue,
             Field::UsenetSecret,
+            Field::SettingText,
+            Field::SettingSecret,
             Field::SettingsSearch,
             Field::HomeDisplayName,
             Field::CloudLibrarySearch,

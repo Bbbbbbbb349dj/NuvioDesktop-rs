@@ -6,28 +6,33 @@ use super::{
 };
 use crate::services::{
     Catalog,
+    setting_values::Values,
     settings::{
-        self as service, HomeSetting, PlaybackPreferences, PlaybackSetting, StreamAppearance,
-        StreamAppearanceChange, StreamBadgePlacement,
+        self as service, HomeSetting, StreamAppearance, StreamAppearanceChange, StreamBadgePlacement,
     },
-    stream_policy::{self, Change as SourceChange, Mode as SourceMode, Scope as SourceScope},
+    stream_policy::{Mode as SourceMode, Scope as SourceScope},
 };
 use gpui::{Div, ElementId, FocusHandle, FontWeight, Role, SharedString, Stateful, div, px, rgb};
 use nuvio_core::{DecoderPriority, home_catalog::HomeCatalogSettings};
-use nuvio_player::next_episode::{self, NextEpisodeThresholdMode};
+use nuvio_player::next_episode::NextEpisodeThresholdMode;
 use nuvio_sync::User;
 use std::cell::OnceCell;
 
 #[path = "attributions.rs"]
 mod attributions;
+mod captions;
 mod catalogs;
+pub(super) mod controls;
 mod labels;
 #[path = "membership.rs"]
 mod membership;
 #[path = "meta_layout.rs"]
 mod meta_layout;
+mod outside;
+mod playback;
 #[path = "release_check.rs"]
 mod release_check;
+mod saved;
 pub(super) mod trackers;
 
 #[path = "plugin_inventory.rs"]
@@ -41,12 +46,20 @@ pub(super) struct Screen {
     installed_plugins: Option<crate::services::plugin_inventory::Inventory>,
     plugin_confirmation: Option<plugin_inventory::Confirmation>,
     pub(super) plugin_preview: plugin_inventory::preview::Ui,
-    playback: Option<PlaybackPreferences>,
-    stream_policy: Option<stream_policy::Settings>,
     pub(super) stream_appearance: Option<StreamAppearance>,
     storage: Option<service::Diagnostics>,
     discord_allowed: Option<bool>,
     pub(super) trackers: trackers::Ui,
+    pub(super) controls: controls::Ui,
+    values: Option<Values>,
+    /// How many changes were made to them.
+    changes: u64,
+    /// The last change that is being saved. The next one waits for it.
+    saving: Option<tokio::task::JoinHandle<()>>,
+    /// A dialog waits for an answer from outside.
+    asking: bool,
+    text_error: String,
+    lists: playback::Lists,
     home: Option<HomeSettingsView>,
     catalogs: Option<crate::services::catalog_settings::Snapshot>,
     catalog_writer: Option<catalogs::WriteLane>,
@@ -58,14 +71,6 @@ pub(super) struct Screen {
     continue_prefs: Option<nuvio_trackers::preferences::ContinueWatchingPreferences>,
     account: Option<(User, bool)>,
     pub(super) membership: crate::services::membership::Summary,
-    languages: Option<LanguageField>,
-    playback_picker: Option<PlaybackPicker>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PlaybackPicker {
-    Decoder,
-    HoldSpeed,
 }
 
 impl Screen {
@@ -549,8 +554,6 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
     let a = view.app();
     let Some(data) = a.data.clone() else { return true };
     let host = a.host.clone();
-    a.native_settings.languages = None;
-    a.native_settings.playback_picker = None;
     a.native_settings.category = category_for(page);
     a.navigate(Page::Setting(page.into()), true);
     match page {
@@ -560,19 +563,7 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
                 v.app().native_settings.installed_plugins = Some(state);
             });
         }
-        "Stream selection" => {
-            a.native_settings.stream_policy = None;
-            view.job(async move { data.stream_policy() }, cx, |v, policy, _| {
-                v.app().native_settings.stream_policy = Some(policy);
-            });
-        }
-        "Playback" | "Player" | "Player interface" | "Video" | "Audio" | "Subtitles" | "Up Next"
-        | "Skip segments" => {
-            a.native_settings.playback = None;
-            view.job(async move { data.native_playback_settings() }, cx, |v, p, _| {
-                v.app().native_settings.playback = Some(p)
-            });
-        }
+        page if playback::is(page) => playback::load(view, cx),
         "Streams" => {
             a.native_settings.stream_appearance = None;
             view.job(async move { data.stream_appearance() }, cx, |v, prefs, _| {
@@ -647,19 +638,7 @@ pub(super) fn reread(view: &mut Player, page: &str, cx: &mut Context<Player>) {
     let shown = page.to_owned();
     let here = move |page: &Page| matches!(page, Page::Setting(open) if *open == shown);
     match page {
-        "Playback" | "Player" | "Player interface" | "Video" | "Audio" | "Subtitles" | "Up Next"
-        | "Skip segments" => view.read_for_page(
-            here,
-            Data::native_playback_settings,
-            |v, p, _| v.app().native_settings.playback = Some(p),
-            cx,
-        ),
-        "Stream selection" => view.read_for_page(
-            here,
-            Data::stream_policy,
-            |v, p, _| v.app().native_settings.stream_policy = Some(p),
-            cx,
-        ),
+        page if playback::is(page) => playback::load(view, cx),
         "Streams" => view.read_for_page(
             here,
             Data::stream_appearance,
@@ -684,22 +663,6 @@ pub(super) fn reread(view: &mut Player, page: &str, cx: &mut Context<Player>) {
 }
 
 impl Player {
-    fn change_stream_policy(&mut self, change: SourceChange, cx: &mut Context<Self>) {
-        if self.app().loading {
-            return;
-        }
-        let Some(data) = self.app().data.clone() else {
-            return;
-        };
-        self.job(
-            async move { data.set_stream_policy(change) },
-            cx,
-            |v, policy, _| {
-                v.app().native_settings.stream_policy = Some(policy);
-            },
-        );
-    }
-
     fn change_stream_appearance(&mut self, change: StreamAppearanceChange, cx: &mut Context<Self>) {
         if self.app().loading {
             return;
@@ -714,18 +677,6 @@ impl Player {
                 v.app().native_settings.stream_appearance = Some(prefs);
             },
         );
-    }
-
-    fn playback_setting(&mut self, change: PlaybackSetting, cx: &mut Context<Self>) {
-        if self.app().loading {
-            return;
-        }
-        let Some(d) = self.app().data.clone() else { return };
-        self.job(async move { d.set_native_playback(change) }, cx, |v, p, _| {
-            v.app().native_settings.playback = Some(p);
-            v.app().native_settings.languages = None;
-            v.app().native_settings.playback_picker = None;
-        })
     }
 
     fn home_trailers(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -977,43 +928,6 @@ fn toggle(
         gpui::Toggled::False
     })
 }
-struct CaptionStyleStep {
-    id: &'static str,
-    title: &'static str,
-    value: i32,
-    bounds: std::ops::RangeInclusive<i32>,
-    step: i32,
-    change: fn(i32) -> PlaybackSetting,
-}
-
-impl CaptionStyleStep {
-    fn render(self, cx: &Context<Player>) -> impl IntoElement {
-        let value = self.value;
-        let change = self.change;
-        let lower = (value - self.step).max(*self.bounds.start());
-        let upper = (value + self.step).min(*self.bounds.end());
-        let mut controls = row().gap_2().items_center();
-        if lower != value {
-            controls = controls.child(button((self.id, 0usize), "−", cx, move |v, cx| {
-                v.playback_setting(change(lower), cx)
-            }));
-        }
-        controls = controls.child(div().child(value.to_string()));
-        if upper != value {
-            controls = controls.child(button((self.id, 1usize), "+", cx, move |v, cx| {
-                v.playback_setting(change(upper), cx)
-            }));
-        }
-        row()
-            .px_4()
-            .py_2()
-            .justify_between()
-            .gap_3()
-            .child(self.title)
-            .child(controls)
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
     Page(&'static str),
@@ -1623,7 +1537,6 @@ pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context
         .when(page != "Home Layout", |p| p.max_w(px(760.)))
         .when(page == "Home Layout", |p| p.w_full().min_w_0())
         .child(screen_heading(title, a, cx));
-    let playable = a.native_settings.playback.as_ref();
     match page {
         "Account" => account(p, a, cx),
         "Home Layout" => home(p, a, available_width >= 960., cx),
@@ -1671,7 +1584,6 @@ pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context
                 .child(field)
                 .child(button("apply-theme-color", "Apply", cx, submit_theme_color))
         }
-        "P2P streaming" => p2p(p, a, cx),
         "Usenet" => p.child(super::usenet::render(a, cx)),
         "Usenet sorting" => p.child(super::usenet::render_sorting(a, cx)),
         "Usenet statistics" => p.child(super::usenet::render_statistics(a, cx)),
@@ -1735,228 +1647,8 @@ pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context
                     });
                 }))
         }
-        "Stream selection" => stream_selection(p, a, cx),
-        "Playback" => playback_root(p, a, cx),
-        "Player" => {
-            let mut p = p;
-            if let Some(prefs) = playable {
-                let enabled = prefs.external_local_enabled;
-                let mut external = section("External player").child(settings_row(
-                    "external-player-enable",
-                    "Use installed external players",
-                    "Only sends the local file you select. No stream URL or account credentials are passed.",
-                    if enabled { "On" } else { "Off" },
-                    cx,
-                    move |v, cx| v.playback_setting(PlaybackSetting::ExternalLocal(!enabled), cx),
-                ));
-                if enabled {
-                    if prefs.external_players.is_empty() {
-                        external =
-                            external.child(muted("No recognized local mpv or VLC installation found."));
-                    }
-                    for kind in prefs.external_players.iter().copied() {
-                        external = external.child(settings_row(
-                            kind.key(),
-                            format!("Open local video with {}", kind.label()),
-                            "Select a file to open in another app",
-                            "›",
-                            cx,
-                            move |v, cx| v.pick_external_local(kind, cx),
-                        ));
-                    }
-                }
-                p = p.child(external);
-            }
-            p.child(button("open-local", "Open local video", cx, |v, cx| v.pick(cx)))
-        }
-        "Player interface" => match playable {
-            Some(prefs) => playback_interface(p, prefs, a, cx),
-            None => p,
-        },
-        "Video" => match playable {
-            Some(prefs) => playback_video(p, prefs, a, cx),
-            None => p,
-        },
-        "Audio" => {
-            let Some(prefs) = playable else { return p };
-            if let Some(f @ (LanguageField::Audio | LanguageField::SecondaryAudio)) =
-                a.native_settings.languages
-            {
-                return choices(p, f, prefs, cx);
-            }
-            p.child(language_row(
-                LanguageField::Audio,
-                "Preferred audio language",
-                Some(&prefs.primary_audio),
-                cx,
-            ))
-            .child(language_row(
-                LanguageField::SecondaryAudio,
-                "Secondary preferred audio language",
-                prefs.secondary_audio.as_deref(),
-                cx,
-            ))
-        }
-        "Subtitles" => {
-            let Some(prefs) = playable else { return p };
-            if let Some(f @ (LanguageField::Subtitle | LanguageField::SecondarySubtitle)) =
-                a.native_settings.languages
-            {
-                return choices(p, f, prefs, cx);
-            }
-            p.child(language_row(
-                LanguageField::Subtitle,
-                "Preferred subtitle language",
-                Some(&prefs.primary_subtitle),
-                cx,
-            ))
-            .child(language_row(
-                LanguageField::SecondarySubtitle,
-                "Secondary preferred subtitle language",
-                prefs.secondary_subtitle.as_deref(),
-                cx,
-            ))
-            .child(toggle(
-                "subtitle-strip-sdh",
-                crate::locale::tr(cx, "settings_playback_subtitle_strip_sdh", "Strip SDH"),
-                crate::locale::tr(
-                    cx,
-                    "settings_playback_subtitle_strip_sdh_description",
-                    "Remove SDH annotations from subtitles",
-                ),
-                prefs.subtitle_strip_sdh,
-                cx,
-                |on, v, cx| v.playback_setting(PlaybackSetting::SubtitleStripSdh(on), cx),
-            ))
-            .child(toggle(
-                "subtitle-use-forced",
-                crate::locale::tr(
-                    cx,
-                    "settings_playback_subtitle_use_forced",
-                    "Use Forced Subtitles",
-                ),
-                crate::locale::tr(
-                    cx,
-                    "settings_playback_subtitle_use_forced_description",
-                    "Use forced captions when audio matches the preferred subtitle language",
-                ),
-                prefs.subtitle_use_forced,
-                cx,
-                |on, v, cx| v.playback_setting(PlaybackSetting::SubtitleUseForced(on), cx),
-            ))
-            .child({
-                let title = crate::locale::tr(
-                    cx,
-                    "settings_playback_subtitle_show_preferred_only",
-                    "Show Only Preferred Languages",
-                );
-                if prefs.can_filter_captions() {
-                    toggle(
-                        "subtitle-show-preferred",
-                        title,
-                        crate::locale::tr(
-                            cx,
-                            "settings_playback_subtitle_show_preferred_only_description",
-                            "Only show preferred languages in the subtitle picker",
-                        ),
-                        prefs.subtitle_show_preferred,
-                        cx,
-                        |on, v, cx| v.playback_setting(PlaybackSetting::SubtitleShowPreferred(on), cx),
-                    )
-                    .into_any_element()
-                } else {
-                    div()
-                        .px_4()
-                        .py_3()
-                        .child(title)
-                        .child(muted(crate::locale::tr(
-                            cx,
-                            "settings_playback_subtitle_show_preferred_only_needs_language",
-                            "Choose a preferred subtitle language first",
-                        )))
-                        .into_any_element()
-                }
-            })
-            .child({
-                use nuvio_core::subtitle_style::{BOTTOM_OFFSET_MAX, FONT_SIZE_MAX_SP, FONT_SIZE_MIN_SP};
-                let plain = &prefs.plain_subtitle_style;
-                let rendering = crate::locale::tr(
-                    cx,
-                    "settings_playback_section_subtitle_rendering",
-                    "Subtitle rendering",
-                );
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().px_4().pt_4().child(rendering))
-                    .child(
-                        div()
-                            .px_4()
-                            .child(muted("Applies to plain subtitles on the next video.")),
-                    )
-                    .child(
-                        CaptionStyleStep {
-                            id: "subtitle-font-size",
-                            title: crate::locale::tr(cx, "settings_playback_subtitle_size", "Subtitle size"),
-                            value: plain.font_size_sp,
-                            bounds: FONT_SIZE_MIN_SP..=FONT_SIZE_MAX_SP,
-                            step: 2,
-                            change: PlaybackSetting::SubtitleFontSize,
-                        }
-                        .render(cx),
-                    )
-                    .child(toggle(
-                        "subtitle-bold",
-                        crate::locale::tr(cx, "settings_playback_subtitle_bold", "Bold subtitles"),
-                        "Use heavier lettering for plain subtitles",
-                        plain.bold,
-                        cx,
-                        |on, v, cx| v.playback_setting(PlaybackSetting::SubtitleBold(on), cx),
-                    ))
-                    .child(
-                        CaptionStyleStep {
-                            id: "subtitle-offset",
-                            title: crate::locale::tr(
-                                cx,
-                                "settings_playback_subtitle_vertical_offset",
-                                "Vertical offset",
-                            ),
-                            value: plain.bottom_offset,
-                            bounds: 0..=BOTTOM_OFFSET_MAX,
-                            step: 5,
-                            change: PlaybackSetting::SubtitleBottomOffset,
-                        }
-                        .render(cx),
-                    )
-            })
-        }
-        "Skip segments" => {
-            let Some(prefs) = playable else { return p };
-            p.child(toggle(
-                "skip-intro",
-                "Skip intro",
-                "Show Skip intro when an intro segment is available",
-                prefs.skip_intro,
-                cx,
-                |on, v, cx| v.playback_setting(PlaybackSetting::SkipIntro(on), cx),
-            ))
-            .child(toggle("introdb-consent", "Use IntroDB",
-                "Send the public IMDb ID and episode numbers to IntroDB for skip times. Local chapters do not require this.",
-                prefs.introdb, cx, |on, v, cx| v.playback_setting(PlaybackSetting::IntroDbLookup(on), cx)))
-            .child(toggle(
-                "chapters",
-                "Chapters",
-                "Enable chapter navigation and markers",
-                prefs.chapters,
-                cx,
-                |on, v, cx| v.playback_setting(PlaybackSetting::Chapters(on), cx),
-            ))
-        }
-        "Up Next" => {
-            let Some(prefs) = playable else { return p };
-            up_next(p, prefs, cx)
-        }
+        "Playback" => p.child(playback::root(a, cx)),
+        page if playback::is(page) => playback::screen(page, p, a, cx),
         "Advanced" => advanced(p, a, cx),
         "Plugins" => plugin_inventory::screen(p, a, cx),
         plugin_inventory::preview::ROUTE => plugin_inventory::preview::screen(p, a, cx),
@@ -1979,268 +1671,6 @@ pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context
 
         _ => p,
     }
-}
-
-/// The desktop release lists the actual feature routes together; external
-/// playback and optional native integrations stay discoverable elsewhere.
-fn playback_root(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    let tr = |key, fallback| crate::locale::tr(cx, key, fallback);
-    // Keep the release's real descriptions where the native settings implement them.
-    // Other rows describe the controls actually present, not the original's unsupported options.
-    let routes = [
-        (
-            "playback-player",
-            "Player",
-            "Built-in playback and external players for local files",
-        ),
-        (
-            "playback-source-selection",
-            "Stream selection",
-            tr(
-                "settings_playback_page_stream_selection_description",
-                "Choose streams automatically or reuse the last link",
-            ),
-        ),
-        (
-            "up-next",
-            "Up Next",
-            tr(
-                "settings_playback_page_up_next_description",
-                "Next episode autoplay and when to show the prompt",
-            ),
-        ),
-        (
-            "skip-segments",
-            "Skip segments",
-            "Intro skipping and chapter navigation",
-        ),
-        (
-            "playback-interface",
-            "Player interface",
-            "Controls, overlays, chapters and hold to speed",
-        ),
-        ("audio", "Audio", "Preferred audio languages"),
-        (
-            "subtitles",
-            "Subtitles",
-            "Preferred subtitle languages and rendering",
-        ),
-        ("playback-video", "Video", "Video decoder priority"),
-        ("playback-torrent", "P2P streaming", "Optional torrent playback"),
-    ];
-    let colors = shell::colors(a);
-    let release_neutral = colors.background.to_rgb_u32() == 0x0d0d0d;
-    let surface = rgb(if release_neutral {
-        0x1a1a1a
-    } else {
-        colors.background_card.to_rgb_u32()
-    });
-    let text = rgb(0xf5f7f8);
-    let subtitle = rgb(if release_neutral { 0x8d9399 } else { 0xbdbdbd });
-    let mut group = col()
-        .mt(px(7.))
-        .mx(px(1.))
-        .gap_0()
-        .rounded(px(18.))
-        .overflow_hidden()
-        .bg(surface);
-    for (index, (id, route, description)) in routes.into_iter().enumerate() {
-        let title = labels::page(cx, route).to_owned();
-        let tile = col()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(title.clone())
-            .aria_description(description)
-            .tab_index(0)
-            .cursor_pointer()
-            .flex_none()
-            .w_full()
-            .min_h(px(if index == 8 { 69. } else { 72. }))
-            .px(px(20.))
-            .pt(px(13.))
-            .pb(px(10.))
-            .gap_0()
-            .hover(|tile| tile.bg(gpui::rgba(0xffffff0c)))
-            .focus_visible(|tile| tile.bg(gpui::rgba(0xffffff17)))
-            .child(
-                div()
-                    .text_size(px(16.))
-                    .line_height(px(21.))
-                    .text_color(text)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title.clone()),
-            )
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .line_height(px(21.))
-                    .text_color(subtitle)
-                    .child(description),
-            )
-            .on_click(cx.listener(move |v, _, _, cx| v.open_setting(route, cx)))
-            .on_key_down(cx.listener(move |v, event: &KeyDownEvent, _, cx| {
-                if activate_key(event) {
-                    v.open_setting(route, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .when(index != 8, |tile| {
-                tile.relative().child(
-                    div()
-                        .absolute()
-                        .left(px(20.))
-                        .right_0()
-                        .bottom_0()
-                        .h(px(1.))
-                        .bg(rgb(if release_neutral {
-                            0x1b1d1d
-                        } else {
-                            colors.background_elevated.to_rgb_u32()
-                        })),
-                )
-            });
-        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-        let title: SharedString = title.into();
-        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-        let tile = tile.relative().child(
-            gpui::canvas(
-                |_, _, _| (),
-                move |bounds, _, _, _| fixture::capture(&title, bounds),
-            )
-            .absolute()
-            .inset_0(),
-        );
-        group = group.child(tile);
-    }
-    p.child(group)
-}
-
-fn playback_video(p: Div, prefs: &PlaybackPreferences, a: &Desktop, cx: &Context<Player>) -> Div {
-    let title = crate::locale::tr(cx, "settings_playback_decoder_priority", "Decoder Priority");
-    let selection = |priority| match priority {
-        DecoderPriority::Auto => "Automatic",
-        DecoderPriority::Software => "Software only",
-        DecoderPriority::HardwareOnly => "Hardware only (saved; native uses Automatic)",
-    };
-    let mut group = section(title).child(settings_row(
-        "video-decoder-picker",
-        title,
-        "Applies to the next catalog stream or local video opened in Nuvio",
-        selection(prefs.decoder_priority),
-        cx,
-        |v, cx| {
-            let state = &mut v.app().native_settings.playback_picker;
-            *state = (*state != Some(PlaybackPicker::Decoder)).then_some(PlaybackPicker::Decoder);
-            cx.notify();
-        },
-    ));
-    if a.native_settings.playback_picker == Some(PlaybackPicker::Decoder) {
-        for (i, priority) in [DecoderPriority::Auto, DecoderPriority::Software]
-            .into_iter()
-            .enumerate()
-        {
-            group = group.child(settings_row(
-                ("dec", i),
-                selection(priority),
-                "",
-                if prefs.decoder_priority == priority {
-                    "✓"
-                } else {
-                    ""
-                },
-                cx,
-                move |v, cx| v.playback_setting(PlaybackSetting::Decoder(priority), cx),
-            ));
-        }
-    }
-    p.child(group)
-}
-
-fn playback_interface(p: Div, prefs: &PlaybackPreferences, a: &Desktop, cx: &Context<Player>) -> Div {
-    type Change = fn(bool) -> PlaybackSetting;
-    let ui = prefs.interface;
-    let tr = |key, fallback| crate::locale::tr(cx, key, fallback);
-    let controls: [(&str, &str, &str, bool, Change); 4] = [
-        (
-            "player-loading-overlay",
-            tr("settings_playback_show_loading_overlay", "Show loading overlay"),
-            "Show the opening overlay until the first frame",
-            ui.loading_overlay,
-            PlaybackSetting::LoadingOverlay,
-        ),
-        (
-            "player-loading-status",
-            tr("playback_show_loading_status", "Show player loading status"),
-            "Show status text while the opening overlay is visible",
-            ui.loading_status,
-            PlaybackSetting::LoadingStatus,
-        ),
-        (
-            "player-pause-overlay",
-            tr("settings_playback_pause_overlay", "Pause overlay"),
-            "Show the title while playback is paused",
-            ui.pause_overlay,
-            PlaybackSetting::PauseOverlay,
-        ),
-        (
-            "player-hold-speed",
-            tr("settings_playback_hold_to_speed", "Hold to speed"),
-            "Hold the left mouse button on playing video to temporarily change speed",
-            ui.hold_speed_enabled,
-            PlaybackSetting::HoldSpeedEnabled,
-        ),
-    ];
-    let mut group = section(tr("settings_playback_page_interface", "Player interface"));
-    for (id, title, desc, value, change) in controls {
-        group = group.child(toggle(id, title, desc, value, cx, move |on, v, cx| {
-            v.playback_setting(change(on), cx)
-        }));
-    }
-    if ui.hold_speed_enabled {
-        group = group.child(settings_row(
-            "player-hold-speed-picker",
-            tr("settings_playback_hold_speed", "Hold speed"),
-            "Temporary rate while holding the video",
-            format!("{}x", ui.hold_speed),
-            cx,
-            |v, cx| {
-                let state = &mut v.app().native_settings.playback_picker;
-                *state = (*state != Some(PlaybackPicker::HoldSpeed)).then_some(PlaybackPicker::HoldSpeed);
-                cx.notify();
-            },
-        ));
-        if a.native_settings.playback_picker == Some(PlaybackPicker::HoldSpeed) {
-            for (i, speed) in service::HOLD_SPEED_OPTIONS.into_iter().enumerate() {
-                group = group.child(settings_row(
-                    ("hold-speed-value", i),
-                    format!("{speed}x"),
-                    "",
-                    if ui.hold_speed == speed { "✓" } else { "" },
-                    cx,
-                    move |v, cx| v.playback_setting(PlaybackSetting::HoldSpeed(speed), cx),
-                ));
-            }
-        }
-    }
-    group = group.child(toggle(
-        "player-chapters",
-        tr("settings_playback_exo_chapters", "Chapters"),
-        "Show chapter navigation and markers",
-        prefs.chapters,
-        cx,
-        |on, v, cx| v.playback_setting(PlaybackSetting::Chapters(on), cx),
-    ));
-    if prefs.chapters {
-        group = group.child(toggle(
-            "player-chapter-title",
-            tr("settings_playback_chapter_title", "Show chapter title"),
-            "Show the current chapter name with the player controls",
-            ui.chapter_title,
-            cx,
-            |on, v, cx| v.playback_setting(PlaybackSetting::ChapterTitle(on), cx),
-        ));
-    }
-    p.child(group)
 }
 
 fn account(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
@@ -2765,144 +2195,6 @@ fn home(mut p: Div, a: &Desktop, wide: bool, cx: &Context<Player>) -> Div {
     p
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LanguageField {
-    Audio,
-    SecondaryAudio,
-    Subtitle,
-    SecondarySubtitle,
-}
-const LANGUAGES: &[&str] = &[
-    "ar", "bn", "bg", "ca", "zh-cn", "zh-tw", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el",
-    "he", "hi", "hu", "id", "it", "ja", "ko", "lv", "lt", "ms", "no", "fa", "pl", "pt", "pt-br", "ro", "ru",
-    "sr", "sk", "sl", "es", "es-419", "sw", "sv", "ta", "th", "tr", "uk", "ur", "vi",
-];
-fn language_label(code: Option<&str>) -> String {
-    match code {
-        None | Some("none") => "None".into(),
-        Some("device") => "Device language".into(),
-        Some("original") => "Original".into(),
-        Some("default") => "Default track".into(),
-        Some("forced") => "Forced only".into(),
-        Some(code) => nuvio_player::languages::language_label(code)
-            .unwrap_or(code)
-            .into(),
-    }
-}
-fn language_row(
-    field: LanguageField,
-    title: &'static str,
-    code: Option<&str>,
-    cx: &Context<Player>,
-) -> Stateful<Div> {
-    settings_row(
-        title,
-        title,
-        "Applies to the next catalog stream",
-        language_label(code),
-        cx,
-        move |v, cx| {
-            v.app().native_settings.languages = Some(field);
-            cx.notify();
-        },
-    )
-}
-fn stream_selection(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    let Some(policy) = &a.native_settings.stream_policy else {
-        return p.child(muted(if a.loading {
-            "Loading source preferences…"
-        } else {
-            "Source preferences unavailable."
-        }));
-    };
-    let mode = policy.mode;
-    p = p
-        .child(section("Selection mode"))
-        .child(settings_row(
-            "stream-manual-mode",
-            "Manual",
-            "Choose the stream yourself (default)",
-            if mode == SourceMode::Manual {
-                "Selected"
-            } else {
-                ""
-            },
-            cx,
-            |v, cx| v.change_stream_policy(SourceChange::Manual, cx),
-        ))
-        .child(settings_row(
-            "stream-first-mode",
-            "First eligible stream",
-            "Try the first supported media source after the cancellation window",
-            if mode == SourceMode::FirstStream {
-                "Selected"
-            } else {
-                ""
-            },
-            cx,
-            |v, cx| v.change_stream_policy(SourceChange::First, cx),
-        ))
-        .child(section("Match preset"));
-    for (i, (name, pattern)) in stream_policy::PRESETS.into_iter().enumerate() {
-        p = p.child(settings_row(
-            ("stream-match-preset", i),
-            name,
-            "Use a saved regular-expression rule",
-            if mode == SourceMode::RegexMatch && policy.regex == pattern {
-                "Selected"
-            } else {
-                ""
-            },
-            cx,
-            move |v, cx| v.change_stream_policy(SourceChange::Preset(pattern), cx),
-        ));
-    }
-    if mode == SourceMode::RegexMatch
-        && !stream_policy::PRESETS
-            .iter()
-            .any(|(_, pattern)| policy.regex == *pattern)
-    {
-        p = p.child(muted(
-            "This profile has a custom match rule saved by another client.",
-        ));
-    }
-    if mode != SourceMode::Manual {
-        let installed_only = policy.source == SourceScope::InstalledAddonsOnly;
-        p = p
-            .child(section("Automatic playback"))
-            .child(settings_row(
-                "stream-scope",
-                "Source scope",
-                "Only eligible direct installed addons can launch automatically in this app",
-                match policy.source {
-                    SourceScope::AllSources => "All supported",
-                    SourceScope::InstalledAddonsOnly => "Installed addons",
-                    SourceScope::EnabledPluginsOnly => "Plugins only (unavailable)",
-                },
-                cx,
-                move |v, cx| {
-                    v.change_stream_policy(
-                        SourceChange::Scope(if installed_only {
-                            SourceScope::AllSources
-                        } else {
-                            SourceScope::InstalledAddonsOnly
-                        }),
-                        cx,
-                    )
-                },
-            ))
-            .child(toggle(
-                "stream-fallback",
-                "Try another match",
-                "If the stream fails before its first video frame",
-                policy.fallback_on_failure,
-                cx,
-                |on, v, cx| v.change_stream_policy(SourceChange::Fallback(on), cx),
-            ));
-    }
-    p
-}
-
 fn stream_appearance(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
     let Some(prefs) = a.native_settings.stream_appearance else {
         return p.child(muted(if a.loading {
@@ -2955,152 +2247,6 @@ fn stream_appearance(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
             cx,
             |v, cx| v.change_stream_appearance(StreamAppearanceChange::Reset, cx),
         ))
-}
-
-fn choices(mut p: Div, field: LanguageField, prefs: &PlaybackPreferences, cx: &Context<Player>) -> Div {
-    p = p.child(button("cancel-language", "Cancel", cx, |v, cx| {
-        v.app().native_settings.languages = None;
-        cx.notify()
-    }));
-    let (active, options): (_, &[Option<&'static str>]) = match field {
-        LanguageField::Audio => (
-            Some(prefs.primary_audio.as_str()),
-            &[Some("device"), Some("default"), Some("original")],
-        ),
-        LanguageField::SecondaryAudio => (
-            prefs.secondary_audio.as_deref(),
-            &[None, Some("device"), Some("original")],
-        ),
-        LanguageField::Subtitle => (
-            Some(prefs.primary_subtitle.as_str()),
-            &[Some("none"), Some("device"), Some("forced")],
-        ),
-        LanguageField::SecondarySubtitle => (prefs.secondary_subtitle.as_deref(), &[None]),
-    };
-    let mut tiles = row().flex_wrap();
-    for (i, option) in options
-        .iter()
-        .copied()
-        .chain(LANGUAGES.iter().copied().map(Some))
-        .enumerate()
-    {
-        let same = active == option;
-        let label = language_label(option);
-        tiles = tiles.child(button(
-            ("language", i),
-            if same { format!("✓ {label}") } else { label },
-            cx,
-            move |v, cx| {
-                let change = match field {
-                    LanguageField::Audio => {
-                        PlaybackSetting::PrimaryAudio(option.expect("required audio setting"))
-                    }
-                    LanguageField::SecondaryAudio => PlaybackSetting::SecondaryAudio(option),
-                    LanguageField::SecondarySubtitle => PlaybackSetting::SecondarySubtitle(option),
-                    LanguageField::Subtitle => {
-                        PlaybackSetting::Subtitle(option.expect("required subtitle setting"))
-                    }
-                };
-                v.playback_setting(change, cx)
-            },
-        ))
-    }
-    p.child(tiles)
-}
-fn up_next(p: Div, prefs: &PlaybackPreferences, cx: &Context<Player>) -> Div {
-    let mode = prefs.threshold.threshold_mode;
-    let is_pct = mode == NextEpisodeThresholdMode::Percentage;
-    let (value, min, max, suffix) = if is_pct {
-        (
-            prefs.threshold.threshold_percent,
-            next_episode::MIN_THRESHOLD_PERCENT,
-            next_episode::MAX_THRESHOLD_PERCENT,
-            " %",
-        )
-    } else {
-        (
-            prefs.threshold.threshold_minutes_before_end,
-            next_episode::MIN_THRESHOLD_MINUTES,
-            next_episode::MAX_THRESHOLD_MINUTES,
-            " min",
-        )
-    };
-    let label = if is_pct {
-        "Percentage watched"
-    } else {
-        "Minutes before the end"
-    };
-    let alt = if is_pct {
-        NextEpisodeThresholdMode::MinutesBeforeEnd
-    } else {
-        NextEpisodeThresholdMode::Percentage
-    };
-    let step = |id: &'static str, label: &'static str, delta: f32| {
-        button(id, label, cx, move |v, cx| {
-            let next = (value + delta).clamp(min, max);
-            if next != value {
-                v.playback_setting(
-                    if is_pct {
-                        PlaybackSetting::UpNextPercent(next)
-                    } else {
-                        PlaybackSetting::UpNextMinutes(next)
-                    },
-                    cx,
-                )
-            }
-        })
-    };
-    let autoplay = prefs.threshold.auto_play_next_episode_enabled;
-    let still_watching = prefs.threshold.still_watching_enabled;
-    let still_after = prefs.threshold.still_watching_episode_threshold;
-    p.child(settings_row(
-        "next-auto",
-        "Auto-play next episode",
-        "Start an aired episode when exactly one eligible direct source is available",
-        if autoplay { "On" } else { "Off" },
-        cx,
-        move |v, cx| v.playback_setting(PlaybackSetting::UpNextAuto(!autoplay), cx),
-    ))
-    .when(autoplay, |p| {
-        p.child(settings_row(
-            "still-watching",
-            "Are you still watching?",
-            "Pause after consecutive automatic episodes to confirm you want to continue",
-            if still_watching { "On" } else { "Off" },
-            cx,
-            move |v, cx| v.playback_setting(PlaybackSetting::StillWatching(!still_watching), cx),
-        ))
-    })
-    .when(autoplay && still_watching, |p| {
-        p.child(
-            row()
-                .child(button("still-fewer", "−", cx, move |v, cx| {
-                    if still_after > next_episode::MIN_STILL_WATCHING_EPISODE_THRESHOLD {
-                        v.playback_setting(PlaybackSetting::StillWatchingThreshold(still_after - 1), cx)
-                    }
-                }))
-                .child(heading(format!("After {still_after} automatic episodes")))
-                .child(button("still-more", "+", cx, move |v, cx| {
-                    if still_after < next_episode::MAX_STILL_WATCHING_EPISODE_THRESHOLD {
-                        v.playback_setting(PlaybackSetting::StillWatchingThreshold(still_after + 1), cx)
-                    }
-                })),
-        )
-    })
-    .child(settings_row(
-        "threshold-mode",
-        "Show next episode control",
-        "Choose how its appearance is timed",
-        label,
-        cx,
-        move |v, cx| v.playback_setting(PlaybackSetting::UpNextMode(alt), cx),
-    ))
-    .child(
-        row()
-            .child(step("next-less", "−", -0.5))
-            .child(heading(format!("{value}{suffix}")))
-            .child(step("next-more", "+", 0.5)),
-    )
 }
 
 fn advanced(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
@@ -3165,30 +2311,6 @@ fn advanced(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         }
     }
     p
-}
-
-fn p2p(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    let Some(data) = a.data.as_ref() else { return p };
-    if !data.engines.torrent_available() {
-        return p.child(muted("The torrent engine is not installed in this build."));
-    }
-    p.child(toggle(
-        "torrent-playback",
-        "Torrent playback",
-        "Play torrent sources by connecting to peers. Uploads follow the profile’s saved P2P preference.",
-        data.engines.torrent_enabled(),
-        cx,
-        |enabled, v, cx| {
-            if v.app().loading {
-                return;
-            }
-            let a = v.app();
-            if let Some(Err(error)) = a.data.as_mut().map(|data| data.set_torrent_enabled(enabled)) {
-                a.notice = Some(error);
-            }
-            cx.notify();
-        },
-    ))
 }
 
 fn integrations(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
@@ -4526,7 +3648,7 @@ pub(super) mod fixture {
         };
         let data = rt().block_on(host.select(1, "")).unwrap();
         let sibling = crate::services::library::test_profile_data(db.clone(), 2).unwrap();
-        data.set_native_playback(PlaybackSetting::Subtitle("en")).unwrap();
+        data.set(crate::services::settings::SUBTITLE, "en");
         let mut app = HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
             Arc::new(crate::assets::Assets),
@@ -4552,9 +3674,7 @@ pub(super) mod fixture {
         };
         let settings = open(&mut app);
         update(&mut app, settings, |v, cx| v.open_setting("Subtitles", cx));
-        wait(&mut app, settings, |a| {
-            !a.loading && a.native_settings.playback.is_some()
-        });
+        wait(&mut app, settings, |a| a.setting_values().is_some());
         let caption = update(&mut app, settings, |_, cx| {
             crate::locale::tr(
                 cx,
@@ -4564,20 +3684,10 @@ pub(super) mod fixture {
             .to_owned()
         });
         press(&mut app, settings, &caption);
-        wait(&mut app, settings, |a| {
-            !a.loading
-                && a.native_settings
-                    .playback
-                    .as_ref()
-                    .is_some_and(|p| p.subtitle_show_preferred)
+        let saved = rt().block_on(load().select(1, "")).unwrap();
+        wait(&mut app, settings, |_| {
+            saved.native_playback_settings().unwrap().subtitle_show_preferred
         });
-        assert!(
-            rt().block_on(load().select(1, ""))
-                .unwrap()
-                .native_playback_settings()
-                .unwrap()
-                .subtitle_show_preferred
-        );
         assert!(
             !sibling
                 .native_playback_settings()
@@ -5107,9 +4217,6 @@ pub(super) mod fixture {
         img.save(scratch.join("settings-root-full.png")).unwrap();
         press(&mut app, win, "Watch");
         press(&mut app, win, "Playback");
-        wait(&mut app, win, |a| {
-            !a.loading && a.native_settings.playback.is_some()
-        });
         draw(&mut app, win);
         let titles = update(&mut app, win, |_, cx| {
             [
@@ -5131,28 +4238,19 @@ pub(super) mod fixture {
                     .windows(2)
                     .all(|pair| seen[pair[0]].top() < seen[pair[1]].top())
             );
-            assert!(!seen.contains_key("Use installed external players"));
         });
         app.capture_screenshot(win.into())
             .unwrap()
             .save(scratch.join("settings-playback-root-native.png"))
             .unwrap();
         press(&mut app, win, "Video");
-        wait(&mut app, win, |a| {
-            !a.loading && a.native_settings.playback.is_some()
-        });
+        wait(&mut app, win, |a| a.setting_values().is_some());
         press(&mut app, win, "Decoder Priority");
-        press(&mut app, win, "Software only");
+        press(&mut app, win, "Prefer app decoders (FFmpeg)");
         wait(&mut app, win, |a| {
-            a.native_settings
-                .playback
-                .as_ref()
-                .is_some_and(|p| p.decoder_priority == DecoderPriority::Software)
+            assert!(!a.native_settings.controls.modal(), "a choice closes its dialog");
+            data.native_playback_settings().unwrap().decoder_priority == DecoderPriority::Software
         });
-        assert_eq!(
-            data.native_playback_settings().unwrap().decoder_priority,
-            DecoderPriority::Software
-        );
         draw(&mut app, win);
         app.capture_screenshot(win.into())
             .unwrap()

@@ -833,8 +833,7 @@ fn real_desktop_routes() {
             .iter()
             .any(|entry| entry.video_id == "tt0000002:1:1")
     );
-    data.set_native_playback(services::settings::PlaybackSetting::UpNextAuto(true))
-        .unwrap();
+    data.set(crate::services::settings::UP_NEXT_AUTO, true);
     let restart_first = |app: &mut HeadlessAppContext, win: WindowHandle<Player>| {
         action(app, win, |v, cx| {
             let Page::Streams { meta, .. } = v.app().page.clone() else {
@@ -912,11 +911,9 @@ fn real_desktop_routes() {
                 && (100..15_000).contains(&v.output.playback.position_ms)
         },
     );
-    data.set_native_playback(services::settings::PlaybackSetting::StillWatching(true))
-        .unwrap();
-    let settings = data
-        .set_native_playback(services::settings::PlaybackSetting::StillWatchingThreshold(2))
-        .unwrap();
+    data.set(crate::services::settings::STILL_WATCHING, true);
+    data.set(crate::services::settings::STILL_WATCHING_THRESHOLD, 2);
+    let settings = data.native_playback_settings().unwrap();
     assert!(settings.threshold.still_watching_enabled);
     assert_eq!(settings.threshold.still_watching_episode_threshold, 2);
 
@@ -1055,15 +1052,10 @@ fn real_desktop_routes() {
             .unwrap()
             .success()
     );
-    data.set_native_playback(services::settings::PlaybackSetting::PrimaryAudio("fr"))
-        .unwrap();
-    data.set_native_playback(services::settings::PlaybackSetting::Subtitle("ja"))
-        .unwrap();
-    let prefs = data
-        .set_native_playback(services::settings::PlaybackSetting::SecondarySubtitle(Some(
-            "fre",
-        )))
-        .unwrap();
+    data.set(crate::services::settings::AUDIO, "fr");
+    data.set(crate::services::settings::SUBTITLE, "ja");
+    data.set(crate::services::settings::SUBTITLE_SECONDARY, "fre");
+    let prefs = data.native_playback_settings().unwrap();
     assert_eq!(prefs.secondary_subtitle.as_deref(), Some("fr"));
     let key = nuvio_storage::profile_setting_key("secondary_preferred_subtitle_language", data.profile);
     assert_eq!(data.db.get_setting(&key).unwrap().as_deref(), Some("fr"));
@@ -3365,7 +3357,8 @@ fn real_desktop_series_seasons_scroll_and_back() {
 #[test]
 #[ignore = "run tools/verify-desktop.sh with Vulkan/real fonts/libmpv"]
 fn real_desktop_stream_policy_manual_cancel_regex_fallback() {
-    use crate::services::stream_policy::{Change, Mode, PRESETS};
+    use crate::services::stream_policy::Mode;
+    use nuvio_core::stream_auto_play::keys;
     nuvio_player::mpv_ffi::init_linux_locale();
     let scratch = PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
     let root = scratch.join("stream-policy-local");
@@ -3421,7 +3414,7 @@ fn real_desktop_stream_policy_manual_cancel_regex_fallback() {
     assert!(action(&mut app, win, |v, _| v.commands.is_none()
         && v.app().auto_stream.is_none()));
 
-    data.set_stream_policy(Change::First).unwrap();
+    data.set(keys::MODE, "FIRST_STREAM");
     action(&mut app, win, enter);
     // The choice covers the list from the start, before any source answered.
     assert!(action(&mut app, win, |v, _| v.app().auto_stream.is_some()));
@@ -3437,7 +3430,8 @@ fn real_desktop_stream_policy_manual_cancel_regex_fallback() {
     assert_eq!(provider.alternate_requests.load(Ordering::Acquire), 0);
     assert_eq!(provider.broken_requests.load(Ordering::Acquire), 0);
 
-    data.set_stream_policy(Change::Preset(PRESETS[0].1)).unwrap();
+    data.set(keys::REGEX, "(2160p|4k)");
+    data.set(keys::MODE, "REGEX_MATCH");
     action(&mut app, win, enter);
     wait(&mut app, win, "4K rule leaves the list", |v| {
         let a = v.desktop.as_ref().unwrap();
@@ -3446,8 +3440,8 @@ fn real_desktop_stream_policy_manual_cancel_regex_fallback() {
     assert_eq!(provider.alternate_requests.load(Ordering::Acquire), 0);
     assert_eq!(provider.broken_requests.load(Ordering::Acquire), 0);
 
-    data.set_stream_policy(Change::Preset(PRESETS[1].1)).unwrap();
-    data.set_stream_policy(Change::Fallback(true)).unwrap();
+    data.set(keys::REGEX, r"(1080p|full\s*hd)");
+    data.set(keys::FALLBACK_ON_FAILURE, true);
     action(&mut app, win, enter);
     wait(
         &mut app,
