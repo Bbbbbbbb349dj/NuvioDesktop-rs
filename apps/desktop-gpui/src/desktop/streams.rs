@@ -1719,7 +1719,10 @@ mod fixture {
         );
         assert!(initial.contains(&0));
         assert!(!initial.contains(&639));
-        press(&mut app, win, "down");
+        // The back button, the providers, the sources.
+        for _ in 0..3 {
+            press(&mut app, win, "down");
+        }
         wait_selected(&mut app, win, "stream:0");
         LIVE.with_borrow_mut(BTreeSet::clear);
         press(&mut app, win, "end");
