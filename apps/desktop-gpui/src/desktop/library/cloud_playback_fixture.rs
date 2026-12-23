@@ -224,8 +224,9 @@ fn real_desktop_explicit_cloud_file_playback() {
         v.commands.is_some() && v.output.frame.is_some() && v.output.playback.position_ms > 250
     });
     let time = action(&mut app, win, |v, _| v.output.playback.position_ms);
+    // The first second is not worth keeping.
     wait(&mut app, win, |v| {
-        v.output.frame.is_some() && v.output.playback.position_ms > time + 250
+        v.output.frame.is_some() && v.output.playback.position_ms > (time + 250).max(1_200)
     });
     assert_eq!(resolutions.load(Ordering::Acquire), 2);
     assert!(reads.load(Ordering::Acquire) >= 1);
@@ -290,7 +291,7 @@ fn real_desktop_explicit_cloud_file_playback() {
     );
     assert_eq!(
         pm_media.session.video_id,
-        "premiumize:File:prem-file-01:prem-file-01"
+        "premiumize:File:file:prem-file-01:prem-file-01"
     );
     // The same scope invalidation used by account sign-out is local, with no identity provider.
     db.replace_session("different-fixture-owner", true).unwrap();

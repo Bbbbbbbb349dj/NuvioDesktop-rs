@@ -116,7 +116,7 @@ fn real_desktop_cloud_library_searches_loaded_file_names_and_progress() {
     wait(&mut app, win, |v| {
         v.app().library_display.cloud_view.inventory.is_some()
     });
-    let count = fixture.count.load(Ordering::Acquire);
+    let mut count = fixture.count.load(Ordering::Acquire);
     assert_eq!(count, 3);
     action(&mut app, win, |v, _| {
         let rows = &v
@@ -157,9 +157,12 @@ fn real_desktop_cloud_library_searches_loaded_file_names_and_progress() {
             v.app().library_display.cloud_view.selected.is_some()
         })
     };
-    // Nothing of what is still downloading can be played yet.
+    // The only file of an entry is asked for at once, even while the service still downloads it.
     click(&mut app, win, "second-page-result");
     assert!(!chosen(&mut app));
+    wait(&mut app, win, |v| !v.app().loading && v.app().notice.is_some());
+    count += 1;
+    assert_eq!(fixture.count.load(Ordering::Acquire), count);
     click(&mut app, win, "several-files-result");
     assert!(chosen(&mut app));
     keys(&mut app, win, &["escape"]);
