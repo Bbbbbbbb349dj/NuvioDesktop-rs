@@ -37,10 +37,22 @@ impl Default for PlaybackInterface {
     }
 }
 
+impl PlaybackPreferences {
+    /// What of these libmpv is started with.
+    pub(crate) fn configure(&self, config: &mut nuvio_core::PlayerInitConfig) {
+        config.decoder_priority = self.decoder_priority;
+        config.nvidia_rtx_super_resolution = self.rtx_super_resolution;
+        config.nvidia_rtx_hdr = self.rtx_hdr;
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PlaybackPreferences {
     pub(crate) interface: PlaybackInterface,
     pub decoder_priority: DecoderPriority,
+    /// NVIDIA's own sharpening and HDR, where libmpv draws with Direct3D itself.
+    pub rtx_super_resolution: bool,
+    pub rtx_hdr: bool,
     pub resize_mode: nuvio_core::ResizeMode,
     pub primary_audio: String,
     pub secondary_audio: Option<String>,
@@ -138,6 +150,8 @@ pub(crate) const INTRODB_KEY: &str = "introdb_api_key";
 /// The switch there was before each kind of segment got its own.
 pub(crate) const AUTO_SKIP_CREDITS: &str = "auto_skip_movie_credits";
 pub(crate) const DECODER: &str = "decoder_priority";
+pub(crate) const RTX_SUPER_RESOLUTION: &str = "nvidia_rtx_super_resolution_enabled";
+pub(crate) const RTX_HDR: &str = "nvidia_rtx_hdr_enabled";
 pub(crate) const CHAPTERS: &str = "android_exo_chapters_enabled";
 pub(crate) const STILL_WATCHING: &str = "still_watching_enabled";
 pub(crate) const STILL_WATCHING_THRESHOLD: &str = "still_watching_episode_threshold";
@@ -323,6 +337,8 @@ impl Data {
                 .and_then(|v| v.trim().parse().ok())
                 .map(DecoderPriority::from_i32)
                 .unwrap_or_default(),
+            rtx_super_resolution: flag(RTX_SUPER_RESOLUTION, false)?,
+            rtx_hdr: flag(RTX_HDR, false)?,
             resize_mode: self
                 .preference("resize_mode")?
                 .as_deref()

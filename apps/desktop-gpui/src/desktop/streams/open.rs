@@ -448,16 +448,17 @@ impl Player {
                 let interface = prefs.interface;
                 let start = position.unwrap_or(resume.position_ms.unwrap_or_default());
                 let fraction = resume.progress_fraction.filter(|_| position.is_none());
+                let mut config = nuvio_core::PlayerInitConfig {
+                    source_url: prepared.url,
+                    play_when_ready,
+                    header_lines: prepared.headers,
+                    initial_position_ms: start,
+                    initial_progress_fraction: fraction,
+                    ..prepared.file.unwrap_or_default()
+                };
+                prefs.configure(&mut config);
                 v.open_config_with_tracks(
-                    nuvio_core::PlayerInitConfig {
-                        source_url: prepared.url,
-                        play_when_ready,
-                        header_lines: prepared.headers,
-                        initial_position_ms: start,
-                        initial_progress_fraction: fraction,
-                        decoder_priority: prefs.decoder_priority,
-                        ..prepared.file.unwrap_or_default()
-                    },
+                    config,
                     title,
                     crate::player::TrackPreferences::from_profile(prefs)
                         .with_title_choices(d.db.clone(), d.profile, &m.id)

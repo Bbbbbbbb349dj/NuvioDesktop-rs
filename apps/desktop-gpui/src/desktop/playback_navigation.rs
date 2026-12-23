@@ -189,7 +189,7 @@ impl Player {
             cx,
             move |v, prefs, cx| {
                 let navigation = Preferences::from(&prefs);
-                cfg.decoder_priority = prefs.decoder_priority;
+                prefs.configure(&mut cfg);
                 let resize_mode = prefs.resize_mode;
                 let interface = prefs.interface;
                 let tracks = crate::player::TrackPreferences::from_profile(prefs);

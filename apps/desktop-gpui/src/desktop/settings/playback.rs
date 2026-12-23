@@ -38,6 +38,8 @@ pub(super) const KEYS: &[&str] = &[
     service::HOLD_ENABLED,
     service::HOLD_VALUE,
     service::DECODER,
+    service::RTX_SUPER_RESOLUTION,
+    service::RTX_HDR,
     service::AUDIO,
     service::AUDIO_SECONDARY,
     REMEMBER_DELAY,
@@ -193,7 +195,7 @@ pub(super) fn screen(page: &str, p: Div, a: &Desktop, cx: &Context<Player>) -> D
     match page {
         "Player" => p.child(outside::screen(&sheet)),
         "Player interface" => p.child(sheet.interface()),
-        "Video" => p.child(sheet.video()),
+        "Video" => p.children(sheet.video()),
         "Audio" => p.children(sheet.audio()),
         "Subtitles" => p.child(sheet.subtitles()).child(captions::rendering(&sheet)),
         "Up Next" => p.child(sheet.up_next()),
@@ -365,7 +367,7 @@ impl Sheet<'_, '_> {
             .map(DecoderPriority::from_i32)
             .unwrap_or_default()
     }
-    fn video(&self) -> Div {
+    fn video(&self) -> Vec<Div> {
         const OPTIONS: [(DecoderPriority, &str); 3] = [
             (
                 DecoderPriority::HardwareOnly,
@@ -384,7 +386,25 @@ impl Sheet<'_, '_> {
             |_| None,
             stored,
         );
-        self.section("settings_playback_section_decoder", vec![row.enabled(self.here)])
+        let mut sections = vec![self.section("settings_playback_section_decoder", vec![row.enabled(self.here)])];
+        if cfg!(windows) {
+            let rows = vec![
+                self.switch(
+                    service::RTX_SUPER_RESOLUTION,
+                    "settings_playback_nvidia_rtx_super_resolution",
+                    "settings_playback_nvidia_rtx_super_resolution_desc",
+                    false,
+                ),
+                self.switch(
+                    service::RTX_HDR,
+                    "settings_playback_nvidia_rtx_hdr",
+                    "settings_playback_nvidia_rtx_hdr_desc",
+                    false,
+                ),
+            ];
+            sections.push(self.section("settings_playback_nvidia_rtx_video_section", rows));
+        }
+        sections
     }
 
     fn audio(&self) -> [Div; 2] {
