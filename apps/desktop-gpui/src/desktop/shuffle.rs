@@ -192,6 +192,7 @@ impl Player {
                 position: 0,
                 restart: true,
                 fraction: None,
+                party: false,
             };
             self.streams(title, video, cx);
             self.app().home.continue_resume = Some(resume);

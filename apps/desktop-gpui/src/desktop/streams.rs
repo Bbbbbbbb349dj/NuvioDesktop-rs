@@ -128,7 +128,7 @@ impl Resume {
         if let Some(launch) = launch.filter(|launch| launch.parent == meta.id && launch.video == video) {
             if launch.restart {
                 (resume.position_ms, resume.fraction) = (0, None);
-            } else if resume.position_ms <= 0 && resume.fraction.is_none() {
+            } else if launch.party || resume.position_ms <= 0 && resume.fraction.is_none() {
                 resume.position_ms = launch.position;
                 resume.fraction = launch.fraction.filter(|_| launch.position <= 0);
             }
@@ -927,7 +927,9 @@ pub(super) fn screen(
                 .child(text)
         }))
         .child(chips)
-        .children(active_scrapers(&groups, cx));
+        .children(active_scrapers(&groups, cx))
+        .children(shared_stream(m, vid, a, cx));
+    let shared = super::party::shared(a, m, vid, cx).is_some();
     let tone = super::scrollbar::Tone::themed(a);
     if let Some(list_state) = viewport.list.as_ref() {
         let weak = cx.weak_entity();
@@ -996,14 +998,21 @@ pub(super) fn screen(
         } else {
             a.stream_fetch.visible(0)
         };
-        list = list.children(status::block(
-            state,
-            status::Palette {
-                accent: rgb(0xf5f5f5),
-                muted: rgb(0xc3c5cd),
-            },
-            |key, fallback| crate::locale::tr(cx, key, fallback).to_owned().into(),
-        ));
+        let shown = !shared || state == status::FetchState::Loading;
+        list = list.children(
+            shown
+                .then(|| {
+                    status::block(
+                        state,
+                        status::Palette {
+                            accent: rgb(0xf5f5f5),
+                            muted: rgb(0xc3c5cd),
+                        },
+                        |key, fallback| crate::locale::tr(cx, key, fallback).to_owned().into(),
+                    )
+                })
+                .flatten(),
+        );
     }
     for entry in &viewport.entries {
         match *entry {
@@ -1022,6 +1031,68 @@ pub(super) fn screen(
     }
     let bar = super::scrollbar::vertical("streams-scrollbar", &scroll, tone);
     scene.child(pane.child(framed(list, bar)))
+}
+
+/// The stream the host of the party shares, over the others.
+fn shared_stream(meta: &Arc<MetaDetails>, video: &str, a: &Desktop, cx: &Context<Player>) -> Option<Div> {
+    let (stream, label) = super::party::shared(a, meta, video, cx)?;
+    let playable = a.data.as_ref().is_some_and(|data| data.can_play(&stream));
+    let name = stream.name.clone().unwrap_or_default();
+    let about = stream.description.clone().filter(|text| !text.trim().is_empty());
+    let addon = stream.addon_name.clone();
+    let (meta, video) = (meta.clone(), video.to_owned());
+    let ring = shell::colors(a).focus_ring.to_rgb_u32();
+    let play = move |v: &mut Player, cx: &mut Context<Player>| {
+        v.app().stream_page.replaced = false;
+        v.play_row(meta.clone(), video.clone(), stream.clone(), cx);
+    };
+    let clicked = play.clone();
+    let card = row()
+        .id("shared-stream")
+        .role(Role::Button)
+        .aria_label(name.clone())
+        .w_full()
+        .min_h(px(68.))
+        .gap(px(12.))
+        .p(px(14.))
+        .rounded(px(12.))
+        .border_1()
+        .border_color(rgba(0xffffff59))
+        .bg(rgba(0xffffff0d))
+        .child(
+            col()
+                .gap_0()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .line_height(px(20.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name),
+                )
+                .children(about.map(|text| muted(text).mt(px(2.)).text_size(px(12.)).line_height(px(18.)))),
+        )
+        .child(muted(addon).flex_none().text_size(px(12.)).line_height(px(16.)))
+        .when(playable, |card| {
+            card.cursor_pointer()
+                .hover(|card| card.bg(rgba(0xffffff20)))
+                .on_click(cx.listener(move |v, _, _, cx| clicked(v, cx)))
+        });
+    let card = if playable {
+        let frame = a.spatial.ring("shared-stream".into(), 12., ring);
+        super::spatial::bare_target(card, "shared-stream".into(), a, cx, play).child(frame)
+    } else {
+        card.opacity(0.6)
+    };
+    let title = div()
+        .pt(px(17.))
+        .pb(px(5.))
+        .px(px(12.))
+        .font_weight(FontWeight::BOLD)
+        .text_size(px(15.))
+        .child(label);
+    Some(col().flex_none().gap_0().px(px(12.)).child(title).child(card))
 }
 
 /// The list with its scrollbar over its right edge.

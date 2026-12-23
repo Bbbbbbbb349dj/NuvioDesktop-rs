@@ -67,6 +67,9 @@ impl Player {
         if panel == Panel::Chapters {
             return overlay.child(self.chapters(width, cx));
         }
+        if panel == Panel::Party {
+            return overlay.child(self.party_panel(width, cx));
+        }
         self.rails(overlay, panel, width, height, cx)
     }
 
@@ -78,7 +81,6 @@ impl Player {
         let text = |key, fallback: &'static str| crate::locale::tr(cx, key, fallback);
         let chapters = &self.output.chapters;
         let current = usize::try_from(index_at(chapters, state.position_ms)).ok();
-        let locked = self.party_timeline_locked();
         let sheet = if width < DESKTOP {
             width
         } else if ink.wide {
@@ -191,7 +193,7 @@ impl Player {
                 })
                 .on_click(cx.listener(move |view, _, window, cx| {
                     cx.stop_propagation();
-                    if !view.party_timeline_locked() && view.has_playback_chapters() {
+                    if view.has_playback_chapters() {
                         view.send(Command::SeekTo(start));
                         view.panel = None;
                         view.focus.focus(window, cx);
@@ -234,10 +236,7 @@ impl Player {
                         |v, _| v.panel = None,
                     )),
             )
-            .when(locked, |sheet| {
-                sheet.child(div().mt(px(16.)).child("Only the party host can select chapters."))
-            })
-            .when(!locked, |sheet| {
+            .map(|sheet| {
                 sheet.child(
                     div()
                         .id("chapter-list")

@@ -170,7 +170,7 @@ pub struct AppHandle {
     host: Arc<dyn Host>,
 }
 impl AppHandle {
-    pub(crate) fn new(host: Arc<dyn Host>) -> Self {
+    pub fn new(host: Arc<dyn Host>) -> Self {
         Self {
             states: Arc::default(),
             listeners: Arc::default(),
@@ -213,6 +213,9 @@ impl<T> Deref for State<'_, T> {
 
 pub trait Manager {
     fn state<T: Default + Send + Sync + 'static>(&self) -> State<'_, T>;
+    fn try_state<T: Default + Send + Sync + 'static>(&self) -> Option<State<'_, T>> {
+        Some(self.state())
+    }
 }
 impl Manager for AppHandle {
     fn state<T: Default + Send + Sync + 'static>(&self) -> State<'_, T> {
@@ -246,7 +249,7 @@ pub mod async_runtime {
 
     /// Runs `start` and returns what ends the tasks it began, which would go on for as long as the
     /// app does in the fallback.
-    pub(crate) fn kept(start: impl FnOnce()) -> Vec<AbortHandle> {
+    pub fn kept(start: impl FnOnce()) -> Vec<AbortHandle> {
         KEPT.set(Some(Vec::new()));
         start();
         KEPT.take().unwrap_or_default()

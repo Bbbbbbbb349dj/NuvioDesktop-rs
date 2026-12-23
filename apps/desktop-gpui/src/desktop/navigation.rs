@@ -7,11 +7,8 @@ impl Desktop {
             self.collection_draft = None;
         }
 
-        if !matches!(page, Page::Party) {
-            self.party.clear_member_removal();
-        }
-        self.party.clear_invite_lookup();
-        if matches!(self.page, Page::Party) && !matches!(page, Page::Party) {
+        if matches!(self.page, Page::Party) {
+            self.party.leave_page();
             self.fields.party_code.clear();
         }
         if !matches!(&page,Page::Setting(name) if name=="Supporters & contributors") {

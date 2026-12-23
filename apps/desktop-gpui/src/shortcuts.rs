@@ -177,7 +177,7 @@ impl Player {
     }
 
     /// True when only the host may do it. Sending it anyway shows the reason.
-    fn timeline_refused(&mut self, command: Command, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn timeline_refused(&mut self, command: Command, cx: &mut Context<Self>) -> bool {
         let refused = self.party_timeline_locked();
         if refused {
             self.send(command);
@@ -293,7 +293,7 @@ impl Player {
             + last
                 .filter(|run| run.forward == forward)
                 .map_or(0, |run| run.total_ms);
-        let party = self.party_room_active().then(|| {
+        let party = self.party_synced().then(|| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(PARTY_SEEK).await;
                 let _ = this.update(cx, |v, _| v.send(Command::SeekTo(target_ms)));
@@ -316,7 +316,6 @@ impl Player {
         if self.output.error.is_some()
             || self.panel.is_some()
             || self.playback_panel_open()
-            || self.party_dock_open()
             || self.still_watching_open()
             || self.pip_locked
             || e.modifiers.control
@@ -397,7 +396,7 @@ impl Player {
 
     pub(crate) fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if crate::pointer::is_hiding(event)
-            || self.party_dock_key(event, window, cx)
+            || self.party_key(event, window, cx)
             || self.submission_key(event, window, cx)
         {
             return;

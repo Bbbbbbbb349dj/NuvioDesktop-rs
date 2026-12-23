@@ -365,9 +365,8 @@ impl Player {
                     if saved_resume.as_ref().is_some_and(|saved| saved.restart) {
                         resume.position_ms = Some(0);
                         resume.progress_fraction = None;
-                    } else if resume.position_ms.is_none()
-                        && resume.progress_fraction.is_none()
-                        && let Some(saved) = saved_resume
+                    } else if let Some(saved) = saved_resume
+                        && (saved.party || resume.position_ms.is_none() && resume.progress_fraction.is_none())
                     {
                         if saved.position > 0 {
                             resume.position_ms = Some(saved.position);
@@ -437,7 +436,9 @@ impl Player {
                             return;
                         }
                     };
-                if let Some(link) = prepared.link.clone() {
+                // The host's own stream is not this profile's to come back to.
+                let shared = v.app().party.is_shared(&played);
+                if let Some(link) = prepared.link.clone().filter(|_| !shared) {
                     d.keep_link(&m, &vid, link);
                 }
                 if let Some(opened) = outside {
@@ -471,6 +472,8 @@ impl Player {
                     config.lavf_options = Some(nuvio_player::mpv_session::clear_key_lavf_options(keys));
                 }
                 let subtitles = d.play_subtitles(&config, Some((&s, &played)));
+                let url = played.url.clone().unwrap_or_default();
+                let party = crate::desktop::party::title(&s, Some(&played), &url, &config.header_lines);
                 v.open_config_with_tracks(
                     config,
                     title,
@@ -498,7 +501,7 @@ impl Player {
                     if !automatic {
                         v.app().home.continue_resume = None;
                     }
-                    v.set_party_media(&m, &vid);
+                    v.set_party_title(party, cx);
                     v.app().presence.begin(presence_allowed, &s);
                     let (tx, mut rx) = tokio::sync::watch::channel(None);
                     let marker = services::resume_launch::Marker::from_session(&s);

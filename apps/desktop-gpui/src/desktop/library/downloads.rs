@@ -345,6 +345,7 @@ impl Player {
         let navigation = crate::desktop::playback_navigation::Preferences::from(&prefs);
         let (interface, resize_mode) = (prefs.interface, prefs.resize_mode);
         let start = (cfg.initial_position_ms, cfg.initial_progress_fraction);
+        let title = crate::desktop::party::title(&session, None, &cfg.source_url, &[]);
         let subtitles = data.play_subtitles(&cfg, Some((&session, &StreamItem::default())));
         let tracks = crate::player::TrackPreferences::from_profile(prefs)
             .with_subtitles(subtitles)
@@ -355,6 +356,7 @@ impl Player {
         if self.commands.is_none() {
             return;
         }
+        self.set_party_title(title, cx);
         self.find_segments(&session, start.0, start.1, cx);
         self.find_warnings(&session, cx);
         let (sink, mut samples) = tokio::sync::watch::channel(None);

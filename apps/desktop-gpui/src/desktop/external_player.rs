@@ -39,7 +39,7 @@ impl Player {
     /// `showExternalPlayer`: another player can go on with what plays, unless a party watches it.
     pub(crate) fn can_leave_for_other_player(&self) -> bool {
         let active = self.desktop.as_ref().and_then(|a| a.active.as_ref());
-        !self.party_room_active() && active.is_some_and(|active| active.elsewhere.is_some())
+        !self.party_synced() && active.is_some_and(|active| active.elsewhere.is_some())
     }
 
     /// Goes on in the other player from here, and closes this one once it has the stream.

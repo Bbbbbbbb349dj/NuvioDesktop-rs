@@ -4682,6 +4682,7 @@ dependencies = [
  "nuvio-core",
  "nuvio-discord",
  "nuvio-engines",
+ "nuvio-gpui-party",
  "nuvio-gpui-tracking",
  "nuvio-metadata",
  "nuvio-net",
@@ -4706,6 +4707,24 @@ dependencies = [
  "windows 0.62.2",
  "winresource",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "nuvio-gpui-party"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "log",
+ "nuvio-core",
+ "nuvio-gpui-tracking",
+ "nuvio-party",
+ "nuvio-storage",
+ "nuvio-sync",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

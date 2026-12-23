@@ -33,7 +33,7 @@ impl Player {
             && window.is_window_active()
             && self.pip.is_none()
             && !self.opening_pip
-            && !self.party_room_active()
+            && !self.party_synced()
             && self.panel.is_none()
             && !self.playback_panel_open()
             && !self.still_watching_open()

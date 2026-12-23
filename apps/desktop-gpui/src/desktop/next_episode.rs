@@ -242,7 +242,6 @@ impl Player {
             self.binge_count(),
             prefs.still_watching_episode_threshold,
         );
-        let party = self.party_room_active();
         let state = &mut self.app().playback_navigation.next;
         if preload && aired {
             state.preloaded = true;
@@ -272,7 +271,8 @@ impl Player {
         }
         cx.notify();
         let idle = state.run.is_none();
-        if !show || party {
+        // Only the host of a party goes on to another episode.
+        if !show || self.party_timeline_locked() {
         } else if ask {
             self.ask_still_watching(cx);
         } else if auto && aired && idle {
@@ -303,9 +303,21 @@ impl Player {
             .and_then(|((meta, current, _), state)| next_episode(meta, current, state))
             .is_some_and(|next| has_aired(next, now_epoch_ms()))
     }
+    pub(super) fn next_episode_is(&self, wanted: impl Fn(&MetaVideo) -> bool) -> bool {
+        self.playback_route()
+            .zip(self.next_state())
+            .and_then(|((meta, current, _), state)| next_episode(meta, current, state))
+            .is_some_and(|next| wanted(next) && has_aired(next, now_epoch_ms()))
+    }
 
-    /// `playNextEpisode()`: the card's button, Shift+N, or yes to the question.
+    /// The card's button, Shift+N, or yes to the question.
     pub(crate) fn play_next_episode(&mut self, cx: &mut Context<Self>) {
+        if !self.timeline_refused(crate::player::Command::Speed(1.), cx) {
+            self.play_next_with_party(cx);
+        }
+    }
+    /// `playNextEpisode()`.
+    pub(super) fn play_next_with_party(&mut self, cx: &mut Context<Self>) {
         let Some(a) = self.desktop.as_mut() else { return };
         let state = &mut a.playback_navigation.next;
         if state.question.take().is_some() {
@@ -425,7 +437,7 @@ impl Player {
     }
 
     /// `onManualSelectionRequired`: the card gives way to the sources of the episode.
-    fn pick_next_episode_source(&mut self, video: String, cx: &mut Context<Self>) {
+    pub(super) fn pick_next_episode_source(&mut self, video: String, cx: &mut Context<Self>) {
         self.cancel_auto_next();
         self.find_playback_sources(video, cx);
         cx.notify();

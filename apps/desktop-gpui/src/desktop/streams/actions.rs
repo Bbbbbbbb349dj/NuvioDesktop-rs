@@ -189,13 +189,6 @@ fn menu(a: &Desktop, window: &Window, cx: &Context<Player>) -> Option<Stateful<D
             Player::download_listed_stream,
         ));
     }
-    if crate::desktop::party::can_start_with(meta, video) {
-        items.push((
-            "party",
-            crate::locale::tr(cx, "party_title", "Watch Party"),
-            Player::party_with_listed_stream,
-        ));
-    }
     let viewport = window.viewport_size();
     let height = items.len() as f32 * ITEM + 10.;
     let ring = rgb(crate::desktop::shell::colors(a).focus_ring.to_rgb_u32());

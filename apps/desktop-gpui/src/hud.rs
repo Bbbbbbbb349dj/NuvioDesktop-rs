@@ -20,9 +20,9 @@ use nuvio_core::{AppTheme, theme};
 use crate::{Command, Panel, Player};
 
 #[derive(Clone, Copy)]
-struct Metrics {
-    pad: f32,
-    bottom: f32,
+pub(crate) struct Metrics {
+    pub(crate) pad: f32,
+    pub(crate) bottom: f32,
     title: f32,
     /// The episode's line and the source's.
     episode: f32,
@@ -31,7 +31,7 @@ struct Metrics {
     header_icon: f32,
 }
 
-fn metrics(width: f32) -> Metrics {
+pub(crate) fn metrics(width: f32) -> Metrics {
     let [pad, bottom, title, header, header_icon] = match width {
         w if w >= 1440. => [28., 28., 28., 44., 26.],
         w if w >= 1024. => [24., 24., 24., 42., 24.],
@@ -321,6 +321,16 @@ impl Player {
                     "icon-flag",
                 ))
             })
+            .when_some(
+                self.party_offered().filter(|_| self.pip.is_none()),
+                |row, active| {
+                    let label = crate::locale::tr(cx, "party_title", "Watch party");
+                    let item = button("party", label, cx, |v, _, cx| v.toggle_party_panel(cx));
+                    let color = if active { Ink::of(cx).accent } else { 0xffffff };
+                    let glyph = icon("icon-party", m.header_icon).text_color(rgb(color));
+                    row.child(item.size(px(m.header)).bg(rgba(0x00000059)).child(glyph))
+                },
+            )
             .when(self.pip.is_none() && self.can_leave_for_other_player(), |row| {
                 let label = crate::locale::tr(cx, "streams_open_external_player", "Open in external player");
                 row.child(circle(
@@ -919,6 +929,7 @@ impl Render for Player {
         }
         if is_main {
             self.leave_floating(cx);
+            self.sync_party_chat();
         }
         let detached = is_main && self.pip.is_some();
         // The picture lies under the window: nothing may be painted where it shows.
@@ -1055,9 +1066,6 @@ impl Render for Player {
         {
             return root;
         }
-        if let Some(panel) = self.party_dock_overlay(width, cx) {
-            return root.child(panel);
-        }
         if self.pip_locked {
             // The picture still moves the window; only the lock answers to a click.
             let label = crate::locale::tr(cx, "compose_player_unlock_controls", "Unlock player controls");
@@ -1095,16 +1103,18 @@ impl Render for Player {
                 self.output.playback.loading && self.panel.is_none() && !self.playback_panel_open(),
                 |root| root.child(self.buffering(width, cx)),
             );
-        let party_pill = (transport && self.panel.is_none())
-            .then(|| self.party_pill(width, cx))
-            .flatten();
+        let party_pill = (self.pip.is_none()
+            && self.panel.is_none()
+            && !self.playback_panel_open()
+            && !self.still_watching_open())
+        .then(|| self.party_pill(width, transport, cx))
+        .flatten();
         let below_pill = party_pill.is_some();
         let root = root.when(transport, |root| {
             root.child(gradient(true))
                 .child(gradient(false))
                 .when(self.panel.is_none(), |root| {
                     root.child(self.header(m, window, cx))
-                        .when_some(party_pill, |root, pill| root.child(pill))
                 })
                 .when(self.panel != Some(Panel::Info), |root| {
                     root.child(self.progress(m, width, height, cx))
@@ -1186,15 +1196,7 @@ impl Render for Player {
                     .flatten(),
                 |root, prompts| root.child(prompts),
             )
-            .when_some(
-                (self.pip.is_none()
-                    && self.panel.is_none()
-                    && !self.playback_panel_open()
-                    && !self.still_watching_open())
-                .then(|| self.party_media_prompt(cx))
-                .flatten(),
-                |root, prompt| root.child(prompt),
-            )
+            .children(party_pill)
             .when_some(self.playback_drawer(width, height, cx), |root, drawer| {
                 root.child(drawer)
             });

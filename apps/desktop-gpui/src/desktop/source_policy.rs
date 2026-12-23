@@ -35,7 +35,7 @@ impl Player {
         meta: &Arc<MetaDetails>,
         video: &str,
     ) -> Option<(u64, AutoPlay)> {
-        if self.commands.is_some() || self.party_room_active() {
+        if self.commands.is_some() {
             return None;
         }
         let data = self.app().data.as_ref()?;
@@ -132,7 +132,7 @@ impl Player {
     /// The choice is made: opens the first match, or leaves the list when there is none. Nothing
     /// happens if the user went on without it.
     pub(super) fn finish_auto_choice(&mut self, ticket: u64, rows: Vec<StreamItem>, cx: &mut Context<Self>) {
-        let playing = self.commands.is_some() || self.party_room_active();
+        let playing = self.commands.is_some();
         let a = self.app();
         let Some(run) = a.auto_stream.as_mut().filter(|run| run.ticket == ticket) else {
             return;
@@ -183,9 +183,6 @@ impl Player {
             }
         }
         self.app().cancel();
-        if self.party_room_active() {
-            return;
-        }
         if self.commands.is_some() || self.output.error.is_some() {
             // A failed automatic startup must not write progress.
             let active = self.app().active.take();

@@ -52,7 +52,6 @@ mod navigation;
 mod next_episode;
 mod parts;
 mod party;
-pub(crate) use party::PlaybackDock;
 pub(crate) use playback_navigation::Prompts;
 
 impl Desktop {
@@ -898,6 +897,7 @@ impl Player {
             Field::HomeDisplayName => self.catalog_name_edited(cx),
             Field::ThemeColor => self.theme_color_edited(cx),
             Field::SettingText | Field::SettingSecret => self.setting_text_edited(),
+            Field::PartyCode => self.party_code_edited(cx),
             _ => {}
         }
     }
@@ -1109,7 +1109,8 @@ impl Player {
                     Field::ServerPassword => self.connect_media_server(cx),
                     Field::UsenetValue | Field::UsenetSecret => self.apply_usenet_field(cx),
                     Field::SettingText | Field::SettingSecret => self.submit_setting(cx),
-                    Field::PartyCode | Field::PartyMessage => self.party_submit(cx),
+                    Field::PartyCode => self.join_party(cx),
+                    Field::PartyMessage => self.send_party_message(f),
                     // These are written over the player, which has keys of its own.
                     Field::PlaybackPartyMessage | Field::SegmentStart | Field::SegmentEnd => {}
                     Field::SettingsSearch => {} // The results follow what is typed.

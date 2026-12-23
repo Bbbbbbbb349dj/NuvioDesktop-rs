@@ -19,7 +19,6 @@ pub(crate) mod library_events;
 pub(crate) mod media_servers;
 pub(crate) mod membership;
 pub(crate) mod meta_layout;
-pub(crate) mod party;
 pub(crate) mod people;
 pub(crate) mod plugin_inventory;
 mod plugins;

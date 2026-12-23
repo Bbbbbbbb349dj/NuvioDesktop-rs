@@ -36,6 +36,7 @@ nuvio-secret-store = { path = "../../crates/nuvio-secret-store" }
 nuvio-sync = { path = "../../crates/nuvio-sync" }
 nuvio-trackers = { path = "../../crates/nuvio-trackers" }
 nuvio-gpui-tracking = { path = "tracking" }
+nuvio-gpui-party = { path = "party" }
 log = "0.4"
 serde = {version="1", features=["derive"]}
 serde_json = "1"

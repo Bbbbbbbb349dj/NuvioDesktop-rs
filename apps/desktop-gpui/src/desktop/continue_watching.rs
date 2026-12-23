@@ -22,6 +22,8 @@ pub(super) struct Resume {
     pub(super) position: i64,
     pub(super) restart: bool,
     pub(super) fraction: Option<f32>,
+    /// Where the others are, which comes before where this profile was.
+    pub(super) party: bool,
 }
 
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
@@ -210,6 +212,7 @@ impl Player {
                     position: item.resume_position_ms,
                     restart,
                     fraction: item.resume_progress_fraction,
+                    party: false,
                 };
                 Ok((meta, video, resume))
             },

@@ -265,20 +265,6 @@ pub(super) fn sidebar(a: &Desktop, selected: Section, height: f32, cx: &Context<
         })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn an_open_profile_list_pushes_the_tabs_only_as_far_as_they_fit() {
-        assert_eq!(tabs_shift(900., None), 0.);
-        // Three rows end above the centred tabs.
-        assert_eq!(tabs_shift(900., Some(140.)), 0.);
-        assert_eq!(tabs_shift(700., Some(236.)), 90.);
-        assert_eq!(tabs_shift(400., Some(236.)), 88.);
-        assert_eq!(tabs_shift(200., Some(236.)), 0.);
-    }
-}
-
 /// `NuvioScreenHeader` of a page that covers the tabs: back, its title and full screen. It stays
 /// above the page's scroll.
 /// The header of a page, with what it adds at the end.
@@ -365,5 +351,19 @@ impl Player {
             cx,
             |v, p: Appearance, _| v.app().appearance = p,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn an_open_profile_list_pushes_the_tabs_only_as_far_as_they_fit() {
+        assert_eq!(tabs_shift(900., None), 0.);
+        // Three rows end above the centred tabs.
+        assert_eq!(tabs_shift(900., Some(140.)), 0.);
+        assert_eq!(tabs_shift(700., Some(236.)), 90.);
+        assert_eq!(tabs_shift(400., Some(236.)), 88.);
+        assert_eq!(tabs_shift(200., Some(236.)), 0.);
     }
 }

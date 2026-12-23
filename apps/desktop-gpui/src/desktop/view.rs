@@ -280,7 +280,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     let person_page = matches!(a.page, Page::People(_));
     let mut page = match &a.page {
         Page::Calendar => super::calendar::render(a, (width, height), window, cx),
-        Page::Party => super::party::render(a, cx),
+        Page::Party => super::party::render(a, window, cx),
         Page::LibraryExtras(s) => super::library::view(s, a, width, window, cx),
         Page::Starting => super::startup::screen(a, cx),
         Page::Auth => super::auth::render(a, width, height, cx),
@@ -414,7 +414,8 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         Page::Setting(name) => col().child(heading(super::settings::page_caption(name, cx).to_owned())),
     };
     let full_calendar = matches!(a.page, Page::Calendar);
-    let own_page = super::library::own_page(&a.page) || matches!(a.page, Page::EditProfile(_));
+    let own_page =
+        super::library::own_page(&a.page) || matches!(a.page, Page::EditProfile(_) | Page::Party);
     let own_header = full_calendar || own_page;
     let main = a
         .data
@@ -598,6 +599,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .children(modal(super::settings::controls::overlay(a, window, cx)))
         .children(modal(super::rating_sheet::overlay(a, cx)))
         .children(modal(super::library_lists::overlay(a, window, cx)))
+        .children(modal(super::party::overlay(a, window, cx)))
         .when_some(super::resume_launch::overlay(a, player_idle, width, height, cx), |r, prompt| {
             r.child(prompt)
         })

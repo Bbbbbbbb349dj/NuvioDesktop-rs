@@ -32,7 +32,7 @@ pub(super) fn category(category: Category, a: &Desktop, cx: &Context<Player>) ->
                 "Watch party",
                 say(cx, "party_title"),
                 say(cx, "party_settings_description"),
-                |v, cx| v.open_party(None, cx),
+                |v, cx| v.open_party(cx),
             );
             let mut rows = vec![account.icon("material:person")];
             if cloud {

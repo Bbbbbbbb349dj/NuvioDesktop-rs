@@ -286,7 +286,8 @@ pub(super) fn switch(
     press(id, name, cx, run)
         .role(Role::Switch)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
-        .w_full()
+        // The ring is outside the column, as an outline is.
+        .mx(px(-2.))
         .flex()
         .items_center()
         .gap(px(12.))

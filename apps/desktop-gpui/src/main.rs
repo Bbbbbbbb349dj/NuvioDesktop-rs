@@ -284,6 +284,7 @@ enum Panel {
     Speed,
     Info,
     Chapters,
+    Party,
 }
 
 struct Player {
@@ -331,7 +332,6 @@ struct Player {
     shortcuts: shortcuts::Shortcuts,
     resize_mode: nuvio_core::ResizeMode,
     hold_speed: hold_speed::HoldSpeed,
-    playback_dock: desktop::PlaybackDock,
     interface: services::settings::PlaybackInterface,
 }
 
@@ -381,6 +381,7 @@ impl Player {
         cx.observe_window_activation(window, |v, window, cx| {
             if window.is_window_active() {
                 v.window_returned();
+                v.refresh_party();
             } else {
                 v.release_space();
                 v.end_home_preview(cx);
@@ -466,7 +467,6 @@ impl Player {
             shortcuts: Default::default(),
             resize_mode: nuvio_core::ResizeMode::Fit,
             hold_speed: Default::default(),
-            playback_dock: desktop::PlaybackDock::new(cx),
             interface: Default::default(),
         }
     }
@@ -499,7 +499,7 @@ impl Player {
         keep_awake::set(
             self.commands.is_some() && self.output.error.is_none() && !playback.paused && !playback.ended,
         );
-        if self.output.error.is_some() || !self.output.playback.is_playing() || self.party_room_active() {
+        if self.output.error.is_some() || !self.output.playback.is_playing() || self.party_synced() {
             self.cancel_hold_speed();
         }
         self.local_sync_readback(self.output.caption_result);
@@ -527,7 +527,7 @@ impl Player {
         self.normal_player_departure();
         self.record_snapshot(true);
         self.clear_auto_stream();
-        self.clear_party_media();
+        self.clear_party_media(cx);
         self.reset_auto_next();
         self.local_sync.cancel();
         self.local_sync.media = None;
@@ -686,7 +686,7 @@ impl Player {
     }
 
     fn drop_files(&mut self, paths: &ExternalPaths, _: &mut Window, cx: &mut Context<Self>) {
-        if self.party_dock_open() {
+        if self.panel == Some(Panel::Party) {
             return;
         }
         if let Some(path) = paths.paths().first() {
@@ -727,9 +727,11 @@ impl Player {
         self.dispatch(Command::SeekTo(target_ms));
     }
     fn dispatch(&mut self, command: Command) {
-        if self.party_dispatch(command) {
-            return;
+        if !self.party_dispatch(command) {
+            self.play(command);
         }
+    }
+    fn play(&mut self, command: Command) {
         if let Some(commands) = &self.commands
             && let Err(reason) = commands.try_send(command)
         {
@@ -818,7 +820,6 @@ impl Player {
     // Both windows refer to the same entity and only one paints the video.
     // Opening and closing PiP never reloads a file or starts a second decoder.
     fn toggle_pip(&mut self, parent: &mut Window, cx: &mut Context<Self>) {
-        self.reset_playback_dock();
         self.cancel_hold_speed();
         if self.pip.is_some() {
             self.close_pip(cx);
