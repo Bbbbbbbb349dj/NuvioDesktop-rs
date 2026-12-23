@@ -176,11 +176,11 @@ fn real_desktop_poster_settings_change_landscape_art_and_saved_badges_after_relo
         .unwrap();
 
     update(&mut app, win, |v, cx| v.open_setting("Poster customization", cx));
-    super::settings::fixture::press(&mut app, win, "poster-landscape-logo");
+    super::settings::fixture::press(&mut app, win, "Always backdrop with logo for landscape posters");
     wait(&mut app, win, |a| {
         !a.loading && a.data.as_ref().unwrap().poster.always_show_landscape_clearlogo
     });
-    super::settings::fixture::press(&mut app, win, "poster-library-badge");
+    super::settings::fixture::press(&mut app, win, "Show \"In library\" badge");
     wait(&mut app, win, |a| {
         !a.loading && !a.data.as_ref().unwrap().poster.show_library_badge
     });
