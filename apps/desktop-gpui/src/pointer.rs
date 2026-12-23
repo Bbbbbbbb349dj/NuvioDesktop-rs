@@ -1,6 +1,34 @@
 //! Hides the pointer until it moves again: while the arrows or the gamepad lead through the pages,
-//! and over a picture whose controls went away.
+//! and over a picture whose controls went away. Tells a finger from the pointer, too.
 use gpui::{App, KeyDownEvent, Keystroke, PlatformInput, Window};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static FINGER: AtomicBool = AtomicBool::new(false);
+
+/// Whether what the pointer did last was a finger or a pen. It leaves the pointer where it was lifted,
+/// which is not over what is there.
+pub(crate) fn is_finger() -> bool {
+    FINGER.load(Ordering::Relaxed)
+}
+/// The pointer did something, which `moved` it or not. Called while its message is handled.
+pub(crate) fn note(moved: bool) {
+    if from_touch() {
+        FINGER.store(true, Ordering::Relaxed);
+    } else if moved {
+        FINGER.store(false, Ordering::Relaxed);
+    }
+}
+/// Windows makes messages of the mouse from touches and marks them (`MI_WP_SIGNATURE`).
+#[cfg(windows)]
+fn from_touch() -> bool {
+    // SAFETY: it only reads a value of the thread's last message.
+    let extra = unsafe { windows::Win32::UI::WindowsAndMessaging::GetMessageExtraInfo() };
+    extra.0 as usize & 0xffff_ff00 == 0xff51_5700
+}
+#[cfg(not(windows))]
+fn from_touch() -> bool {
+    false
+}
 
 /// GPUI only hides the pointer when something is typed, so this types a key that no keyboard has and
 /// that writes nothing.

@@ -717,6 +717,9 @@ impl Spatial {
                 });
                 let pressed = spatial.clone();
                 window.on_mouse_event(move |_: &MouseDownEvent, phase, window, _| {
+                    if phase.capture() {
+                        crate::pointer::note(true);
+                    }
                     if phase.capture() && pressed.rest() {
                         window.refresh();
                     }
@@ -738,6 +741,7 @@ impl Spatial {
 
     fn pointer(&self, at: gpui::Point<Pixels>) -> bool {
         let moved = self.0.borrow_mut().pointer.replace(at) != Some(at);
+        crate::pointer::note(moved);
         moved && self.rest()
     }
 

@@ -28,7 +28,7 @@ pub(super) struct Hovers {
 }
 impl Hovers {
     pub(super) fn enter(&mut self, key: &str, over: bool) {
-        if over {
+        if over && !crate::pointer::is_finger() {
             self.over = Some(key.to_owned());
         } else if self.over.as_deref() == Some(key) {
             self.over = None;

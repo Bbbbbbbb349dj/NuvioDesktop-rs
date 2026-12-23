@@ -101,6 +101,7 @@ impl Player {
         entered: bool,
         cx: &mut Context<Self>,
     ) {
+        let entered = entered && !crate::pointer::is_finger();
         let a = self.app();
         let Some(data) = a.data.as_ref() else { return };
         if !data.poster.hover_preview_enabled {
