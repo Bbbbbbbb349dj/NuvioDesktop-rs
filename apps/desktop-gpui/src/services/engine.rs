@@ -57,6 +57,8 @@ impl EngineAccess {
 
 pub struct Prepared {
     pub url: String,
+    /// What a file of the user's own needs besides, to be opened as nothing but that.
+    pub file: Option<nuvio_core::PlayerInitConfig>,
     pub headers: Vec<String>,
     pub torrent: Option<PlaybackLease>,
     pub usenet: Option<super::usenet::Lease>,
@@ -95,12 +97,25 @@ impl Data {
         if row.behavior_hints.clear_keys.is_some() {
             return Err("Protected playback is not available in this frontend yet.".into());
         }
+        if let Some(file) = self.local_playback(row) {
+            let file = file?;
+            return Ok(Prepared {
+                url: file.source_url.clone(),
+                file: Some(file),
+                headers: vec![],
+                torrent: None,
+                usenet: None,
+                server: None,
+                link: None,
+            });
+        }
         let resolved = self.resolve_debrid(row, season, episode).await?;
         let row = &resolved;
         let link = super::last_link::entry(row);
         if let Some(url) = network_source(row) {
             return Ok(Prepared {
                 url: url.to_owned(),
+                file: None,
                 headers: sanitize_playback_headers(row.request_headers())
                     .into_iter()
                     .map(|(k, v)| format!("{k}: {v}"))
@@ -115,6 +130,7 @@ impl Data {
             let lease = self.prepare_usenet(row, media, video, season, episode).await?;
             return Ok(Prepared {
                 url: lease.url.clone(),
+                file: None,
                 headers: vec![],
                 torrent: None,
                 usenet: Some(lease),
@@ -126,6 +142,7 @@ impl Data {
             let lease = self.prepare_media_server(row, media, video).await?;
             return Ok(Prepared {
                 url: lease.url().to_owned(),
+                file: None,
                 headers: vec![],
                 torrent: None,
                 usenet: None,
@@ -173,6 +190,7 @@ impl Data {
         // Never attach an addon's request headers to an engine capability URL.
         Ok(Prepared {
             url: lease.url().to_owned(),
+            file: None,
             headers: vec![],
             torrent: Some(lease),
             usenet: None,

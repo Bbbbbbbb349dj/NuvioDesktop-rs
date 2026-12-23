@@ -185,7 +185,11 @@ impl Player {
                 .find(|episode| episode.id == video)
                 .is_none_or(|episode| has_aired(episode, now_epoch_ms()))
         });
-        if aired {
+        let Some((meta, current, _)) = self.playback_route() else {
+            return;
+        };
+        let (meta, other) = (meta.clone(), current != video);
+        if aired && !(other && self.play_downloaded(&meta, &video, false, cx)) {
             self.search_drawer_sources(video, true, false, cx);
         }
     }

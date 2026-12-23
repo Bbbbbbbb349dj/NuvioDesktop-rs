@@ -75,6 +75,7 @@ impl Data {
     /// Whether some engine or account of this profile can open the result.
     pub(crate) fn can_play(&self, row: &StreamItem) -> bool {
         self.engines.can_play(row)
+            || super::downloads::is_local(row)
             || (row.behavior_hints.clear_keys.is_none()
                 && DirectDebridPlaybackResolver::should_resolve_to_playable_stream(
                     &self.debrid.current(),

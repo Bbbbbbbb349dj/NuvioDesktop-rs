@@ -295,6 +295,9 @@ impl Player {
             return;
         };
         let (meta, video) = (meta.clone(), next.id.clone());
+        if self.play_downloaded(&meta, &video, automatic, cx) {
+            return;
+        }
         let a = self.app();
         let Some(data) = a.data.clone() else { return };
         let rules = &a.playback_navigation.preferences.up_next;

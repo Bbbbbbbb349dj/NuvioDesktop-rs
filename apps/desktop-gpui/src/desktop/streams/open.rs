@@ -292,8 +292,8 @@ impl Player {
     ) {
         let (position, play_when_ready) = start;
         let asked = self.app().stream_page.asked.take();
-        // Another source for what already plays here stays here.
-        let may_leave = self.commands.is_none();
+        // Another source for what already plays here stays here, and so does a download.
+        let may_leave = self.commands.is_none() && !services::downloads::is_local(&row);
         let Some(d) = self.app().data.clone() else { return };
         if row.behavior_hints.clear_keys.is_some() {
             self.app().notice = Some("Protected playback is not available in this frontend yet.".into());
@@ -456,7 +456,7 @@ impl Player {
                         initial_position_ms: start,
                         initial_progress_fraction: fraction,
                         decoder_priority: prefs.decoder_priority,
-                        ..Default::default()
+                        ..prepared.file.unwrap_or_default()
                     },
                     title,
                     crate::player::TrackPreferences::from_profile(prefs)

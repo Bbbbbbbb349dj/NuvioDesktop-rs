@@ -40,9 +40,11 @@ impl Player {
         }
         let data = self.app().data.as_ref()?;
         let policy = data.auto_play(meta, video);
-        let kept = data
-            .last_link(meta, video)
-            .filter(|row| data.can_play(row) || data.engines.needs_consent(row));
+        // A download plays before anything is looked for, and before the link of last time.
+        let kept = data.downloaded(meta, video).or_else(|| {
+            data.last_link(meta, video)
+                .filter(|row| data.can_play(row) || data.engines.needs_consent(row))
+        });
         if policy.is_none() && kept.is_none() {
             return None;
         }
@@ -86,6 +88,24 @@ impl Player {
             fallbacks,
         });
         self.attempt_auto_stream(None, cx);
+    }
+
+    /// Goes on to another episode with its download, if there is one.
+    pub(super) fn play_downloaded(
+        &mut self,
+        meta: &Arc<MetaDetails>,
+        video: &str,
+        automatic: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let data = self.app().data.as_ref();
+        let Some(row) = data.and_then(|data| data.downloaded(meta, video)) else {
+            return false;
+        };
+        self.count_binge(meta, video, automatic);
+        self.change_playing(meta, video, &Default::default(), cx);
+        self.open_chosen(meta, video, vec![row], (0, 15), cx);
+        true
     }
 
     /// Opens the link kept from last time while the sources are searched behind it.
@@ -156,7 +176,9 @@ impl Player {
         };
         if run.kept && run.started {
             run.kept = false;
-            if let Some(data) = &self.app().data {
+            if let Some(data) = &self.app().data
+                && data.downloaded(&run.meta, &run.video).is_none()
+            {
                 data.forget_link(&run.meta, &run.video);
             }
         }

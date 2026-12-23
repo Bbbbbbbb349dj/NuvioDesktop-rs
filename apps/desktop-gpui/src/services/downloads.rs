@@ -540,7 +540,63 @@ fn new_item(
     }
 }
 
+/// The address of the source that plays a download. It never leaves the app.
+const LOCAL: &str = "nuvio-download:";
+fn local_id(row: &StreamItem) -> Option<&str> {
+    row.url.as_deref()?.strip_prefix(LOCAL)
+}
+pub(crate) fn is_local(row: &StreamItem) -> bool {
+    local_id(row).is_some()
+}
+
 impl Data {
+    /// `findPlayableDownload`: a finished download of this video, as a source that plays it.
+    pub(crate) fn downloaded(&self, title: &MetaDetails, video: &str) -> Option<StreamItem> {
+        self.downloaded_in(&folder().ok()?, title, video)
+    }
+    fn downloaded_in(&self, root: &Path, title: &MetaDetails, video: &str) -> Option<StreamItem> {
+        let episode = title.videos.iter().find(|episode| episode.id == video);
+        let place = (
+            episode.and_then(|episode| episode.season),
+            episode.and_then(|episode| episode.episode),
+        );
+        let items = self.stored_downloads().ok()?.items;
+        let there = |item: &&DownloadItem| {
+            item.status == DownloadStatus::Completed && self.downloaded_playback(&item.id, root).is_ok()
+        };
+        // The same episode may go by another id where it was downloaded.
+        let same = |item: &&DownloadItem| {
+            item.parent_meta_id == title.id && (item.season_number, item.episode_number) == place
+        };
+        let mut by_id = items.iter().filter(|item| item.video_id == video);
+        let mut by_place = items.iter().filter(same);
+        let item = by_id.find(there).or_else(|| by_place.find(there))?;
+        let provider = item.provider_name.trim();
+        Some(StreamItem {
+            name: Some(item.stream_title.clone()),
+            description: item.stream_subtitle.clone(),
+            url: Some(format!("{LOCAL}{}", item.id)),
+            addon_name: if provider.is_empty() {
+                "Downloaded"
+            } else {
+                provider
+            }
+            .into(),
+            addon_id: item.provider_addon_id.clone().unwrap_or_default(),
+            ..Default::default()
+        })
+    }
+    /// How the player opens the file of such a source.
+    pub(super) fn local_playback(&self, row: &StreamItem) -> Option<Result<nuvio_core::PlayerInitConfig>> {
+        let id = local_id(row)?;
+        let open = || {
+            let root = folder()?;
+            let (path, _) = self.downloaded_playback(id, &root)?;
+            super::library::download_config(&path, &root, Default::default())
+        };
+        Some(open())
+    }
+
     pub(super) fn stored_downloads(&self) -> Result<StoredDownloadsPayload> {
         let key = nuvio_storage::profile_setting_key("downloads", self.profile);
         match self.db.get_setting(&key).map_err(err)? {
@@ -797,5 +853,60 @@ mod tests {
         assert!(delete_file(folder.path(), "film.mp4").is_ok());
         assert!(delete_file(folder.path(), "film.mp4").is_ok());
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_finished_download_is_found_by_its_video_or_its_place() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
+        let data = Data::new(db.clone(), 1, 1).unwrap();
+        let item = |id: &str, video: &str, episode: i32, status| DownloadItem {
+            id: id.into(),
+            parent_meta_id: "show".into(),
+            video_id: video.into(),
+            season_number: Some(1),
+            episode_number: Some(episode),
+            stream_title: "Kept source".into(),
+            file_name: format!("{id}.mkv"),
+            status,
+            ..Default::default()
+        };
+        let items = vec![
+            item("one", "show:1:1", 1, DownloadStatus::Completed),
+            item("two", "other:9", 2, DownloadStatus::Completed),
+            item("three", "show:1:3", 3, DownloadStatus::Paused),
+            item("four", "show:1:4", 4, DownloadStatus::Completed),
+        ];
+        let stored = StoredDownloadsPayload { items };
+        let key = nuvio_storage::profile_setting_key("downloads", 1);
+        db.set_setting(&key, &serde_json::to_string(&stored).unwrap())
+            .unwrap();
+        for file in ["one.mkv", "two.mkv", "three.mkv"] {
+            std::fs::write(root.join(file), "video").unwrap();
+        }
+        let episode = |number: i32| nuvio_core::meta::MetaVideo {
+            id: format!("show:1:{number}"),
+            season: Some(1),
+            episode: Some(number),
+            ..Default::default()
+        };
+        let show = MetaDetails {
+            id: "show".into(),
+            kind: "series".into(),
+            videos: (1..=4).map(episode).collect(),
+            ..Default::default()
+        };
+        let found = |video: &str| {
+            let row = data.downloaded_in(root, &show, video)?;
+            assert!(is_local(&row) && data.can_play(&row));
+            assert_eq!(super::super::network_source(&row), None);
+            assert_eq!(row.addon_name, "Downloaded");
+            local_id(&row).map(str::to_owned)
+        };
+        assert_eq!(found("show:1:1").as_deref(), Some("one"));
+        assert_eq!(found("show:1:2").as_deref(), Some("two"), "by its place");
+        assert_eq!(found("show:1:3"), None, "not finished");
+        assert_eq!(found("show:1:4"), None, "its file is gone");
     }
 }
