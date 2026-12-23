@@ -27,6 +27,7 @@ impl Preview {
         *self = Self::default();
         self.sequence = seq;
     }
+    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     pub(super) fn is_shown(&self) -> bool {
         self.shown
     }
@@ -244,7 +245,7 @@ fn preview_control(
         .role(Role::Button)
         .aria_label(d)
         .cursor_pointer()
-        .tab_index(0)
+        .reach(cx)
         .h(px(40.))
         .flex()
         .items_center()

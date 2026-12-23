@@ -1,5 +1,6 @@
 //! A folder of a collection (`FolderDetailScreen`): a tab or a row for each of its sources, and
 //! the page a row leads to, with all of its titles.
+use super::super::Reach;
 use super::*;
 use crate::{
     desktop::{
@@ -518,7 +519,7 @@ fn tab_row(folder: &Folder, pad: f32, a: &Desktop, cx: &Context<Player>) -> gpui
             .role(Role::Tab)
             .aria_label(label.clone())
             .aria_selected(chosen)
-            .tab_index(0)
+            .reach(cx)
             .cursor_pointer()
             .relative()
             .flex_none()
@@ -552,6 +553,7 @@ fn tab_row(folder: &Folder, pad: f32, a: &Desktop, cx: &Context<Player>) -> gpui
     row.flex()
         .flex_none()
         .overflow_x_scroll()
+        .steer(gpui::Axis::Horizontal, cx)
         .px(px(pad))
         .children(tabs)
 }

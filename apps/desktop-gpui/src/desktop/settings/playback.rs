@@ -1288,7 +1288,7 @@ fn pattern_chip((name, pattern): (&'static str, &'static str), cx: &Context<Play
         .py(px(8.))
         .rounded(px(20.))
         .bg(gpui::rgba(0xf5f7f81a))
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .focus_visible(|s| s.border_2().border_color(rgb(dialog::TEXT)))
         .on_click(cx.listener(move |v, _, _, cx| {
@@ -1402,6 +1402,7 @@ impl Player {
                 .gap(px(8.))
                 .pb(px(4.))
                 .overflow_x_scroll()
+                .steer(gpui::Axis::Horizontal, cx)
                 .children(PATTERNS.map(|preset| pattern_chip(preset, cx)));
             let caption = words(14., 20.)
                 .text_color(rgb(dialog::TEXT_SECONDARY))

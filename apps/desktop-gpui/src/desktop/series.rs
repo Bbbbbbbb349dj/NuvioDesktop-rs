@@ -478,7 +478,6 @@ fn card(
     let item = item
         .role(Role::Button)
         .aria_label(ep.title.clone())
-        .tab_index(0)
         .cursor_pointer()
         .when(a.zoom.as_ref().is_some_and(|menu| menu.lifts(&key)), |item| {
             item.opacity(0.)
@@ -632,7 +631,8 @@ pub(super) fn render(a: &Desktop, m: &Arc<MetaDetails>, width: f32, pad: f32, cx
             .pr(px(pad))
             .pb(px(4.))
             .gap(px(chip_gap))
-            .overflow_x_scroll();
+            .overflow_x_scroll()
+            .steer(gpui::Axis::Horizontal, cx);
         for n in available_seasons {
             let active = n == season;
             let name = label(n, cx);
@@ -649,7 +649,6 @@ pub(super) fn render(a: &Desktop, m: &Arc<MetaDetails>, width: f32, pad: f32, cx
                 .role(Role::Button)
                 .aria_label(name.clone())
                 .aria_selected(active)
-                .tab_index(0)
                 .cursor_pointer()
                 .flex_none()
                 .relative()
@@ -749,7 +748,7 @@ pub(super) fn render(a: &Desktop, m: &Arc<MetaDetails>, width: f32, pad: f32, cx
         .gap_0()
         .overflow_x_scroll()
         .restrict_scroll_to_axis()
-        .track_scroll(&a.series_ui.rail)
+        .steer_by(&a.series_ui.rail, gpui::Axis::Horizontal)
         .on_scroll(cx.listener(|_, _, _, cx| cx.notify()));
     if first > 0 {
         rail = rail.child(div().flex_none().w(px(first as f32 * stride)));

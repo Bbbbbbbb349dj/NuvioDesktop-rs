@@ -30,7 +30,8 @@ const SLACK: f32 = 1.;
 /// What the bar scrolls.
 #[derive(Clone)]
 pub(super) enum Target {
-    Area(ScrollHandle),
+    /// All of it is drawn, or else only the rows on screen.
+    Area(ScrollHandle, Drawn),
     /// A list that measures its rows as they appear. The others count as tall as the usual row on
     /// screen, or the thumb would only stand for the rows already drawn.
     Rows {
@@ -39,17 +40,38 @@ pub(super) enum Target {
         estimated: Rc<Cell<f32>>,
     },
 }
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Drawn {
+    Whole,
+    OnScreen,
+}
 impl From<&ScrollHandle> for Target {
     fn from(handle: &ScrollHandle) -> Self {
-        Self::Area(handle.clone())
+        Self::Area(handle.clone(), Drawn::Whole)
     }
 }
 impl From<&UniformListScrollHandle> for Target {
     fn from(handle: &UniformListScrollHandle) -> Self {
-        Self::Area(handle.0.borrow().base_handle.clone())
+        Self::Area(handle.0.borrow().base_handle.clone(), Drawn::OnScreen)
     }
 }
 impl Target {
+    pub(super) fn is_lazy(&self) -> bool {
+        !matches!(self, Self::Area(_, Drawn::Whole))
+    }
+    /// Where it is in the window.
+    pub(super) fn view(&self) -> Bounds<Pixels> {
+        match self {
+            Self::Area(handle, _) => handle.bounds(),
+            Self::Rows { list, .. } => list.viewport_bounds(),
+        }
+    }
+    pub(super) fn scrolled(&self) -> f32 {
+        self.extent().scrolled
+    }
+    pub(super) fn most(&self) -> f32 {
+        self.extent().max.max(0.)
+    }
     /// Called once the list was laid out in this frame.
     fn estimate(&self) {
         let Self::Rows { list, estimated } = self else {
@@ -71,7 +93,7 @@ impl Target {
     }
     fn extent(&self) -> Extent {
         let (offset, max, viewport) = match self {
-            Self::Area(handle) => (handle.offset(), handle.max_offset(), handle.bounds()),
+            Self::Area(handle, _) => (handle.offset(), handle.max_offset(), handle.bounds()),
             Self::Rows { list, .. } => (
                 list.scroll_px_offset_for_scrollbar(),
                 list.max_offset_for_scrollbar(),
@@ -84,11 +106,11 @@ impl Target {
             viewport: f32::from(viewport.size.height),
         }
     }
-    fn scroll_to(&self, scrolled: f32) {
+    pub(super) fn scroll_to(&self, scrolled: f32) {
         let max = self.extent().max.max(0.);
         let y = px(-scrolled.clamp(0., max));
         match self {
-            Self::Area(handle) => handle.set_offset(point(handle.offset().x, y)),
+            Self::Area(handle, _) => handle.set_offset(point(handle.offset().x, y)),
             // The end is the last row, however far off the estimate was.
             Self::Rows { list, .. } if scrolled >= max - 1. => list.scroll_to(ListOffset {
                 item_ix: list.item_count(),
@@ -276,6 +298,7 @@ impl RenderOnce for Scrollbar {
                 Some((thumb, hitbox))
             },
             move |track, shown: Option<(Thumb, Hitbox)>, window, cx| {
+                super::spatial::note_page(&target, cx);
                 let Some((thumb, hitbox)) = shown else {
                     bar.update(cx, |bar, _| {
                         if bar.drag.take().is_some() {

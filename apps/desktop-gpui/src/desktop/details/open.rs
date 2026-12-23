@@ -250,7 +250,7 @@ pub(in crate::desktop) fn screen(opening: &Opening, a: &Desktop, height: f32, cx
             .id("title-retry")
             .role(Role::Button)
             .aria_label(retry)
-            .tab_index(0)
+            .reach(cx)
             .cursor_pointer()
             .mt(px(16.))
             .min_h(px(40.))

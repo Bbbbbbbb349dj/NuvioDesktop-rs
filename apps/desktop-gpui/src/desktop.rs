@@ -20,6 +20,8 @@ mod catalog_fixture;
 mod comments;
 mod continue_watching;
 mod controller;
+mod controller_sounds;
+use spatial::{Reach, field_name, modal};
 mod detail_trailer;
 mod details;
 mod dialog;
@@ -957,6 +959,9 @@ impl Player {
             cx.stop_propagation();
             return;
         }
+        if self.spatial_shortcut(event, window, cx) {
+            return;
+        }
         if key == "escape" && self.dismiss_download_modal(window, cx) {
             cx.stop_propagation();
             return;
@@ -1061,7 +1066,10 @@ impl Player {
             && !event.keystroke.modifiers.platform
             && !event.keystroke.modifiers.alt
         {
-            if event.keystroke.modifiers.shift {
+            let back = event.keystroke.modifiers.shift;
+            let spatial = a.spatial.clone();
+            if spatial.tab_in_dialog(back, window, cx) {
+            } else if back {
                 window.focus_prev(cx)
             } else {
                 window.focus_next(cx)
@@ -1145,13 +1153,19 @@ impl Player {
                         handle.focus(window, cx);
                     }
                     self.app().fields.focus = None;
-                    if mods.shift {
+                    let spatial = self.app().spatial.clone();
+                    if spatial.tab_in_dialog(mods.shift, window, cx) {
+                    } else if mods.shift {
                         window.focus_prev(cx)
                     } else {
                         window.focus_next(cx)
                     }
                     self.app().sync_tab_input(window);
                     cx.stop_propagation()
+                }
+                "up" | "down" => {
+                    self.spatial_key(event, window, cx);
+                    return;
                 }
                 _ => return, // Printable input and IME compositions are delivered by EntityInputHandler.
             }

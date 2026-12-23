@@ -213,37 +213,13 @@ fn category_keys(
         select_category(CATEGORIES[index].0, v, cx);
         return;
     }
-    let a = v.app();
-    let toward_content = if crate::locale::is_rtl(cx) {
-        "left"
-    } else {
-        "right"
-    };
+    // The arrows lead along the column and to the page beside it (`spatial.rs`).
     let index = match event.keystroke.key.as_str() {
-        "up" => index.saturating_sub(1),
-        "down" => (index + 1).min(CATEGORIES.len() - 1),
         "home" => 0,
         "end" => CATEGORIES.len() - 1,
-        key if key == toward_content => {
-            if matches!(a.page, Page::Section(Section::Settings))
-                && let Some(field) = a
-                    .input_handles
-                    .as_ref()
-                    .and_then(|i| i.handle(Field::SettingsSearch))
-            {
-                a.fields.focus_on(Field::SettingsSearch);
-                field.focus(w, cx);
-            } else {
-                a.native_settings.content_focus(cx).focus(w, cx);
-                w.focus_next(cx);
-            }
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
         _ => return,
     };
-    a.native_settings.category_focus(cx)[index].focus(w, cx);
+    v.app().native_settings.category_focus(cx)[index].focus(w, cx);
     cx.stop_propagation();
     cx.notify();
 }
@@ -260,7 +236,12 @@ fn category_button(index: usize, a: &Desktop, selected: bool, cx: &Context<Playe
         .role(Role::Tab)
         .aria_selected(selected)
         .aria_label(caption)
-        .track_focus(&a.native_settings.category_focus(cx)[index])
+        .reach_as(
+            format!("settings-category:{index}"),
+            &a.native_settings.category_focus(cx)[index],
+            spatial::Place::Column,
+            cx,
+        )
         .cursor_pointer()
         .flex()
         .when(crate::locale::is_rtl(cx), |s| {
@@ -410,6 +391,7 @@ pub(super) fn layout(content: Div, a: &Desktop, available_width: f32, cx: &Conte
         .gap_0()
         .bg(surface)
         .overflow_y_scroll()
+        .steer(gpui::Axis::Vertical, cx)
         .pt(px(top))
         .child(
             div()
@@ -438,7 +420,7 @@ fn back_button(cx: &Context<Player>) -> Stateful<Div> {
         .id("settings-back")
         .role(Role::Button)
         .aria_label(caption)
-        .tab_index(0)
+        .reach(cx)
         .size(px(36.))
         .flex_none()
         .flex()
@@ -798,7 +780,7 @@ pub(super) fn settings_row(
         .role(Role::Button)
         .aria_label(title.clone())
         .aria_description(description.clone())
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .flex()
         .flex_none()

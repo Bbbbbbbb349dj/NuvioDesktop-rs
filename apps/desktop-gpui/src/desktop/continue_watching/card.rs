@@ -604,7 +604,6 @@ pub(super) fn card(
     let card = div()
         .id(("continue-card", group * 64 + index))
         .role(Role::Button)
-        .tab_index(0)
         .aria_label(format!("{} · {}", item.title, text::subtitle(item, cx)))
         .w_full()
         .cursor_pointer()

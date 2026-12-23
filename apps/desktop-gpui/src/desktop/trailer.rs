@@ -164,6 +164,7 @@ pub(super) fn sound_button(a: &Desktop, pad: f32, share: f32, cx: &Context<Playe
         (tr(cx, "compose_player_mute", "Mute"), "material:roundedVolumeUp")
     };
     let button = home::round_button("hero-preview-mute", label, icon, a)
+        .reach_in(spatial::Place::Aside, cx)
         .right(px(pad + 60.))
         .on_click(cx.listener(|v, _, _, cx| v.toggle_preview_audio(cx)));
     Some(

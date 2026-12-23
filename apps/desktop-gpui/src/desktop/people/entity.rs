@@ -342,7 +342,7 @@ fn failed(message: String, view: &BrowsePage, a: &Desktop, cx: &Context<Player>)
             .id(id)
             .role(Role::Button)
             .aria_label(label)
-            .tab_index(0)
+            .reach(cx)
             .cursor_pointer()
             .min_h(px(40.))
             .px(px(24.))
@@ -515,7 +515,7 @@ pub(super) fn render(
                 .id("entity-aside")
                 .size_full()
                 .overflow_y_scroll()
-                .track_scroll(&state.aside)
+                .steer_by(&state.aside, gpui::Axis::Vertical)
                 .child(aside(data, a, cx)),
         )
         .child(scrollbar::vertical("entity-aside-bar", &state.aside, tone()));

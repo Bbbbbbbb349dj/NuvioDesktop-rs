@@ -284,7 +284,6 @@ pub(super) fn chip(
             .role(Role::Button)
             .aria_label(SharedString::from(format!("{name}: {label}")))
             .aria_expanded(open.is_some())
-            .tab_index(0)
             .cursor_pointer()
             .hover(|chip| chip.bg(rgb(0x272727)))
             .on_click(cx.listener(move |v, _, window, cx| {
@@ -296,8 +295,7 @@ pub(super) fn chip(
             }))
             .on_key_down(cx.listener(move |v, event: &KeyDownEvent, _, cx| {
                 let key = event.keystroke.key.as_str();
-                let here = key == "space" || key == "enter" && spatial::scope(v.app()).is_none();
-                if here && !event.is_held && !event.keystroke.modifiers.modified() {
+                if key == "space" && !event.is_held && !event.keystroke.modifiers.modified() {
                     cx.stop_propagation();
                     typed(v, cx)
                 }

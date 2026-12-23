@@ -250,7 +250,7 @@ pub(super) fn rendering(sheet: &Sheet) -> Div {
             let clear = |v: &mut Player, cx: &mut Context<Player>| {
                 v.change_caption_look(|look| *look = Look::default(), cx)
             };
-            s.tab_index(0)
+            s.reach(cx)
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgba(accent << 8 | 20)))
                 .focus_visible(move |s| s.border_2().border_color(rgb(accent)))

@@ -228,7 +228,7 @@ fn menu(a: &Desktop, window: &Window, cx: &Context<Player>) -> Option<Stateful<D
                 .id(id)
                 .role(Role::MenuItem)
                 .aria_label(label)
-                .tab_index(0)
+                .reach(cx)
                 .h(px(ITEM))
                 .px(px(8.))
                 .flex()

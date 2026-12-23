@@ -337,7 +337,7 @@ fn depth(depth: &CardDepth, a: &Desktop, cx: &Context<Player>) -> Div {
             .justify_between()
             .rounded(px(10.))
             .font_weight(FontWeight::MEDIUM)
-            .tab_index(0)
+            .reach(cx)
             .cursor_pointer()
             .focus_visible(|s| s.bg(rgba(0xffffff14)))
             .on_click(cx.listener(|v, _, _, cx| v.ask_setting(fine_tune, cx)))

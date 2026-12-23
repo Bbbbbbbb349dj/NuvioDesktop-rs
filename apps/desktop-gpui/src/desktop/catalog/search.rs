@@ -513,6 +513,7 @@ fn header(a: &Desktop, window: &Window, cx: &Context<Player>) -> Div {
     };
     let fullscreen = div()
         .id("search-fullscreen")
+        .reach_in(spatial::Place::Aside, cx)
         .role(Role::Button)
         .aria_label(label)
         .cursor_pointer()
@@ -522,6 +523,7 @@ fn header(a: &Desktop, window: &Window, cx: &Context<Player>) -> Div {
         .flex()
         .items_center()
         .justify_center()
+        .focus_visible(|button| button.border_2().border_color(rgb(TEXT)))
         .child(gpui::svg().path(icon).size(px(24.)).text_color(rgb(TEXT)))
         .on_click(|_, window, _| window.toggle_fullscreen());
     let input = super::super::view::input(
@@ -550,7 +552,7 @@ fn header(a: &Desktop, window: &Window, cx: &Context<Player>) -> Div {
     let clear = filled.then(|| {
         let label = tr(cx, "compose_search_clear", "Clear search");
         icon_button("clear-query", label.into(), "nav-close")
-            .tab_index(0)
+            .reach(cx)
             .absolute()
             .right_0()
             .top(px(2.))

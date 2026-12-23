@@ -285,7 +285,6 @@ impl View<'_, '_> {
             .id(SharedString::from(id.clone()))
             .role(Role::Button)
             .aria_label(label)
-            .tab_index(0)
             .cursor_pointer()
             .on_click(self.cx.listener(move |v, _, _, cx| clicked(v, cx)));
         spatial::target(button, id, self.a, self.cx, run)

@@ -310,6 +310,7 @@ fn list(layout: &Layout, a: &Desktop, cx: &Context<Player>) -> Stateful<Div> {
         .id("details-section-list")
         .max_h(px(820.))
         .overflow_y_scroll()
+        .steer(gpui::Axis::Vertical, cx)
         .children(items.iter().enumerate().map(row))
 }
 

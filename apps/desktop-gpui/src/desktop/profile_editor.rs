@@ -469,7 +469,7 @@ pub(super) fn pin_dialog(
             .id(id)
             .role(Role::Button)
             .aria_label(label)
-            .tab_index(0)
+            .reach(cx)
             .cursor_pointer()
             .flex_none()
             .size(px(64.))

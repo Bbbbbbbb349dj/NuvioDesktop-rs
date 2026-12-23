@@ -313,6 +313,7 @@ pub(super) fn overlay(a: &Desktop, window: &mut Window, cx: &mut Context<Player>
         .w(px(place.menu * scale))
         .max_h(px((height - f32::from(to.bottom()) - 90.).max(row_height)))
         .overflow_y_scroll()
+        .steer(gpui::Axis::Vertical, cx)
         .rounded(px(20.))
         .bg(rgb(palette.background_elevated.to_rgb_u32()))
         .opacity(shown)

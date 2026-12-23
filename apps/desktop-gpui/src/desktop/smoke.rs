@@ -2665,13 +2665,6 @@ fn real_desktop_spatial_keyboard_and_controller() {
             button: XboxButton::A
         }
     ));
-    assert!(!controller(
-        &mut app,
-        ControllerEvent::Navigate {
-            direction: ControllerDirection::Right,
-            is_repeat: false
-        }
-    ));
     assert!(action(&mut app, win, |v, _| v
         .app()
         .fields

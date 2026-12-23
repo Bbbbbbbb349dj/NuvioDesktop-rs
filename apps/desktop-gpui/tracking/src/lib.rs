@@ -37,6 +37,7 @@ macro_rules! fallback {
 fallback! {
     audiosync "../../../desktop/src-tauri/src/audiosync.rs",
     calendar "../../../desktop/src-tauri/src/calendar.rs",
+    controller_sound "../../../desktop/src-tauri/src/controller_sound.rs",
     external_player "../../../desktop/src-tauri/src/external_player.rs",
     library_membership "../../../desktop/src-tauri/src/library_membership.rs",
     library_status "../../../desktop/src-tauri/src/library_status.rs",

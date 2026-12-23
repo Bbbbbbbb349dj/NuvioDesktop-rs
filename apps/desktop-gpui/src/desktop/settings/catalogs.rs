@@ -1,5 +1,6 @@
 //! The release's distinct Catalogs settings surface. All commits use the exact
 //! rendered, profile-bound snapshot. Drag payloads never contain URLs or secrets.
+use super::Reach;
 use super::activate_key;
 use super::dialog::{self, words};
 use crate::desktop::{Desktop, Field, Page, Player, shell, view::row};
@@ -257,7 +258,7 @@ fn drag_handle(entry: &Row, snapshot: &Snapshot, cx: &gpui::Context<Player>) -> 
         .role(Role::Button)
         .aria_label(label)
         .aria_description("Use Up or Down to reorder.")
-        .tab_index(0)
+        .reach(cx)
         .cursor_move()
         .size(px(48.))
         .flex_none()
@@ -315,7 +316,7 @@ fn pin(entry: &Row, cx: &gpui::Context<Player>) -> Stateful<Div> {
         )))
         .role(Role::Button)
         .aria_label(tr(cx, "settings_homescreen_pinned", "Pinned"))
-        .tab_index(0)
+        .reach(cx)
         .size(px(48.))
         .flex_none()
         .flex()
@@ -393,7 +394,7 @@ fn catalog_row(entry: &Row, snapshot: &Snapshot, app: &Desktop, cx: &gpui::Conte
                 "{}: {title}",
                 tr(cx, "settings_homescreen_display_name", "Display Name")
             ))
-            .tab_index(0)
+            .reach(cx)
             .cursor_pointer()
             .rounded(px(12.))
             .focus_visible(|s| s.bg(rgba(0xffffff14)))

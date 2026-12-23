@@ -999,6 +999,9 @@ impl Render for Player {
             || self.output.playback.ended
             || self.volume_drag.is_some()
             || self.scrub_ms.is_some();
+        if !visible && picture && self.output.error.is_none() {
+            crate::pointer::hide(window, cx);
+        }
         let m = metrics(width);
         if !picture
             && self.output.playback.loading

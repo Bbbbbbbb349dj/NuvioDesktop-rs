@@ -163,7 +163,7 @@ fn sources(
         .rounded(px(22.))
         .border_2()
         .border_color(rgba(0))
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
         .on_click(cx.listener(move |v, _, _, cx| toggle(v, cx)))

@@ -35,11 +35,7 @@ struct Removal {
     busy: bool,
     focus: FocusHandle,
 }
-impl Ui {
-    pub(super) fn modal(&self) -> bool {
-        self.picker.is_some() || self.removal.is_some()
-    }
-}
+impl Ui {}
 
 fn service_name(id: &str, cx: &gpui::App) -> String {
     match id {
@@ -451,7 +447,7 @@ fn lists(picker: &Picker, a: &Desktop, window: &Window, cx: &Context<Player>) ->
             .id("lists")
             .h(px(HEIGHT))
             .overflow_y_scroll()
-            .track_scroll(&picker.scroll)
+            .steer_by(&picker.scroll, gpui::Axis::Vertical)
             .flex()
             .flex_col()
             .gap(px(8.))

@@ -6,6 +6,7 @@ use super::{
     },
     *,
 };
+use crate::desktop::Reach;
 use crate::desktop::{home, shell};
 use gpui::{FontWeight, Stateful, rgba};
 
@@ -786,7 +787,7 @@ pub(super) fn genres(
         .id("genre-list")
         .min_h_0()
         .overflow_y_scroll()
-        .track_scroll(&session.genre_scroll)
+        .steer_by(&session.genre_scroll, gpui::Axis::Vertical)
         .children(rows);
     let content = gap(12.).px(px(20.)).pb(px(20.)).child(head).child(list);
     let close = |v: &mut Player, cx: &mut Context<Player>| {

@@ -170,7 +170,7 @@ pub(super) fn sidebar(a: &Desktop, selected: Section, height: f32, cx: &Context<
                 .role(Role::Button)
                 .aria_label(name)
                 .aria_expanded(stack)
-                .tab_index(0)
+                .reach_in(super::spatial::Place::Rail { chosen: false }, cx)
                 .cursor_pointer()
                 .focus_visible(|s| s.border_2().rounded(px(16.)).border_color(rgb(0xf5f7f8)))
                 .on_click(cx.listener(|v, _, _, cx| {
@@ -202,7 +202,6 @@ pub(super) fn sidebar(a: &Desktop, selected: Section, height: f32, cx: &Context<
             .role(Role::Tab)
             .aria_selected(active)
             .aria_label(tab.caption(cx))
-            .tab_index(0)
             .h(px(ITEM))
             .py(px(4.))
             .px(px(6.))
@@ -229,9 +228,10 @@ pub(super) fn sidebar(a: &Desktop, selected: Section, height: f32, cx: &Context<
                         line.child(label(asset, tab.caption(cx).to_owned()))
                     }),
             );
-        rows = rows.child(super::spatial::target(
+        rows = rows.child(super::spatial::place_target(
             item,
             format!("nav:{i}"),
+            super::spatial::Place::Rail { chosen: active },
             a,
             cx,
             move |v, cx| v.tab_click(tab, cx),
@@ -295,7 +295,6 @@ pub(super) fn page_header(
             .id(id)
             .role(Role::Button)
             .aria_label(label)
-            .tab_index(0)
             .flex_none()
             .size(px(48.))
             .flex()
@@ -352,6 +351,7 @@ pub(super) fn page_header(
                 crate::locale::tr(cx, "action_fullscreen", "Fullscreen"),
                 "icon-fullscreen",
             )
+            .reach(cx)
             .on_click(|_, w, _| w.toggle_fullscreen()),
         )
         .children(end.into_iter().flatten())

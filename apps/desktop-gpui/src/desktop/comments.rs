@@ -266,7 +266,7 @@ fn card(review: &TraktCommentReview, index: usize, a: &Desktop, cx: &Context<Pla
         .id(("trakt-comment", index))
         .role(Role::Button)
         .aria_label(name.clone())
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .flex_none()
         .w(px(340.))
@@ -341,7 +341,7 @@ pub(super) fn section(a: &Desktop, pad: f32, cx: &Context<Player>) -> Div {
             .gap(px(10.))
             .child(note(14., 20.).child(error.clone()))
             .child(
-                pill("trakt-load", tr(cx, "action_retry", "Retry").into(), a)
+                pill("trakt-load", tr(cx, "action_retry", "Retry").into(), a, cx)
                     .on_click(cx.listener(|v, _, _, cx| v.load_comments(1, cx))),
             );
     }
@@ -387,13 +387,13 @@ pub(super) fn section(a: &Desktop, pad: f32, cx: &Context<Player>) -> Div {
     ))
 }
 
-fn pill(id: &'static str, label: SharedString, a: &Desktop) -> Stateful<Div> {
+fn pill(id: &'static str, label: SharedString, a: &Desktop, cx: &gpui::App) -> Stateful<Div> {
     let palette = shell::colors(a);
     div()
         .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .min_h(px(40.))
         .px(px(24.))
@@ -440,7 +440,7 @@ fn arrow(delta: isize, there: bool, a: &Desktop, cx: &Context<Player>) -> Statef
         return button;
     }
     button
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .focus_visible(|e| e.border_2().border_color(rgb(INK)))
         .on_click(cx.listener(move |v, _, w, cx| v.comment_step(delta, w, cx)))
@@ -503,7 +503,7 @@ pub(super) fn overlay(a: &Desktop, height: f32, cx: &Context<Player>) -> Option<
                     .id("trakt-reveal")
                     .role(Role::Button)
                     .aria_label(hidden)
-                    .tab_index(0)
+                    .reach(cx)
                     .cursor_pointer()
                     .text_color(rgb(WARNING))
                     .focus_visible(|e| e.underline())

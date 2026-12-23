@@ -96,7 +96,7 @@ fn head(
         label
             .role(Role::Button)
             .aria_label(title.clone())
-            .tab_index(0)
+            .reach_in(super::spatial::Place::Aside, cx)
             .cursor_pointer()
             .rounded(px(8.))
             .focus_visible(ring)
@@ -112,7 +112,7 @@ fn head(
                 "{}: {title}",
                 crate::locale::tr(cx, "home_view_all", "View All")
             ))
-            .tab_index(0)
+            .reach_in(super::spatial::Place::Aside, cx)
             .cursor_pointer()
             .flex_none()
             .size(px(32.))
@@ -244,10 +244,12 @@ fn row(shelf: Shelf<'_>, head: Stateful<Div>, room: Room<'_>, a: &Desktop, cx: &
         ));
     }
     div()
+        .relative()
         .flex()
         .flex_col()
         .gap(px(10.))
         .pb(px(12.))
+        .child(super::spatial::shelf())
         .child(head)
         .child(room.scrolls.shelf(
             ("shelf", index),

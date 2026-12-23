@@ -151,7 +151,7 @@ fn positions(a: &Desktop, cx: &Context<Player>) -> Dialog {
             .rounded(px(8.))
             .border_2()
             .border_color(rgba(0))
-            .tab_index(0)
+            .reach(cx)
             .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
             .cursor_pointer()
             .on_click(cx.listener(move |v, _, _, cx| {
@@ -239,6 +239,7 @@ fn manager(a: &Desktop, cx: &Context<Player>) -> Dialog {
                 .id("badge-packs")
                 .max_h(px(300.))
                 .overflow_y_scroll()
+                .steer(gpui::Axis::Vertical, cx)
                 .flex()
                 .flex_col()
                 .gap(px(8.))
@@ -370,7 +371,7 @@ fn pack_card(
             .child(radio(pack.is_active, a))
             .when(!idle, |s| s.opacity(0.38))
             .when(idle, |s| {
-                s.tab_index(0)
+                s.reach(cx)
                     .cursor_pointer()
                     .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
                     .on_click(cx.listener(move |v, _, _, cx| {
@@ -418,7 +419,7 @@ fn pack_card(
         .child(label)
         .when(!idle, |s| s.opacity(0.38))
         .when(idle, |s| {
-            s.tab_index(0)
+            s.reach(cx)
                 .cursor_pointer()
                 .hover(|s| s.bg(rgba(dialog::TEXT << 8 | 20)))
                 .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
@@ -532,6 +533,7 @@ fn preview_of(address: &str, a: &Desktop, cx: &Context<Player>) -> Dialog {
                 .id("badge-preview")
                 .max_h(px(460.))
                 .overflow_y_scroll()
+                .steer(gpui::Axis::Vertical, cx)
                 .flex()
                 .flex_col()
                 .gap(px(12.))

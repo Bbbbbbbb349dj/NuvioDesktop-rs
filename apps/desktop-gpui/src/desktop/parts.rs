@@ -79,7 +79,7 @@ pub(super) fn press(
         .id(id)
         .role(Role::Button)
         .aria_label(label)
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         // The ring has its place from the start: nothing moves when the button is reached.
         .border_2()

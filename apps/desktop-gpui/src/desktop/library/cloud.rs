@@ -413,6 +413,7 @@ fn toolbar(view: &View, a: &Desktop, cx: &Context<Player>) -> Div {
         .flex()
         .gap(px(8.))
         .overflow_x_scroll()
+        .steer(gpui::Axis::Horizontal, cx)
         .restrict_scroll_to_axis()
         .child(chip(accounts, a, cx, move |v, n, cx| {
             let view = &mut v.app().library_display.cloud_view;
@@ -658,7 +659,6 @@ fn entry(
         let clicked = open.clone();
         card = card
             .role(Role::Button)
-            .tab_index(0)
             .cursor_pointer()
             .hover(|card| card.bg(rgb(0x2d2b30)))
             .on_click(cx.listener(move |v, _, _, cx| clicked(v, cx)));
@@ -769,7 +769,6 @@ fn files(item: &Item, a: &Desktop, cx: &Context<Player>) -> Div {
             .id(("cloud-play-file", n))
             .role(Role::Button)
             .aria_label(format!("{label}: {name}"))
-            .tab_index(0)
             .cursor_pointer()
             .flex()
             .flex_col()

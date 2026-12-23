@@ -355,7 +355,6 @@ pub(super) fn listed(
         .id(id.clone())
         .role(Role::Button)
         .aria_label(spoken.join(" · "))
-        .tab_index(0)
         .cursor_pointer()
         .w_full()
         .flex()

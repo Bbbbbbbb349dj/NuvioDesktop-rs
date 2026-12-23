@@ -363,7 +363,7 @@ fn line(row: Row, first: bool, last: bool, a: &Desktop, cx: &Context<Player>) ->
     }
     let clicked = act.clone();
     frame
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .hover(|s| s.bg(rgba(HOVER)))
         .on_click(cx.listener(move |v, _, _, cx| clicked(v, cx)))
@@ -551,7 +551,7 @@ pub(super) fn slides(
     frame
         .role(Role::Slider)
         .aria_description((slider.shown)(value, cx))
-        .tab_index(0)
+        .reach(cx)
         .on_key_down(cx.listener(move |v, event: &KeyDownEvent, _, cx| {
             let by = match event.keystroke.key.as_str() {
                 "right" => 1.,
@@ -926,7 +926,7 @@ pub(super) fn icon_button(
         .items_center()
         .justify_center()
         .rounded_full()
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .hover(|s| s.bg(rgba(HOVER)))
         .focus_visible(|s| s.border_2().border_color(rgb(TEXT)))
@@ -963,7 +963,7 @@ fn sheet_content(
             .rounded(px(12.))
             .border_2()
             .border_color(rgba(0))
-            .tab_index(0)
+            .reach(cx)
             .cursor_pointer()
             .hover(|s| s.bg(rgba(0xf5f7f814)))
             .focus_visible(|s| s.border_color(rgb(TEXT)))
@@ -1009,6 +1009,7 @@ fn sheet_content(
         .w_full()
         .min_h_0()
         .overflow_y_scroll()
+        .steer(gpui::Axis::Vertical, cx)
         .flex()
         .flex_col()
         .when(rows, |s| s.pb(px(16.)).child(heading))
@@ -1114,6 +1115,7 @@ fn asked(ask: &Ask, a: &Desktop, window: &Window, cx: &Context<Player>) -> State
         .id("setting-picks")
         .max_h(px(420.))
         .overflow_y_scroll()
+        .steer(gpui::Axis::Vertical, cx)
         .flex()
         .flex_col()
         .gap(px(8.));

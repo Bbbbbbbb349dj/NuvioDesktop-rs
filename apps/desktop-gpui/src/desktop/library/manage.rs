@@ -200,7 +200,7 @@ fn text_button(
         .text_color(if enabled { rgb(color) } else { rgba(0xf5f7f861) })
         .when(enabled, |button| {
             button
-                .tab_index(0)
+                .reach(cx)
                 .cursor_pointer()
                 .hover(|button| button.bg(rgba(color << 8 | 0x14)))
                 .focus_visible(|button| button.border_2().border_color(rgb(color)))
@@ -234,7 +234,7 @@ fn primary(
         .when(!enabled, |button| button.opacity(0.38))
         .when(enabled, |button| {
             button
-                .tab_index(0)
+                .reach(cx)
                 .cursor_pointer()
                 .focus_visible(|s| s.border_3().border_color(rgb(palette.focus_ring.to_rgb_u32())))
                 .on_click(cx.listener(move |v, _, _, cx| run(v, cx)))
@@ -290,7 +290,7 @@ fn lists(manager: &Manager, a: &Desktop, cx: &Context<Player>) -> AnyElement {
             .id(("own-list", n))
             .role(Role::Button)
             .aria_label(list.title.clone())
-            .tab_index(0)
+            .reach(cx)
             .cursor_pointer()
             .flex_none()
             .flex()
@@ -314,6 +314,7 @@ fn lists(manager: &Manager, a: &Desktop, cx: &Context<Player>) -> AnyElement {
         .gap(px(8.))
         .min_h_0()
         .overflow_y_scroll()
+        .steer(gpui::Axis::Vertical, cx)
         .children(own.into_iter().enumerate().map(row))
         .into_any_element()
 }
@@ -387,7 +388,7 @@ fn editor(manager: &Manager, a: &Desktop, cx: &Context<Player>) -> AnyElement {
             })
             .when(!manager.busy, |option| {
                 option
-                    .tab_index(0)
+                    .reach(cx)
                     .cursor_pointer()
                     .focus_visible(|option| option.border_color(rgb(dialog::TEXT)))
                     .on_click(cx.listener(move |v, _, _, cx| {
@@ -554,7 +555,7 @@ pub(in crate::desktop) fn overlay(a: &Desktop, height: f32, cx: &Context<Player>
                 .when(!idle, |button| button.opacity(0.38))
                 .when(idle, |button| {
                     button
-                        .tab_index(0)
+                        .reach(cx)
                         .cursor_pointer()
                         .focus_visible(|s| s.border_2().border_color(rgb(dialog::TEXT)))
                         .on_click(cx.listener(|v, _, _, cx| v.submit_list_manager(cx)))

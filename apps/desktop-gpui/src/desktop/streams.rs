@@ -795,6 +795,7 @@ pub(super) fn screen(
         .gap(px(8.))
         .overflow_x_scroll()
         .restrict_scroll_to_axis()
+        .steer(gpui::Axis::Horizontal, cx)
         .flex_none();
     let refresh_stamp = route_stamp(a, m, vid);
     let refresh_key = refresh_stamp.clone();
@@ -802,7 +803,6 @@ pub(super) fn screen(
         .id("refresh-streams")
         .role(Role::Button)
         .aria_label(crate::locale::tr(cx, "streams_refresh", "Refresh streams"))
-        .tab_index(0)
         .cursor_pointer()
         .w(px(48.))
         .h(px(36.))
@@ -1322,7 +1322,6 @@ fn result_row(
         .id(("stream", i))
         .role(Role::Button)
         .aria_label(label)
-        .tab_index(0)
         .cursor_pointer()
         .flex()
         .flex_1()
@@ -1338,7 +1337,9 @@ fn result_row(
                 v.play_visible_stream(stamp, cx);
             }
         }));
-    let main = super::spatial::target(main, format!("stream:{i}"), a, cx, move |v, cx| {
+    let ring = shell::colors(a).focus_ring.to_rgb_u32();
+    let ring = a.spatial.ring(format!("stream:{i}"), 12., ring);
+    let main = super::spatial::bare_target(main, format!("stream:{i}"), a, cx, move |v, cx| {
         if let Some(stamp) = &keyboard_stamp {
             v.play_visible_stream(stamp, cx);
         }
@@ -1354,6 +1355,7 @@ fn result_row(
     };
     let pointer_binding = binding.clone();
     row()
+        .relative()
         .gap_1()
         .w_full()
         .pr(px(6.))
@@ -1387,6 +1389,7 @@ fn result_row(
             }
         }))
         .child(main)
+        .child(ring)
 }
 
 #[cfg(test)]

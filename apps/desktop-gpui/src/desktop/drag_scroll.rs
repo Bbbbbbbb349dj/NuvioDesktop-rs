@@ -157,7 +157,10 @@ impl Mover {
                 }
                 window.insert_hitbox(bounds, HitboxBehavior::Normal)
             },
-            move |_, hitbox, window, _| {
+            move |_, hitbox, window, cx| {
+                if axis == Axis::Horizontal {
+                    super::spatial::note_row(&handle, cx);
+                }
                 let view = window.current_view();
                 let (down, area, scrolled) = (mover.0.clone(), hitbox.clone(), handle.clone());
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {

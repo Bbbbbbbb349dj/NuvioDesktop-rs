@@ -458,6 +458,15 @@ pub mod locale_format {
 mod desktop {
     use super::*;
     use gpui::{Context, Div, ElementId, Render, SharedString, Stateful, Window, div, prelude::*, px};
+    /// Without a page the arrows have nowhere to lead; Tab does.
+    trait Reach: Sized {
+        fn reach(self, _: &gpui::App) -> Self;
+    }
+    impl Reach for gpui::Stateful<gpui::Div> {
+        fn reach(self, _: &gpui::App) -> Self {
+            self.tab_index(0)
+        }
+    }
     thread_local! {
         static BUTTON_BOUNDS:std::cell::RefCell<BTreeMap<String,gpui::Bounds<gpui::Pixels>>>=Default::default();
     }
@@ -716,6 +725,7 @@ mod desktop {
     }
     #[path = "settings"]
     mod settings {
+        use super::Reach;
         #[derive(Default)]
         pub(super) struct Screen {
             pub(super) catalogs: Option<crate::services::catalog_settings::Snapshot>,

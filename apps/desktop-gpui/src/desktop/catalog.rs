@@ -161,7 +161,7 @@ pub(in crate::desktop) fn header(title: String, subtitle: Option<String>, cx: &C
         .id("catalog-back")
         .role(gpui::Role::Button)
         .aria_label(tr(cx, "action_back", "Back"))
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .flex()
         .items_center()

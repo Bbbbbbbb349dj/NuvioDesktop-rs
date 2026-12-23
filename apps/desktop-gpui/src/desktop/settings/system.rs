@@ -103,7 +103,7 @@ fn primary(
         .bg(rgb(colors.secondary.to_rgb_u32()))
         .text_color(rgb(colors.on_secondary.to_rgb_u32()))
         .font_weight(FontWeight::SEMIBOLD)
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .focus_visible(move |s| s.border_color(ring))
         .on_click(cx.listener(move |v, _, _, cx| run(v, cx)))
@@ -179,8 +179,20 @@ pub(super) fn advanced(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
             enabled,
             |on, v, cx| v.set_controller_input(on, cx),
         );
+        let sounds = Row::switch(
+            "controller-sounds",
+            say(cx, "settings_advanced_controller_sounds"),
+            say(cx, "settings_advanced_controller_sounds_description"),
+            controller_sounds::is_on(cx),
+            |on, v, cx| {
+                if let Err(error) = controller_sounds::set(on, cx) {
+                    v.app().notify(error);
+                }
+                cx.notify();
+            },
+        );
         let title = say(cx, "settings_advanced_section_controller");
-        p = p.child(titled(title).child(plain_card(vec![controller], a, cx)));
+        p = p.child(titled(title).child(plain_card(vec![controller, sounds], a, cx)));
     }
     let about = if a.native_settings.watching_cleared {
         "settings_advanced_clear_cw_cache_done"

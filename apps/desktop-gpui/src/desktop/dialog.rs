@@ -154,7 +154,7 @@ pub(super) fn choice(
         .text_color(ink)
         .when(choice.chosen, |row| row.font_weight(FontWeight::SEMIBOLD))
         .when(choice.enabled, |row| {
-            row.tab_index(0)
+            row.reach(cx)
                 .focus_visible(move |style| style.border_color(ring))
                 .cursor_pointer()
                 .on_click(cx.listener(move |v, _, _, cx| run(v, cx)))
@@ -252,7 +252,7 @@ pub(super) fn buttons(id: &str, buttons: Vec<Button>, a: &Desktop, cx: &Context<
             .font_weight(FontWeight::SEMIBOLD)
             .when(enabled, |button| {
                 button
-                    .tab_index(0)
+                    .reach(cx)
                     .focus_visible(move |style| style.border_color(ring))
                     .cursor_pointer()
                     .on_click(cx.listener(move |v, _, window, cx| run(v, window, cx)))

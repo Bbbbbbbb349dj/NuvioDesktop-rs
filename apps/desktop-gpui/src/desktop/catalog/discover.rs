@@ -413,6 +413,7 @@ fn choices(a: &Desktop, cx: &Context<Player>) -> gpui::Stateful<Div> {
         .gap(px(8.))
         .px(px(16.))
         .overflow_x_scroll()
+        .steer(gpui::Axis::Horizontal, cx)
         .restrict_scroll_to_axis()
         .child(chip(kind_chip, a, cx, move |v, n, cx| {
             v.choose_discover_kind(&kinds[n], cx)

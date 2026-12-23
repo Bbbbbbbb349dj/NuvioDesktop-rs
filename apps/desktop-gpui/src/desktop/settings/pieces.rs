@@ -96,7 +96,7 @@ fn pressed(
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     let target = target.relative().child(marked(label));
     target.when(enabled, |s| {
-        s.tab_index(0)
+        s.reach(cx)
             .cursor_pointer()
             .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
             .on_click(cx.listener(move |v, _, _, cx| run(v, cx)))
@@ -164,7 +164,7 @@ pub(super) fn lone_switch(
         .rounded_full()
         .border_2()
         .border_color(rgba(0))
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
         .child(switch(&id, on, true, a, cx))
@@ -206,7 +206,7 @@ pub(super) fn flush_switch(
         .items_center()
         .gap(px(12.))
         .rounded(px(12.))
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .focus_visible(|s| s.bg(rgba(0xffffff14)))
         .child(
@@ -245,7 +245,7 @@ pub(super) fn action(
         .rounded(px(6.))
         .text_color(rgb(shell::colors(a).secondary.to_rgb_u32()))
         .font_weight(FontWeight::SEMIBOLD)
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .focus_visible(|s| s.bg(rgba(0xffffff14)))
         .on_click(cx.listener(move |v, _, _, cx| run(v, cx)))
@@ -312,7 +312,7 @@ pub(super) fn samples(all: Vec<Sample>, a: &Desktop, cx: &Context<Player>) -> Di
             .border_2()
             .border_color(rgba(0))
             .bg(if chosen { rgba(accent << 8 | 20) } else { surface })
-            .tab_index(0)
+            .reach(cx)
             .cursor_pointer()
             .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
             .on_click(cx.listener(move |v, _, _, cx| run(v, cx)))
@@ -406,7 +406,7 @@ pub(super) fn handle(
         .rounded_full()
         .border_2()
         .border_color(rgba(0))
-        .tab_index(0)
+        .reach(cx)
         .cursor_grab()
         .hover(|s| s.bg(rgba(dialog::MUTED << 8 | 20)))
         .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))

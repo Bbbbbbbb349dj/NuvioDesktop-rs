@@ -61,7 +61,8 @@ pub type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
-const CONTROLLER_PREF: &str = "gpui_physical_controller_enabled";
+/// The release's key: the gamepad works until it is turned off.
+const CONTROLLER_PREF: &str = "controller_input_enabled";
 pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -369,7 +370,7 @@ impl Data {
                 .get_setting(&nuvio_storage::profile_setting_key(CONTROLLER_PREF, profile))
                 .map_err(err)?
                 .as_deref()
-                == Some("true"),
+                != Some("false"),
             meta_screen: nuvio_core::meta_screen::MetaScreenSettings::decode(
                 db.get_setting(&nuvio_storage::profile_setting_key(
                     nuvio_core::meta_screen::STORAGE_KEY,

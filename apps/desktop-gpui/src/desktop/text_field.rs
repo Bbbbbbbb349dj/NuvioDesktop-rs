@@ -221,7 +221,7 @@ fn styled_input(
         (true, Field::Password) => auth_semantics::input(node, AuthFieldKind::Password),
         _ => node,
     };
-    node.when_some(input_handle, |b, h| b.track_focus(&h))
+    node.when_some(input_handle, |b, h| b.reach_with(field_name(f), &h, cx))
         .cursor_text()
         .w_full()
         .when(auth.is_none(), |s| {

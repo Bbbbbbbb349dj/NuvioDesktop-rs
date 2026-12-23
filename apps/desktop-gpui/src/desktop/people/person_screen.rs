@@ -1,7 +1,7 @@
 //! Native responsive Person presentation. Data and credit targets remain owned
 //! by the existing metadata route and selected profile.
 use super::super::home_scroll::{HomeScroll, ShelfKey};
-use super::super::scrollbar;
+use super::super::{Reach, scrollbar};
 use super::credits::{Credit, CreditProjection};
 use super::{BrowsePage, Data, Desktop, MetaPreview, PersonDetail, Player, Status};
 use gpui::{
@@ -274,7 +274,7 @@ fn action(
         .id(id)
         .role(Role::Button)
         .aria_label(title.to_owned())
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .hover(|e| e.bg(rgba(0xffffff18)))
         .focus_visible(|e| e.bg(rgba(0xffffff28)))

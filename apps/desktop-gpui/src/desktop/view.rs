@@ -37,7 +37,7 @@ pub(super) fn plain_button(
         .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .flex_none()
         .px_4()
@@ -110,7 +110,7 @@ fn addons_standalone(content: Div, a: &Desktop, cx: &Context<Player>) -> Div {
                         .id("addon-back")
                         .role(Role::Button)
                         .aria_label(back)
-                        .tab_index(0)
+                        .reach(cx)
                         .size(px(48.))
                         .flex_none()
                         .flex()
@@ -148,7 +148,7 @@ fn addons_standalone(content: Div, a: &Desktop, cx: &Context<Player>) -> Div {
                 .id("addon-fullscreen")
                 .role(Role::Button)
                 .aria_label(fullscreen)
-                .tab_index(0)
+                .reach(cx)
                 .size(px(48.))
                 .flex_none()
                 .flex()
@@ -218,7 +218,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         state.input_handles = Some(super::focus::Inputs::new(window, cx));
     }
     let a = v.desktop.as_ref().unwrap();
-    a.spatial.begin(super::spatial::draw_scope(a), window);
+    a.spatial.begin(a, window, cx);
     let width = f32::from(window.viewport_size().width);
     let height = f32::from(window.viewport_size().height);
     let narrow = width < 700.;
@@ -261,6 +261,8 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                 if event.keystroke.key == "escape" {
                     v.close_zoom_menu(cx);
                     cx.stop_propagation();
+                } else {
+                    v.spatial_key(event, window, cx);
                 }
                 return;
             }
@@ -577,37 +579,36 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .when_some(top, |r, selected| {
             r.relative().child(super::topbar::render(a, selected, width, cx))
         });
-    let root = root.when_some(super::series::season_actions::menu(a, cx), |r, menu| {
-        r.relative().child(menu)
-    });
-    let root = root.relative().when_some(
-        super::library::downloads_overlay(a, height, window, cx),
-        |r, p| r.child(p),
-    );
-    let root = root.when_some(super::comments::overlay(a, height, cx), |r, sheet| {
-        r.relative().child(sheet)
-    });
-    let root = root.children(super::shuffle::overlay(a, height, window, cx));
-    let root = root.children(super::detail_trailer::overlay(a, width, height, window, cx));
+    let root = root
+        .relative()
+        .children(modal(super::series::season_actions::menu(a, cx)))
+        .children(modal(super::library::downloads_overlay(a, height, window, cx)))
+        .children(modal(super::comments::overlay(a, height, cx)))
+        .children(modal(super::shuffle::overlay(a, height, window, cx)))
+        .children(modal(super::detail_trailer::overlay(
+            a, width, height, window, cx,
+        )));
     root.relative()
         .when_some(super::poster_preview::overlay(a, width, height, cx), |r, p| {
             r.child(p)
         })
-        .when_some(super::addons::removal_dialog(a, cx), |r, modal| r.child(modal))
-        .when_some(super::streams::overlay(a, window, cx), |r, modal| r.child(modal))
-        .children(super::settings::trackers::overlay(a, window, cx))
-        .children(super::settings::controls::overlay(a, window, cx))
-        .children(super::rating_sheet::overlay(a, cx))
-        .children(super::library_lists::overlay(a, window, cx))
+        .children(modal(super::addons::removal_dialog(a, cx)))
+        .children(modal(super::streams::overlay(a, window, cx)))
+        .children(modal(super::settings::trackers::overlay(a, window, cx)))
+        .children(modal(super::settings::controls::overlay(a, window, cx)))
+        .children(modal(super::rating_sheet::overlay(a, cx)))
+        .children(modal(super::library_lists::overlay(a, window, cx)))
         .when_some(super::resume_launch::overlay(a, player_idle, width, height, cx), |r, prompt| {
             r.child(prompt)
         })
-        .children(super::zoom_menu::overlay(a, window, cx))
-        .children(super::library::manage::overlay(a, height, cx))
-        .children(super::library::editor::overlay(a, height, cx))
-        .children(super::library::editor::delete_dialog(a, window, cx))
-        .children(super::profile_editor::overlay(a, window, cx))
-        .children(super::profile_switcher::popup(a, width, height, cx))
+        .children(modal(super::zoom_menu::overlay(a, window, cx)))
+        .children(modal(super::library::manage::overlay(a, height, cx)))
+        .children(modal(super::library::editor::overlay(a, height, cx)))
+        .children(modal(super::library::editor::delete_dialog(a, window, cx)))
+        .children(modal(super::profile_editor::overlay(a, window, cx)))
+        .children(modal(super::profile_switcher::popup(a, width, height, cx)))
         .children(super::toast::busy(a))
         .children(super::toast::overlay(a))
+        .children(super::spatial::hints::toolbar(a, cx))
+        .child(a.spatial.finish())
 }

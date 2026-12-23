@@ -82,9 +82,6 @@ impl Ui {
     pub(super) fn loaded(&self) -> bool {
         self.accounts.is_some()
     }
-    pub(in crate::desktop) fn modal(&self) -> bool {
-        self.open.is_some()
-    }
 }
 
 fn read(data: &Data) -> Accounts {
@@ -420,7 +417,7 @@ fn pressable(s: Stateful<Div>, enabled: bool, run: Run, cx: &Context<Player>) ->
     if !enabled {
         return s;
     }
-    s.tab_index(0)
+    s.reach(cx)
         .cursor_pointer()
         .focus_visible(|s| s.border_2().border_color(rgb(0x4da3ff)))
         .on_click(cx.listener(move |v, _, _, cx| run(v, cx)))
@@ -1023,6 +1020,7 @@ fn picks(rows: Vec<Pick>, a: &Desktop, cx: &Context<Player>) -> Stateful<Div> {
         .id("tracking-picks")
         .max_h(px(420.))
         .overflow_y_scroll()
+        .steer(gpui::Axis::Vertical, cx)
         .children(rows)
 }
 fn choices<T: PartialEq + Copy>(

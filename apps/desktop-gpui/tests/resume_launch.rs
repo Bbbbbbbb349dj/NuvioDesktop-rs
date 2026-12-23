@@ -547,6 +547,15 @@ fn completed_episode_only_exact_released_local_cache() {
 mod desktop {
     use super::*;
     use gpui::{Context, IntoElement, Render, Window, div, prelude::*, px};
+    /// Without a page the arrows have nowhere to lead; Tab does.
+    trait Reach: Sized {
+        fn reach(self, _: &gpui::App) -> Self;
+    }
+    impl Reach for gpui::Stateful<gpui::Div> {
+        fn reach(self, _: &gpui::App) -> Self {
+            self.tab_index(0)
+        }
+    }
     use std::{sync::OnceLock, time::Duration};
     pub mod shell {
         pub struct Color(u32);

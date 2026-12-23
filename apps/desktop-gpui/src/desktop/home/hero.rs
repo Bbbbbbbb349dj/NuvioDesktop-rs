@@ -377,7 +377,6 @@ pub(in crate::desktop) fn round_button(
         .id(id)
         .role(Role::Button)
         .aria_label(label)
-        .tab_index(0)
         .cursor_pointer()
         .absolute()
         .top(px(32.))
@@ -478,6 +477,7 @@ pub(in crate::desktop) fn hero(
         (tr(cx, "action_fullscreen", "Fullscreen"), "icon-fullscreen")
     };
     let fullscreen = round_button("home-fullscreen", label, icon, a)
+        .reach_in(spatial::Place::Aside, cx)
         .right(px(pad))
         .on_click(|_, window, _| window.toggle_fullscreen());
     let content = div()

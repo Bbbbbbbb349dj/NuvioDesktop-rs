@@ -51,7 +51,7 @@ fn action(
         .id(id)
         .role(Role::Button)
         .aria_label(label)
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .flex_none()
         .h(px(39.))
@@ -89,7 +89,7 @@ fn card(p: &NuvioProfile, editing: bool, a: &Desktop, cx: &Context<Player>) -> S
         } else {
             n.clone()
         })
-        .tab_index(0)
+        .reach(cx)
         .w(px(150.))
         .h(px(158.))
         .p(px(8.))
@@ -165,7 +165,7 @@ fn add(cx: &Context<Player>) -> Stateful<Div> {
         .id("create-profile")
         .role(Role::Button)
         .aria_label(label)
-        .tab_index(0)
+        .reach(cx)
         .w(px(150.))
         .h(px(158.))
         .p(px(8.))
@@ -247,6 +247,7 @@ pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Co
             .w_full()
             .flex_none()
             .overflow_x_scroll()
+            .steer(gpui::Axis::Horizontal, cx)
             .child(
                 center()
                     .min_w_full()
@@ -387,6 +388,7 @@ pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Co
                 .size_full()
                 .relative()
                 .overflow_y_scroll()
+                .steer(gpui::Axis::Vertical, cx)
                 .child(flow),
         )
 }

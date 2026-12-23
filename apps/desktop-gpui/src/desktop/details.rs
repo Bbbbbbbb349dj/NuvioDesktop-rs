@@ -383,6 +383,7 @@ fn hero(
         ))
         .child(
             home::round_button("details-fullscreen", label, icon, a)
+                .reach(cx)
                 .right(px(pad))
                 .on_click(|_, window, _| window.toggle_fullscreen()),
         )
@@ -412,7 +413,7 @@ pub(super) fn overlay(pad: f32, cx: &Context<Player>) -> Div {
             .id("details-back")
             .role(Role::Button)
             .aria_label(tr(cx, "action_back", "Back"))
-            .tab_index(0)
+            .reach(cx)
             .cursor_pointer()
             .size(px(48.))
             .rounded_full()

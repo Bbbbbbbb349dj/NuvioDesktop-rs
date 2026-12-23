@@ -19,6 +19,7 @@ mod locale_format;
 mod main_window_state;
 mod player;
 mod player_volume;
+mod pointer;
 mod presentation;
 mod render_metrics;
 mod services;

@@ -227,7 +227,7 @@ pub(super) fn removal_dialog(a: &Desktop, cx: &Context<Player>) -> Option<Statef
             .role(Role::Button)
             .aria_label(caption)
             .track_focus(focus)
-            .tab_index(0)
+            .reach(cx)
             .flex_1()
             .min_w_0()
             .h(px(48.))
@@ -341,7 +341,7 @@ fn icon_action(
         .id(id)
         .role(Role::Button)
         .aria_label(name)
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .flex_none()
         .size(px(44.))
@@ -618,7 +618,7 @@ pub(super) fn render_content(a: &Desktop, cx: &Context<Player>, wide: bool) -> D
                     "addons_install_button",
                     "Install Addon",
                 ))
-                .tab_index(0)
+                .reach(cx)
                 .cursor_pointer()
                 .on_click(cx.listener(|v, _, _, cx| v.install(cx)))
                 .child(crate::locale::tr(
@@ -727,7 +727,7 @@ pub(super) fn render_content(a: &Desktop, cx: &Context<Player>, wide: bool) -> D
                         "{} {name}",
                         if addon.enabled { "Disable" } else { "Enable" }
                     ))
-                    .tab_index(0)
+                    .reach(cx)
                     .cursor_pointer()
                     .rounded_full()
                     .w(px(52.))

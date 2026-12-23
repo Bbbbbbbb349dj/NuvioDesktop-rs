@@ -302,7 +302,6 @@ pub(super) fn render(a: &Desktop, selected: Section, viewport: f32, cx: &Context
             } else {
                 caption.to_owned()
             })
-            .tab_index(0)
             .flex_none()
             .w(px(slot))
             .h(px(height))
@@ -386,14 +385,15 @@ pub(super) fn render(a: &Desktop, selected: Section, viewport: f32, cx: &Context
                     cx.stop_propagation();
                     v.app().switcher.open(Place::TopBar);
                     cx.notify();
-                } else if !modifiers.shift
-                    && (key == "space" || key == "enter" && spatial::scope(v.app()).is_none())
-                {
+                } else if !modifiers.shift && key == "space" {
                     cx.stop_propagation();
                     action(v, cx);
                 }
             }));
-        tabs = tabs.child(spatial::target(item, format!("nav:{i}"), a, cx, action));
+        let place = spatial::Place::Rail {
+            chosen: tab == selected,
+        };
+        tabs = tabs.child(spatial::framed(item, format!("nav:{i}"), place, a, cx, action));
     }
     let track = track.child(tabs).child(gestures(bar, can_switch, cx));
     div()

@@ -257,6 +257,7 @@ const ENTRIES: &[(Place, &str, &str, &str)] = &[
     #[cfg(windows)]
     (Advanced, "settings_advanced_close_to_tray", "settings_advanced_close_to_tray_description", "settings_advanced_section_window_behavior"),
     (Advanced, "settings_advanced_controller_input", "settings_advanced_controller_input_description", "settings_advanced_section_controller"),
+    (Advanced, "settings_advanced_controller_sounds", "settings_advanced_controller_sounds_description", "settings_advanced_section_controller"),
     (Advanced, "settings_advanced_clear_cw_cache", "settings_advanced_clear_cw_cache_subtitle", "settings_advanced_section_cache"),
     (ContinueWatching, "compose_settings_page_continue_watching", "settings_appearance_continue_watching_description", ""),
     (Poster, "compose_settings_page_poster_customization", "settings_appearance_poster_customization_description", ""),

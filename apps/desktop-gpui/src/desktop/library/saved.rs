@@ -431,7 +431,6 @@ pub(in crate::desktop) fn icon_button(
         .id(id)
         .role(Role::Button)
         .aria_label(label)
-        .tab_index(0)
         .cursor_pointer()
         .size(px(48.))
         .flex_none()
@@ -565,7 +564,6 @@ fn tabs(a: &Desktop, cx: &Context<Player>) -> Stateful<Div> {
             .role(Role::Tab)
             .aria_label(label)
             .aria_selected(chosen)
-            .tab_index(0)
             .cursor_pointer()
             .flex_none()
             .px(px(13.))
@@ -782,7 +780,9 @@ fn controls(a: &Desktop, cx: &Context<Player>) -> Div {
     let display = &a.library_display;
     let row = |id| {
         let row = div().id(id).flex().gap(px(8.));
-        row.overflow_x_scroll().restrict_scroll_to_axis()
+        row.overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .steer(gpui::Axis::Horizontal, cx)
     };
     let vertical = display.settings().vertical;
     let sorts = Sort::offered(display.shelves.source);

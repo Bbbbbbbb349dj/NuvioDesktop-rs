@@ -42,7 +42,7 @@ pub(super) fn with_action(
             .id(id)
             .role(Role::Button)
             .aria_label(label)
-            .tab_index(0)
+            .reach(cx)
             .cursor_pointer()
             .mt(px(16.))
             .w_full()

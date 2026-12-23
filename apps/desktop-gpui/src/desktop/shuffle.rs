@@ -248,7 +248,7 @@ fn wide(
         return button.opacity(0.38).child(label);
     }
     button
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .focus_visible(|s| s.border_2().border_color(rgb(palette.focus_ring.to_rgb_u32())))
         .child(label)
@@ -506,7 +506,7 @@ pub(super) fn overlay(
                 .id("shuffle-back")
                 .role(Role::Button)
                 .aria_label(back)
-                .tab_index(0)
+                .reach(cx)
                 .cursor_pointer()
                 .p(px(8.))
                 .rounded_full()
@@ -556,6 +556,7 @@ pub(super) fn overlay(
         .max_w(px(620.))
         .max_h(px(height * 0.92))
         .overflow_y_scroll()
+        .steer(gpui::Axis::Vertical, cx)
         .flex()
         .flex_col()
         .gap(px(14.))

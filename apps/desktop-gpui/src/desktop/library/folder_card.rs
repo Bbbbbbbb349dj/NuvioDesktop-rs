@@ -202,7 +202,6 @@ fn card(
         .cursor_pointer()
         .role(Role::Button)
         .aria_label(folder.title.clone())
-        .tab_index(0)
         .child(div().relative().w_full().h(px(height)).child(cover))
         .when(!folder.hide_title, |card| {
             card.child(
