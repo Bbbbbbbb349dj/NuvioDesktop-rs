@@ -74,6 +74,7 @@ pub(super) struct Row {
     id: SharedString,
     title: SharedString,
     about: Option<SharedString>,
+    value: Option<SharedString>,
     icon: Option<Icon>,
     enabled: bool,
     kind: Kind,
@@ -138,6 +139,7 @@ impl Row {
             id: id.into(),
             title: title.into(),
             about: (!about.is_empty()).then_some(about),
+            value: None,
             icon: None,
             enabled: true,
             kind,
@@ -179,6 +181,11 @@ impl Row {
     /// The logo of a service, in its own colours.
     pub(super) fn logo(mut self, path: &'static str) -> Self {
         self.icon = Some(Icon::Logo(path));
+        self
+    }
+    /// What is chosen now, at the end of the row.
+    pub(super) fn value(mut self, value: impl Into<SharedString>) -> Self {
+        self.value = Some(value.into());
         self
     }
     pub(super) fn enabled(mut self, enabled: bool) -> Self {
@@ -327,7 +334,14 @@ fn line(row: Row, first: bool, last: bool, a: &Desktop, cx: &Context<Player>) ->
         .py(px(14.))
         .when(!row.enabled && !switches, |s| s.opacity(0.52))
         .children(icon)
-        .child(texts);
+        .child(texts)
+        .children(row.value.map(|value| {
+            words(14., 20.)
+                .flex_none()
+                .text_color(rgb(TEXT))
+                .font_weight(FontWeight::MEDIUM)
+                .child(value)
+        }));
     let (frame, act): (_, Act) = match row.kind {
         Kind::Open(run) => (frame.role(Role::Button), run),
         Kind::Switch { on, run } => {

@@ -263,7 +263,9 @@ pub fn introdb_has_stand_in() -> bool {
 }
 
 pub mod player_host;
-pub use player_host::{Playing, SubtitleLanguage, SubtitleLine, SubtitleOption, SubtitlePanel, Subtitles};
+pub use player_host::{
+    Playing, SpeechModelState, SubtitleLanguage, SubtitleLine, SubtitleOption, SubtitlePanel, Subtitles,
+};
 
 pub(crate) mod stream_auto_play {
     use nuvio_core::stream_auto_play::cache;

@@ -5,6 +5,7 @@
 //! same libmpv session as the native player and leaves what its panel shows in `subtitle_fields`.
 use crate::{AppHandle, Manager, Profile};
 use nuvio_core::{MpvTrack, streams::StreamSubtitle};
+pub use nuvio_player::audiosync::SpeechModelState;
 use nuvio_player::{NativePlayer, autosync::AutoSyncSyncedSubtitle};
 use nuvio_trackers::WatchProgressPlaybackSession;
 use serde::Deserialize;
@@ -217,6 +218,25 @@ impl Profile {
             app: self.app.clone(),
             session,
             status: status.inner().abort_handle(),
+        }
+    }
+}
+
+impl Profile {
+    /// The speech model as it is now (`audiosync_state_get`).
+    pub fn speech_model(&self) -> SpeechModelState {
+        let state = crate::audiosync::audiosync_state_get(self.api(), self.app.state());
+        futures::FutureExt::now_or_never(state)
+            .and_then(Result::ok)
+            .map(|state| state.model)
+            .unwrap_or_default()
+    }
+    /// Downloads the speech model, or deletes the one that is there.
+    pub fn change_speech_model(&self) -> Result<SpeechModelState, String> {
+        if self.speech_model().downloaded {
+            crate::audiosync::audiosync_model_delete(self.app(), self.app.state())
+        } else {
+            crate::audiosync::audiosync_model_download(self.app(), self.app.state())
         }
     }
 }

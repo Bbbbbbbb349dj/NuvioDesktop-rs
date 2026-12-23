@@ -16,6 +16,7 @@ use nuvio_core::{
 };
 use nuvio_engines::p2p::{P2pCacheSize, P2pSettings, P2pTorrentProfile};
 use nuvio_player::{
+    autosync::Preferences as AutoSync,
     languages::{audio_option, subtitle_option},
     skip_intro::{AutoSkipSegmentType as Segment, SkipSegmentsSettings},
 };
@@ -28,6 +29,9 @@ const DOWNMIX_VOLUME: &str = "maintain_original_audio_on_downmix";
 pub(super) const P2P: &str = "p2p_enabled";
 const TORRENT_PROFILE: &str = "torrent_profile";
 const TORRENT_CACHE: &str = "cache_size";
+/// `audiosync.rs`.
+const SPEECH_FALLBACK: &str = "audio_sync_fallback_enabled";
+const SPEECH_SAMPLING: &str = "audio_sync_sampling_mode";
 
 pub(super) const KEYS: &[&str] = &[
     service::LOADING_OVERLAY,
@@ -51,6 +55,11 @@ pub(super) const KEYS: &[&str] = &[
     service::SUBTITLE_STRIP_SDH,
     service::SUBTITLE_USE_FORCED,
     service::SUBTITLE_SHOW_PREFERRED,
+    AutoSync::ENABLED_KEY,
+    AutoSync::AGGRESSIVE_KEY,
+    AutoSync::TOLERANCE_KEY,
+    SPEECH_FALLBACK,
+    SPEECH_SAMPLING,
     service::SKIP_INTRO,
     service::AUTO_SKIP,
     service::AUTO_SKIP_CREDITS,
@@ -115,6 +124,8 @@ pub(super) struct Lists {
     /// Fonts the text system does not know yet.
     unseen: Vec<subtitle_fonts::Unseen>,
     pub(super) players: Vec<App>,
+    /// What recognises speech, to align subtitles to it.
+    pub(super) speech: nuvio_gpui_tracking::SpeechModelState,
 }
 impl Lists {
     fn read(data: &Data) -> Result<Self> {
@@ -147,7 +158,19 @@ impl Lists {
             fonts: subtitle_fonts::installed(),
             unseen: subtitle_fonts::unseen(),
             players: data.external_players(),
+            speech: data.tracking().speech_model(),
         })
+    }
+}
+
+impl Player {
+    /// The speech model changed.
+    pub(in crate::desktop) fn show_speech_model(&mut self) {
+        if let Some(a) = self.desktop.as_mut()
+            && let Some(data) = &a.data
+        {
+            a.native_settings.lists.speech = data.tracking().speech_model();
+        }
     }
 }
 
@@ -558,7 +581,7 @@ impl Sheet<'_, '_> {
                 v.save_settings(vec![write], cx)
             },
         );
-        let rows = vec![
+        let mut rows = vec![
             self.language(
                 service::SUBTITLE,
                 "settings_playback_preferred_subtitle_language",
@@ -575,6 +598,9 @@ impl Sheet<'_, '_> {
                 "subtitle_language_unknown",
             )
             .enabled(self.subtitles),
+        ];
+        rows.extend(self.alignment());
+        rows.extend([
             self.switch(
                 service::SUBTITLE_STRIP_SDH,
                 "settings_playback_subtitle_strip_sdh",
@@ -590,8 +616,145 @@ impl Sheet<'_, '_> {
             )
             .enabled(self.here),
             only_preferred.enabled(prefers && self.here),
-        ];
+        ]);
         self.section("settings_playback_page_subtitles", rows)
+    }
+
+    /// `AutoSyncPlaybackSettingsRows` and `AudioSyncPlaybackSettings.kt`: aligning subtitles to those
+    /// inside the video, and to its sound where there are none.
+    fn alignment(&self) -> Vec<Row> {
+        const SAMPLING: [(&str, &str); 2] = [
+            ("LOW", "audio_sync_sampling_low"),
+            ("HIGH", "audio_sync_sampling_high"),
+        ];
+        let raw = |key| self.values.raw(key);
+        let saved = AutoSync::from_stored(
+            raw(AutoSync::ENABLED_KEY).as_deref(),
+            raw(AutoSync::AGGRESSIVE_KEY).as_deref(),
+            raw(AutoSync::TOLERANCE_KEY).as_deref(),
+        );
+        let mut rows = vec![
+            self.switch(
+                AutoSync::ENABLED_KEY,
+                "settings_playback_subtitle_auto_sync",
+                "settings_playback_subtitle_auto_sync_description",
+                true,
+            )
+            .enabled(self.here),
+        ];
+        if saved.enabled {
+            let [mode, about] = if saved.aggressive {
+                [
+                    "settings_playback_auto_sync_mode_aggressive",
+                    "settings_playback_auto_sync_mode_aggressive_description",
+                ]
+            } else {
+                [
+                    "settings_playback_auto_sync_mode_passive",
+                    "settings_playback_auto_sync_mode_passive_description",
+                ]
+            };
+            rows.push(
+                self.switch(AutoSync::AGGRESSIVE_KEY, mode, about, true)
+                    .enabled(self.here),
+            );
+            // Each press takes the next step.
+            let steps = AutoSync::TOLERANCE_OPTIONS_MS;
+            let at = steps
+                .iter()
+                .position(|step| *step == saved.tolerance_ms)
+                .unwrap_or(0);
+            let next = steps[(at + 1) % steps.len()];
+            let shown = if saved.tolerance_ms > 0 {
+                let value = Arg::Number(saved.tolerance_ms);
+                fill(self.cx, "settings_playback_auto_sync_tolerance_value", &[value])
+            } else {
+                say(self.cx, "settings_playback_auto_sync_tolerance_off").to_owned()
+            };
+            let title = fill(
+                self.cx,
+                "settings_playback_auto_sync_tolerance",
+                &[Arg::Text(&shown)],
+            );
+            let about = say(self.cx, "settings_playback_auto_sync_tolerance_description");
+            let step = Row::open(AutoSync::TOLERANCE_KEY, title, about, move |v, cx| {
+                v.save_settings(vec![(AutoSync::TOLERANCE_KEY, Some(next.to_string()))], cx);
+            });
+            rows.push(step.enabled(self.here));
+        }
+        let listens = self.values.flag(SPEECH_FALLBACK, false);
+        rows.push(
+            self.switch(
+                SPEECH_FALLBACK,
+                "audio_sync_setting_title",
+                "audio_sync_setting_description",
+                false,
+            )
+            .enabled(self.here && saved.enabled),
+        );
+        let model = &self.a.native_settings.lists.speech;
+        // Without its library a model that is already there can only be deleted.
+        if saved.enabled && listens || !model.supported && model.downloaded {
+            rows.push(self.speech_model(model));
+        }
+        if saved.enabled && listens {
+            let high = raw(SPEECH_SAMPLING).is_some_and(|mode| mode.trim().eq_ignore_ascii_case("HIGH"));
+            let current = SAMPLING[usize::from(high)];
+            let title = say(self.cx, "audio_sync_sampling_title");
+            let about = say(self.cx, "audio_sync_sampling_description");
+            let row = Row::open(SPEECH_SAMPLING, title, about, move |v, cx| {
+                let show = move |_: &Desktop, cx: &Context<Player>| {
+                    let pick = |(mode, name): (&'static str, &'static str)| {
+                        let about = say(cx, &format!("{name}_description"));
+                        saves(say(cx, name), mode == current.0, SPEECH_SAMPLING, mode.to_owned()).about(about)
+                    };
+                    Dialog {
+                        message: about.into(),
+                        ..one_of(title, SAMPLING.map(pick).into())
+                    }
+                };
+                v.ask_setting(show, cx);
+            });
+            rows.push(row.value(say(self.cx, current.1)).enabled(self.here));
+        }
+        rows
+    }
+
+    fn speech_model(&self, model: &nuvio_gpui_tracking::SpeechModelState) -> Row {
+        let about = if !model.supported {
+            let error = model.error.clone();
+            error.unwrap_or_else(|| say(self.cx, "addons_badge_unavailable").to_owned())
+        } else if model.downloading {
+            let done = Arg::Number((model.progress * 100.) as i32);
+            fill(self.cx, "audio_sync_model_downloading", &[done])
+        } else {
+            let says = match (model.downloaded, &model.error) {
+                (true, _) => "audio_sync_model_ready",
+                (false, Some(_)) => "audio_sync_model_failed",
+                (false, None) => "audio_sync_model_description",
+            };
+            say(self.cx, says).to_owned()
+        };
+        let does = if model.downloaded {
+            "audio_sync_model_delete"
+        } else {
+            "audio_sync_model_download"
+        };
+        let size = Arg::Number(model.size_mb as i32);
+        let title = fill(self.cx, "audio_sync_model_title", &[size]);
+        let usable = if model.supported {
+            self.here
+        } else {
+            model.downloaded
+        };
+        Row::open("speech-model", title, about, |v, cx| {
+            let Some(data) = v.app().data.clone() else { return };
+            // What it does from here on is told by the services.
+            rt().spawn(async move { data.tracking().change_speech_model() });
+            cx.notify();
+        })
+        .value(say(self.cx, does))
+        .enabled(!model.downloading && usable)
     }
 
     fn up_next(&self) -> Div {

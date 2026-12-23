@@ -24,6 +24,8 @@ pub(crate) enum Event {
     Step(Option<&'static str>),
     /// The dates of the calendar are being read, or some are there. The flag says that it is done.
     Calendar(bool),
+    /// The speech model is being downloaded, or is there or gone.
+    Speech,
 }
 
 type Listener = Arc<Mutex<Option<UnboundedSender<Event>>>>;
@@ -95,6 +97,7 @@ fn event(name: &str, payload: &serde_json::Value) -> Option<Event> {
                 .and_then(|step| STEPS.into_iter().find(|known| *known == step));
             return Some(Event::Step(step));
         }
+        "audiosync-model-changed" => return Some(Event::Speech),
         "calendar-changed" => return Some(Event::Calendar(!flag("isRefreshing"))),
         _ => return None,
     };

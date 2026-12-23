@@ -101,6 +101,13 @@ impl Player {
                     });
                     continue;
                 }
+                if event == Event::Speech {
+                    let _ = this.update(cx, |v, cx| {
+                        v.show_speech_model();
+                        cx.notify();
+                    });
+                    continue;
+                }
                 cx.background_executor().timer(SETTLE).await;
                 let mut news = vec![event];
                 while let Ok(more) = events.try_recv() {
@@ -130,7 +137,7 @@ impl Player {
         for event in news {
             match event {
                 Event::Changed(more) => changed = changed.and(*more),
-                Event::Accounts | Event::Ratings | Event::Step(_) | Event::Calendar(_) => {}
+                Event::Accounts | Event::Ratings | Event::Step(_) | Event::Calendar(_) | Event::Speech => {}
             }
         }
         if changed.library

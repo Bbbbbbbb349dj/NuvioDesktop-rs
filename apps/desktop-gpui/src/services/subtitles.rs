@@ -12,6 +12,12 @@ pub(crate) fn prepare() {
     if let (Ok(data), Some(cache)) = (super::app_data_root(), folder) {
         nuvio_gpui_tracking::keep_speech_models_in(data, cache);
     }
+    // Speech recognition is a library of its own, in a folder beside the app where it is packaged.
+    let beside = std::env::current_exe().ok();
+    let runtime = beside.and_then(|app| Some(app.parent()?.join("audiosync-runtime")));
+    if let Some(runtime) = runtime.filter(|folder| folder.is_dir()) {
+        nuvio_player::audiosync::sherpa::configure_runtime_dir(runtime);
+    }
 }
 
 /// `Name: value`, as libmpv gets them.
