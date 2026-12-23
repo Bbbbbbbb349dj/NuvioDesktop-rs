@@ -1751,11 +1751,16 @@ fn real_desktop_tab_activates_addons_and_edits_manifest() {
             .to_owned()),
         "addons"
     );
+    // The results follow what is typed. After the field come its button that clears it, the page
+    // that Addons is on, and Addons itself.
+    for _ in 0..3 {
+        keys(&mut app, "tab");
+    }
     keys(&mut app, "enter");
     wait(
         &mut app,
         win,
-        "Settings Search Enter opened canonical Addons",
+        "Settings Search result opened canonical Addons",
         |v| {
             v.desktop
                 .as_ref()
