@@ -247,12 +247,12 @@ impl State {
         if stop.place != Place::Page {
             return None;
         }
-        let (x, y) = stop.rect.center();
+        let (_, y) = stop.rect.center();
         areas.iter().position(|area| {
             let view = area.view;
-            area.pane.is_row()
-                && (view.top..view.bottom).contains(&y)
-                && (!stop.shown || (view.left..view.right).contains(&x))
+            // The edge can cut off most of a card, which is the next one all the same.
+            let inside = stop.rect.left < view.right && stop.rect.right > view.left;
+            area.pane.is_row() && (view.top..view.bottom).contains(&y) && (!stop.shown || inside)
         })
     }
 
