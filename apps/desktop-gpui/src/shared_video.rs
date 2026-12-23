@@ -152,6 +152,11 @@ fn has(extensions: &str, wanted: &[&str]) -> bool {
     wanted.iter().all(has)
 }
 
+/// As Mesa reads its variables.
+fn switched_on(value: &str) -> bool {
+    !["", "0", "n", "no", "f", "false", "off"].contains(&value.to_ascii_lowercase().as_str())
+}
+
 /// # Safety
 ///
 /// `text` is null or a string that nobody changes meanwhile.
@@ -168,6 +173,10 @@ impl Card {
         let used = shared_picture::graphics_card().ok_or("no window is open yet")?;
         if !used.vulkan {
             return Err("GPUI does not draw with Vulkan");
+        }
+        // Mesa crashes when it is asked for a graphics card then.
+        if std::env::var("LIBGL_ALWAYS_SOFTWARE").is_ok_and(|value| switched_on(&value)) {
+            return Err("OpenGL is told to run on the processor");
         }
         // SAFETY: the system's EGL, with the prototypes of its specification.
         unsafe {
@@ -571,6 +580,12 @@ mod tests {
         assert!(has(list, &["EGL_KHR_image", "EGL_MESA_image_dma_buf_export"]));
         assert!(!has(list, &["EGL_KHR"]));
         assert!(!has("", &["EGL_KHR_image"]));
+    }
+
+    #[test]
+    fn a_variable_of_mesas_is_on_unless_it_says_no() {
+        assert!(switched_on("1") && switched_on("true") && switched_on("YES"));
+        assert!(!switched_on("") && !switched_on("0") && !switched_on("False"));
     }
 
     #[test]
