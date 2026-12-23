@@ -163,8 +163,27 @@ fn real_desktop_about_membership_guest_click_never_contacts_backend() {
         );
     });
     let (mut app, win) = open(Host::Cloud(auth));
-    let no_connection = || assert_eq!(sink.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
-    no_connection();
+    // The profiles' pictures are the same for everyone, and nothing else is asked for.
+    let only_avatars = || loop {
+        use std::io::{BufRead, BufReader, Write};
+        let (mut stream, _) = match sink.accept() {
+            Ok(connection) => connection,
+            Err(why) => return assert_eq!(why.kind(), std::io::ErrorKind::WouldBlock),
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        assert!(
+            line.starts_with("POST /rest/v1/rpc/get_avatar_catalog "),
+            "{line}"
+        );
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]"
+        );
+    };
+    only_avatars();
     assert!(update(&mut app, win, |v, _| v.app().native_settings.membership
         == Summary::Unchecked));
     let passive = app.capture_screenshot(win.into()).unwrap();
@@ -184,7 +203,7 @@ fn real_desktop_about_membership_guest_click_never_contacts_backend() {
         v.app().native_settings.membership == Summary::SignIn
     });
     draw(&mut app, win);
-    no_connection();
+    only_avatars();
     let result = app.capture_screenshot(win.into()).unwrap();
     assert!(passive.as_raw() != result.as_raw());
     result
