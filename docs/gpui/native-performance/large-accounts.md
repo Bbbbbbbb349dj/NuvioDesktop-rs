@@ -42,5 +42,5 @@ to 303 MB.
 
 - `mimalloc` instead of the allocator of Windows: 5 % less processor time, 100 MB more memory.
 - `lto = "thin"` with one codegen unit, as the release is built: 11 % less time per frame and an
-  executable 8 % smaller, for a build of 23 minutes instead of 5. It is the profile `dist`
+  executable 8 % smaller, for a build of 10 minutes instead of 4. It is the profile `dist`
   (`cargo build --profile dist --locked`), for builds that are given to others.

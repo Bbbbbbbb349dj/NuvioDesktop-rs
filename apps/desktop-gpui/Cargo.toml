@@ -82,7 +82,7 @@ libloading = "0.8"
 debug = 0
 
 # For what is given to others: the settings the release is built with (`Cargo.toml` of the repository).
-# A tenth less work per frame, for a build that takes several times as long.
+# A tenth less work per frame, for a build that takes more than twice as long.
 [profile.dist]
 inherits = "release"
 codegen-units = 1
