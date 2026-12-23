@@ -38,6 +38,31 @@ to 303 MB.
 - `ImageCache` no longer writes a picture again when it is read, and looks through its folder once a
   hundredth of its budget was added.
 
+## A reading of the code, checked by measuring
+
+A review of `f74dea8a` listed further places that copy or draw too much. What each took, on the same computer:
+
+| Place | Before | After |
+| --- | --- | --- |
+| Vertical list with 1,200 episodes in a season, answers while scrolling | 49 ms, 84 at worst | under 1 ms, 8 at worst |
+| The same, processor and memory | 106 % of a core, 423 MB | 16 % of a core, 320 MB |
+| Asking the player for its state, with 50 tracks, four times a second | 1.5 ms | 0.4 ms |
+| Copying 5,000 results on the interface's thread, with every answer | 6 ms | under 0.1 ms |
+
+Without a room the state of the player is not copied for one, and featured titles from collections are
+known again by the six sources they come from, not by all collections written out.
+
+Measured and left as it is:
+
+- What is read when results open (progress, settings, downloads): 0.3 ms with 60 titles in progress, 1.3 ms
+  with 500, 10 ms with 3,000, once. Where to resume has to be known before anything can start to play.
+- A picture smaller than its place is made larger when it is decoded: a backdrop of 1280 x 720 takes
+  7.9 MiB instead of 3.5. Leaving that to the graphics card saved 11 MB on a title's page and looked the
+  same in a made-up picture. A tester asked to leave the banner and the cards as they are.
+- Rows whose height is not known are all drawn once. Opening Home with 58 rows answers after 61 ms at worst,
+  once; rows come one by one as their catalogs answer.
+- With 5,200 results the window answered after 4-14 ms at worst while they arrived, before and after.
+
 ## Tried and not kept
 
 - `mimalloc` instead of the allocator of Windows: 5 % less processor time, 100 MB more memory.

@@ -577,13 +577,7 @@ fn decode(bytes: Vec<u8>, edge: u32, blur: bool) -> Option<Decoded> {
     limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
     let original = reader.decode().ok()?;
-    // A smaller picture keeps its size, which the graphics card makes larger as well: a backdrop of
-    // 1280 x 720 would take more than twice the memory at 1920. The blur is for a picture of its edge.
-    let mut image = if !blur && original.width().max(original.height()) <= edge {
-        original.into_rgba8()
-    } else {
-        original.thumbnail(edge, edge).into_rgba8()
-    };
+    let mut image = original.thumbnail(edge, edge).to_rgba8();
     let dominant_rgb = (edge == WIDE_EDGE && !blur)
         .then(|| detail_swatch(&image))
         .flatten();
