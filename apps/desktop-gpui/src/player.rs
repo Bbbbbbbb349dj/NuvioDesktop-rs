@@ -819,7 +819,7 @@ fn note(log: &mut MpvErrorLog, event: &MpvEvent) {
 /// Draws until the video ends, and then says so. It is over earlier when GPUI cannot use the pictures.
 #[cfg(target_os = "linux")]
 fn show_shared(
-    mut stage: crate::shared_video::Stage,
+    stage: &mut crate::shared_video::Stage,
     size: &Mutex<Option<[i32; 2]>>,
     pending: &mut signal::Receiver<()>,
     wake: &signal::Sender<()>,
@@ -988,12 +988,12 @@ fn play(
             let mut refused = false;
             #[cfg(target_os = "linux")]
             if sharing.load(Ordering::Acquire) {
-                if let Ok(stage) = crate::shared_video::Stage::new(client, callback.clone()) {
+                if let Ok(mut stage) = crate::shared_video::Stage::new(client, callback.clone()) {
                     if ready.send(()).is_err() {
                         return Ok(());
                     }
                     if show_shared(
-                        stage,
+                        &mut stage,
                         target,
                         &mut pending,
                         &callback,
@@ -1003,7 +1003,12 @@ fn play(
                     )? {
                         return Ok(());
                     }
-                    // GPUI cannot use them.
+                    // GPUI cannot use them. If libmpv still had video when its renderer goes, it would
+                    // end the file as failed, unless it has sound. So it lets go of it first. That is
+                    // the only wait for libmpv here, and without "advanced control" it is a safe one.
+                    client.set_string("hwdec", copying_decoder);
+                    client.set_string("vo", "null");
+                    drop(stage);
                     sharing.store(false, Ordering::Release);
                     delivery.forget();
                     output.send_modify(|state| state.frame = None);
@@ -1016,11 +1021,8 @@ fn play(
             let video = SoftwareRenderer::attach(client, callback)
                 .map_err(|_| "This libmpv build cannot render software video.")?;
             if refused {
-                // libmpv let go of the video with the renderer it had, and needs another decoder.
                 #[cfg(target_os = "linux")]
-                for command in [["set", "hwdec", copying_decoder].as_slice(), &["cycle", "video"]] {
-                    client.command_async(command);
-                }
+                client.command_async(&["set", "vo", "libmpv"]);
             } else if ready.send(()).is_err() {
                 return Ok(());
             }
