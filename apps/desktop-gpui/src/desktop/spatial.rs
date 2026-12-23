@@ -994,6 +994,13 @@ impl Spatial {
         true
     }
 
+    /// Where the page is on its way to, for what got the focus.
+    pub(super) fn page_ahead(&self) -> Option<f32> {
+        let state = self.0.borrow();
+        let mut glides = state.glides.iter();
+        glides.find(|glide| !glide.pane.is_row()).map(|glide| glide.to)
+    }
+
     /// The middle of what has the focus.
     pub(super) fn focused_center(&self, window: &Window) -> Option<gpui::Point<Pixels>> {
         let state = self.0.borrow();

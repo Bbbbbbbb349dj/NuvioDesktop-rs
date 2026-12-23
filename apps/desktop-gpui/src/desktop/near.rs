@@ -79,8 +79,9 @@ pub(super) struct Walk {
 }
 
 impl Rows {
-    /// Goes down the rows of a page that are `gap` apart.
-    pub(super) fn walk(&self, page: &ScrollHandle, look: Look, gap: f32) -> Walk {
+    /// Goes down the rows of a page that are `gap` apart. `ahead` is where the page is on its way to:
+    /// the arrows go on from there, faster than it scrolls.
+    pub(super) fn walk(&self, page: &ScrollHandle, ahead: Option<f32>, look: Look, gap: f32) -> Walk {
         let mut known = self.0.borrow_mut();
         if known.look != look {
             known.look = look;
@@ -88,13 +89,14 @@ impl Rows {
         }
         let height = f32::from(page.bounds().size.height);
         let at = -f32::from(page.offset().y);
+        let ahead = ahead.unwrap_or(at);
         Walk {
             rows: self.clone(),
             page: page.clone(),
             at: known.top,
             gap,
             first: true,
-            near: at - BEYOND..at + height + BEYOND,
+            near: at.min(ahead) - BEYOND..at.max(ahead) + height + BEYOND,
             heights: std::mem::take(&mut known.heights),
         }
     }
@@ -197,8 +199,8 @@ mod tests {
         rows.0.borrow_mut().look = look;
         rows.0.borrow_mut().top = 700.;
         rows.0.borrow_mut().heights = (0..10).map(|n| ((n, 0), 400.)).collect();
-        let drawn = |look| {
-            let mut walk = rows.walk(&page, look, 18.);
+        let drawn = |ahead, look| {
+            let mut walk = rows.walk(&page, ahead, look, 18.);
             let mut drawn = Vec::new();
             for n in 0..10 {
                 walk.row((n, 0), || {
@@ -209,10 +211,11 @@ mod tests {
             drawn
         };
         // The rows begin at 700 and are 418 apart; without a window only `BEYOND` counts.
-        assert_eq!(drawn(look), [0]);
+        assert_eq!(drawn(None, look), [0]);
+        assert_eq!(drawn(Some(1_000.), look), [0, 1, 2]);
         page.set_offset(gpui::point(px(0.), px(-2_000.)));
-        assert_eq!(drawn(look), [1, 2, 3, 4]);
+        assert_eq!(drawn(None, look), [1, 2, 3, 4]);
         // With another look they have other heights.
-        assert_eq!(drawn((200, false, true)).len(), 10);
+        assert_eq!(drawn(None, (200, false, true)).len(), 10);
     }
 }

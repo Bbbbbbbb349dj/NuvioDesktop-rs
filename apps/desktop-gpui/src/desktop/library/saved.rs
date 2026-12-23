@@ -742,9 +742,10 @@ fn titles(a: &Desktop, width: f32, height: f32, cx: &Context<Player>) -> Vec<Div
         page.push(div().px(px(PAD)).child(grid(a, width, height, cx)));
         return page;
     }
+    let ahead = a.spatial.page_ahead();
     let mut walk = display
         .heights
-        .walk(&a.library_scroll, poster_shelf::measures(a), GAP);
+        .walk(&a.library_scroll, ahead, poster_shelf::measures(a), GAP);
     for (index, list) in display.listed.iter().enumerate() {
         let shelf = Shelf {
             key: ShelfKey::Collection(format!("library:{:?}:{}", shelves.source, list.key)),

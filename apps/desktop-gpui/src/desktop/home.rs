@@ -231,7 +231,8 @@ pub(super) const ROWS_GAP: f32 = 18.;
 /// The catalogs and collections in the profile's order, of which only those near the window are drawn.
 pub(super) fn rows(a: &Desktop, width: f32, pad: f32, cx: &Context<Player>) -> Vec<Div> {
     let look = super::poster_shelf::measures(a);
-    let mut walk = a.home.rows.walk(&a.home.scroll, look, ROWS_GAP);
+    let ahead = a.spatial.page_ahead();
+    let mut walk = a.home.rows.walk(&a.home.scroll, ahead, look, ROWS_GAP);
     let room = super::poster_shelf::Room {
         width,
         pad,

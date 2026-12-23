@@ -626,9 +626,10 @@ fn results(a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
     let servers = servers.map(|rail| (rail, rail.catalog.entry.name.clone()));
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     let first = search.rows.iter().flatten().count();
+    let ahead = a.spatial.page_ahead();
     let mut walk = search
         .heights
-        .walk(&a.search_scroll, poster_shelf::measures(a), GAP);
+        .walk(&a.search_scroll, ahead, poster_shelf::measures(a), GAP);
     for (n, (rail, title)) in own.chain(servers).enumerate() {
         let row = walk.row((Arc::as_ptr(rail) as usize, usize::MAX), || {
             Some(poster_shelf::found(rail, n, title, room, a, cx))
