@@ -4,7 +4,7 @@ use crate::{
     AppHandle, Host, Manager,
     host::{ActiveApi, ApiState, Shell},
 };
-use nuvio_addons::AddonClient;
+use nuvio_addons::{AddonClient, events::AddonPlayerEvent};
 use nuvio_core::{PlayerPlaybackSnapshot, library::LibraryItem};
 use nuvio_metadata::tmdb::{TmdbMetadataService, TmdbService};
 use nuvio_net::HttpClient;
@@ -331,6 +331,17 @@ impl Profile {
         content_end_percent: Option<f64>,
     ) {
         crate::watch_progress::record_playback(&self.app, session, snapshot, flush, content_end_percent);
+    }
+    /// Tells the addons that follow what is played (`emitAddonPlayerEvent`).
+    pub fn tell_addons(&self, event: &AddonPlayerEvent, at: &PlayerPlaybackSnapshot) {
+        crate::addon_events::dispatch_player(
+            &self.app,
+            &event.content_type,
+            &event.video_id,
+            event.action,
+            at.reached_ms(),
+            at.duration_ms,
+        );
     }
     /// How the trackers know what a playback plays.
     pub fn playing(&self, session: &WatchProgressPlaybackSession) -> TrackingMediaReference {

@@ -17,8 +17,7 @@ async fn read(db: &Database, client: &AddonClient, owner: i32, address: &str, fo
             return Ok(false);
         };
         // One that did not follow the user must not start to without being agreed to. One that the
-        // account or another app brought was agreed to there, and is told nothing here until it is
-        // added here (`library_events.rs`).
+        // account or another app brought was agreed to there.
         let agreed = |before: &nuvio_core::addons::AddonManifest| {
             !manifest.is_tracking_addon() || before.is_tracking_addon() && before.id == manifest.id
         };

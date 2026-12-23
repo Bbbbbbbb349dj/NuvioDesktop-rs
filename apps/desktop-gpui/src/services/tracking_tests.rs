@@ -197,3 +197,106 @@ fn every_answer_of_the_services_has_its_text() {
         assert!(missing.is_empty(), "{missing:?}");
     }
 }
+
+/// The release's own dispatcher tells an addon what it asked for, whoever installed it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_addon_that_follows_the_user_hears_what_is_saved_marked_and_played() {
+    use crate::services::tracking::library::Change;
+    use nuvio_core::{PlayerPlaybackSnapshot, library::LibraryItem};
+    use std::sync::Mutex;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/manifest.json", listener.local_addr().unwrap());
+    let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+    let asked = heard.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            reader.read_line(&mut line).unwrap();
+            asked
+                .lock()
+                .unwrap()
+                .push(line.split(' ').nth(1).unwrap().to_owned());
+            while line.trim() != "" {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+            }
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+        }
+    });
+    let data = Data::new(Arc::new(Database::open_in_memory().unwrap()), 1, 1).unwrap();
+    let manifest = json!({"id": "follows", "name": "Follows", "version": "1.0.0",
+        "resources": ["library", "player"], "types": ["movie"], "idPrefixes": ["tt"], "catalogs": []});
+    let manifest = nuvio_addons::parse_manifest(&url, &manifest.to_string()).unwrap();
+    data.addons().install_inspected(manifest, true).unwrap();
+    let next = async |wanted: &str| {
+        let what = format!("telling {wanted}");
+        until(&what, || {
+            let mut heard = heard.lock().unwrap();
+            let at = heard.iter().position(|path| path.contains(wanted))?;
+            Some(heard.remove(at))
+        })
+        .await
+    };
+    let title = LibraryItem {
+        id: "tt7".into(),
+        kind: "movie".into(),
+        name: "Title".into(),
+        ..Default::default()
+    };
+    for change in [
+        Change::Save(title.clone().into()),
+        Change::Remove(title.clone().into()),
+    ] {
+        assert!(data.change_library(change, &[]).await.is_ok());
+    }
+    assert_eq!(
+        next("libraryAdd").await,
+        "/library/movie/tt7/action=libraryAdd.json"
+    );
+    assert_eq!(
+        next("libraryRemove").await,
+        "/library/movie/tt7/action=libraryRemove.json"
+    );
+    let mark = WatchedItem::new("tt7", "movie", "Title", None, None);
+    data.tracking().mark(&[mark]);
+    next("action=watched").await;
+    // A playback, from its first picture to the end of the player.
+    let session = nuvio_trackers::WatchProgressPlaybackSession {
+        content_type: "movie".into(),
+        parent_meta_type: "movie".into(),
+        parent_meta_id: "tt7".into(),
+        video_id: "tt7".into(),
+        ..Default::default()
+    };
+    let watching = data.watch_playback(&session);
+    let mut look = Look {
+        playback: PlayerPlaybackSnapshot {
+            position_ms: 5_000,
+            duration_ms: 1_000_000,
+            paused: false,
+            loading: false,
+            speed: 1.,
+            has_played: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    watching.observe(&look, true, false);
+    let started = next("/player/").await;
+    assert!(
+        started.starts_with("/player/movie/tt7/action=start&"),
+        "{started}"
+    );
+    assert!(started.contains("currentTime=5000&duration=1000000"), "{started}");
+    look.playback.paused = true;
+    watching.observe(&look, true, false);
+    assert!(next("/player/").await.contains("action=pause"));
+    watching.finish().await.unwrap();
+    assert!(next("/player/").await.contains("action=stop"));
+    // One that is off hears nothing.
+    data.addons().set_enabled(&url, false).unwrap();
+    assert!(data.change_library(Change::Save(title.into()), &[]).await.is_ok());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(heard.lock().unwrap().is_empty());
+}

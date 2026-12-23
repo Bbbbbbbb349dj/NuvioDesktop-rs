@@ -1,6 +1,9 @@
 //! What the included modules expect of the app around them.
 use nuvio_addons::{AddonClient, AddonRepository};
-use nuvio_core::{addons::ManagedAddon, meta::MetaDetails};
+use nuvio_core::{
+    addons::{AddonManifest, ManagedAddon},
+    meta::MetaDetails,
+};
 use nuvio_metadata::tmdb::TmdbMetadataService;
 use nuvio_storage::{Database, StorageError, profile_setting_key};
 use nuvio_sync::Accounts;
@@ -97,6 +100,18 @@ impl ApiState {
     }
     pub(crate) fn addon_list(&self) -> Result<Vec<ManagedAddon>, nuvio_addons::AddonError> {
         self.repository().load()
+    }
+    /// Manifests of the enabled addons that declare `resource`.
+    pub(crate) fn manifests_for(
+        &self,
+        resource: &str,
+        kind: &str,
+        id: &str,
+    ) -> Result<Vec<AddonManifest>, String> {
+        let active = self.repository().active_manifests();
+        let mut active = active.map_err(|error| error.to_string())?;
+        active.retain(|manifest| manifest.supports_resource(resource, kind, id));
+        Ok(active)
     }
     pub(crate) fn repository(&self) -> AddonRepository {
         AddonRepository::new(self.database.clone(), self.addon_profile)

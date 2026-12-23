@@ -439,7 +439,6 @@ pub struct Desktop {
     /// The collection that is about to be deleted, once that is confirmed.
     collection_delete: Option<(nuvio_core::collections::Collection, gpui::FocusHandle)>,
     addons: Vec<ManagedAddon>,
-    pub(crate) library_events: services::library_events::Session,
     library_lists: library_lists::Ui,
     rating: Option<rating_sheet::Sheet>,
     searches: Vec<String>,
@@ -559,7 +558,6 @@ impl Desktop {
             looks: Default::default(),
             collection_delete: None,
             addons: vec![],
-            library_events: Default::default(),
             library_lists: Default::default(),
             rating: None,
             searches: vec![],
@@ -769,7 +767,6 @@ impl Player {
             _ => Vec::new(),
         };
         let pin = std::mem::take(&mut a.fields.pin);
-        a.library_events.reset();
         a.download_queue = Default::default();
         self.reset_party();
         self.job(
@@ -803,7 +800,6 @@ impl Player {
         }
         if name == "Profiles" {
             let Some(h) = a.host.clone() else { return };
-            a.library_events.reset();
             self.job(async move { h.profiles().await }, cx, |v, s, cx| {
                 let h = v.app().host.clone();
                 v.app().artwork.clear(cx);

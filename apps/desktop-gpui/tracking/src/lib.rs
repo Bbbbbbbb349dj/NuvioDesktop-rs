@@ -48,6 +48,7 @@ macro_rules! fallback {
     };
 }
 fallback! {
+    addon_events "../../../desktop/src-tauri/src/addon_events.rs",
     audiosync "../../../desktop/src-tauri/src/audiosync.rs",
     calendar "../../../desktop/src-tauri/src/calendar.rs",
     controller_sound "../../../desktop/src-tauri/src/controller_sound.rs",
@@ -506,30 +507,6 @@ pub(crate) mod servers_playback {
         Err(ServerError::Failure(ServerFailure::Unsupported))
     }
     pub(crate) use prepare as prepare_download;
-}
-
-/// Addons that ask for playback and library events are served by the native app
-/// (`services/library_events.rs`).
-pub(crate) mod addon_events {
-    use nuvio_addons::events::{AddonLibraryAction, AddonPlayerAction};
-    pub(crate) fn dispatch_player(
-        _: &crate::AppHandle,
-        _: &str,
-        _: &str,
-        _: AddonPlayerAction,
-        _: i64,
-        _: i64,
-    ) {
-    }
-    pub(crate) fn dispatch_library(_: &crate::AppHandle, _: &str, _: &str, _: AddonLibraryAction) {}
-    pub(crate) fn dispatch_library_videos(
-        _: &crate::AppHandle,
-        _: &str,
-        _: &str,
-        _: AddonLibraryAction,
-        _: &[String],
-    ) {
-    }
 }
 
 /// Whether another device of the account asked for alerts of new episodes. The calendar then keeps

@@ -18,7 +18,6 @@ pub(crate) mod fresh_link;
 pub(crate) mod home;
 pub(crate) mod last_link;
 pub(crate) mod library;
-pub(crate) mod library_events;
 pub(crate) mod media_servers;
 pub(crate) mod membership;
 pub(crate) mod meta_layout;

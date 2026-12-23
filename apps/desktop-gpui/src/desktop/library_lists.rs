@@ -166,12 +166,6 @@ impl Player {
                     a.notify(said);
                 }
                 let item = change.item();
-                if let Some(saved) = changed.saved {
-                    let events = &a.library_events;
-                    if let Some(event) = events.prepare_for_explicit_save(data, &item.kind, &item.id, saved) {
-                        drop(rt().spawn(event.deliver()));
-                    }
-                }
                 if matches!(&a.page, Page::Details(m) if m.id == item.id && m.kind == item.kind) {
                     a.saved = data.is_saved(&item.kind, &item.id).unwrap_or(a.saved);
                 }

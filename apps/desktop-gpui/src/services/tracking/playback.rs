@@ -1,7 +1,8 @@
 //! Tells the connected trackers what is being played, as the release's player does: a start, a
 //! pause, a stop, and a stop followed by a start after a seek (`monitor_progress`,
-//! `schedule_progress_sync_after_seek`).
+//! `schedule_progress_sync_after_seek`). The addons that follow what is played are told too.
 use crate::services::{Data, now};
+use nuvio_addons::events::{AddonPlayerAction, AddonPlayerEventState};
 use nuvio_core::PlayerPlaybackSnapshot;
 use nuvio_trackers::{
     WatchProgressPlaybackSession,
@@ -48,6 +49,14 @@ fn percent(p: &PlayerPlaybackSnapshot) -> f32 {
     ((p.reached_ms().max(0) as f64 / p.duration_ms.max(1) as f64) * 100.).clamp(0., 100.) as f32
 }
 
+/// Something the addons may have to be told. They hear again how it plays after a seek
+/// (`resendAddonPlayerStateAfterSeek`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Moment {
+    Now(AddonPlayerAction),
+    Sought,
+}
+
 /// What the last look at the player found.
 struct Monitor {
     scrobbles: PlayerScrobbles,
@@ -56,6 +65,8 @@ struct Monitor {
     /// The position and time of the last look, and whether a seek still has to be told.
     last: Option<(i64, Instant)>,
     seeked: bool,
+    /// What happened since the addons were told last.
+    moments: Vec<Moment>,
 }
 impl Monitor {
     fn new() -> Self {
@@ -65,6 +76,7 @@ impl Monitor {
             ended: false,
             last: None,
             seeked: false,
+            moments: Vec::new(),
         }
     }
 
@@ -94,6 +106,9 @@ impl Monitor {
             self.playing = false;
             self.scrobbles.pending_seek_restart = false;
             let told = !std::mem::replace(&mut self.ended, true);
+            if told {
+                self.moments.push(Moment::Now(AddonPlayerAction::Stop));
+            }
             // A source that gave nothing was no viewing, and one that broke is not at its end.
             let at_end = is_at_end(p.position_ms, p.duration_ms);
             let stop = (told && p.has_played)
@@ -110,6 +125,9 @@ impl Monitor {
             self.seeked = true;
             seeked = false;
         }
+        if seeked {
+            self.moments.push(Moment::Sought);
+        }
         if seeked && should_update_tracking_scrobble_after_seek(self.scrobbles.is_active(), percent(p)) {
             let here = |s: &Self| {
                 s.scrobbles
@@ -122,6 +140,7 @@ impl Monitor {
             }
         }
         if self.playing && !playing && !p.loading {
+            self.moments.push(Moment::Now(AddonPlayerAction::Pause));
             self.scrobbles.pending_seek_restart = false;
             tell.extend(self.scrobbles.pause(percent(p), content_end).map(all));
         }
@@ -129,6 +148,9 @@ impl Monitor {
         let finished = look.hidden && self.scrobbles.can_stop_in_background(percent(p));
         if finished && !playing && !p.loading {
             tell.extend(self.scrobbles.stop(percent(p), content_end).map(all));
+        }
+        if !self.playing && playing {
+            self.moments.push(Moment::Now(AddonPlayerAction::Start));
         }
         let restart = playing && std::mem::take(&mut self.scrobbles.pending_seek_restart);
         if restart && self.scrobbles.is_active() {
@@ -148,6 +170,9 @@ impl Monitor {
     fn close(&mut self, look: &Look) -> Option<Tell> {
         let p = &look.playback;
         let nothing = p.duration_ms <= 0 || is_short_placeholder_duration(p.duration_ms);
+        if !nothing {
+            self.moments.push(Moment::Now(AddonPlayerAction::Stop));
+        }
         if nothing || !p.has_played || self.ended {
             return None;
         }
@@ -212,6 +237,9 @@ async fn follow(data: Data, session: WatchProgressPlaybackSession, seen: Arc<(Mu
         }
     });
     let mut monitor = Monitor::new();
+    let mut addons = AddonPlayerEventState::default();
+    let kind = Some(session.content_type.trim()).filter(|kind| !kind.is_empty());
+    let kind = kind.unwrap_or(&session.parent_meta_type).to_owned();
     loop {
         let _ = tokio::time::timeout(POLL, seen.1.notified()).await;
         let (look, shown, closed) = {
@@ -227,10 +255,20 @@ async fn follow(data: Data, session: WatchProgressPlaybackSession, seen: Arc<(Mu
                 let _ = tell.send(news);
             }
         }
-        if closed {
-            if let Some(stop) = monitor.close(&look).filter(|_| shown && identified) {
-                let _ = tell.send(stop);
+        if closed && let Some(stop) = monitor.close(&look).filter(|_| shown && identified) {
+            let _ = tell.send(stop);
+        }
+        for moment in std::mem::take(&mut monitor.moments) {
+            let action = match moment {
+                Moment::Now(action) => Some(action),
+                Moment::Sought => addons.last_action(),
+            };
+            let events = action.map(|action| addons.apply(action, &kind, &session.video_id));
+            for event in events.into_iter().flatten() {
+                data.tracking().tell_addons(&event, &look.playback);
             }
+        }
+        if closed {
             break;
         }
     }
@@ -409,8 +447,38 @@ mod tests {
             ..Default::default()
         };
         play.see(fast(105_000));
+        play.monitor.moments.clear();
         assert_eq!(play.see(fast(109_000)), []);
         assert_eq!(play.see(fast(113_000)), []);
+        assert!(play.monitor.moments.is_empty());
+    }
+
+    #[test]
+    fn addons_hear_of_every_change_once() {
+        use AddonPlayerAction as Addon;
+        let mut play = Play::new();
+        let heard = |play: &mut Play| std::mem::take(&mut play.monitor.moments);
+        play.look(10, false);
+        assert_eq!(heard(&mut play), [Moment::Now(Addon::Start)]);
+        play.look(11, false);
+        assert_eq!(heard(&mut play), []);
+        play.look(12, true);
+        play.look(12, true);
+        assert_eq!(heard(&mut play), [Moment::Now(Addon::Pause)]);
+        play.look(12, false);
+        play.look(500, false);
+        play.look(501, false);
+        assert_eq!(heard(&mut play), [Moment::Now(Addon::Start), Moment::Sought]);
+        let end = PlayerPlaybackSnapshot {
+            position_ms: 999_000,
+            duration_ms: 1_000_000,
+            ended: true,
+            has_played: true,
+            ..Default::default()
+        };
+        play.see(end.clone());
+        play.see(end);
+        assert_eq!(heard(&mut play), [Moment::Now(Addon::Stop)]);
     }
 
     #[test]

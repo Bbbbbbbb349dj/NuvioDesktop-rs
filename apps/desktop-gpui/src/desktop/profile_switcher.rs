@@ -735,7 +735,6 @@ impl Player {
     fn switch_profile(&mut self, profile: NuvioProfile, pin: String, cx: &mut Context<Self>) {
         let a = self.app();
         let Some(host) = a.host.clone() else { return };
-        a.library_events.reset();
         let index = profile.profile_index;
         self.job(
             async move { host.select(index, &pin).await },

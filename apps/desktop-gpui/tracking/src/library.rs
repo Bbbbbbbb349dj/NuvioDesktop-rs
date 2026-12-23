@@ -1,7 +1,7 @@
 //! The library of the open profile, wherever it is kept. The rules here are those of the `library_*`
 //! commands in the fallback app's `api.rs`, which has too much around them to be compiled.
 use crate::{
-    AppHandle, Manager, Profile,
+    AppHandle, Manager, Profile, addon_events,
     api::emit_library_changed,
     host::ApiState,
     library_membership::{self, LIBRARY_SERVER_TITLE_UNSUPPORTED, MembershipResolution},
@@ -9,6 +9,7 @@ use crate::{
     trakt_library::{self, TraktLibrary},
 };
 use futures::FutureExt;
+use nuvio_addons::events::AddonLibraryAction;
 use nuvio_core::library::{LibraryItem, is_server_item_id};
 use nuvio_trackers::{
     tracking::{LibrarySourceMode, TrackingProviderId},
@@ -62,6 +63,27 @@ fn provider(api: &Arc<ApiState>) -> Option<TrackingProviderId> {
     }
 }
 
+fn kept_by(app: &AppHandle, api: &Arc<ApiState>, provider: TrackingProviderId, id: &str, kind: &str) -> bool {
+    match provider {
+        TrackingProviderId::Trakt => {
+            let trakt = app.state::<TraktLibrary>().snapshot(api);
+            trakt.contains(id, Some(kind))
+        }
+        TrackingProviderId::MdbList => mdblist_library::contains(app, api, id, Some(kind)),
+        TrackingProviderId::Simkl => simkl_library::contains(app, api, id, Some(kind)),
+    }
+}
+
+/// `withAddonLibraryEvent`: the addons that follow the library hear of it.
+fn tell_addons(app: &AppHandle, kind: &str, id: &str, saved: bool) {
+    let action = if saved {
+        AddonLibraryAction::LibraryAdd
+    } else {
+        AddonLibraryAction::LibraryRemove
+    };
+    addon_events::dispatch_library(app, kind, id, action);
+}
+
 /// `toggleSaved` on the service that keeps the library.
 async fn toggle(
     app: &AppHandle,
@@ -71,6 +93,7 @@ async fn toggle(
     confirmed: &[String],
 ) -> Result<Vec<MembershipResolution>, String> {
     let kept = confirmed.iter().any(|name| name == provider.storage_id());
+    let before = kept_by(app, api, provider, &item.id, &item.kind);
     let rewrites = match provider {
         TrackingProviderId::Trakt => {
             let trakt = app.state::<TraktLibrary>();
@@ -81,6 +104,10 @@ async fn toggle(
             .map(|()| None)?,
         TrackingProviderId::Simkl => simkl_library::toggle_saved(app, api, item, kept).await?,
     };
+    let after = kept_by(app, api, provider, &item.id, &item.kind);
+    if before != after {
+        tell_addons(app, &item.kind, &item.id, after);
+    }
     emit_library_changed(app);
     Ok(rewrites.into_iter().collect())
 }
@@ -161,12 +188,7 @@ impl Profile {
     pub fn is_saved(&self, kind: &str, id: &str) -> Result<bool, String> {
         let (app, api) = (&self.app, &self.api);
         Ok(match provider(api) {
-            Some(TrackingProviderId::Trakt) => {
-                let trakt = app.state::<TraktLibrary>().snapshot(api);
-                trakt.contains(id, Some(kind))
-            }
-            Some(TrackingProviderId::MdbList) => mdblist_library::contains(app, api, id, Some(kind)),
-            Some(TrackingProviderId::Simkl) => simkl_library::contains(app, api, id, Some(kind)),
+            Some(provider) => kept_by(app, api, provider, id, kind),
             None => api
                 .database()
                 .is_in_library(api.profile(), kind, id)
@@ -196,6 +218,7 @@ impl Profile {
         api.database()
             .upsert_library_item(api.profile(), &item)
             .map_err(|error| error.to_string())?;
+        tell_addons(app, &item.kind, &item.id, true);
         emit_library_changed(app);
         Ok(Saved {
             rewrites: Vec::new(),
@@ -209,6 +232,7 @@ impl Profile {
         let Some(provider) = provider(api) else {
             let removed = api.database().remove_library_item(api.profile(), kind, id);
             if removed.map_err(|error| error.to_string())? {
+                tell_addons(app, kind, id, false);
                 emit_library_changed(app);
             }
             return Ok(());

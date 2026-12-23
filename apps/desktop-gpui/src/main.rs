@@ -344,9 +344,6 @@ impl Player {
 
     /// Stores what is playing and tells the services outside, which closing the app waits for.
     fn leave(&mut self) {
-        if let Some(desktop) = self.desktop.as_mut() {
-            desktop.library_events.reset();
-        }
         self.record_snapshot(true);
         self.reset_party();
         self.commands = None;

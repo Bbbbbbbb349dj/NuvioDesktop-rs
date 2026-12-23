@@ -175,9 +175,6 @@ impl Player {
     pub(in crate::desktop) fn toggle_addon(&mut self, row: ManagedAddon, cx: &mut Context<Self>) {
         let on = !row.enabled;
         let address = row.manifest_url.clone();
-        if !on {
-            self.app().library_events.revoke(&address);
-        }
         self.change_addons(
             move |data| {
                 let done = data.addons().set_enabled(&address, on);
@@ -290,7 +287,6 @@ impl Player {
             return;
         }
         ui.errors.remove(&address);
-        a.library_events.revoke(&address);
         let profile = data.profile;
         let asked = address.clone();
         let work = rt().spawn(async move {
@@ -396,9 +392,6 @@ impl Player {
                         );
                     }
                     Ok(Found::Installed(manifest, list)) => {
-                        if follows(&manifest) {
-                            a.library_events.grant(&data, &manifest);
-                        }
                         a.addons = list;
                         a.fields.addon.clear();
                         Install::Done(manifest.name)
@@ -437,8 +430,6 @@ impl Player {
         expected: nuvio_storage::StoredAddon,
         cx: &mut Context<Self>,
     ) {
-        // Yes stops what is still being sent to it, also when the row was changed meanwhile and stays.
-        self.app().library_events.revoke(&expected.manifest_url);
         self.change_addons(
             move |data| {
                 let removed = data.db.remove_addon_if_unchanged(data.profile, &expected);
