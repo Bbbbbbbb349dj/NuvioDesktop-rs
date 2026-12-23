@@ -264,6 +264,8 @@ fn real_desktop_addon_delete_dialog() {
     wait(&mut app, win, "one real addon installed", |a| {
         !a.loading && a.addons.len() == 1
     });
+    // What came of it is told in a dialog.
+    super::settings::fixture::press(&mut app, win, "Done");
     let original = data.addon_list().unwrap();
     assert_eq!(original[0].manifest_url, url);
     assert!(server.queried("/delete-fixture/manifest.json"));
@@ -416,6 +418,7 @@ fn real_desktop_search_and_addon_management() {
     wait(&mut app, win, "ordinary addon installed", |a| {
         a.addons.len() == 1 && !a.loading
     });
+    super::settings::fixture::press(&mut app, win, "Done");
     assert_eq!(data.addon_list().unwrap().len(), 1);
     draw(&mut app, win);
     app.capture_screenshot(win.into())
@@ -980,6 +983,7 @@ fn real_desktop_discover_popup_keeps_results_in_place() {
     wait(&mut app, win, "ordinary addon installed", |a| {
         a.addons.len() == 1 && !a.loading
     });
+    super::settings::fixture::press(&mut app, win, "Done");
     action(&mut app, win, |v, cx| v.section(Section::Search, cx));
     wait(&mut app, win, "supplier Discover result", |a| {
         a.discovery.discover_settled() && server.queried("/catalog/movie/featured.json")

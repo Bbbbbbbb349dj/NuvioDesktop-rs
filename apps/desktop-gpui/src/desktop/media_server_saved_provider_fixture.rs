@@ -400,7 +400,8 @@ fn real_desktop_saved_plex_emby_scoped_relay_playback_and_back() {
     wait(&mut app, win, "saved providers", |v| {
         v.app().native_settings.servers.connections().len() == 2
     });
-    assert_eq!(count(), 0);
+    // The Library asks both servers for its shelves.
+    wait(&mut app, win, "server shelves", |_| count() == 4);
     for (provider, title, listener) in [(PLEX_ID, PLEX_TITLE, &plex), (EMBY_ID, EMBY_TITLE, &emby)] {
         let identity = format!("fixture-{provider}");
         let data = act(&mut app, win, |v, _| v.app().data.clone().unwrap());
