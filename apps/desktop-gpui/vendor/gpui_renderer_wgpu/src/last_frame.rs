@@ -21,8 +21,10 @@ thread_local! {
 }
 
 /// Lays the last picture over the next frame that this thread draws. It has to be asked for again for
-/// every frame.
-pub fn lay_last_frame(over: LastFrame) {
+/// every frame. A page can be drawn twice before it is shown, as when a key goes up at once: the picture
+/// that the first one asked to take is still taken.
+pub fn lay_last_frame(mut over: LastFrame) {
+    over.take |= NEXT.take().is_some_and(|before| before.take);
     NEXT.set(Some(over));
 }
 
