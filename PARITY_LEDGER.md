@@ -12,13 +12,13 @@ Credential-field edits now clear stale auth errors without clearing pending-oper
 
 Home now offers an eligible interrupted internal playback once, using a bounded transactional profile marker and an explicit current-target recheck. Fourteen native component/SQLite tests passed; the real application startup and release/native screenshot pair remain unverified. [Implementation and evidence](docs/gpui/dedicated-resume-on-launch.md).
 
-Expanded Saved posters now support right-click, hold and Shift+F10 actions, precise local movie watch state and removal, with current profile/source/row checks inside the transaction. 44 isolated native test executions and strict Clippy passed. Full-app and paired original verification remain open. [Evidence and limitations](docs/gpui/native-expanded-saved-actions.md).
+Expanded Saved posters now support right-click, hold and Shift+F10 actions, precise local movie watch state and removal, with current profile/source/row checks inside the transaction. 44 isolated native test executions and strict Clippy passed. Full-app and paired original verification remain open. [Evidence and limitations](docs/gpui/native-library/README.md).
 
 Stream selection now opens immediately from Details, with four native loading cards and distinct empty, unavailable and failed states. Keyboard, pointer, download and party actions bind to the current title, episode, row and profile; refresh can cancel a pending lookup. Four isolated native tests passed. Actual full-app navigation/playback and paired reference-screen measurements remain unverified. [Implementation and evidence](docs/gpui/native-stream-status.md).
 
 Catalogs is a real native route distinct from Home Layout: profile-scoped live edits, Reset, grouping and drag/keyboard ordering feed Home. Component interactions and SQLite are verified in isolation; real full-app/native-host builds and measured reference parity are not claimed. [Details](docs/gpui/dedicated-catalogs.md).
 
-Expanded local Saved shelves now open the release-style continuous virtualized catalog when a category has >18 titles. Four real GPUI component checks and four SQLite scope checks passed locally. Full-app workflow, matched release/native screens and the expanded long-press action sheet remain open. [Evidence, reference and limits](docs/gpui/dedicated-expanded-saved.md).
+Expanded local Saved shelves now open the release-style continuous virtualized catalog when a category has >18 titles. Four real GPUI component checks and four SQLite scope checks passed locally. Full-app workflow, matched release/native screens and the expanded long-press action sheet remain open. [Evidence, reference and limits](docs/gpui/native-library/README.md).
 
 Windows GPUI playback has distinct diagnostics for absent, conflicting, unloadable and incompatible runtime bundles. The selected adjacent libmpv must match the loaded path, export the required render functions, and report client ABI major 2. Eight isolated tests and Windows MSVC target checks passed; no new native Windows build or portable ZIP was produced. [Windows runtime discovery](apps/desktop-gpui/src/player/runtime_discovery.rs).
 

@@ -46,10 +46,6 @@ Sessions, choices and caches are stored where the release stores them, so both a
 
 ## Not part of it yet
 
-- The Library page shows the titles of the source, by type and not by list. MDBList lists cannot be
-  created or edited there.
-- The menu of a title in the Library is still the local one, so it is not offered for titles of a
-  service.
 - Finding out that the network is back does not read the source again.
 - Marks for titles of a media server do not reach the server.
 - Addons that ask for library events hear about saved titles, not about watched marks

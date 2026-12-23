@@ -1,7 +1,32 @@
-# Collection archives
+# Collections
 
-Open **Library → Library menu → Collections → Manage collections** (or Settings → Collections).
-The editor uses the operating system file chooser for **Import JSON** and **Export JSON**.
+Open them in **Settings → Collections**. Their folders are on Home.
+
+| File | What it does |
+| --- | --- |
+| `src/desktop/library/editor/pages.rs` | the list, and the pages of a collection, of a folder and of its catalogs |
+| `src/desktop/library/editor/picker.rs` | TMDB sources: ready-made ones, lists, studios, networks, collections, people and filters |
+| `src/desktop/library/editor/trakt.rs` | public Trakt lists: search, trending, popular, by number or address |
+| `src/desktop/library/folder.rs` | a folder: a tab or a row for each source, and all the titles of a row |
+| `src/services/library/editor.rs` | reading and writing one collection without touching the others |
+| `src/services/library/sources.rs` | the TMDB and Trakt lists, through the release's own code |
+
+- A collection is changed on a copy. It is written when it is saved, and only if the account did not bring
+  another version of it in between. Leaving the editor drops the copy.
+- Moving and deleting a collection count at once, and so does an import. Whatever is written goes to the
+  account of a signed-in profile.
+- Whether the moving cover of a folder plays is a setting of the device (`collection_mobile_settings`).
+- TMDB sources need a TMDB key, also while the details of titles come from elsewhere. Trakt lists need no
+  sign-in. Home does not ask either of them for its banner.
+- A source of a missing addon says so in its tab. Choosing a tab again asks for a failed source once more.
+
+On 2026-12-22 the Windows app was used with made-up answers in place of TMDB and Trakt: every page of the
+editor, search, adding a source of each kind, choosing a genre, moving a collection by dragging, saving,
+deleting, and folders with tabs and with rows. No real service was used.
+
+## Archives
+
+**Import JSON** and **Export JSON** use the file dialogs of the system.
 
 - Exports use the upstream bare array of collection objects, not a profile or account backup.
   The chosen file must end in `.json` and have a new name. Exports are written through a
@@ -25,9 +50,6 @@ Verification:
   test platform and exercises preview, confirm, SQLite replacement and export. The
   application uses the actual native open/save APIs; physical dialogs were not tested.
 
-Native TMDB/Trakt-backed collection browsing, desktop notification lifecycle, original provider
-Library tabs and cross-OS dialog verification remain separate work.
-
 ## Physical file picker checklist (macOS and Windows)
 
 Use a fresh disposable local profile and a temporary directory, not an existing personal
@@ -37,8 +59,7 @@ test that directly opens the JSON file is not a substitute for these steps.
 
 1. In the temporary directory, save `input.json` containing
    `[{"id":"picker-check","title":"Picker check","folders":[],"opaque":{"preserve":true}}]`.
-2. From **Settings → Collections** (or **Library → Library menu → Collections → Manage
-   collections**), open **Import JSON…**. Check that the open dialog belongs to the app
+2. From **Settings → Collections**, open **Import JSON…**. Check that the open dialog belongs to the app
    window, accepts only one file, and returns focus to the app on Cancel or Escape.
    Cancel once and verify existing collections did not change.
 3. Choose `input.json`. Check that the preview says one collection. Cancel once; then

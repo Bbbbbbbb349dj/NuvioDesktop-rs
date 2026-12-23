@@ -15,9 +15,8 @@ the selected server, title, video and profile can launch. GPUI uses the same
 Rust provider original-file operation as the reference adapter and the
 existing authenticated exact-origin, binary-only media gateway. No
 redirects, playback/transcoding sessions, protected sources or auth
-credentials reach the native downloader or the persisted queue. Normal
-download status, temporary-file promotion, resume/pause during the same
-process and local playback use the existing managed paths. A connection edit
+credentials reach the native downloader or the persisted queue. Everything
+else is as for other [downloads](../native-downloads/README.md). A connection edit
 or disconnect invalidates in-flight capabilities and revokes transfers.
 Completed files remain playable offline.
 
@@ -25,8 +24,8 @@ Scope: the verification fixture uses generated Jellyfin-compatible
 loopback responses and generated clip bytes only. No public transports,
 real server accounts, real Emby/Plex deployment, or Windows/macOS runtime
 are claimed. Separate authenticated subtitle files are not downloaded.
-Paused sources do not retain credentials or resume after restarting the
-application; select the source again. No full pixel-parity claim.
+Paused sources do not retain credentials. After a restart the server is
+asked for the file again. No full pixel-parity claim.
 
 Checks: `real_desktop_media_server_download_click` renders the Streams action,
 dispatches an actual pointer click, and captures the resulting completed
