@@ -955,9 +955,11 @@ mod tests {
             downloads.add(&film(id), id, &provider.row()).await.unwrap();
         }
         let status = |items: &[DownloadItem], status| items.iter().all(|item| item.status == status);
+        // Both have what the server sends at first, which it does after the head of its answer.
         until(&downloads, |items| {
-            items.iter().all(|item| item.downloaded_bytes == 0)
-                && std::fs::read_dir(folder.path()).unwrap().count() == 2
+            let files = std::fs::read_dir(folder.path()).unwrap();
+            let begun = files.filter(|file| file.as_ref().unwrap().metadata().unwrap().len() == 4);
+            items.iter().all(|item| item.downloaded_bytes == 0) && begun.count() == 2
         })
         .await;
         let items = downloads.items().unwrap();
