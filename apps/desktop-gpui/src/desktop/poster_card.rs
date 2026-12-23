@@ -164,9 +164,10 @@ impl Over {
 /// `card-depth`: a sheen on the upper part and an edge of light that fades downwards.
 pub(super) fn depth(a: &Desktop, radius: f32, wanted: bool) -> Option<AnyElement> {
     let style = a.data.as_ref()?.card_depth;
-    if !style.enabled || !wanted {
-        return None;
-    }
+    (style.enabled && wanted).then(|| depth_over(&style, radius))
+}
+/// The same with numbers of its own.
+pub(super) fn depth_over(style: &services::poster::CardDepth, radius: f32) -> AnyElement {
     let share = |value: i64| value.clamp(0, 100) as f32 / 100.;
     let (edge, sheen, coverage) = (
         share(style.edge_strength),
@@ -174,8 +175,7 @@ pub(super) fn depth(a: &Desktop, radius: f32, wanted: bool) -> Option<AnyElement
         share(style.edge_coverage),
     );
     let white = |alpha: f32| rgba(0xffffff00 | (alpha.clamp(0., 1.) * 255.) as u32);
-    Some(
-        canvas(
+    canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
                 let height = bounds.size.height;
@@ -217,8 +217,7 @@ pub(super) fn depth(a: &Desktop, radius: f32, wanted: bool) -> Option<AnyElement
         )
         .absolute()
         .inset_0()
-        .into_any_element(),
-    )
+        .into_any_element()
 }
 
 /// The picture a wide card shows: made for it, unless the profile wants the logo over the banner.
@@ -318,7 +317,7 @@ pub(super) fn card(
         .child(zoom_menu::measure(bounds.clone()));
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     let tile = {
-        use super::poster_style::fixture::card_marker;
+        use super::settings::cards::fixture::card_marker;
         tile.when(over.scrim && over.logo.is_some(), |t| {
             t.child(card_marker("clearlogo", &m.id))
         })

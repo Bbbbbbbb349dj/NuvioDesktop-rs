@@ -307,7 +307,6 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         Page::Profiles(s) => super::profile_picker::render(s, a, window, cx),
         Page::EditProfile(d) => super::account_view::profile(d, a, cx),
         Page::ConfirmDelete(i) => super::account_view::confirm_delete(*i, cx),
-        Page::ConfirmLogout => super::account_view::confirm_signout(a, cx),
         Page::TrackingConsent(m, checked) => super::account_view::consent(m, *checked, cx),
         Page::Section(s) => {
             let mut p = col().child(heading(s.caption(cx)));
@@ -424,10 +423,6 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             super::streams::screen(meta, video, rows, a, width, height, cx)
         }
         Page::Catalog(r) => super::catalog::screen(a, r, width, height, cx),
-        Page::Setting(name) if name == "Poster customization" => super::poster_style::customization(a, cx),
-        Page::Setting(name) if name == "Hover preview" => super::poster_style::screen(a, cx),
-        Page::Setting(name) if name == "App language" => super::language::screen(cx),
-        Page::Setting(name) if name == "Appearance" => super::shell::appearance(a, cx),
         Page::Setting(name) if super::settings::handles(name) => {
             let rail = if a.appearance.layout == nuvio_core::settings::DesktopNavigationLayout::Sidebar {
                 super::shell::reserved(a)
@@ -437,30 +432,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             super::settings::render(name, a, width - rail, cx)
         }
         Page::Setting(name) => {
-            let mut p = col().child(heading(super::settings::page_caption(name, cx).to_owned()));
-            match name.as_str() {
-                "Search history" => {
-                    if let Some((_, value)) = a.settings.first() {
-                        let enabled = value != "false";
-                        p = p.child(button(
-                            "recent-toggle",
-                            if enabled {
-                                "Recent searches: On"
-                            } else {
-                                "Recent searches: Off"
-                            },
-                            cx,
-                            move |v, cx| v.toggle_recent(!enabled, cx),
-                        ))
-                    }
-                    p = p.child(button("clear-recent", "Clear search history", cx, |v, cx| {
-                        v.clear_recent(cx)
-                    }))
-                }
-                "Player" => p = p.child(button("open-local", "Open local video", cx, |v, cx| v.pick(cx))),
-                _ => {}
-            }
-            p
+            col().child(heading(super::settings::page_caption(name, cx).to_owned()))
         }
     };
     let full_calendar = matches!(a.page, Page::Calendar(false));
@@ -507,7 +479,6 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     | Page::Opening(_)
                     | Page::Streams { .. }
                     | Page::EditProfile(_)
-                    | Page::ConfirmLogout
             )
         {
             let title = super::library::page_title(&a.page, cx);
@@ -529,7 +500,6 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     | Page::Opening(_)
                     | Page::Streams { .. }
                     | Page::EditProfile(_)
-                    | Page::ConfirmLogout
             )
         {
             page = if super::library::page_title(&a.page, cx).is_some() {

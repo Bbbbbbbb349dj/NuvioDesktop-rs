@@ -46,6 +46,7 @@ pub(super) struct Button {
     label: SharedString,
     look: Look,
     enabled: bool,
+    busy: bool,
     run: Press,
 }
 impl Button {
@@ -58,8 +59,14 @@ impl Button {
             label: label.into(),
             look,
             enabled: true,
+            busy: false,
             run: Box::new(run),
         }
+    }
+    /// What it does is on its way.
+    pub(super) fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self
     }
     /// A disabled one is there, and does nothing.
     pub(super) fn enabled(mut self, enabled: bool) -> Self {
@@ -219,7 +226,11 @@ pub(super) fn buttons(id: &str, buttons: Vec<Button>, a: &Desktop, cx: &Context<
             }
             Look::Danger => (DANGER << 8 | 255, DANGER << 8 | 97, on_accent),
         };
-        let (run, enabled) = (button.run, button.enabled);
+        let (run, enabled) = (button.run, button.enabled && !button.busy);
+        let turning = button.busy.then(|| {
+            let turning = toast::indicator_in(ink, "dialog-button-busy", 16., Duration::ZERO);
+            turning.mr(px(8.)).opacity(0.38)
+        });
         div()
             .id(ElementId::Name(format!("{id}-button-{i}").into()))
             .role(Role::Button)
@@ -246,6 +257,7 @@ pub(super) fn buttons(id: &str, buttons: Vec<Button>, a: &Desktop, cx: &Context<
                     .cursor_pointer()
                     .on_click(cx.listener(move |v, _, window, cx| run(v, window, cx)))
             })
+            .children(turning)
             .child(
                 div()
                     .min_w_0()
@@ -361,5 +373,83 @@ pub(super) fn panel(
                         .children(panel.body)
                         .children(buttons),
                 ),
+        )
+}
+
+/// `NuvioModalBottomSheet`: `content` on a sheet over the bottom edge of the window.
+pub(super) fn sheet(
+    id: &'static str,
+    label: SharedString,
+    content: impl IntoElement,
+    focus: &FocusHandle,
+    dismiss: impl Fn(&mut Player, &mut Window, &mut Context<Player>) + 'static,
+    a: &Desktop,
+    window: &Window,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
+    let handle = div()
+        .flex_none()
+        .self_center()
+        .mt(px(10.))
+        .mb(px(4.))
+        .w(px(36.))
+        .h(px(4.))
+        .rounded_full()
+        .bg(rgb(0x3a4040));
+    let surface = div()
+        .id(id)
+        .role(Role::Dialog)
+        .aria_label(label)
+        .w_full()
+        .rounded(px(27.))
+        .bg(surface(a))
+        .text_color(rgb(TEXT))
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .overflow_hidden()
+        .child(handle)
+        .child(content);
+    let edge = div()
+        .occlude()
+        .w_full()
+        .max_w(px(620.))
+        .max_h(window.viewport_size().height - px(20.))
+        .flex()
+        .flex_col()
+        .p(px(1.))
+        .rounded(px(28.))
+        // The thin edge is lighter at the top.
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(rgb(0x3a3a3a), 0.),
+            linear_color_stop(rgb(0x1e1e1e), 1.),
+        ))
+        .child(surface);
+    div()
+        .id(ElementId::Name(format!("{id}-layer").into()))
+        .absolute()
+        .inset_0()
+        .occlude()
+        .track_focus(focus)
+        .tab_group()
+        .child(
+            div()
+                .id("sheet-scrim")
+                .absolute()
+                .inset_0()
+                .bg(rgba(0x0000008f))
+                .on_click(cx.listener(move |v, _, window, cx| dismiss(v, window, cx))),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .p(px(10.))
+                .flex()
+                .justify_center()
+                .child(edge),
         )
 }

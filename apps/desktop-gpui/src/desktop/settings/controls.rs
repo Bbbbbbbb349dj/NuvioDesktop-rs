@@ -9,8 +9,8 @@ use std::{cell::Cell, collections::HashMap, rc::Rc};
 pub(super) use dialog::words;
 const TEXT: u32 = dialog::TEXT;
 const MUTED: u32 = dialog::MUTED;
-/// The edge and the dividers of a card, and `--nuvio-overlay-hover`.
-const HAIRLINE: u32 = 0xffffff12;
+/// `--nuvio-border-subtle`, the edge and the dividers of a card, and `--nuvio-overlay-hover`.
+const HAIRLINE: u32 = 0x252a2a8c;
 const HOVER: u32 = 0xffffff14;
 const TRACK_OFF: u32 = 0xffffff1f;
 const RADIUS: f32 = 24.;
@@ -27,7 +27,8 @@ pub(in crate::desktop) struct Ui {
     held: Option<(SharedString, f32)>,
     tracks: std::cell::RefCell<HashMap<SharedString, Rc<Cell<Option<Bounds<Pixels>>>>>>,
     thumbs: std::cell::RefCell<HashMap<SharedString, Rc<Cell<Option<motion::Glide>>>>>,
-    ask: Option<Ask>,
+    /// The open dialogs, each over the one before it.
+    asks: Vec<Ask>,
     /// The secret that is being typed is shown.
     pub(in crate::desktop) reveal: bool,
 }
@@ -39,26 +40,28 @@ struct Ask {
 }
 impl Ui {
     pub(in crate::desktop) fn modal(&self) -> bool {
-        self.ask.is_some()
+        !self.asks.is_empty()
     }
 }
 
 /// A text in the interface's language.
 pub(super) fn say(cx: &gpui::App, key: &str) -> &'static str {
-    crate::locale::resource(cx, key, "")
+    let text = crate::locale::resource(cx, key, "");
+    debug_assert!(!text.is_empty(), "{key} is not in locales.keys");
+    text
 }
 /// The same with what is missing in it.
 pub(super) fn fill(cx: &gpui::App, key: &str, args: &[crate::locale_format::Arg]) -> String {
     crate::locale_format::text(cx, key, say(cx, key), args)
 }
 
-pub(super) enum Icon {
+enum Icon {
     Glyph(&'static str),
     Logo(&'static str),
 }
 
 enum Kind {
-    Open { value: Option<SharedString>, run: Act },
+    Open(Act),
     Switch { on: bool, run: Flip },
     Slider(Slider),
 }
@@ -102,8 +105,15 @@ impl Slider {
         let (from, to) = (*self.range.start(), *self.range.end());
         ((value - from) / (to - from).max(f32::EPSILON)).clamp(0., 1.)
     }
-    fn at(&self, part: f32) -> f32 {
-        snapped(&self.range, self.step, part)
+    /// Where it is: under the pointer while it is held.
+    fn now(&self, id: &SharedString, a: &Desktop) -> f32 {
+        let held = a.native_settings.controls.held.as_ref();
+        held.filter(|(held, _)| held == id)
+            .map_or(self.value, |(_, value)| *value)
+    }
+    /// How many presses of a key it takes from one end to the other.
+    fn steps(&self) -> f32 {
+        ((self.range.end() - self.range.start()) / self.step).clamp(1., 100.)
     }
 }
 fn snapped(range: &std::ops::RangeInclusive<f32>, step: f32, part: f32) -> f32 {
@@ -136,8 +146,7 @@ impl Row {
         about: impl Into<SharedString>,
         run: impl Fn(&mut Player, &mut Context<Player>) + 'static,
     ) -> Self {
-        let run = Rc::new(run);
-        Self::new(id, title, about, Kind::Open { value: None, run })
+        Self::new(id, title, about, Kind::Open(Rc::new(run)))
     }
     /// `SettingsSwitchRow`.
     pub(super) fn switch(
@@ -163,14 +172,9 @@ impl Row {
         self.icon = Some(Icon::Glyph(icon));
         self
     }
+    /// The logo of a service, in its own colours.
     pub(super) fn logo(mut self, path: &'static str) -> Self {
         self.icon = Some(Icon::Logo(path));
-        self
-    }
-    pub(super) fn value(mut self, text: impl Into<SharedString>) -> Self {
-        if let Kind::Open { value, .. } = &mut self.kind {
-            *value = Some(text.into());
-        }
         self
     }
     pub(super) fn enabled(mut self, enabled: bool) -> Self {
@@ -193,6 +197,12 @@ pub(super) fn label(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
+/// A part of a page, under its label.
+pub(super) fn titled(title: impl Into<SharedString>) -> Div {
+    let title = title.into();
+    let part = div().w_full().flex().flex_col().gap(px(12.));
+    part.when(!title.is_empty(), |s| s.child(label(title)))
+}
 /// A card of rows under its label.
 pub(super) fn section(
     title: impl Into<SharedString>,
@@ -200,31 +210,42 @@ pub(super) fn section(
     a: &Desktop,
     cx: &Context<Player>,
 ) -> Div {
-    let title = title.into();
-    let section = div().w_full().flex().flex_col().gap(px(12.));
-    section
-        .when(!title.is_empty(), |s| s.child(label(title)))
-        .child(card(rows, a, cx))
+    titled(title).child(card(rows, a, cx))
 }
 
 /// `SettingsGroup`.
-pub(super) fn card(rows: Vec<Row>, a: &Desktop, cx: &Context<Player>) -> Div {
-    let last = rows.len().saturating_sub(1);
-    let mut card = div()
+pub(super) fn group(a: &Desktop) -> Div {
+    div()
         .w_full()
         .rounded(px(RADIUS))
         .border_1()
         .border_color(rgba(HAIRLINE))
-        .bg(rgb(shell::colors(a).background_elevated.to_rgb_u32()));
-    for (i, row) in rows.into_iter().enumerate() {
-        if i > 0 {
-            card = card.child(div().h(px(1.)).ml(px(78.)).bg(rgba(HAIRLINE)));
-        }
-        card = card.child(line(row, i == 0, i == last, a, cx));
-    }
-    card
+        .bg(rgb(shell::colors(a).background_elevated.to_rgb_u32()))
+}
+pub(super) fn divider() -> Div {
+    div().h(px(1.)).ml(px(78.)).bg(rgba(HAIRLINE))
+}
+/// A group of rows with a line between them.
+pub(super) fn card(rows: Vec<Row>, a: &Desktop, cx: &Context<Player>) -> Div {
+    let last = rows.len().saturating_sub(1);
+    let rows = rows.into_iter().enumerate();
+    group(a).children(rows.map(|(i, row)| {
+        div()
+            .when(i > 0, |s| s.child(divider()))
+            .child(line(row, i == 0, i == last, a, cx))
+    }))
+}
+/// The same without the lines.
+pub(super) fn plain_card(rows: Vec<Row>, a: &Desktop, cx: &Context<Player>) -> Div {
+    let last = rows.len().saturating_sub(1);
+    let rows = rows.into_iter().enumerate();
+    group(a).children(rows.map(|(i, row)| line(row, i == 0, i == last, a, cx)))
 }
 
+/// A row by itself, in a group with other things.
+pub(super) fn line_of(row: Row, a: &Desktop, cx: &Context<Player>) -> AnyElement {
+    line(row, false, false, a, cx)
+}
 fn line(row: Row, first: bool, last: bool, a: &Desktop, cx: &Context<Player>) -> AnyElement {
     let rtl = crate::locale::is_rtl(cx);
     let accent = shell::colors(a).secondary.to_rgb_u32();
@@ -252,10 +273,13 @@ fn line(row: Row, first: bool, last: bool, a: &Desktop, cx: &Context<Player>) ->
         .focus_visible(move |s| s.rounded(px(RADIUS - 1.)).border_color(ring));
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     let frame = {
-        let title = row.title.clone();
+        let (title, id) = (row.title.clone(), row.id.clone());
         let probe = canvas(
             |_, _, _| (),
-            move |bounds, _, _, _| fixture::capture(&title, bounds),
+            move |bounds, _, _, _| {
+                fixture::capture(&title, bounds);
+                fixture::capture(&id, bounds);
+            },
         );
         frame.relative().child(probe.absolute().inset_0())
     };
@@ -301,16 +325,7 @@ fn line(row: Row, first: bool, last: bool, a: &Desktop, cx: &Context<Player>) ->
         .children(icon)
         .child(texts);
     let (frame, act): (_, Act) = match row.kind {
-        Kind::Open { value, run } => {
-            let value = value.map(|value| {
-                words(14., 20.)
-                    .flex_none()
-                    .text_color(rgb(TEXT))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(value)
-            });
-            (frame.role(Role::Button).children(value), run)
-        }
+        Kind::Open(run) => (frame.role(Role::Button), run),
         Kind::Switch { on, run } => {
             let knob = switch(&row.id, on, row.enabled, a, cx);
             let frame = frame
@@ -344,7 +359,7 @@ fn line(row: Row, first: bool, last: bool, a: &Desktop, cx: &Context<Player>) ->
 }
 
 /// `SettingsSwitchVisual`: Material's switch. It is never shorter than 48 px, so its row is not either.
-fn switch(id: &SharedString, on: bool, enabled: bool, a: &Desktop, cx: &Context<Player>) -> Div {
+pub(super) fn switch(id: &SharedString, on: bool, enabled: bool, a: &Desktop, cx: &Context<Player>) -> Div {
     let colors = shell::colors(a);
     let mut thumbs = a.native_settings.controls.thumbs.borrow_mut();
     let slot = thumbs.entry(id.clone()).or_default().clone();
@@ -379,28 +394,30 @@ fn switch(id: &SharedString, on: bool, enabled: bool, a: &Desktop, cx: &Context<
     )
 }
 
-/// `NuvioSlider` under its title and value.
-#[allow(clippy::too_many_arguments)]
-fn slider_row(
-    frame: Stateful<Div>,
+/// How the track of a slider is painted.
+pub(super) enum Track {
+    /// The part up to the thumb in the accent colour.
+    Accent,
+    /// Colours along the whole of it, and a light thumb.
+    Colors(Vec<gpui::Rgba>),
+}
+
+/// `NuvioSlider`: a track of 4 px and a thumb of 20 px.
+pub(super) fn bar(
     id: SharedString,
-    title: Div,
-    about: Option<Div>,
-    slider: Slider,
+    slider: &Slider,
+    track: Track,
     enabled: bool,
     a: &Desktop,
     cx: &Context<Player>,
-) -> AnyElement {
+) -> Div {
     const THUMB: f32 = 20.;
     let ui = &a.native_settings.controls;
     let accent = rgb(shell::colors(a).secondary.to_rgb_u32());
-    let held = ui.held.as_ref().filter(|(held, _)| *held == id);
-    let value = held.map_or(slider.value, |(_, value)| *value);
-    let part = slider.part(value);
-    let shown = (slider.shown)(value, cx);
-    let track = ui.tracks.borrow_mut().entry(id.clone()).or_default().clone();
-    let measured = track.clone();
-    let dragging = held.is_some();
+    let part = slider.part(slider.now(&id, a));
+    let dragging = ui.held.as_ref().is_some_and(|(held, _)| *held == id);
+    let place_of = ui.tracks.borrow_mut().entry(id.clone()).or_default().clone();
+    let measured = place_of.clone();
     let (moved, dropped) = (cx.weak_entity(), cx.weak_entity());
     let (move_id, drop_id) = (id.clone(), id.clone());
     let (range, step, run) = (slider.range.clone(), slider.step, slider.run.clone());
@@ -448,91 +465,129 @@ fn slider_row(
             }
             let middle = bounds.center().y;
             let width = f32::from(bounds.size.width) - THUMB;
-            let piece = |to: f32| {
-                let origin = point(bounds.left() + px(THUMB / 2.), middle - px(2.));
-                Bounds::new(origin, size(px(to), px(4.)))
+            let piece = |from: f32, to: f32| {
+                let origin = point(bounds.left() + px(THUMB / 2. + from), middle - px(2.));
+                Bounds::new(origin, size(px(to - from), px(4.)))
             };
-            let base = if enabled { 0xf5f7f82e } else { 0xf5f7f814 };
-            window.paint_quad(gpui::fill(piece(width), rgba(base)).corner_radii(px(2.)));
-            let (active, thumb) = if enabled {
-                (accent, accent)
-            } else {
-                (rgba(MUTED << 8 | 97), rgb(MUTED))
+            let thumb = match track {
+                Track::Accent => {
+                    let base = if enabled { 0xf5f7f82e } else { 0xf5f7f814 };
+                    window.paint_quad(gpui::fill(piece(0., width), rgba(base)).corner_radii(px(2.)));
+                    let (active, thumb) = if enabled {
+                        (accent, accent)
+                    } else {
+                        (rgba(MUTED << 8 | 97), rgb(MUTED))
+                    };
+                    window.paint_quad(gpui::fill(piece(0., width * part), active).corner_radii(px(2.)));
+                    thumb
+                }
+                Track::Colors(colors) => {
+                    let each = width / colors.len().saturating_sub(1).max(1) as f32;
+                    for (i, pair) in colors.windows(2).enumerate() {
+                        let shade = gpui::linear_gradient(
+                            90.,
+                            gpui::linear_color_stop(pair[0], 0.),
+                            gpui::linear_color_stop(pair[1], 1.),
+                        );
+                        let from = each * i as f32;
+                        window.paint_quad(gpui::fill(piece(from, from + each), shade));
+                    }
+                    rgb(TEXT)
+                }
             };
-            window.paint_quad(gpui::fill(piece(width * part), active).corner_radii(px(2.)));
             let origin = point(bounds.left() + px(width * part), middle - px(THUMB / 2.));
             let thumb = gpui::fill(Bounds::new(origin, size(px(THUMB), px(THUMB))), thumb);
             window.paint_quad(thumb.corner_radii(px(THUMB / 2.)));
         },
     );
-    let head = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(12.))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(title)
-                .children(about),
-        )
-        .child(
-            words(14., 20.)
-                .flex_none()
-                .text_color(accent)
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(shown.clone()),
-        );
-    let frame = frame
-        .role(Role::Slider)
-        .aria_description(shown)
-        .px(px(16.))
-        .py(px(8.))
-        .flex()
-        .flex_col()
-        .child(head)
-        .when(!enabled, |s| s.opacity(0.55));
-    let bar = div()
-        .relative()
-        .w_full()
-        .h(px(48.))
-        .child(bar.absolute().inset_0().size_full());
-    if !enabled {
-        return frame.child(bar).into_any_element();
-    }
-    let run = slider.run.clone();
     let press =
         move |v: &mut Player, event: &gpui::MouseDownEvent, _: &mut Window, cx: &mut Context<Player>| {
-            if let Some(bounds) = track.get() {
+            if let Some(bounds) = place_of.get() {
                 let value = snapped(&range, step, place(bounds, event.position.x));
                 v.app().native_settings.controls.held = Some((id.clone(), value));
                 cx.stop_propagation();
                 cx.notify();
             }
         };
+    div()
+        .relative()
+        .w_full()
+        .h(px(48.))
+        .child(bar.absolute().inset_0().size_full())
+        .when(enabled, |bar| {
+            bar.cursor_pointer()
+                .on_mouse_down(MouseButton::Left, cx.listener(press))
+        })
+}
+/// The arrow keys of a slider.
+pub(super) fn slides(
+    frame: Stateful<Div>,
+    id: &SharedString,
+    slider: &Slider,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
+    let value = slider.now(id, a);
+    let (range, step, run) = (slider.range.clone(), slider.step, slider.run.clone());
+    let steps = slider.steps();
     frame
+        .role(Role::Slider)
+        .aria_description((slider.shown)(value, cx))
         .tab_index(0)
         .on_key_down(cx.listener(move |v, event: &KeyDownEvent, _, cx| {
             let by = match event.keystroke.key.as_str() {
-                "right" => step,
-                "left" => -step,
+                "right" => 1.,
+                "left" => -1.,
                 _ => return,
             };
-            let next = slider.at(slider.part(value + by));
+            let part = (value - range.start()) / (range.end() - range.start()).max(f32::EPSILON);
+            let next = snapped(&range, step, part + by / steps);
             if next != value {
                 v.app().native_settings.controls.held = None;
                 run(next, v, cx);
             }
             cx.stop_propagation();
         }))
+}
+
+/// The bar under its title and value.
+#[allow(clippy::too_many_arguments)]
+fn slider_row(
+    frame: Stateful<Div>,
+    id: SharedString,
+    title: Div,
+    about: Option<Div>,
+    slider: Slider,
+    enabled: bool,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> AnyElement {
+    let shown = (slider.shown)(slider.now(&id, a), cx);
+    let texts = div().flex_1().min_w_0().flex().flex_col();
+    let head = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .child(texts.child(title).children(about))
         .child(
-            bar.cursor_pointer()
-                .on_mouse_down(MouseButton::Left, cx.listener(press)),
-        )
-        .into_any_element()
+            words(14., 20.)
+                .flex_none()
+                .text_color(rgb(shell::colors(a).secondary.to_rgb_u32()))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(shown),
+        );
+    let frame = frame
+        .px(px(16.))
+        .py(px(8.))
+        .flex()
+        .flex_col()
+        .child(head)
+        .child(bar(id.clone(), &slider, Track::Accent, enabled, a, cx));
+    if !enabled {
+        return frame.role(Role::Slider).opacity(0.55).into_any_element();
+    }
+    slides(frame, &id, &slider, a, cx).into_any_element()
 }
 
 /// One of the answers of a dialog (`DialogOption`).
@@ -584,6 +639,12 @@ pub(super) struct Dialog {
     pub(super) buttons: Vec<dialog::Button>,
     /// There is no button at all.
     pub(super) bare: bool,
+    /// On a sheet at the bottom edge of the window instead.
+    pub(super) sheet: bool,
+    /// A sheet of many rows: lower ones, without lines between them.
+    pub(super) dense: bool,
+    /// Stays under what scrolls on a sheet.
+    pub(super) pinned: Option<AnyElement>,
 }
 
 /// A list of which one is chosen (`LanguageSelectionDialog`).
@@ -611,7 +672,7 @@ impl Player {
     ) {
         let (focus, window) = (cx.focus_handle(), self.main_window);
         let typing = submit.is_some();
-        self.app().native_settings.controls.ask = Some(Ask {
+        self.app().native_settings.controls.asks.push(Ask {
             show,
             submit,
             focus: focus.clone(),
@@ -623,6 +684,18 @@ impl Player {
             });
         }
         cx.notify();
+    }
+
+    /// A dialog with the text field of the settings in it, and what Enter does there.
+    pub(super) fn ask_with_text(
+        &mut self,
+        show: impl Fn(&Desktop, &Context<Player>) -> Dialog + 'static,
+        submit: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.app().fields.get_mut(Field::SettingText).clear();
+        self.open_setting_dialog(Rc::new(show), Some(Rc::new(submit)), cx);
+        self.app().fields.focus_on(Field::SettingText);
     }
 
     /// Asks for a text. `save` gets it, without the spaces around it, and closes the dialog.
@@ -674,7 +747,7 @@ impl Player {
                 }));
             }
             let save = dialog::Button::accent(say(cx, "action_save"), move |v, _, cx| press(v, cx));
-            buttons.push(save.enabled(idle));
+            buttons.push(save.busy(!idle));
             let extra = div().w_full().flex().flex_col().gap(px(12.));
             Dialog {
                 title: title.into(),
@@ -692,9 +765,13 @@ impl Player {
         self.open_setting_dialog(Rc::new(show), Some(submit), cx);
         self.app().fields.focus_on(field);
     }
+    /// A new text has not been found wrong yet.
+    pub(in crate::desktop) fn setting_text_edited(&mut self) {
+        self.app().native_settings.text_error.clear();
+    }
     /// Enter in the text field of a dialog.
     pub(in crate::desktop) fn submit_setting(&mut self, cx: &mut Context<Self>) {
-        let ask = self.app().native_settings.controls.ask.as_ref();
+        let ask = self.app().native_settings.controls.asks.last();
         if let Some(submit) = ask.and_then(|ask| ask.submit.clone()) {
             submit(self, cx);
         }
@@ -713,16 +790,20 @@ impl Player {
         if !self.drop_setting_dialog(cx) {
             return false;
         }
-        self.focus.focus(window, cx);
+        let under = self.app().native_settings.controls.asks.last();
+        let under = under.map(|ask| ask.focus.clone());
+        under.unwrap_or(self.focus.clone()).focus(window, cx);
         true
     }
     /// The same from where there is no window at hand.
     pub(super) fn drop_setting_dialog(&mut self, cx: &mut Context<Self>) -> bool {
         let a = self.app();
-        if a.native_settings.controls.ask.take().is_none() {
+        let Some(closed) = a.native_settings.controls.asks.pop() else {
             return false;
+        };
+        if closed.submit.is_some() {
+            a.fields.get_mut(Field::SettingText).clear();
         }
-        a.fields.get_mut(Field::SettingText).clear();
         if matches!(a.fields.focus, Some(Field::SettingText | Field::SettingSecret)) {
             a.fields.focus = None;
             a.fields.marked = None;
@@ -748,19 +829,38 @@ pub(super) fn note(text: impl Into<SharedString>) -> Div {
 
 /// `SettingsOutlinedTextField`: its label moves onto the outline once there is a text or the focus.
 pub(super) fn text_input(field: Field, title: &str, a: &Desktop, cx: &Context<Player>) -> Div {
+    outlined(field, "setting-text", title, "", a, cx)
+}
+/// The same with `hint` in it while it is empty, which keeps the label where it is.
+pub(super) fn outlined(
+    field: Field,
+    id: &'static str,
+    title: &str,
+    hint: &str,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Div {
     let accent = shell::colors(a).secondary.to_rgb_u32() << 8 | 191;
     let active = a.fields.focus == Some(field);
-    let floats = active || !a.fields.get(field).is_empty();
+    let floats = active || !hint.is_empty() || !a.fields.get(field).is_empty();
     let secret = field == Field::SettingSecret;
-    let label = if floats { words(12., 16.) } else { words(15., 22.) }
+    let label = if floats {
+        words(12., 16.)
+    } else {
+        words(15., 22.)
+    };
+    let label = label
         .absolute()
         .when(floats, |s| {
-            s.top(px(-8.)).left(px(12.)).px(px(4.)).bg(dialog::surface(a))
+            s.top(px(-8.))
+                .left(px(12.))
+                .px(px(4.))
+                .bg(dialog::surface(a))
         })
         .when(!floats, |s| s.top(px(17.)).left(px(16.)))
         .text_color(if active { rgba(accent) } else { rgb(MUTED) })
         .child(title.to_owned());
-    let input = super::super::text_field::input(field, "setting-text", "", a, cx)
+    let input = super::super::text_field::input(field, id, hint, a, cx)
         .max_w_full()
         .h(px(56.))
         .py(px(0.))
@@ -798,7 +898,12 @@ pub(super) fn text_input(field: Field, title: &str, a: &Desktop, cx: &Context<Pl
         .top(px(4.))
         .right(px(4.))
     });
-    div().relative().w_full().child(input).child(label).children(eye)
+    div()
+        .relative()
+        .w_full()
+        .child(input)
+        .child(label)
+        .children(eye)
 }
 
 /// An `IconButton`: 24 px in 48.
@@ -828,12 +933,103 @@ pub(super) fn icon_button(
         .child(svg().path(icon).size(px(24.)).text_color(ink))
 }
 
-pub(in crate::desktop) fn overlay(
+/// A sheet of rows to choose one from (`NuvioBottomSheetActionRow`), or of something else.
+fn sheet_content(
+    title: SharedString,
+    extra: Option<AnyElement>,
+    picks: Vec<Pick>,
+    dense: bool,
     a: &Desktop,
-    window: &Window,
     cx: &Context<Player>,
-) -> Option<Stateful<Div>> {
-    let ask = a.native_settings.controls.ask.as_ref()?;
+) -> Stateful<Div> {
+    let accent = shell::colors(a).secondary.to_rgb_u32();
+    let row = |(i, pick): (usize, Pick)| {
+        let run = pick.run;
+        let label: SharedString = pick.label.into();
+        let row = div()
+            .id(("setting-pick", i))
+            .role(Role::RadioButton)
+            .aria_label(label.clone())
+            .aria_selected(pick.chosen)
+            .relative()
+            .flex_none()
+            .mx(px(8.))
+            .min_h(px(if dense { 48. } else { 56. }))
+            .p(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .rounded(px(12.))
+            .border_2()
+            .border_color(rgba(0))
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(|s| s.bg(rgba(0xf5f7f814)))
+            .focus_visible(|s| s.border_color(rgb(TEXT)))
+            .on_click(cx.listener(move |v, _, _, cx| {
+                v.drop_setting_dialog(cx);
+                run(v, cx);
+            }))
+            .when(dense && pick.chosen, |s| {
+                s.text_color(rgb(accent)).font_weight(FontWeight::SEMIBOLD)
+            })
+            .children(pick.leading)
+            .child(
+                words(15., 22.)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(label.clone()),
+            )
+            .when(pick.chosen, |s| {
+                let check = svg()
+                    .path("material:check")
+                    .size(px(if dense { 20. } else { 24. }));
+                s.child(check.text_color(rgb(accent)))
+            });
+        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+        let row = {
+            let probe = canvas(|_, _, _| (), move |bounds, _, _, _| fixture::capture(&label, bounds));
+            row.child(probe.absolute().inset_0())
+        };
+        div()
+            .flex_none()
+            .when(i > 0 && !dense, |s| {
+                s.child(div().mx(px(16.)).h(px(1.)).bg(rgba(0x252a2aff)))
+            })
+            .child(row)
+    };
+    let heading = words(18., 24.)
+        .flex_none()
+        .px(px(16.))
+        .py(px(14.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title);
+    let rows = !picks.is_empty();
+    div()
+        .id("setting-sheet-content")
+        .w_full()
+        .min_h_0()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .when(rows, |s| s.pb(px(16.)).child(heading))
+        .children(picks.into_iter().enumerate().map(row))
+        .children(extra)
+}
+
+pub(in crate::desktop) fn overlay(a: &Desktop, window: &Window, cx: &Context<Player>) -> Vec<Stateful<Div>> {
+    let asks = a.native_settings.controls.asks.iter().enumerate();
+    let layer = |(i, ask)| {
+        div()
+            .id(("setting-ask", i))
+            .absolute()
+            .inset_0()
+            .child(asked(ask, a, window, cx))
+    };
+    asks.map(layer).collect()
+}
+fn asked(ask: &Ask, a: &Desktop, window: &Window, cx: &Context<Player>) -> Stateful<Div> {
     let Dialog {
         title,
         message,
@@ -845,10 +1041,33 @@ pub(in crate::desktop) fn overlay(
         foot,
         mut buttons,
         bare,
+        sheet,
+        dense,
+        pinned,
     } = (ask.show)(a, cx);
     let close = |v: &mut Player, window: &mut Window, cx: &mut Context<Player>| {
         v.close_setting_dialog(window, cx);
     };
+    if sheet {
+        let content = sheet_content(title.clone().into(), extra, picks, dense, a, cx);
+        let content = div()
+            .w_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(content.max_h(window.viewport_size().height * 0.8))
+            .children(pinned);
+        return dialog::sheet(
+            "setting-sheet",
+            title.into(),
+            content,
+            &ask.focus,
+            close,
+            a,
+            window,
+            cx,
+        );
+    }
     if buttons.is_empty() && !bare {
         buttons.push(dialog::Button::plain(say(cx, "action_done"), close));
     }
@@ -917,7 +1136,7 @@ pub(in crate::desktop) fn overlay(
         body: Some(body.into_any_element()),
         buttons,
     };
-    Some(dialog::panel(panel, &ask.focus, close, a, window, cx))
+    dialog::panel(panel, &ask.focus, close, a, window, cx)
 }
 
 #[cfg(test)]

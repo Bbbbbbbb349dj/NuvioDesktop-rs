@@ -35,7 +35,6 @@ pub(super) fn page<'a>(cx: &App, route: &'a str) -> &'a str {
         "Tracking" => ("compose_settings_page_tracking", "Tracking"),
         "Media servers" => ("compose_settings_page_media_servers", "Media servers"),
         "Usenet" => ("compose_settings_page_usenet", "Usenet"),
-        "Notifications" => ("compose_settings_page_notifications", "Notifications"),
         "Advanced" => ("compose_settings_page_advanced", "Advanced"),
         "About" => ("compose_settings_category_about", "About"),
         "Supporters & contributors" => (
@@ -51,20 +50,6 @@ pub(super) fn page<'a>(cx: &App, route: &'a str) -> &'a str {
         "Collections" => ("collections_header", "Collections"),
         "Watch party" => ("party_title", "Watch party"),
         _ => return route,
-    };
-    crate::locale::tr(cx, key, english)
-}
-
-/// Only use release descriptions that don't advertise unavailable native actions.
-pub(super) fn description(cx: &App, route: &str, english: &'static str) -> &'static str {
-    let key = match route {
-        "Content discovery" | "Content & Discovery" => "compose_settings_root_content_discovery_description",
-        "Switch Profile" => "compose_settings_root_switch_profile_description",
-        "Audio" => "settings_playback_page_audio_description",
-        "Subtitles" => "settings_playback_page_subtitles_description",
-        "Continue Watching" => "settings_appearance_continue_watching_description",
-        "Hover preview" => "settings_appearance_hover_preview_description",
-        _ => return english,
     };
     crate::locale::tr(cx, key, english)
 }

@@ -473,6 +473,7 @@ impl Player {
         self.party_snapshot();
         self.update_auto_next(cx);
         self.discover_playback_subtitles(cx);
+        self.match_player_badges(cx);
         cx.notify();
     }
 
@@ -643,6 +644,17 @@ impl Player {
         ) {
             self.local_sync.cancel();
         }
+        if matches!(command, Command::SeekBy(_) | Command::SeekTo(_)) && !self.party_timeline_locked() {
+            self.note_seek(command);
+        }
+        self.dispatch(command);
+    }
+    /// Goes on somewhere else without it being the user who seeks.
+    fn jump(&mut self, target_ms: i64) {
+        self.cancel_hold_speed();
+        self.dispatch(Command::SeekTo(target_ms));
+    }
+    fn dispatch(&mut self, command: Command) {
         if self.party_dispatch(command) {
             return;
         }

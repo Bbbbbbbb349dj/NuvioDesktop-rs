@@ -191,20 +191,22 @@ impl Desktop {
 /// `sectionTitle`: the title the profile gave the row, a server's own, or the catalog's name with
 /// what it holds.
 pub(super) fn row_title(rail: &Rail, settings: &HomeCatalogSettings, cx: &gpui::App) -> String {
+    services::home::custom_title(rail, settings)
+        .unwrap_or_else(|| catalog_name(&rail.catalog, settings.show_catalog_type, cx))
+}
+/// What a catalog is called, with its type when `typed`.
+pub(super) fn catalog_name(catalog: &services::Catalog, typed: bool, cx: &gpui::App) -> String {
     use crate::locale::tr;
-    if let Some(title) = services::home::custom_title(rail, settings) {
-        return title;
-    }
-    let entry = &rail.catalog.entry;
-    if let Some(server) = services::media_servers::home::resumed(&rail.catalog) {
+    let entry = &catalog.entry;
+    if let Some(server) = services::media_servers::home::resumed(catalog) {
         return format!("{server} · {}", tr(cx, "servers_resume_row", "Continue watching"));
     }
     let name = match entry.name.trim() {
-        "" => rail.catalog.manifest.name.trim(),
+        "" => catalog.manifest.name.trim(),
         name => name,
     };
-    let server = services::media_servers::home::connection(&rail.catalog).is_some();
-    if server || !settings.show_catalog_type || entry.kind.is_empty() {
+    let server = services::media_servers::home::connection(catalog).is_some();
+    if server || !typed || entry.kind.is_empty() {
         return name.into();
     }
     let kind = catalog::kind_label(&entry.kind, cx);

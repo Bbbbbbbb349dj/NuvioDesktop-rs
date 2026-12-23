@@ -124,6 +124,7 @@ impl Data {
         Ok(PosterCardStyle::decode(v.as_deref()).home_hero_trailer_enabled)
     }
 
+    #[cfg(test)]
     pub(crate) fn set_home_trailer_links(&self, enabled: bool) -> Result<bool> {
         self.edit_poster(super::poster::Edit::HeroLink(enabled))
             .map(|prefs| prefs.home_hero_trailer_enabled)

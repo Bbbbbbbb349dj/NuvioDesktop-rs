@@ -278,6 +278,13 @@ impl Player {
                     "icon-lock",
                 ))
             })
+            .when(self.pip.is_none() && self.can_submit_segments(), |row| {
+                let label = crate::locale::tr(cx, "submit_intro_action", "Submit Intro");
+                row.child(circle(
+                    button("submit-segment", label, cx, |v, _, cx| v.show_submission(cx)),
+                    "icon-flag",
+                ))
+            })
             // The opening screen keeps only the two after it.
             .when(self.output.frame.is_some() || self.pip.is_some(), |row| {
                 row.child(circle(
@@ -1056,7 +1063,9 @@ impl Render for Player {
                 .flatten(),
                 |root, prompt| root.child(prompt),
             )
-            .when_some(self.playback_drawer(width, cx), |root, drawer| root.child(drawer));
+            .when_some(self.playback_drawer(width, height, cx), |root, drawer| {
+                root.child(drawer)
+            });
         root.when_some(self.panel, |root, panel| {
             root.child(self.choices(panel, width, height, cx))
         })

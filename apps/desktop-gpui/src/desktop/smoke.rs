@@ -1255,12 +1255,9 @@ fn real_desktop_guest_lifecycle() {
             .as_ref()
             .is_some_and(|d| d.native_settings.account_user().is_some())
     });
-    action(&mut app, win, |v, cx| {
-        v.app().navigate(Page::ConfirmLogout, true);
-        cx.notify();
-    });
+    action(&mut app, win, |v, cx| v.ask_sign_out(cx));
     shot(&mut app, win, &base, "account-signout-native");
-    click(&mut app, win, 610., 325.);
+    action(&mut app, win, |v, cx| v.signout(cx));
     wait(&mut app, win, "signed out", |v| {
         matches!(v.desktop.as_ref().unwrap().page, Page::Auth)
     });
@@ -1622,14 +1619,10 @@ fn real_desktop_dutch_language_choice_persists() {
             .as_ref()
             .is_some_and(|d| matches!(d.page, Page::Section(Section::Home)) && !d.loading)
     });
-    action(&mut app, win, |v, cx| v.open_setting("App language", cx));
-    app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
-        .unwrap();
-    let (x, y) = super::language::DUTCH_BUTTON
-        .get()
-        .expect("actual Dutch option painted");
-    assert!(x > 0. && x < 1024. && y > 0. && y < 860.);
-    click(&mut app, win, x, y);
+    action(&mut app, win, |v, cx| {
+        v.open_setting("Appearance", cx);
+        v.choose_app_language("nl", cx);
+    });
     wait(&mut app, win, "locale write", |v| {
         v.desktop.as_ref().is_some_and(|d| !d.loading)
             && nuvio_storage::app_language::load(&prefs).as_deref() == Some("nl")

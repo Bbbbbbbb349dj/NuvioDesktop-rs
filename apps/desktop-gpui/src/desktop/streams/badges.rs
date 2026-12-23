@@ -7,8 +7,59 @@ const HEIGHT: f32 = 20.;
 /// Badge images are drawn 16 dp high; decoding twice that keeps them sharp.
 const EDGE: u32 = 192;
 
+/// The image of a badge, `height` high and as wide as it is within `wide`. Without one that can be
+/// shown there is no badge.
+pub(in crate::desktop) fn image(
+    url: &str,
+    height: f32,
+    wide: std::ops::RangeInclusive<f32>,
+    a: &Desktop,
+) -> Option<Div> {
+    let url = url.trim();
+    let images = a.data.as_ref()?.images.as_ref()?;
+    if url.is_empty() || a.artwork.variant_outcome(url, EDGE) == Some(false) {
+        return None;
+    }
+    // Its width is known once it is decoded; until then it takes the least it may have.
+    let (least, most) = (*wide.start(), *wide.end());
+    let aspect = a.artwork.aspect(url, EDGE);
+    let width = aspect.map_or(least, |aspect| (height * aspect).clamp(least, most));
+    let picture = a.artwork.fitted(images.clone(), url.to_owned(), EDGE, 6., ObjectFit::Contain);
+    let picture = picture.w(px(width)).h(px(height));
+    Some(div().flex_none().child(picture))
+}
+
+/// `player-badges`: under the title of what plays.
+pub(in crate::desktop) fn playing(a: &Desktop) -> Option<Div> {
+    let chip = |badge: &StreamBadge| {
+        let fill = color(&badge.tag_color).filter(|_| badge.tag_style.eq_ignore_ascii_case("filled"));
+        let chip = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(28.))
+            .px(px(4.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(color(&badge.border_color).unwrap_or(rgba(0)))
+            .when_some(fill, |chip, fill| chip.bg(fill));
+        Some(chip.child(image(&badge.image_url, 22., 46.0..=128., a)?))
+    };
+    let chips: Vec<_> = a.stream_page.badges.shown.iter().filter_map(chip).collect();
+    (!chips.is_empty()).then(|| {
+        div()
+            .max_w(px(760.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .py(px(6.))
+            .overflow_hidden()
+            .children(chips)
+    })
+}
+
 /// `RRGGBB` or `AARRGGBB`, with or without `#` (`toBadgeColorArgbOrNull`).
-fn color(value: &str) -> Option<gpui::Rgba> {
+pub(in crate::desktop) fn color(value: &str) -> Option<gpui::Rgba> {
     let hex = value.trim().trim_start_matches('#');
     let number = u32::from_str_radix(hex, 16).ok()?;
     match hex.len() {

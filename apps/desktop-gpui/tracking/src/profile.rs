@@ -174,6 +174,64 @@ impl Profile {
             .and_then(|rows| serde_json::from_value(rows).ok())
             .unwrap_or_default()
     }
+    /// `watchProgressClearCache`: what was looked up for the cards goes, and the service that keeps
+    /// the progress is read again in full.
+    pub async fn clear_watching_cache(&self) -> Result<(), String> {
+        crate::watch_progress::watch_progress_clear_cache(self.app(), self.api()).await?;
+        if crate::trakt_progress::is_active(&self.api) {
+            crate::trakt_progress::invalidate_and_refresh(&self.app, &self.api).await;
+        } else {
+            crate::watch_progress::refresh_provider_source(&self.app, &self.api, true).await;
+        }
+        Ok(())
+    }
+    /// The parts of what plays that can be skipped, from the services that know them. They are read
+    /// with skipping off too: where the credits start says how much of it was watched.
+    pub async fn skip_intervals(
+        &self,
+        playing: &WatchProgressPlaybackSession,
+        settings: &nuvio_player::skip_intro::SkipSegmentsSettings,
+    ) -> Vec<nuvio_player::next_episode::SkipInterval> {
+        let (season, episode) = (playing.season_number, playing.episode_number);
+        let movie = if playing.content_type.trim().is_empty() {
+            &playing.parent_meta_type
+        } else {
+            &playing.content_type
+        };
+        let imdb = crate::skip_segments::imdb_from_content(
+            &self.api,
+            &playing.parent_meta_type,
+            &playing.parent_meta_id,
+            &playing.video_id,
+            season,
+            episode,
+        );
+        let imdb = imdb.await;
+        let segments = self.app.state::<crate::skip_segments::SkipSegments>();
+        let intervals = segments.intervals_for(
+            &self.api,
+            settings,
+            movie.eq_ignore_ascii_case("movie"),
+            &playing.parent_meta_id,
+            &playing.video_id,
+            season,
+            episode,
+            imdb,
+        );
+        intervals.await
+    }
+    /// Whether IntroDB knows this key.
+    pub async fn introdb_knows(&self, key: &str) -> bool {
+        crate::skip_segments::verify_introdb_api_key(&self.api, key).await
+    }
+    /// Tells IntroDB where a part of an episode starts and ends.
+    pub async fn submit_segment(&self, request: &nuvio_player::skip_sources::SubmitIntroRequest) -> bool {
+        match crate::api::load_skip_segments_settings(&self.api) {
+            Ok(settings) => crate::skip_segments::submit_intro(&self.api, &settings, request).await,
+            Err(_) => false,
+        }
+    }
+
     /// Marks a card of Continue Watching as watched.
     pub async fn mark_card_watched(&self, title: &str, video: &str) -> Result<(), String> {
         let (title, video) = (title.to_owned(), video.to_owned());

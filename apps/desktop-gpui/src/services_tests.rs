@@ -31,7 +31,7 @@ fn searches_match_the_existing_clients_privacy_setting_and_are_profile_scoped() 
     a.remember_search("x").unwrap();
     assert_eq!(a.search_history().unwrap(), ["title"]);
     assert!(b.search_history().unwrap().is_empty());
-    a.set_recent(false).unwrap();
+    a.set("recent_searches_enabled", false);
     a.remember_search("private").unwrap();
     assert!(a.search_history().unwrap().is_empty());
     assert!(b.recent_enabled().unwrap());
@@ -39,7 +39,7 @@ fn searches_match_the_existing_clients_privacy_setting_and_are_profile_scoped() 
         b.own_addons().unwrap_err(),
         "Manage inherited addons from the primary profile."
     );
-    a.set_recent(true).unwrap();
+    a.set("recent_searches_enabled", true);
     assert_eq!(a.search_history().unwrap(), ["title"]);
 }
 #[tokio::test]

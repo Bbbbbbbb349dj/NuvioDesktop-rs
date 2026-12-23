@@ -140,6 +140,9 @@ struct Clock(Instant);
 /// `NuvioLoadingIndicator`: a rounded arc that grows and shrinks as it turns.
 pub(super) fn indicator(id: &'static str, size: f32, delay: Duration, a: &Desktop) -> Div {
     let color = rgb(shell::colors(a).secondary.to_rgb_u32());
+    indicator_in(color, id, size, delay)
+}
+pub(super) fn indicator_in(color: gpui::Rgba, id: &'static str, size: f32, delay: Duration) -> Div {
     let ring = canvas(
         move |bounds, window, cx| {
             if !window.is_visible() || !bounds.intersects(&window.content_mask().bounds) {

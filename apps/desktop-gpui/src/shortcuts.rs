@@ -396,7 +396,7 @@ impl Player {
     }
 
     pub(crate) fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.party_dock_key(event, window, cx) {
+        if self.party_dock_key(event, window, cx) || self.submission_key(event, window, cx) {
             return;
         }
         let key = event.keystroke.key.as_str();

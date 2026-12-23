@@ -10,7 +10,7 @@ pub(super) fn preference(values: &Values, lists: &Lists) -> Preference {
     Preference::of(values, &lists.players)
 }
 fn chosen(a: &Desktop) -> Preference {
-    let values = a.setting_values();
+    let values = playback::read(a);
     values.map_or_else(Preference::default, |values| {
         preference(values, &a.native_settings.lists)
     })

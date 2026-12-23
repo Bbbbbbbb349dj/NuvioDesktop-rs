@@ -293,6 +293,8 @@ pub struct Output {
     pub playback: Arc<PlayerPlaybackSnapshot>,
     pub error: Option<&'static str>,
     pub video: Arc<video_diagnostics::VideoDiagnostics>,
+    /// What the badges are matched against.
+    pub media: Arc<nuvio_core::player_media_info::PlayerMediaInfo>,
     pub skip_intervals: Arc<[SkipInterval]>,
     pub chapters: Arc<[chapters::PlayerChapter]>,
 }
@@ -1048,9 +1050,18 @@ fn play(
                     let measured = video_diagnostics::VideoDiagnostics::read_mpv(|property| {
                         session.string_or(property, "")
                     });
+                    let mut media = nuvio_core::player_media_info::mpv_media_info(|property| {
+                        Some(session.string_or(property, "")).filter(|value| !value.is_empty())
+                    });
+                    // It never stands still, and no badge says it.
+                    media.video_bitrate = None;
                     output.send_if_modified(|out| {
+                        let same = *out.media == media;
+                        if !same {
+                            out.media = Arc::new(media);
+                        }
                         if *out.video == measured {
-                            return false;
+                            return !same;
                         }
                         out.video = Arc::new(measured);
                         true

@@ -33,14 +33,11 @@ mod hero_fade;
 mod hero_placeholder;
 mod home;
 mod home_index;
-mod home_layout;
 mod home_scroll;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod home_scroll_checks;
 mod home_scroll_router;
-mod intro_lookup;
 mod jelly;
-mod language;
 mod library;
 mod library_lists;
 mod links;
@@ -61,10 +58,10 @@ mod poster_grid;
 mod player_drawers;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 use player_drawers::drawer_source;
+mod player_badges;
 mod player_overlays;
 mod poster_preview;
 mod poster_shelf;
-mod poster_style;
 mod resume_launch;
 mod profile_picker;
 mod profile_switcher;
@@ -77,6 +74,7 @@ mod shell;
 mod shuffle;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod smoke;
+mod skip_segments;
 mod smooth_scroll;
 mod source_policy;
 mod spatial;
@@ -84,6 +82,7 @@ mod startup;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod startup_fixture;
 mod streams;
+mod submit_segment;
 mod stretch;
 mod text_field;
 mod toast;
@@ -180,7 +179,6 @@ enum Page {
     Setting(String),
     EditProfile(nuvio_sync::ProfileDraft),
     ConfirmDelete(i32),
-    ConfirmLogout,
     TrackingConsent(Arc<nuvio_core::addons::AddonManifest>, bool),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,6 +198,8 @@ enum Field {
     PartyCode,
     PartyMessage,
     PlaybackPartyMessage,
+    SegmentStart,
+    SegmentEnd,
     Email,
     Password,
     Pin,
@@ -226,6 +226,8 @@ struct Fields {
     party_code: String,
     party_message: String,
     playback_party_message: String,
+    segment_start: String,
+    segment_end: String,
     reversed: bool,
     layout: std::rc::Rc<std::cell::RefCell<Option<text_field::Layout>>>,
     selection: std::ops::Range<usize>,
@@ -277,6 +279,8 @@ impl Fields {
             Field::PluginRepository => &self.plugin_repository,
             Field::PartyMessage => &self.party_message,
             Field::PlaybackPartyMessage => &self.playback_party_message,
+            Field::SegmentStart => &self.segment_start,
+            Field::SegmentEnd => &self.segment_end,
         }
     }
     fn get_mut(&mut self, f: Field) -> &mut String {
@@ -302,6 +306,8 @@ impl Fields {
             Field::PluginRepository => &mut self.plugin_repository,
             Field::PartyMessage => &mut self.party_message,
             Field::PlaybackPartyMessage => &mut self.playback_party_message,
+            Field::SegmentStart => &mut self.segment_start,
+            Field::SegmentEnd => &mut self.segment_end,
         }
     }
 }
@@ -405,7 +411,6 @@ pub struct Desktop {
     season: Option<i32>,
     profile_name: String,
     local_profile_color: Option<u32>,
-    settings: Vec<(String, String)>,
     active: Option<ActivePlayback>,
     presence: discord::Presence,
     finishing: Vec<ProgressBarrier>,
@@ -522,7 +527,6 @@ impl Desktop {
             season: None,
             profile_name: String::new(),
             local_profile_color: None,
-            settings: vec![],
             active: None,
             presence: Default::default(),
             finishing: vec![],
@@ -823,7 +827,9 @@ impl Player {
             return;
         }
         let a = self.app();
-        let Some(d) = a.data.clone() else { return };
+        if a.data.is_none() {
+            return;
+        }
         if name == "Profiles" {
             let Some(h) = a.host.clone() else { return };
             a.library_events.reset();
@@ -839,30 +845,17 @@ impl Player {
             return;
         }
         a.navigate(Page::Setting(name.to_owned()), true);
-        if name == "Search history" {
-            self.job(async move { d.recent_enabled() }, cx, |v, enabled, _| {
-                v.app().settings = vec![("recent_searches_enabled".into(), enabled.to_string())]
-            })
-        } else {
-            cx.notify()
+        cx.notify()
+    }
+    /// What follows a text while it is typed.
+    fn text_edited(&mut self, field: Field, cx: &mut Context<Self>) {
+        match field {
+            Field::Search => self.on_query_edit(cx),
+            Field::HomeDisplayName => self.catalog_name_edited(cx),
+            Field::ThemeColor => self.theme_color_edited(cx),
+            Field::SettingText | Field::SettingSecret => self.setting_text_edited(),
+            _ => {}
         }
-    }
-    fn toggle_recent(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        let Some(d) = self.app().data.clone() else { return };
-        self.job(async move { d.set_recent(enabled) }, cx, |v, enabled, _| {
-            v.app().settings = vec![("recent_searches_enabled".into(), enabled.to_string())]
-        })
-    }
-    fn clear_recent(&mut self, cx: &mut Context<Self>) {
-        let Some(d) = self.app().data.clone() else { return };
-        self.job(
-            async move { d.db.clear_search_history(d.profile).map_err(|e| e.to_string()) },
-            cx,
-            |v, _, _| {
-                v.app().searches.clear();
-                v.app().notice = Some("Search history cleared.".into())
-            },
-        )
     }
 
     fn desktop_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1023,17 +1016,14 @@ impl Player {
         }
         if let Some(f) = a.fields.focus {
             let mods = event.keystroke.modifiers;
-            let previous = (f == Field::Search).then(|| a.fields.search.clone());
-            let previous_catalog = (f == Field::HomeDisplayName).then(|| a.fields.home_display_name.clone());
+            let previous = a.fields.get(f).to_owned();
             let previous_auth_epoch = a.fields.auth_edit_epoch.snapshot();
             if a.fields
                 .command(f, key, mods.shift, mods.platform || mods.control, cx)
             {
                 a.clear_auth_error_after_edit(previous_auth_epoch);
-                if previous.is_some_and(|q| q != a.fields.search) {
-                    self.on_query_edit(cx);
-                } else if previous_catalog.is_some_and(|old| old != a.fields.home_display_name) {
-                    self.catalog_name_edited(cx);
+                if previous != a.fields.get(f) {
+                    self.text_edited(f, cx);
                 }
                 cx.stop_propagation();
                 cx.notify();
@@ -1049,15 +1039,16 @@ impl Player {
                     Field::Name if self.editing_collection_text() => self.save_collection_text(cx),
                     Field::Name | Field::ProfileAvatar => self.save_profile(cx),
                     Field::MetadataKey => self.save_metadata_key(cx),
-                    Field::ThemeColor => settings::submit_theme_color(self, cx),
+                    Field::ThemeColor => self.save_theme_color(cx),
                     Field::ServerAddress => self.app().fields.focus_on(Field::ServerUsername),
                     Field::ServerUsername => self.app().fields.focus_on(Field::ServerPassword),
                     Field::ServerPassword => self.connect_media_server(cx),
                     Field::UsenetValue | Field::UsenetSecret => self.apply_usenet_field(cx),
                     Field::SettingText | Field::SettingSecret => self.submit_setting(cx),
                     Field::PartyCode | Field::PartyMessage => self.party_submit(cx),
-                    Field::PlaybackPartyMessage => {} // Submission is playback-dock scoped.
-                    Field::SettingsSearch => settings::submit_search(self, cx),
+                    // These are written over the player, which has keys of its own.
+                    Field::PlaybackPartyMessage | Field::SegmentStart | Field::SegmentEnd => {}
+                    Field::SettingsSearch => {} // The results follow what is typed.
                     Field::HomeDisplayName => self.save_home_display_name(cx),
                     Field::Addon => self.install(cx),
                     Field::PluginRepository => self.review_plugin_catalog_url(cx),

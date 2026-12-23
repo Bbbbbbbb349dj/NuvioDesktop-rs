@@ -17,7 +17,7 @@ mod shimmer;
 pub(super) mod status;
 
 pub(super) use actions::{Consent, overlay};
-pub(super) use badges::row as badge_row;
+pub(super) use badges::{color as badge_color, image as badge_image, playing as playing_badges, row as badge_row};
 
 pub(super) type Route = status::RouteStamp<MetaDetails, nuvio_storage::Database>;
 
@@ -90,6 +90,7 @@ pub(super) struct PageState {
     provider: Option<String>,
     /// The result the player has open, or had last.
     pub(super) playing: Option<StreamItem>,
+    pub(super) badges: player_badges::PlayerBadges,
     /// Playback started by itself, so Back from it does not stop at the list.
     replaced: bool,
     /// The player the next stream was asked to open in.

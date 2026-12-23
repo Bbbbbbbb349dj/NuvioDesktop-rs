@@ -1,16 +1,17 @@
 //! What the player knows about the title it has open, and the prompts over the video.
 use super::*;
-use crate::Command;
 use gpui::{Div, div, px, rgb, rgba};
 use nuvio_player::content_end::{content_end_percent, credits_start_seconds};
 use nuvio_player::next_episode::{SkipInterval, UpNextSettings};
 use nuvio_player::skip_intro::{
     SkipSegmentsSettings, active_skip_interval, skip_prompt_label, skip_prompt_label_key,
 };
+use nuvio_player::skip_sources::merge_skip_intervals;
+use std::borrow::Cow;
 
+#[derive(Clone)]
 pub(super) struct Preferences {
-    skip_enabled: bool,
-    introdb: bool,
+    pub(super) skip: SkipSegmentsSettings,
     chapters_enabled: bool,
     caption_languages: Vec<String>,
     pub(super) up_next: UpNextSettings,
@@ -20,8 +21,7 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            skip_enabled: SkipSegmentsSettings::default().skip_intro_enabled,
-            introdb: false,
+            skip: SkipSegmentsSettings::default(),
             chapters_enabled: true,
             caption_languages: Vec::new(),
             up_next: UpNextSettings::default(),
@@ -32,8 +32,7 @@ impl Default for Preferences {
 impl From<&crate::services::settings::PlaybackPreferences> for Preferences {
     fn from(prefs: &crate::services::settings::PlaybackPreferences) -> Self {
         Self {
-            skip_enabled: prefs.skip_intro,
-            introdb: prefs.introdb,
+            skip: prefs.skip.clone(),
             chapters_enabled: prefs.chapters,
             caption_languages: if prefs.subtitle_show_preferred {
                 prefs
@@ -55,19 +54,6 @@ impl Desktop {
         self.data.clone()
     }
 }
-impl Preferences {
-    pub(super) fn introdb_allowed(&self) -> bool {
-        self.skip_enabled && self.introdb
-    }
-    fn chapter_intervals<'a>(&self, intervals: &'a [SkipInterval]) -> &'a [SkipInterval] {
-        if self.skip_enabled && self.chapters_enabled {
-            intervals
-        } else {
-            &[]
-        }
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Navigation {
     pub(super) preferences: Preferences,
@@ -75,7 +61,8 @@ pub(super) struct Navigation {
     pub(super) next: super::next_episode::State,
     pub(super) binge: Option<super::next_episode::BingeRun>,
     pub(super) subtitles: super::playback_subtitles::AddonCaptions,
-    pub(super) intro_lookup: super::intro_lookup::Lookup,
+    pub(super) segments: super::skip_segments::Segments,
+    pub(super) draft: super::submit_segment::Draft,
 }
 impl Player {
     pub(crate) fn cycle_resize_mode(&mut self, cx: &mut Context<Self>) {
@@ -164,23 +151,34 @@ impl Player {
         );
     }
 
-    pub(super) fn skip_intervals(&self) -> std::borrow::Cow<'_, [SkipInterval]> {
+    /// The parts that can be skipped: those the services know of and those the chapters name.
+    pub(super) fn skip_intervals(&self) -> Cow<'_, [SkipInterval]> {
+        match self.desktop.as_ref() {
+            Some(a) if a.playback_navigation.preferences.skip.skip_intro_enabled => self.marked_parts(),
+            _ => Cow::Borrowed(&[]),
+        }
+    }
+    fn marked_parts(&self) -> Cow<'_, [SkipInterval]> {
         let Some(a) = self.desktop.as_ref() else {
-            return std::borrow::Cow::Borrowed(&[]);
+            return Cow::Borrowed(&[]);
         };
         let nav = &a.playback_navigation;
-        let chapters = nav.preferences.chapter_intervals(&self.output.skip_intervals);
-        if !nav.preferences.introdb_allowed() {
-            return std::borrow::Cow::Borrowed(chapters);
+        let chapters = if nav.preferences.skip.skip_intro_enabled {
+            &*self.output.skip_intervals
+        } else {
+            &[]
+        };
+        let known = &nav.segments.known;
+        if known.is_empty() {
+            return Cow::Borrowed(chapters);
         }
         let movie = self.playback_route().is_some_and(|(m, _, _)| m.kind == "movie");
-        nav.intro_lookup
-            .combine(chapters, movie, self.output.playback.duration_ms)
+        Cow::Owned(merge_skip_intervals(known, chapters, movie))
     }
 
-    /// `currentContentEndPercent`: from the credits of what is playing.
+    /// `currentContentEndPercent`: from the credits of what is playing, with skipping off too.
     pub(super) fn content_end_percent(&self) -> Option<f64> {
-        let credits = credits_start_seconds(&self.skip_intervals());
+        let credits = credits_start_seconds(&self.marked_parts());
         content_end_percent(credits, self.output.playback.duration_ms)
     }
 
@@ -217,7 +215,7 @@ impl Player {
         // The button disappears after seeking. Return focus to the persistent player root
         // instead of leaving keyboard shortcuts on a dead hit target.
         self.focus.focus(window, cx);
-        self.send(Command::SeekTo(target));
+        self.jump(target);
         self.interact(cx)
     }
 

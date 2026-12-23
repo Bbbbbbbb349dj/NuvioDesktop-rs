@@ -1,8 +1,5 @@
 use super::*;
-use gpui::{
-    Bounds, HeadlessAppContext, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput,
-    WindowHandle, px, size,
-};
+use gpui::{Bounds, HeadlessAppContext, Pixels, WindowHandle, px, size};
 use std::cell::RefCell;
 
 thread_local! {
@@ -61,35 +58,6 @@ fn real_desktop_poster_settings_change_landscape_art_and_saved_badges_after_relo
             );
             std::thread::sleep(Duration::from_millis(8));
         }
-    }
-    fn click(app: &mut HeadlessAppContext, win: WindowHandle<Player>, label: &str) {
-        draw(app, win);
-        let point = MARKS.with_borrow(|seen| seen[label].center());
-        app.update_window(win.into(), |_, w, cx| {
-            assert!(point.y >= px(0.) && point.y < w.viewport_size().height);
-            w.simulate_mouse_move(point, cx);
-            w.draw(cx).clear(cx);
-            w.dispatch_event(
-                PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Left,
-                    position: point,
-                    click_count: 1,
-                    modifiers: Default::default(),
-                    first_mouse: false,
-                }),
-                cx,
-            );
-            w.dispatch_event(
-                PlatformInput::MouseUp(MouseUpEvent {
-                    button: MouseButton::Left,
-                    position: point,
-                    click_count: 1,
-                    modifiers: Default::default(),
-                }),
-                cx,
-            );
-        })
-        .unwrap();
     }
     let base =
         std::path::PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
@@ -208,11 +176,11 @@ fn real_desktop_poster_settings_change_landscape_art_and_saved_badges_after_relo
         .unwrap();
 
     update(&mut app, win, |v, cx| v.open_setting("Poster customization", cx));
-    click(&mut app, win, "poster-landscape-logo");
+    super::settings::fixture::press(&mut app, win, "poster-landscape-logo");
     wait(&mut app, win, |a| {
         !a.loading && a.data.as_ref().unwrap().poster.always_show_landscape_clearlogo
     });
-    click(&mut app, win, "poster-library-badge");
+    super::settings::fixture::press(&mut app, win, "poster-library-badge");
     wait(&mut app, win, |a| {
         !a.loading && !a.data.as_ref().unwrap().poster.show_library_badge
     });

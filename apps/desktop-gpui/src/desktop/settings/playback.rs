@@ -52,6 +52,10 @@ pub(super) const KEYS: &[&str] = &[
     service::SKIP_INTRO,
     service::AUTO_SKIP,
     service::AUTO_SKIP_CREDITS,
+    service::ANIME_SKIP,
+    service::ANIME_SKIP_CLIENT,
+    service::SUBMIT_SEGMENTS,
+    service::INTRODB_KEY,
     service::UP_NEXT_AUTO,
     service::UP_NEXT_FALLBACK,
     service::STILL_WATCHING,
@@ -85,6 +89,7 @@ pub(super) const KEYS: &[&str] = &[
     other::ENABLED,
     other::SELECTED,
     other::FORWARD_SUBTITLES,
+    menus::RECENT_SEARCHES,
     captions::LIBASS,
     captions::ENGINE,
     style::TEXT_COLOR_KEY,
@@ -170,10 +175,13 @@ pub(super) fn load(view: &mut Player, cx: &mut Context<Player>) {
     );
 }
 
+/// The settings of these pages, once they are read.
+pub(super) fn read(a: &Desktop) -> Option<&Values> {
+    a.setting_values().filter(|values| values.has(KEYS))
+}
+
 pub(super) fn screen(page: &str, p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    let Some(values) = a.setting_values() else {
-        return p;
-    };
+    let Some(values) = read(a) else { return p };
     let outside = outside::preference(values, &a.native_settings.lists);
     let sheet = Sheet {
         values,
@@ -182,7 +190,6 @@ pub(super) fn screen(page: &str, p: Div, a: &Desktop, cx: &Context<Player>) -> D
         here: !outside.on,
         subtitles: !outside.on || outside.subtitles,
     };
-    let p = p.gap(px(18.));
     match page {
         "Player" => p.child(outside::screen(&sheet)),
         "Player interface" => p.child(sheet.interface()),
@@ -667,8 +674,10 @@ impl Sheet<'_, '_> {
             (Segment::Outro, "settings_playback_auto_skip_outro"),
             (Segment::MovieCredits, "settings_playback_auto_skip_movie_credits"),
         ];
-        let chosen = |values: &Values| service::auto_skipped(|key| values.raw(key));
-        let skipped = chosen(self.values);
+        let chosen =
+            |values: &Values| service::skip_settings(|key| values.raw(key)).auto_skip_segment_types;
+        let settings = service::skip_settings(|key| self.values.raw(key));
+        let skipped = &settings.auto_skip_segment_types;
         let names = SEGMENTS.iter().filter(|(kind, _)| skipped.contains(kind));
         let names: Vec<_> = names.map(|(_, key)| say(self.cx, key)).collect();
         let summary = if names.is_empty() {
@@ -693,8 +702,11 @@ impl Sheet<'_, '_> {
             };
             v.ask_setting(show, cx);
         };
-        let looks = self.values.flag(service::SKIP_INTRO, true);
-        let rows = vec![
+        let saved = |text: &str| match text.trim() {
+            "" => say(self.cx, "settings_playback_not_set").to_owned(),
+            text => text.to_owned(),
+        };
+        let mut rows = vec![
             self.switch(
                 service::SKIP_INTRO,
                 "settings_playback_skip_intro_outro_recap",
@@ -702,8 +714,33 @@ impl Sheet<'_, '_> {
                 true,
             )
             .enabled(self.here),
-            Row::open(service::AUTO_SKIP, title, summary, ask).enabled(looks && self.here),
+            Row::open(service::AUTO_SKIP, title, summary, ask)
+                .enabled(settings.skip_intro_enabled && self.here),
+            self.switch(
+                service::ANIME_SKIP,
+                "settings_playback_anime_skip",
+                "settings_playback_anime_skip_description",
+                false,
+            ),
         ];
+        if settings.anime_skip_enabled {
+            let title = say(self.cx, "settings_playback_anime_skip_client_id");
+            let client = saved(&settings.anime_skip_client_id);
+            let ask = |v: &mut Player, cx: &mut Context<Player>| v.ask_anime_skip_client(cx);
+            rows.push(Row::open(service::ANIME_SKIP_CLIENT, title, client, ask));
+        }
+        rows.push(self.switch(
+            service::SUBMIT_SEGMENTS,
+            "settings_playback_intro_submit_enabled",
+            "settings_playback_intro_submit_enabled_description",
+            false,
+        ));
+        if settings.intro_submit_enabled {
+            let title = say(self.cx, "settings_playback_introdb_api_key");
+            let key = saved(&settings.intro_db_api_key);
+            let ask = |v: &mut Player, cx: &mut Context<Player>| v.ask_introdb_key(cx);
+            rows.push(Row::open(service::INTRODB_KEY, title, key, ask));
+        }
         self.section("settings_playback_section_skip_segments", rows)
     }
 
@@ -1094,6 +1131,77 @@ impl Player {
             }
         }
         self.save_settings(writes, cx);
+    }
+
+    fn ask_anime_skip_client(&mut self, cx: &mut Context<Self>) {
+        let question = self.saved_text(
+            service::ANIME_SKIP_CLIENT,
+            "settings_playback_anime_skip_client_id",
+            cx,
+        );
+        let save = |client: String, v: &mut Player, cx: &mut Context<Player>| {
+            v.drop_setting_dialog(cx);
+            v.save_settings(vec![(service::ANIME_SKIP_CLIENT, Some(client))], cx);
+        };
+        self.ask_text(question, save, cx);
+    }
+
+    /// The key is saved once IntroDB says that it knows it.
+    fn ask_introdb_key(&mut self, cx: &mut Context<Self>) {
+        let mut question = self.saved_text(service::INTRODB_KEY, "settings_playback_introdb_api_key", cx);
+        question.secret = true;
+        let before = question.text.clone();
+        let save = move |key: String, v: &mut Player, cx: &mut Context<Player>| {
+            if key.is_empty() || key == before {
+                v.drop_setting_dialog(cx);
+                if key != before {
+                    v.save_settings(vec![(service::INTRODB_KEY, Some(key))], cx);
+                }
+                return;
+            }
+            let a = v.app();
+            let Some(data) = a.data.clone() else { return };
+            a.native_settings.asking = true;
+            a.native_settings.text_error.clear();
+            let (profile, asked) = (data.profile, key.clone());
+            let work = rt().spawn(async move { data.tracking().introdb_knows(&asked).await });
+            cx.spawn(async move |this, cx| {
+                let known = work.await.unwrap_or(false);
+                let _ = this.update(cx, |v, cx| {
+                    let Some(a) = v.desktop.as_mut() else { return };
+                    a.native_settings.asking = false;
+                    cx.notify();
+                    if a.data.as_ref().is_none_or(|data| data.profile != profile) {
+                        return;
+                    }
+                    if known {
+                        v.drop_setting_dialog(cx);
+                        v.save_settings(vec![(service::INTRODB_KEY, Some(key))], cx);
+                    } else {
+                        let error = say(cx, "settings_playback_introdb_invalid_api_key");
+                        a.native_settings.text_error = error.into();
+                    }
+                });
+            })
+            .detach();
+            cx.notify();
+        };
+        self.ask_text(question, save, cx);
+    }
+
+    /// Asks for a text that is saved under `key`, with what it is for above the field.
+    fn saved_text(&mut self, key: &'static str, title: &'static str, cx: &Context<Self>) -> TextQuestion {
+        let saved = playback::read(self.app()).map(|values| values.text(key));
+        TextQuestion {
+            title: say(cx, title),
+            text: saved.unwrap_or_default(),
+            secret: false,
+            clears: false,
+            above: Rc::new(move |_: &Desktop, cx: &Context<Player>| {
+                let about = note(say(cx, &format!("{title}_description")));
+                about.text_color(rgb(dialog::TEXT_SECONDARY)).into_any_element()
+            }),
+        }
     }
 
     /// The pattern a stream has to match, with some to start from.

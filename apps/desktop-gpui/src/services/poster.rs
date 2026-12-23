@@ -15,9 +15,19 @@ pub(crate) enum Edit {
     Radius(i32),
     HeroLink(bool),
     HomeBackground(nuvio_core::meta_screen::MetaScreenBackgroundMode),
+    /// The cards as they come. What has a page of its own stays.
+    Reset,
 }
 impl Data {
     pub(crate) fn edit_poster(&self, edit: Edit) -> Result<PosterCardStyle> {
+        if matches!(edit, Edit::Reset) {
+            return self.change_poster(|map, style| {
+                let reset = serde_json::to_value(style.reset_to_defaults());
+                if let Ok(serde_json::Value::Object(reset)) = reset {
+                    map.extend(reset);
+                }
+            });
+        }
         let (key, value) = match edit {
             Edit::Hover(enabled) => ("hoverPreviewEnabled", serde_json::Value::from(enabled)),
             Edit::Delay(ms) if (500..=5000).contains(&ms) && ms % 500 == 0 => {
@@ -41,12 +51,26 @@ impl Data {
             ),
             _ => return Err("Unsupported poster style value.".into()),
         };
+        self.change_poster(move |map, _| {
+            if let Edit::Width(dp) = edit {
+                map.insert("heightDp".into(), (dp * 3 / 2).into());
+            }
+            map.insert(key.into(), value);
+        })
+    }
+
+    /// Changes the stored style. Fields other versions keep in it stay.
+    fn change_poster(
+        &self,
+        change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>, PosterCardStyle),
+    ) -> Result<PosterCardStyle> {
         self.db
             .update_poster_style(self.profile, move |map| {
-                if let Edit::Width(dp) = edit {
-                    map.insert("heightDp".into(), (dp * 3 / 2).into());
-                }
-                map.insert(key.into(), value);
+                let style = |map: &serde_json::Map<String, serde_json::Value>| {
+                    serde_json::from_value::<PosterCardStyle>(serde_json::Value::Object(map.clone()))
+                };
+                let current = style(map).unwrap_or_default().normalized();
+                change(map, current);
                 let stored =
                     serde_json::to_value(map).map_err(|e| nuvio_storage::StorageError::Io(e.to_string()))?;
                 serde_json::from_value::<PosterCardStyle>(stored)
@@ -57,7 +81,7 @@ impl Data {
     }
 }
 /// `CardDepthStyleRepository`: an edge of light and a sheen over cards. Off unless chosen.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct CardDepth {
     pub enabled: bool,
@@ -86,8 +110,12 @@ impl Default for CardDepth {
     }
 }
 impl CardDepth {
+    pub(crate) const KEY: &str = "card_depth_style";
+    pub(crate) fn encode(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
     pub(crate) fn load(db: &Database, profile: i32) -> Self {
-        db.get_setting(&nuvio_storage::profile_setting_key("card_depth_style", profile))
+        db.get_setting(&nuvio_storage::profile_setting_key(Self::KEY, profile))
             .ok()
             .flatten()
             .and_then(|raw| serde_json::from_str(&raw).ok())

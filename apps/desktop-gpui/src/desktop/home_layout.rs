@@ -1,293 +1,214 @@
-//! Home Layout's real desktop settings group, modeled on HomescreenSettingsPage.
-use super::{
-    view::{col, row},
-    *,
+//! Settings → Layout → Home Layout (`HomeLayoutPage.svelte`), over the list of the catalogs that has
+//! a page of its own too.
+use super::controls::{Row, card, divider, fill, group, say, section, titled, words};
+use super::pieces::{chip, chip_row};
+use super::*;
+use crate::{locale_format::Arg, services::poster::Edit};
+use gpui::{rgba, svg};
+use nuvio_core::{
+    home_catalog::HERO_SOURCE_SELECTION_LIMIT as LIMIT, meta_screen::MetaScreenBackgroundMode as Mode,
 };
-use crate::{
-    locale::resource,
-    services::{poster::Edit, settings::HomeSetting},
-};
-use gpui::{Div, FontWeight, KeyDownEvent, Role, div, px, rgb};
-use nuvio_core::{home_catalog::HomeCatalogSettings, meta_screen::MetaScreenBackgroundMode as Mode};
 
-const MODES: [(Mode, &str, &str, &str, &str); 3] = [
-    (
-        Mode::Normal,
-        "settings_meta_background_mode_normal",
-        "Normal",
-        "settings_meta_background_mode_normal_description",
-        "Use the standard app background.",
-    ),
-    (
-        Mode::Cinematic,
-        "settings_meta_background_mode_cinematic",
-        "Cinematic",
-        "settings_meta_background_mode_cinematic_description",
-        "Blur the hero art into the background.",
-    ),
-    (
-        Mode::DominantColor,
-        "settings_meta_background_mode_dominant",
-        "Dominant Color",
-        "settings_meta_background_mode_dominant_description",
-        "Blend the artwork's dominant color into the background.",
-    ),
+/// The backgrounds behind a hero, of Home and of a title.
+pub(super) const BACKGROUNDS: [(Mode, &str); 3] = [
+    (Mode::Normal, "settings_meta_background_mode_normal"),
+    (Mode::Cinematic, "settings_meta_background_mode_cinematic"),
+    (Mode::DominantColor, "settings_meta_background_mode_dominant"),
 ];
+/// The row of chips for them.
+pub(super) fn backgrounds(
+    id: &'static str,
+    about: &str,
+    current: Mode,
+    a: &Desktop,
+    cx: &Context<Player>,
+    run: fn(Mode, &mut Player, &mut Context<Player>),
+) -> Div {
+    let chips = BACKGROUNDS.into_iter().enumerate().map(|(i, (mode, key))| {
+        chip((id, i), say(cx, key), mode == current, true, a, cx, move |v, cx| {
+            run(mode, v, cx)
+        })
+    });
+    let foot = BACKGROUNDS.into_iter().find(|(mode, _)| *mode == current);
+    let foot = foot.map(|(_, key)| say(cx, &format!("{key}_description")));
+    chip_row(
+        say(cx, "settings_meta_background_mode"),
+        say(cx, about),
+        chips,
+        foot,
+    )
+}
 
-pub(super) fn group(a: &Desktop, settings: &HomeCatalogSettings, wide: bool, cx: &Context<Player>) -> Div {
-    let palette = super::shell::colors(a);
-    let muted = rgb(nuvio_core::theme::TEXT_MUTED.to_rgb_u32());
-    let primary = rgb(nuvio_core::theme::TEXT_PRIMARY.to_rgb_u32());
-    let rtl = crate::locale::is_rtl(cx);
-    let inset = px(if wide { 19. } else { 15. });
-    let divider = || {
-        div()
-            .bg(rgb(0x252525))
-            .h(px(1.))
-            .flex_none()
-            .when(rtl, |d| d.mr(px(if wide { 77. } else { 65. })))
-            .when(!rtl, |d| d.ml(px(if wide { 77. } else { 65. })))
+pub(super) fn screen(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
+    let Some((settings, shown, hero)) = a.native_settings.home.as_ref() else {
+        return p;
     };
-    let switch =
-        |id: &'static str, title: &'static str, desc: &'static str, on, change: fn(bool) -> HomeSetting| {
-            let control = row()
-                .id(id)
-                .role(Role::Switch)
-                .aria_label(title)
-                .aria_description(desc)
-                .aria_toggled(if on {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                })
-                .tab_index(0)
-                .cursor_pointer()
-                .focus(|r| r.border_1().border_color(rgb(0xf5f5f5)))
-                .flex_none()
-                .min_h(px(if wide { 80. } else { 76. }))
-                .px(inset)
-                .py(px(if wide { 16. } else { 14. }))
-                .when(rtl, |r| r.flex_row_reverse().text_align(gpui::TextAlign::Right))
-                .justify_between()
-                .child(
-                    col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(16.))
-                                .line_height(px(24.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(primary)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(14.5))
-                                .line_height(px(20.))
-                                .text_color(muted)
-                                .child(desc),
-                        ),
-                )
-                .child(
-                    row()
-                        .flex_none()
-                        .w(px(52.))
-                        .h(px(32.))
-                        .gap_0()
-                        .rounded_full()
-                        .px(px(if on { 4. } else { 8. }))
-                        .when(on != rtl, |r| r.justify_end())
-                        .when(on == rtl, |r| r.justify_start())
-                        .bg(rgb(if on {
-                            palette.secondary.to_rgb_u32()
-                        } else {
-                            0x242829
-                        }))
-                        .child(
-                            div()
-                                .size(px(if on { 24. } else { 16. }))
-                                .rounded_full()
-                                .bg(if on {
-                                    rgb(palette.on_secondary.to_rgb_u32())
-                                } else {
-                                    muted
-                                }),
-                        ),
-                )
-                .on_click(cx.listener(move |v, _, _, cx| v.home_setting(change(!on), cx)))
-                .on_key_down(cx.listener(move |v, event: &KeyDownEvent, _, cx| {
-                    if super::settings::activate_key(event) {
-                        cx.stop_propagation();
-                        v.home_setting(change(!on), cx);
-                    }
-                }));
-            #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-            let control = control.relative().child(
-                gpui::canvas(
-                    |_, _, _| (),
-                    move |bounds, _, _, _| {
-                        super::settings::fixture::capture(&title.into(), bounds);
-                        super::settings::fixture::capture(&id.into(), bounds);
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            );
-            control
-        };
-    let mut surface = col()
-        .w_full()
-        .gap_0()
-        .rounded(px(24.))
-        .border_1()
-        .border_color(rgb(0x252525))
-        .overflow_hidden()
-        .bg(rgb(palette.background_elevated.to_rgb_u32()))
-        .child(switch(
-            "home-hero",
-            resource(cx, "settings_homescreen_show_hero", "Show Hero Section"),
-            resource(
-                cx,
-                "settings_homescreen_show_hero_description",
-                "Display hero carousel at top of home.",
-            ),
-            settings.hero_enabled,
-            HomeSetting::HeroEnabled,
-        ));
+    let hero_title = say(cx, "settings_homescreen_section_hero");
     if settings.hero_enabled
         && let Some(data) = a.data.as_ref()
     {
-        let current = super::home::background_mode(&data.poster.home_background_mode);
-        let mut chips = row().flex_wrap().gap_2().when(rtl, |r| r.flex_row_reverse());
-        for (i, (mode, key, fallback, _, _)) in MODES.into_iter().enumerate() {
-            let caption = resource(cx, key, fallback);
-            let selected = mode == current;
-            let chip = div()
-                .id(("home-background", i))
-                .role(Role::Button)
-                .aria_label(caption)
-                .aria_toggled(if selected {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                })
-                .cursor_pointer()
-                .tab_index(0)
-                .flex_none()
-                .h(px(34.))
-                .px_3()
-                .flex()
-                .items_center()
-                .text_size(px(14.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if selected { primary } else { muted })
-                .rounded(px(8.))
-                .border_1()
-                .border_color(rgb(if selected { 0xbdbdc0 } else { 0x3a4040 }))
-                .when(selected, |c| c.bg(rgb(0x343434)))
-                .focus(|c| c.border_color(rgb(0xf5f5f5)))
-                .child(caption)
-                .on_click(
-                    cx.listener(move |v, _, _, cx| v.apply_poster_style(Edit::HomeBackground(mode), cx)),
-                )
-                .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
-                    if super::settings::activate_key(e) {
-                        cx.stop_propagation();
-                        v.apply_poster_style(Edit::HomeBackground(mode), cx);
-                    }
-                }));
-            #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-            let chip = chip.relative().child(
-                gpui::canvas(
-                    |_, _, _| (),
-                    move |bounds, _, _, _| {
-                        super::settings::fixture::capture(&caption.into(), bounds);
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            );
-            chips = chips.child(chip);
-        }
-        let (_, _, _, desc, fallback) = MODES.into_iter().find(|row| row.0 == current).unwrap_or(MODES[0]);
-        surface = surface.child(divider()).child(
-            col()
-                .px(inset)
-                .py(px(if wide { 16. } else { 14. }))
-                .gap(px(14.))
-                .when(rtl, |r| r.text_align(gpui::TextAlign::Right))
-                .child(
-                    col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(16.))
-                                .line_height(px(20.))
-                                .text_color(primary)
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(resource(cx, "settings_meta_background_mode", "Background Mode")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(14.5))
-                                .line_height(px(20.))
-                                .text_color(muted)
-                                .child(resource(
-                                    cx,
-                                    "settings_homescreen_background_mode_description",
-                                    "Choose how the hero artwork blends into the Home background.",
-                                )),
-                        ),
-                )
-                .child(chips)
-                .child(
-                    div()
-                        .text_size(px(13.5))
-                        .line_height(px(20.))
-                        .text_color(muted)
-                        .child(resource(cx, desc, fallback)),
-                ),
-        );
+        let current = super::super::home::background_mode(&data.poster.home_background_mode);
+        p = p.child(titled(hero_title).child(group(a).child(backgrounds(
+            "home-background",
+            "settings_homescreen_background_mode_description",
+            current,
+            a,
+            cx,
+            |mode, v, cx| v.apply_poster_style(Edit::HomeBackground(mode), cx),
+        ))));
     }
-    surface = surface
-        .child(divider())
-        .child(switch(
+    let switch = |id: &'static str, title: &str, about: &str, on: bool, change: fn(bool) -> HomeSetting| {
+        Row::switch(id, say(cx, title), say(cx, about), on, move |on, v, cx| {
+            v.home_setting(change(on), cx)
+        })
+    };
+    let rows = vec![
+        switch(
+            "home-hero",
+            "settings_homescreen_show_hero",
+            "settings_homescreen_show_hero_description",
+            settings.hero_enabled,
+            HomeSetting::HeroEnabled,
+        ),
+        switch(
             "home-type",
-            resource(cx, "layout_catalog_type", "Show Catalog Type"),
-            resource(
-                cx,
-                "layout_catalog_type_sub",
-                "Show type suffix next to catalog name (Movie/Series).",
-            ),
+            "layout_catalog_type",
+            "layout_catalog_type_sub",
             settings.show_catalog_type,
             HomeSetting::ShowCatalogType,
-        ))
-        .child(divider())
-        .child(switch(
+        ),
+        switch(
             "home-released",
-            resource(cx, "layout_hide_unreleased", "Hide Unreleased Content"),
-            resource(
-                cx,
-                "layout_hide_unreleased_sub",
-                "Hide movies and shows that haven't been released yet.",
-            ),
+            "layout_hide_unreleased",
+            "layout_hide_unreleased_sub",
             settings.hide_unreleased_content,
             HomeSetting::HideUnreleased,
-        ));
-    col()
-        .gap(px(if wide { 12. } else { 10. }))
+        ),
+    ];
+    p.children(catalogs::counted(a, cx))
+        .child(section(hero_title, rows, a, cx))
+        .children(sources(settings, shown, hero, a, cx))
+        .map(|p| catalogs::listed(p, a, cx))
+}
+
+/// `HeroSourcesDropdown`.
+fn sources(
+    settings: &HomeCatalogSettings,
+    shown: &[Catalog],
+    chosen: &[String],
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Option<Div> {
+    // Two catalogs of one key cannot be told apart, so neither can be a source.
+    let mut counts = std::collections::HashMap::new();
+    for catalog in shown {
+        *counts.entry(service::catalog_key(catalog)).or_insert(0) += 1;
+    }
+    let offered: Vec<_> = shown
+        .iter()
+        .map(|catalog| (service::catalog_key(catalog), catalog))
+        .filter(|(key, _)| !key.starts_with("collection_") && counts[key] == 1)
+        .collect();
+    if !settings.hero_enabled || offered.is_empty() {
+        return None;
+    }
+    let name = |(key, catalog): &(String, &Catalog)| {
+        let own = settings.items.iter().find(|item| item.key == *key);
+        let own = own.map(|item| item.custom_title.trim()).filter(|title| !title.is_empty());
+        match own {
+            Some(own) => own.to_owned(),
+            None => super::super::home::catalog_name(catalog, true, cx),
+        }
+    };
+    let count = |n: usize| Arg::Number(i32::try_from(n).unwrap_or(i32::MAX));
+    let picked: Vec<_> = offered.iter().filter(|(key, _)| chosen.contains(key)).collect();
+    let names: Vec<_> = picked.iter().map(|entry| name(entry)).collect();
+    let names = if names.is_empty() {
+        say(cx, "settings_homescreen_no_sources_selected").to_owned()
+    } else {
+        names.join(", ")
+    };
+    let selected = fill(
+        cx,
+        "settings_homescreen_selected_count",
+        &[count(picked.len()), count(LIMIT)],
+    );
+    let open = a.native_settings.hero_sources_expanded;
+    let toggle = |v: &mut Player, cx: &mut Context<Player>| {
+        let open = &mut v.app().native_settings.hero_sources_expanded;
+        *open = !*open;
+        cx.notify();
+    };
+    let head = div()
+        .id("home-hero-sources")
+        .role(Role::Button)
+        .aria_label(selected.clone())
+        .aria_description(names.clone())
+        .aria_expanded(open)
         .w_full()
+        .px(px(14.))
+        .py(px(12.))
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap(px(12.))
+        .rounded(px(22.))
+        .border_2()
+        .border_color(rgba(0))
+        .tab_index(0)
+        .cursor_pointer()
+        .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
+        .on_click(cx.listener(move |v, _, _, cx| toggle(v, cx)))
+        .on_key_down(cx.listener(move |v, event: &KeyDownEvent, _, cx| {
+            if activate_key(event) {
+                cx.stop_propagation();
+                toggle(v, cx);
+            }
+        }))
         .child(
             div()
-                .px(px(24.))
-                .text_size(px(14.))
-                .line_height(px(16.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(muted)
-                .when(rtl, |r| r.text_align(gpui::TextAlign::Right))
-                .child(resource(cx, "settings_homescreen_section_hero", "Home Layout").to_uppercase()),
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(words(15., 22.).font_weight(FontWeight::MEDIUM).child(selected))
+                .child(words(12., 16.).text_color(rgb(dialog::MUTED)).child(names)),
         )
-        .child(surface)
+        .child(
+            svg()
+                .path(if open {
+                    "hero-source-up"
+                } else {
+                    "hero-source-down"
+                })
+                .flex_none()
+                .size(px(24.))
+                .text_color(rgb(dialog::MUTED)),
+        );
+    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+    let head = head.relative().child(pieces::marked("hero-source-expander".into()));
+    let full = picked.len() >= LIMIT;
+    let row = |entry: &(String, &Catalog)| {
+        let (key, catalog) = entry;
+        let on = chosen.contains(key);
+        let addon = &catalog.manifest.name;
+        let about = if full && !on {
+            let limit = [Arg::Text(addon), count(LIMIT)];
+            fill(cx, "settings_homescreen_limit_reached", &limit)
+        } else {
+            addon.clone()
+        };
+        let source = key.clone();
+        let change = move |on: bool, v: &mut Player, cx: &mut Context<Player>| {
+            v.home_setting(HomeSetting::HeroSource(source.clone(), on), cx)
+        };
+        Row::switch(format!("hero-source:{key}"), name(entry), about, on, change).enabled(on || !full)
+    };
+    let body = open.then(|| card(offered.iter().map(row).collect(), a, cx).border_0());
+    let list = group(a)
+        .child(head)
+        .when(open, |s| s.child(divider()))
+        .children(body);
+    Some(titled(say(cx, "settings_homescreen_section_hero_sources")).child(list))
 }

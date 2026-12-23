@@ -1,10 +1,9 @@
 //! MainTabsDestination/AppShellComponents (0.1.44-beta). A detail route covers the rail.
 //! The adaptive rail overlays content when hovered; it does not push a mounted grid sideways.
-use super::view::{button, col, heading};
 use super::*;
 use crate::services::Appearance;
 use gpui::{AnimationExt, Div, FontWeight, Role, Stateful, div, px, rgb, svg};
-use nuvio_core::settings::{DesktopNavigationLayout, NavBarStyle};
+use nuvio_core::settings::NavBarStyle;
 // Use the original release's default palette instead of substituting a similar-looking tint.
 pub(super) fn palette() -> &'static nuvio_core::theme::ThemePalette {
     static WHITE: std::sync::OnceLock<nuvio_core::theme::ThemePalette> = std::sync::OnceLock::new();
@@ -352,74 +351,6 @@ pub(super) fn page_header(title: Option<String>, a: &Desktop, pad: f32, cx: &Con
         )
 }
 
-pub(super) fn appearance(a: &Desktop, cx: &Context<Player>) -> Div {
-    let mut p = col()
-        .child(heading(crate::locale::tr(
-            cx,
-            "settings_appearance_title",
-            "Appearance",
-        )))
-        .child(button(
-            "app-language",
-            crate::locale::tr(cx, "settings_appearance_app_language", "App language"),
-            cx,
-            |v, cx| v.open_setting("App language", cx),
-        ))
-        .child(button(
-            "poster-style",
-            crate::locale::tr(cx, "compose_settings_page_hover_preview", "Hover preview"),
-            cx,
-            |v, cx| v.open_setting("Hover preview", cx),
-        ))
-        .child(button(
-            "poster-customization",
-            crate::locale::tr(
-                cx,
-                "compose_settings_page_poster_customization",
-                "Poster customization",
-            ),
-            cx,
-            |v, cx| v.open_setting("Poster customization", cx),
-        ))
-        .child(super::settings::theme_picker(a, cx))
-        .child("Navigation layout");
-    for (i, layout) in DesktopNavigationLayout::ALL.into_iter().enumerate() {
-        p = p.child(button(
-            ("layout", i),
-            format!(
-                "{}{}",
-                if a.appearance.layout == layout { "✓ " } else { "" },
-                layout.label()
-            ),
-            cx,
-            move |v, cx| v.set_appearance("desktop_navigation_layout", layout.name(), cx),
-        ))
-    }
-    p = p.child("Navigation style");
-    for (i, style) in NavBarStyle::DESKTOP.into_iter().enumerate() {
-        p = p.child(button(
-            ("nav-style", i),
-            format!(
-                "{}{}",
-                if a.appearance.style == style { "✓ " } else { "" },
-                style.label()
-            ),
-            cx,
-            move |v, cx| v.set_appearance("nav_bar_style", style.key(), cx),
-        ))
-    }
-    let on = a.appearance.amoled;
-    p.child(button(
-        "amoled",
-        if on {
-            "AMOLED black: On"
-        } else {
-            "AMOLED black: Off"
-        },
-        cx,
-        move |v, cx| v.set_appearance("theme.amoled", if on { "false" } else { "true" }, cx),
-    ))
-}
 impl Player {
     pub(super) fn set_appearance(&mut self, key: &'static str, val: &'static str, cx: &mut Context<Self>) {
         let Some(d) = self.app().data.clone() else { return };

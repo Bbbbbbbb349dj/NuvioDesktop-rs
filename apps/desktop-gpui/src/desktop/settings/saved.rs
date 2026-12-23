@@ -68,6 +68,23 @@ impl Player {
         .detach();
     }
 
+    /// Saves settings that the open page does not show from its values.
+    pub(super) fn save_unread_settings(&mut self, writes: Vec<Write>, cx: &mut Context<Self>) {
+        let a = self.app();
+        let Some(data) = a.data.clone() else { return };
+        let saving = a.after_saving(move || data.write_settings(&writes));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Err(error)) = saving.await {
+                let _ = this.update(cx, |v, cx| {
+                    v.app().notice = Some(error);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Changes saved settings. Without the page's values there is nothing on screen to change.
     pub(super) fn save_settings(&mut self, writes: Vec<Write>, cx: &mut Context<Self>) {
         let a = self.app();

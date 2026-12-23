@@ -84,7 +84,7 @@ impl Player {
     pub(crate) fn reset_auto_next(&mut self) {
         if let Some(a) = self.desktop.as_mut() {
             a.playback_navigation.next = Default::default();
-            a.playback_navigation.intro_lookup.clear();
+            a.playback_navigation.segments = Default::default();
         }
     }
     pub(super) fn reset_binge_run(&mut self) {
@@ -161,7 +161,7 @@ impl Player {
 
     /// The card's effect, on each update of the player.
     pub(crate) fn update_auto_next(&mut self, cx: &mut Context<Self>) {
-        self.update_introdb(cx);
+        self.skip_chosen_segments(cx);
         let Some(a) = self.desktop.as_ref().filter(|a| a.active.is_some()) else {
             return;
         };

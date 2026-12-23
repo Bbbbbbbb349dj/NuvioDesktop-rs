@@ -202,10 +202,8 @@ impl EntityInputHandler for Player {
         if let Some(a) = self.desktop.as_mut() {
             let committed = a.fields.marked.take().is_some();
             let field = a.fields.focus;
-            if committed && field == Some(Field::Search) {
-                self.on_query_edit(cx)
-            } else if committed && field == Some(Field::HomeDisplayName) {
-                self.catalog_name_edited(cx)
+            if let Some(field) = field.filter(|_| committed) {
+                self.text_edited(field, cx);
             }
             cx.notify();
         }
@@ -223,11 +221,7 @@ impl EntityInputHandler for Player {
             let previous_auth_epoch = a.fields.auth_edit_epoch.snapshot();
             a.fields.edit(f, r, s, None);
             a.clear_auth_error_after_edit(previous_auth_epoch);
-            if f == Field::Search {
-                self.on_query_edit(cx)
-            } else if f == Field::HomeDisplayName {
-                self.catalog_name_edited(cx)
-            }
+            self.text_edited(f, cx);
             cx.notify()
         }
     }

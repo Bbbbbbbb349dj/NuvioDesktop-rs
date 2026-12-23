@@ -8,7 +8,7 @@ use crate::services::{
     Catalog,
     setting_values::Values,
     settings::{
-        self as service, HomeSetting, StreamAppearance, StreamAppearanceChange, StreamBadgePlacement,
+        self as service, HomeSetting, StreamAppearance, StreamBadgePlacement,
     },
     stream_policy::{Mode as SourceMode, Scope as SourceScope},
 };
@@ -20,20 +20,31 @@ use std::cell::OnceCell;
 
 #[path = "attributions.rs"]
 mod attributions;
+mod badges;
 mod captions;
+#[path = "poster_style.rs"]
+pub(super) mod cards;
 mod catalogs;
 pub(super) mod controls;
+#[path = "home_layout.rs"]
+mod home_layout;
 mod labels;
+mod look;
 #[path = "membership.rs"]
 mod membership;
+mod menus;
 #[path = "meta_layout.rs"]
 mod meta_layout;
 mod outside;
+mod pieces;
 mod playback;
 #[path = "release_check.rs"]
 mod release_check;
 mod saved;
+mod search;
+mod system;
 pub(super) mod trackers;
+mod watching;
 
 #[path = "plugin_inventory.rs"]
 mod plugin_inventory;
@@ -47,7 +58,7 @@ pub(super) struct Screen {
     plugin_confirmation: Option<plugin_inventory::Confirmation>,
     pub(super) plugin_preview: plugin_inventory::preview::Ui,
     pub(super) stream_appearance: Option<StreamAppearance>,
-    storage: Option<service::Diagnostics>,
+    watching_cleared: bool,
     discord_allowed: Option<bool>,
     pub(super) trackers: trackers::Ui,
     pub(super) controls: controls::Ui,
@@ -60,6 +71,10 @@ pub(super) struct Screen {
     asking: bool,
     text_error: String,
     lists: playback::Lists,
+    look: look::Ui,
+    cards: cards::Ui,
+    /// Whether series can be shuffled, for the page that says so.
+    shuffles: Option<bool>,
     home: Option<HomeSettingsView>,
     catalogs: Option<crate::services::catalog_settings::Snapshot>,
     catalog_writer: Option<catalogs::WriteLane>,
@@ -135,14 +150,11 @@ fn category_for(name: &str) -> Category {
         | "Hover preview"
         | "Layout"
         | "Home Layout"
-        | "Continue Watching"
-        | "Custom color"
-        | "App language" => Category::Look,
+        | "Continue Watching" => Category::Look,
         "Integrations" | "Tracking" | "Plugins" | "TMDB" | "Metadata" | "Usenet" | "Usenet sorting"
         | "Usenet statistics" | "Usenet diagnostics" | "Debrid" => Category::Services,
         "About"
         | "Advanced"
-        | "Notifications"
         | "Gamepad"
         | "Licenses & attributions"
         | "Supporters & contributors" => Category::System,
@@ -320,7 +332,7 @@ pub(super) fn layout(content: Div, a: &Desktop, available_width: f32, cx: &Conte
         _ => format!("settings-scroll-{}", selected.label()),
     };
     // Catalogs scrolls its own pane while a row is dragged.
-    let scroll = if matches!(&a.page, Page::Setting(name) if name == catalogs::ROUTE) {
+    let scroll = if matches!(&a.page, Page::Setting(name) if catalogs::on(name)) {
         a.native_settings.catalog_scroll.clone()
     } else {
         a.panes.handle(&scroll_id)
@@ -353,7 +365,7 @@ pub(super) fn layout(content: Div, a: &Desktop, available_width: f32, cx: &Conte
             ))
         })
         .child(content);
-    let pane = if matches!(&a.page, Page::Setting(name) if name == catalogs::ROUTE) {
+    let pane = if matches!(&a.page, Page::Setting(name) if catalogs::on(name)) {
         catalogs::drag_scroll_pane(pane, a, cx)
     } else {
         pane
@@ -474,14 +486,8 @@ fn screen_heading(name: &str, a: &Desktop, cx: &Context<Player>) -> Div {
     if !a.back.is_empty() || matches!(a.page, Page::Section(Section::Addons)) {
         title = title.child(back_button(cx))
     }
-    title.child(
-        div()
-            .text_size(px(if matches!(a.page, Page::Section(Section::Addons)) {
-                26.
-            } else {
-                27.
-            }))
-            .line_height(px(33.))
+    title.gap(px(12.)).child(
+        dialog::words(26., 30.)
             .font_weight(FontWeight::SEMIBOLD)
             .child(name.to_owned()),
     )
@@ -496,13 +502,14 @@ pub(super) fn handles(page: &str) -> bool {
         page,
         "Account"
             | "Home Layout"
+            | "Poster customization"
+            | "Hover preview"
             | catalogs::ROUTE
             | "Detail Page"
-            | "Gamepad"
             | "Continue Watching"
             | "Layout"
             | "Streams"
-            | "Custom color"
+            | "Appearance"
             | "P2P streaming"
             | "Usenet"
             | "Usenet sorting"
@@ -530,7 +537,7 @@ pub(super) fn handles(page: &str) -> bool {
     )
 }
 
-type HomeSettingsView = (HomeCatalogSettings, Vec<Catalog>, bool, Vec<String>);
+type HomeSettingsView = (HomeCatalogSettings, Vec<Catalog>, Vec<String>);
 fn load_home(data: &Data) -> Result<HomeSettingsView> {
     let settings = data.native_home_settings()?;
     let mut catalogs: Vec<_> = data
@@ -540,14 +547,20 @@ fn load_home(data: &Data) -> Result<HomeSettingsView> {
         .collect();
     let hero = data.native_home_hero_sources(&catalogs)?;
     service::order_catalogs(&settings, &mut catalogs);
-    Ok((settings, catalogs, data.home_trailer_links()?, hero))
+    Ok((settings, catalogs, hero))
+}
+
+/// Who is signed in, and whether the last profile opens by itself.
+async fn remembered_profile(accounts: &Accounts) -> Result<(User, bool)> {
+    let user = accounts.current_user().await.ok_or("Sign in again.")?;
+    let profiles = accounts
+        .profile_state()
+        .await
+        .map_err(|_| "Could not load your profile preferences.")?;
+    Ok((user, profiles.remember_last_profile_enabled))
 }
 
 pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> bool {
-    if page == "Notifications" {
-        view.open_notifications(cx);
-        return true;
-    }
     if !handles(page) {
         return false;
     }
@@ -563,25 +576,16 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
                 v.app().native_settings.installed_plugins = Some(state);
             });
         }
+        "Content discovery" => playback::load(view, cx),
         page if playback::is(page) => playback::load(view, cx),
-        "Streams" => {
-            a.native_settings.stream_appearance = None;
-            view.job(async move { data.stream_appearance() }, cx, |v, prefs, _| {
-                v.app().native_settings.stream_appearance = Some(prefs);
-            });
-        }
-        "Custom color" => {
-            *a.fields.get_mut(Field::ThemeColor) =
-                nuvio_core::theme::format_hex_color(data.theme.custom_color());
-            a.fields.focus_on(Field::ThemeColor);
-            cx.notify();
-        }
+        "Streams" => badges::load(view, cx),
         catalogs::ROUTE => catalogs::load(view, cx),
         "Home Layout" => {
             a.native_settings.home = None;
             a.native_settings.hero_sources_expanded = false;
-            view.job(async move { load_home(&data) }, cx, |v, p, _| {
-                v.app().native_settings.home = Some(p)
+            view.job(async move { load_home(&data) }, cx, |v, p, cx| {
+                v.app().native_settings.home = Some(p);
+                catalogs::load(v, cx);
             });
         }
         "Continue Watching" => {
@@ -591,16 +595,28 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
             });
         }
         "Tracking" => view.load_trackers(cx),
+        "Detail Page" => {
+            view.job(async move { Ok(data.offers_shuffle()) }, cx, |v, offers, _| {
+                v.app().native_settings.shuffles = Some(offers)
+            });
+        }
         "Advanced" => {
-            a.native_settings.storage = None;
+            a.native_settings.watching_cleared = false;
             a.native_settings.discord_allowed = None;
             view.job(
-                async move { Ok((data.native_diagnostics().ok(), super::discord::allowed(&data)?)) },
+                async move {
+                    // Without an account no profile is remembered, and the rest is still there.
+                    let account = match host {
+                        Some(Host::Cloud(accounts)) => remembered_profile(&accounts).await.ok(),
+                        _ => None,
+                    };
+                    Ok((account, super::discord::allowed(&data)?))
+                },
                 cx,
-                |v, (stats, allowed), _| {
-                    let preferences = &mut v.app().native_settings;
-                    preferences.storage = stats;
-                    preferences.discord_allowed = Some(allowed);
+                |v, (account, allowed), _| {
+                    let ui = &mut v.app().native_settings;
+                    ui.account = account;
+                    ui.discord_allowed = Some(allowed);
                 },
             );
         }
@@ -608,14 +624,7 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
             a.native_settings.account = None;
             if let Some(Host::Cloud(accounts)) = host {
                 view.job(
-                    async move {
-                        let user = accounts.current_user().await.ok_or("Sign in again.")?;
-                        let profiles = accounts
-                            .profile_state()
-                            .await
-                            .map_err(|_| "Could not load your profile preferences.")?;
-                        Ok((user, profiles.remember_last_profile_enabled))
-                    },
+                    async move { remembered_profile(&accounts).await },
                     cx,
                     |v, p, _| v.app().native_settings.account = Some(p),
                 )
@@ -638,13 +647,9 @@ pub(super) fn reread(view: &mut Player, page: &str, cx: &mut Context<Player>) {
     let shown = page.to_owned();
     let here = move |page: &Page| matches!(page, Page::Setting(open) if *open == shown);
     match page {
+        "Content discovery" => playback::load(view, cx),
         page if playback::is(page) => playback::load(view, cx),
-        "Streams" => view.read_for_page(
-            here,
-            Data::stream_appearance,
-            |v, p, _| v.app().native_settings.stream_appearance = Some(p),
-            cx,
-        ),
+        "Streams" => badges::load(view, cx),
         "Continue Watching" => view.read_for_page(
             here,
             Data::continue_preferences,
@@ -663,43 +668,6 @@ pub(super) fn reread(view: &mut Player, page: &str, cx: &mut Context<Player>) {
 }
 
 impl Player {
-    fn change_stream_appearance(&mut self, change: StreamAppearanceChange, cx: &mut Context<Self>) {
-        if self.app().loading {
-            return;
-        }
-        let Some(data) = self.app().data.clone() else {
-            return;
-        };
-        self.job(
-            async move { data.set_stream_appearance(change) },
-            cx,
-            |v, prefs, _| {
-                v.app().native_settings.stream_appearance = Some(prefs);
-            },
-        );
-    }
-
-    fn home_trailers(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.app().loading {
-            return;
-        }
-        let Some(d) = self.app().data.clone() else { return };
-        self.job(
-            async move { d.set_home_trailer_links(enabled) },
-            cx,
-            |v, enabled, cx| {
-                let app = v.app();
-                if let Some((_, _, trailers, _)) = &mut app.native_settings.home {
-                    *trailers = enabled;
-                }
-                app.home.trailers = enabled;
-                if !enabled {
-                    v.end_home_preview(cx);
-                }
-            },
-        )
-    }
-
     // Enter submits the current committed draft. Catalog title changes also persist
     // directly as the person types; no additional Save action is required.
     pub(super) fn save_home_display_name(&mut self, cx: &mut Context<Self>) {
@@ -778,21 +746,6 @@ impl Player {
                 v.app().native_settings.discord_allowed = Some(saved);
             },
         );
-    }
-
-    fn trim_settings_artwork(&mut self, cx: &mut Context<Self>) {
-        if self.app().loading {
-            return;
-        }
-        let Some(data) = self.app().data.clone() else {
-            return;
-        };
-        self.job(async move { data.trim_artwork_cache() }, cx, |v, stats, cx| {
-            let a = v.app();
-            a.artwork.clear(cx);
-            a.native_settings.storage = Some(stats);
-            a.notice = Some("Artwork cache trimmed to its normal storage budget.".into());
-        });
     }
 }
 
@@ -886,482 +839,9 @@ pub(super) fn settings_row(
     );
     button
 }
-fn link(
-    id: impl Into<ElementId>,
-    page: &'static str,
-    desc: &'static str,
-    cx: &Context<Player>,
-) -> Stateful<Div> {
-    settings_row(
-        id,
-        labels::page(cx, page),
-        labels::description(cx, page, desc),
-        "›",
-        cx,
-        move |v, cx| v.open_setting(page, cx),
-    )
-}
-fn toggle(
-    id: &'static str,
-    title: &'static str,
-    desc: &'static str,
-    on: bool,
-    cx: &Context<Player>,
-    change: impl Fn(bool, &mut Player, &mut Context<Player>) + 'static,
-) -> Stateful<Div> {
-    settings_row(
-        id,
-        title,
-        desc,
-        if on {
-            crate::locale::tr(cx, "compose_action_on", "On")
-        } else {
-            crate::locale::tr(cx, "compose_action_off", "Off")
-        },
-        cx,
-        move |v, cx| change(!on, v, cx),
-    )
-    .role(Role::Switch)
-    .aria_toggled(if on {
-        gpui::Toggled::True
-    } else {
-        gpui::Toggled::False
-    })
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Target {
-    Page(&'static str),
-    Addons,
-    Collections,
-    WatchParty,
-}
-impl Target {
-    fn open(self, v: &mut Player, cx: &mut Context<Player>) {
-        match self {
-            Self::Page(p) => v.open_setting(p, cx),
-            Self::Addons => v.section(Section::Addons, cx),
-            Self::Collections => v.open_collections(cx),
-            Self::WatchParty => v.open_party(None, cx),
-        }
-    }
-}
-#[derive(Clone, Copy)]
-struct SettingsHit {
-    label: &'static str,
-    desc: &'static str,
-    target: Target,
-    account_only: bool,
-}
-impl SettingsHit {
-    const fn page(name: &'static str, desc: &'static str) -> Self {
-        Self {
-            label: name,
-            desc,
-            target: Target::Page(name),
-            account_only: false,
-        }
-    }
-}
-const SEARCH_INDEX: &[SettingsHit] = &[
-    SettingsHit::page("Gamepad", "Optional foreground-only physical controller input"),
-    SettingsHit::page("Account", "Sign out, remember your profile, or sync your library"),
-    SettingsHit::page("Hover preview", "Poster preview and opening delay"),
-    SettingsHit::page(
-        "Poster customization",
-        "Poster width, landscape, labels and corner radius",
-    ),
-    SettingsHit::page("Appearance", "AMOLED, navigation layout and navigation style"),
-    SettingsHit::page("Home Layout", "Hero artwork, previews and layout"),
-    SettingsHit::page(catalogs::ROUTE, "Home catalogs, collection order, visibility and names"),
-    SettingsHit::page(
-        "Continue Watching",
-        "Card style, thumbnails, spoilers, and what opens on click",
-    ),
-    SettingsHit::page("Custom color", "Custom accent color for the current profile"),
-    SettingsHit::page(
-        "Detail Page",
-        "Background, ratings, episode spoilers and sections",
-    ),
-    SettingsHit::page("Streams", "File-size badges, addon logos and badge position"),
-    SettingsHit::page("Layout", "Home settings and navigation"),
-    SettingsHit::page("P2P streaming", "Optional torrent playback; it connects to peers"),
-    SettingsHit::page("Usenet", "Newznab indexers and private NNTP providers"),
-    SettingsHit::page(
-        "Media servers",
-        "Browse private Jellyfin, Emby and saved Plex libraries",
-    ),
-    SettingsHit::page(
-        "Tracking",
-        "Read-only saved connections for Trakt, Simkl and MDBList",
-    ),
-    SettingsHit::page(
-        "Content discovery",
-        "Manage catalogs, collections, search and addons",
-    ),
-    SettingsHit::page("Search history", "Remember or clear recent searches"),
-    SettingsHit::page(
-        "Playback",
-        "Decoder priority, audio, subtitles and episode controls",
-    ),
-    SettingsHit::page("Player interface", "Loading, pause, chapters and hold to speed"),
-    SettingsHit::page("Video", "Decoder priority and video decoding"),
-    SettingsHit::page("Stream selection", "Manual or automatic source choice and retry"),
-    SettingsHit::page("Audio", "Preferred and secondary audio languages"),
-    SettingsHit::page("Subtitles", "Preferred subtitle language"),
-    SettingsHit::page("Skip segments", "Skip intro and chapters"),
-    SettingsHit::page("Up Next", "Next episode timing, percentage and minutes"),
-    SettingsHit::page("Plugins", "Installed repositories and providers"),
-    SettingsHit::page("Integrations", "Addon management and saved tracking connections"),
-    SettingsHit::page(
-        "Notifications",
-        "In-app episode release alerts and upcoming dates",
-    ),
-    SettingsHit::page("Advanced", "Artwork cache, diagnostics, usage and data"),
-    SettingsHit::page(
-        "Licenses & attributions",
-        "Open source notices, data partners and the full application license",
-    ),
-    SettingsHit::page("About", "Information, version and platform"),
-    SettingsHit {
-        label: "Profiles",
-        desc: "Switch or manage profiles",
-        target: Target::Page("Profiles"),
-        account_only: true,
-    },
-    SettingsHit {
-        label: "Addons",
-        desc: "Install, enable or disable content and stream providers",
-        target: Target::Addons,
-        account_only: false,
-    },
-    SettingsHit {
-        label: "Collections",
-        desc: "Browse saved groups of catalogs",
-        target: Target::Collections,
-        account_only: false,
-    },
-    SettingsHit {
-        label: "Watch party",
-        desc: "Host or join a synchronized watch party",
-        target: Target::WatchParty,
-        account_only: true,
-    },
-];
-fn matching_with(
-    query: &str,
-    cloud: bool,
-    presentation: impl Fn(SettingsHit) -> (&'static str, &'static str),
-) -> Vec<SettingsHit> {
-    let query = query.trim().to_lowercase();
-    if query.is_empty() {
-        return vec![];
-    }
-    let tokens: Vec<_> = query.split_whitespace().collect();
-    let mut ranked: Vec<_> = SEARCH_INDEX
-        .iter()
-        .copied()
-        .filter(|hit| cloud || !hit.account_only)
-        .filter_map(|hit| {
-            let (translated, summary) = presentation(hit);
-            let name = translated.to_lowercase();
-            let canonical = hit.label.to_lowercase();
-            let summary = summary.to_lowercase();
-            let english = hit.desc.to_lowercase();
-            tokens
-                .iter()
-                .all(|word| {
-                    name.contains(word)
-                        || canonical.contains(word)
-                        || summary.contains(word)
-                        || english.contains(word)
-                })
-                .then(|| {
-                    let priority = if name == query {
-                        0
-                    } else if canonical == query {
-                        1
-                    } else if name.starts_with(&query) {
-                        2
-                    } else if canonical.starts_with(&query) {
-                        3
-                    } else if tokens
-                        .iter()
-                        .all(|word| name.contains(word) || canonical.contains(word))
-                    {
-                        4
-                    } else {
-                        5
-                    };
-                    (priority, hit)
-                })
-        })
-        .collect();
-    ranked.sort_by_key(|(priority, _)| *priority);
-    ranked.into_iter().map(|(_, hit)| hit).collect()
-}
-fn matching(query: &str, cloud: bool, cx: &gpui::App) -> Vec<SettingsHit> {
-    matching_with(query, cloud, |hit| {
-        (
-            labels::page(cx, hit.label),
-            labels::description(cx, hit.label, hit.desc),
-        )
-    })
-}
-pub(super) fn submit_search(v: &mut Player, cx: &mut Context<Player>) {
-    let a = v.app();
-    if matches!(a.page, Page::Section(Section::Settings))
-        && let Some(hit) = matching(
-            a.fields.get(Field::SettingsSearch),
-            matches!(a.host, Some(Host::Cloud(_))),
-            cx,
-        )
-        .first()
-    {
-        hit.target.open(v, cx);
-    }
-}
-
-fn root_group(a: &Desktop) -> Div {
-    col()
-        .gap_0()
-        .rounded(px(24.))
-        .overflow_hidden()
-        .bg(rgb(shell::colors(a).background_elevated.to_rgb_u32()))
-}
-fn root_divider(wide: bool) -> Div {
-    div()
-        .h(px(1.))
-        .ml(px(if wide { 78. } else { 66. }))
-        .bg(rgb(0x1f2222))
-}
-
-fn root_row(
-    title: &'static str,
-    desc: &'static str,
-    icon: &'static str,
-    target: Target,
-    wide: bool,
-    cx: &Context<Player>,
-) -> Stateful<Div> {
-    let label = labels::page(cx, title);
-    let desc = labels::description(cx, title, desc);
-    let item = row()
-        .id(title)
-        .role(Role::Button)
-        .aria_label(label)
-        .aria_description(desc)
-        .tab_index(0)
-        .cursor_pointer()
-        .flex_none()
-        .min_h(px(if wide { 74. } else { 68. }))
-        .px(px(if wide { 20. } else { 16. }))
-        .gap(px(if wide { 16. } else { 14. }))
-        .py_2()
-        .w_full()
-        .hover(|r| r.bg(rgb(0x282828)))
-        .focus(|r| r.border_1().border_color(rgb(0xf5f5f5)))
-        .child(
-            div()
-                .size(px(if wide { 42. } else { 36. }))
-                .flex_none()
-                .rounded(px(12.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgb(0x343434))
-                .child(gpui::svg().path(icon).size(px(24.)).text_color(rgb(0xf5f5f5))),
-        )
-        .child(
-            col()
-                .gap_0()
-                .child(div().text_size(px(16.)).line_height(px(21.)).child(label))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .text_color(rgb(0x989d9f))
-                        .child(desc),
-                ),
-        )
-        .on_click(cx.listener(move |v, _, _, cx| target.open(v, cx)))
-        .on_key_down(cx.listener(move |v, event: &KeyDownEvent, _, cx| {
-            if activate_key(event) {
-                cx.stop_propagation();
-                target.open(v, cx);
-            }
-        }));
-    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-    let item = item.relative().child(
-        gpui::canvas(
-            |_, _, _| (),
-            move |bounds, _, _, _| fixture::capture(&label.into(), bounds),
-        )
-        .absolute()
-        .inset_0(),
-    );
-    item
-}
-fn root_group_rows(category: Category, cloud: bool, wide: bool, a: &Desktop, cx: &Context<Player>) -> Div {
-    let g = root_group(a);
-    match category {
-        Category::You => {
-            let mut rows = g.child(root_row(
-                "Account",
-                "Account and sync status",
-                "settings-person",
-                Target::Page("Account"),
-                wide,
-                cx,
-            ));
-            if cloud {
-                rows = rows
-                    .child(root_divider(wide))
-                    .child(root_row(
-                        "Switch Profile",
-                        "Change to a different profile.",
-                        "settings-person",
-                        Target::Page("Profiles"),
-                        wide,
-                        cx,
-                    ))
-                    .child(root_divider(wide))
-                    .child(root_row(
-                        "Watch party",
-                        "Join friends with a party code",
-                        "settings-link",
-                        Target::WatchParty,
-                        wide,
-                        cx,
-                    ));
-            }
-            rows
-        }
-        Category::Look => g
-            .child(root_row(
-                "Appearance",
-                "Appearance and navigation style",
-                "settings-palette",
-                Target::Page("Appearance"),
-                wide,
-                cx,
-            ))
-            .child(root_divider(wide))
-            .child(root_row(
-                "Layout",
-                "Home layout and navigation",
-                "settings-layout",
-                Target::Page("Layout"),
-                wide,
-                cx,
-            )),
-        Category::Watch => g
-            .child(root_row(
-                "Content & Discovery",
-                "Manage addons and discovery sources.",
-                "settings-discover",
-                Target::Page("Content discovery"),
-                wide,
-                cx,
-            ))
-            .child(root_divider(wide))
-            .child(root_row(
-                "Playback",
-                "Decoding, audio, subtitles and episode controls",
-                "settings-play",
-                Target::Page("Playback"),
-                wide,
-                cx,
-            )),
-        Category::Services => g
-            .child(root_row(
-                "Integrations",
-                "Manage installed integrations and content providers",
-                "settings-link",
-                Target::Page("Integrations"),
-                wide,
-                cx,
-            ))
-            .child(root_divider(wide))
-            .child(root_row(
-                "Tracking",
-                "View saved tracking connections",
-                "settings-link",
-                Target::Page("Tracking"),
-                wide,
-                cx,
-            )),
-        Category::System => g
-            .child(root_row(
-                "Notifications",
-                "Episode releases for this profile",
-                "settings-settings",
-                Target::Page("Notifications"),
-                wide,
-                cx,
-            ))
-            .child(root_divider(wide))
-            .child(root_row(
-                "Advanced",
-                "Artwork cache and local data usage",
-                "settings-settings",
-                Target::Page("Advanced"),
-                wide,
-                cx,
-            ))
-            .child(root_divider(wide))
-            .child(root_row(
-                "About",
-                "Version and platform",
-                "settings-person",
-                Target::Page("About"),
-                wide,
-                cx,
-            )),
-    }
-}
-
 pub(super) fn root(a: &Desktop, available_width: f32, cx: &Context<Player>) -> Div {
     let wide = available_width >= 960.;
-    let cloud = matches!(a.host, Some(Host::Cloud(_)));
-    let field = Field::SettingsSearch;
-    let query = a.fields.get(field);
-    let search = super::view::input(
-        field,
-        "settings-search",
-        crate::locale::tr(cx, "settings_search_placeholder", "Search settings..."),
-        a,
-        cx,
-    )
-    .flex_1()
-    .max_w_full()
-    .py(px(15.))
-    .rounded(px(16.))
-    .pl(px(51.))
-    .bg(rgb(shell::colors(a).background_card.to_rgb_u32()))
-    .border_color(rgb(if a.fields.focus == Some(field) {
-        0xf5f5f5
-    } else {
-        0x282828
-    }))
-    .relative()
-    .child(
-        gpui::svg()
-            .path("nav-search")
-            .absolute()
-            .left(px(14.))
-            .top(px(17.))
-            .size(px(22.))
-            .text_color(rgb(0x989d9f)),
-    );
-    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-    let search = search.relative().child(
-        gpui::canvas(
-            |_, _, _| (),
-            |bounds, _, _, _| fixture::capture(&"Search settings".into(), bounds),
-        )
-        .absolute()
-        .inset_0(),
-    );
+    let query = a.fields.get(Field::SettingsSearch);
     let title = if wide && query.trim().is_empty() {
         a.native_settings.category.caption(cx)
     } else {
@@ -1381,115 +861,22 @@ pub(super) fn root(a: &Desktop, available_width: f32, cx: &Context<Player>) -> D
     };
     let mut body = col()
         .gap(px(if wide { 18. } else { 12. }))
-        .child(row().child(search).when(!query.is_empty(), |r| {
-            r.child(button(
-                "settings-search-clear",
-                crate::locale::tr(cx, "action_clear", "Clear"),
-                cx,
-                move |v, cx| {
-                    v.app().fields.get_mut(field).clear();
-                    v.app().fields.focus_on(field);
-                    cx.notify()
-                },
-            ))
-        }));
+        .child(search::field(a, cx));
     if !query.trim().is_empty() {
-        let mut results = section(crate::locale::tr(
-            cx,
-            "settings_search_results_section",
-            "Search results",
-        ));
-        let matches = matching(query, cloud, cx);
-        if matches.is_empty() {
-            results = results.child(muted(crate::locale::tr(
-                cx,
-                "settings_search_empty",
-                "No matching settings.",
-            )))
-        }
-        for (i, hit) in matches.into_iter().enumerate() {
-            results = results.child(settings_row(
-                ("setting-hit", i),
-                labels::page(cx, hit.label),
-                labels::description(cx, hit.label, hit.desc),
-                "›",
-                cx,
-                move |v, cx| hit.target.open(v, cx),
-            ));
-        }
-        body = body.child(results);
+        body = body.child(search::results(query, a, cx));
     } else if wide {
-        body = body.child(root_group_rows(a.native_settings.category, cloud, wide, a, cx));
+        body = body
+            .child(menus::category(a.native_settings.category, a, cx))
+            .child(menus::footer(cx));
     } else {
         for (category, _, _) in CATEGORIES {
-            body = body.child(root_group_rows(category, cloud, wide, a, cx));
+            body = body.child(menus::category(category, a, cx));
         }
+        body = body.child(menus::footer(cx));
     }
     col().w_full().gap(px(18.)).child(head).child(body)
 }
 
-pub(super) fn theme_picker(a: &Desktop, cx: &Context<Player>) -> Div {
-    use nuvio_core::theme::{AppTheme, CustomThemeColors, palette_for};
-    let mut group = section("Theme");
-    let Some(data) = a.data.as_ref() else { return group };
-    let config = &data.theme;
-    let mut chips = row().flex_wrap();
-    for (i, option) in config.options.iter().copied().enumerate() {
-        let t = palette_for(option, &CustomThemeColors::solid(config.custom_color()));
-        let current = option == config.selected;
-        let first = t
-            .accent_gradient
-            .first()
-            .copied()
-            .unwrap_or(t.secondary)
-            .to_rgb_u32();
-        let last = t
-            .accent_gradient
-            .last()
-            .copied()
-            .unwrap_or(t.secondary)
-            .to_rgb_u32();
-        let icon = if current { "✓" } else { " " };
-        let chip = button(("theme-color", i), icon, cx, move |v, cx| {
-            if option == AppTheme::Custom {
-                v.open_setting("Custom color", cx)
-            } else {
-                v.apply_native_theme(option, cx)
-            }
-        })
-        .aria_label(format!("{} theme", option.label()))
-        .w(px(52.))
-        .h(px(48.))
-        .p_0()
-        .bg(gpui::linear_gradient(
-            45.,
-            gpui::linear_color_stop(rgb(first), 0.),
-            gpui::linear_color_stop(rgb(last), 1.),
-        ))
-        .text_color(rgb(t.on_secondary.to_rgb_u32()))
-        .when(current, |c| {
-            c.border_2().border_color(rgb(t.focus_ring.to_rgb_u32()))
-        });
-        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-        let chip = chip.relative().child(
-            gpui::canvas(
-                |_, _, _| (),
-                move |bounds, _, _, _| fixture::capture(&format!("{} theme", option.label()).into(), bounds),
-            )
-            .absolute()
-            .inset_0(),
-        );
-        chips = chips.child(
-            col()
-                .gap_1()
-                .items_center()
-                .child(chip)
-                .child(muted(option.label()).text_xs()),
-        );
-    }
-    group = group.child(chips);
-    group
-}
 impl Player {
     fn apply_native_theme(&mut self, theme: nuvio_core::theme::AppTheme, cx: &mut Context<Self>) {
         if self.app().loading {
@@ -1505,85 +892,28 @@ impl Player {
         })
     }
 }
-pub(super) fn submit_theme_color(v: &mut Player, cx: &mut Context<Player>) {
-    if v.app().loading {
-        return;
-    }
-    let Some(data) = v.app().data.clone() else { return };
-    let color = nuvio_core::theme::parse_hex_color(v.app().fields.get(Field::ThemeColor));
-    let Some(color) = color else {
-        v.app().notice = Some("Enter a six-digit RGB color such as #B75AFF.".into());
-        cx.notify();
-        return;
-    };
-    v.job(
-        async move { data.set_native_custom_theme(color) },
-        cx,
-        move |v, theme, _| {
-            let a = v.app();
-            *a.fields.get_mut(Field::ThemeColor) = nuvio_core::theme::format_hex_color(color);
-            a.fields.focus_on(Field::ThemeColor);
-            if let Some(data) = a.data.as_mut() {
-                data.theme = theme;
-            }
-            a.notice = Some("Custom color applied to this profile.".into());
-        },
-    )
-}
-
 pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context<Player>) -> Div {
     let title = labels::page(cx, page);
     let p = col()
-        .when(page != "Home Layout", |p| p.max_w(px(760.)))
-        .when(page == "Home Layout", |p| p.w_full().min_w_0())
+        .w_full()
+        .min_w_0()
+        .gap(px(18.))
         .child(screen_heading(title, a, cx));
     match page {
-        "Account" => account(p, a, cx),
-        "Home Layout" => home(p, a, available_width >= 960., cx),
+        "Account" => system::account(p, a, cx),
+        "Home Layout" => home_layout::screen(p, a, cx),
+        "Poster customization" => cards::screen(p, a, cx),
+        "Hover preview" => cards::hover(p, a, cx),
         catalogs::ROUTE => catalogs::screen(p, a, cx),
-        "Continue Watching" => continue_preferences(p, a, cx),
+        "Continue Watching" => watching::screen(p, a, cx),
         "Detail Page" => meta_layout::screen(p, a, cx),
-        "Streams" => stream_appearance(p, a, cx),
-        "Layout" => p
-            .child(link(
-                "stream-layout",
-                "Streams",
-                "Badges and addon logos in stream results",
-                cx,
-            ))
-            .child(link(
-                "details-layout",
-                "Detail Page",
-                "Appearance and sections of the title details screen",
-                cx,
-            ))
-            .child(link(
-                "home-screen",
-                "Home Layout",
-                "Adjust featured titles and Home layout",
-                cx,
-            ))
-            .child(link(
-                "layout-navigation",
-                "Appearance",
-                "Choose sidebar or top navigation",
-                cx,
-            )),
-        "Custom color" => {
-            let field = super::view::input(Field::ThemeColor, "custom-hex", "Hex color", a, cx);
-            #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-            let field = field.relative().child(
-                gpui::canvas(
-                    |_, _, _| (),
-                    |bounds, _, _, _| fixture::capture(&"Hex color".into(), bounds),
-                )
-                .absolute()
-                .inset_0(),
-            );
-            p.child(muted("Set a solid accent color for this profile."))
-                .child(field)
-                .child(button("apply-theme-color", "Apply", cx, submit_theme_color))
+        "Streams" => badges::screen(p, a, cx),
+        "Appearance" => {
+            // The pane without the categories beside it and its padding.
+            let around = if available_width >= 960. { 360. } else { 32. };
+            look::screen(p, a, available_width - around, cx)
         }
+        "Layout" => menus::layout(p, a, cx),
         "Usenet" => p.child(super::usenet::render(a, cx)),
         "Usenet sorting" => p.child(super::usenet::render_sorting(a, cx)),
         "Usenet statistics" => p.child(super::usenet::render_statistics(a, cx)),
@@ -1591,788 +921,19 @@ pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context
         "Media servers" => p.child(super::media_servers::render(a, cx)),
         "Tracking" => trackers::screen(p, a, cx),
 
-        "Content discovery" => p
-            .child(link(
-                "content-media-servers",
-                "Media servers",
-                "Browse Jellyfin, Emby and saved Plex",
-                cx,
-            ))
-            .child(link(
-                "home-catalogs",
-                catalogs::ROUTE,
-                "Catalogs enabled on Home",
-                cx,
-            ))
-            .child(link(
-                "recent-searches",
-                "Search history",
-                "Manage recent searches",
-                cx,
-            ))
-            .child(settings_row(
-                "content-collections",
-                "Collections",
-                "Browse catalogs grouped into collections",
-                "›",
-                cx,
-                |v, cx| v.open_collections(cx),
-            ))
-            .child(settings_row(
-                "content-addons",
-                "Addons",
-                "Content and stream providers",
-                "›",
-                cx,
-                |v, cx| v.section(Section::Addons, cx),
-            )),
-        "Gamepad" => {
-            if !super::controller::SUPPORTED {
-                return p.child(muted("Physical gamepad input is not implemented on this platform. Keyboard directional navigation is still available."));
-            }
-            let enabled = a.data.as_ref().is_some_and(|d| d.controller_enabled);
-            p.child(muted("Off by default. Enabling this profile allows Nuvio to read supported connected controllers. Only the active main window responds; Nuvio does not grab input or send system-wide keystrokes."))
-                .child(toggle("gpui-gamepad",crate::locale::tr(cx,"settings_advanced_controller_input","Controller Input"),crate::locale::tr(cx,"settings_advanced_controller_input_description","Use a gamepad to navigate and control playback."),enabled,cx,|enable,v,cx|{
-                    if v.app().loading {return}
-                    let Some(data)=v.app().data.clone()else{return};
-                    if !enable {
-                        let a=v.app();
-                        a.controller=None;
-                        if let Some(data)=a.data.as_mut(){data.controller_enabled=false}
-                    }
-                    v.job(async move {data.set_controller_enabled(enable)},cx,|v,enabled,_|{
-                        let a=v.app();
-                        if let Some(data)=a.data.as_mut(){data.controller_enabled=enabled}
-                        if !enabled{a.controller=None;}
-                    });
-                }))
-        }
+        "Content discovery" => menus::discovery(p, a, cx),
         "Playback" => p.child(playback::root(a, cx)),
         page if playback::is(page) => playback::screen(page, p, a, cx),
-        "Advanced" => advanced(p, a, cx),
+        "Advanced" => system::advanced(p, a, cx),
         "Plugins" => plugin_inventory::screen(p, a, cx),
         plugin_inventory::preview::ROUTE => plugin_inventory::preview::screen(p, a, cx),
-        "Integrations" => integrations(p, a, cx),
-        "About" => release_check::about(p, cx)
-            .child(link(
-                "open-supporters",
-                "Supporters & contributors",
-                "Membership status and profile personalization",
-                cx,
-            ))
-            .child(link(
-                "open-licenses",
-                "Licenses & attributions",
-                "Application, service and playback notices",
-                cx,
-            )),
+        "Integrations" => menus::integrations(p, a, cx),
+        "About" => menus::about(p, a, cx),
         "Supporters & contributors" => membership::view(p, a, cx),
         "Licenses & attributions" => attributions::screen(p, a, cx),
 
         _ => p,
     }
-}
-
-fn account(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    if !matches!(a.host, Some(Host::Cloud(_))) {
-        return p
-            .child(muted(
-                "This installation uses local storage. Account sign-in and cloud sync are not configured.",
-            ))
-            .child(settings_row(
-                "edit-local-profile",
-                "Edit profile",
-                "Name and avatar color on this device",
-                "›",
-                cx,
-                |v, cx| v.profile_editor(false, cx),
-            ));
-    }
-    let Some((user, remember)) = a.native_settings.account.as_ref() else {
-        return p;
-    };
-    p = p
-        .child(muted(if user.is_anonymous {
-            "Guest profile".to_owned()
-        } else {
-            user.email.clone().unwrap_or_else(|| "Signed in".into())
-        }))
-        .child(link("account-profiles", "Profiles", "Choose a profile", cx))
-        .child(settings_row(
-            "edit-profile",
-            "Edit profile",
-            "Name, avatar color and addon inheritance",
-            "›",
-            cx,
-            |v, cx| v.profile_editor(false, cx),
-        ));
-    let owner = user.clone();
-    p = p.child(toggle(
-        "remember-profile",
-        "Remember last profile",
-        "Auto-select the last profile when the app opens",
-        *remember,
-        cx,
-        move |on, v, cx| v.remember_profile(owner.clone(), on, cx),
-    ));
-    if user.is_anonymous {
-        p = p.child(muted("Guest profiles are stored on this device only."));
-    }
-    p.child(settings_row(
-        "sign-out",
-        "Sign out",
-        "Return to the sign-in screen",
-        "›",
-        cx,
-        |v, cx| {
-            v.app().navigate(Page::ConfirmLogout, true);
-            cx.notify();
-        },
-    ))
-}
-
-fn continue_preferences(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    use crate::services::continue_watching::Setting;
-    use nuvio_trackers::preferences::{ClickAction, SectionStyle, SortMode};
-    let Some(prefs) = &a.native_settings.continue_prefs else {
-        return p;
-    };
-    for (id, name, desc, value, make) in [
-        (
-            "cw-visible",
-            "Show Continue Watching",
-            "Display the shelf in Home",
-            prefs.is_visible,
-            Setting::Visible as fn(bool) -> Setting,
-        ),
-        (
-            "cw-thumbnails",
-            "Episode thumbnails",
-            "Use an episode’s own artwork when available",
-            prefs.use_episode_thumbnails,
-            Setting::Thumbnails,
-        ),
-        (
-            "cw-spoilers",
-            "Hide spoiler images",
-            "Use series artwork for unwatched episodes",
-            prefs.blur_next_up,
-            Setting::Spoilers,
-        ),
-        (
-            "cw-unaired",
-            "Show unaired episodes",
-            "Include upcoming episodes from the saved Next Up cache",
-            prefs.show_unaired_next_up,
-            Setting::Unaired,
-        ),
-        (
-            "cw-furthest",
-            "Next up from furthest episode",
-            "Prefer the furthest episode you completed",
-            prefs.up_next_from_furthest_episode,
-            Setting::Furthest,
-        ),
-    ] {
-        p = p.child(toggle(id, name, desc, value, cx, move |on, v, cx| {
-            update_continue(v, make(on), cx)
-        }));
-    }
-    let (style, next_style) = match prefs.style {
-        SectionStyle::Card => ("Card", SectionStyle::Wide),
-        SectionStyle::Wide => ("Wide", SectionStyle::Poster),
-        SectionStyle::Poster => ("Poster", SectionStyle::Card),
-    };
-    let (sort, next_sort) = match prefs.sort_mode {
-        SortMode::Default => ("Recent first", SortMode::StreamingStyle),
-        SortMode::StreamingStyle => ("Released first", SortMode::SplitUpcoming),
-        SortMode::SplitUpcoming => ("Separate upcoming", SortMode::Default),
-    };
-    let (click, next_click) = match prefs.click_action {
-        ClickAction::Stream => ("Streams", ClickAction::Details),
-        ClickAction::Details => ("Details", ClickAction::DetailsForUpcoming),
-        ClickAction::DetailsForUpcoming => ("Details for upcoming", ClickAction::Stream),
-    };
-    for (id, label, value, change) in [
-        ("cw-style", "Card style", style, Setting::Style(next_style)),
-        ("cw-sort", "Sort order", sort, Setting::Sort(next_sort)),
-        ("cw-click", "Open on click", click, Setting::Click(next_click)),
-    ] {
-        p = p.child(settings_row(
-            id,
-            label,
-            "Click to change",
-            value,
-            cx,
-            move |v, cx| update_continue(v, change, cx),
-        ));
-    }
-    p.child(
-        section(crate::locale::tr(cx, "settings_continue_watching_section_on_launch", "ON LAUNCH"))
-            .child(toggle(
-                "cw-resume-launch",
-                crate::locale::tr(
-                    cx,
-                    "settings_continue_watching_resume_prompt_title",
-                    "Resume prompt on launch",
-                ),
-                crate::locale::tr(
-                    cx,
-                    "settings_continue_watching_resume_prompt_description",
-                    "Show a popup to continue where you left off when opening the app after leaving from the player.",
-                ),
-                prefs.show_resume_prompt_on_launch,
-                cx,
-                |on, v, cx| update_continue(v, Setting::ResumePrompt(on), cx),
-            )),
-    )
-}
-
-fn update_continue(
-    v: &mut Player,
-    setting: crate::services::continue_watching::Setting,
-    cx: &mut Context<Player>,
-) {
-    if v.app().loading {
-        return;
-    }
-    let Some(data) = v.app().data.clone() else { return };
-    v.job(
-        async move {
-            let prefs = data.set_continue_preference(setting)?;
-            let rows = data.continue_watching(false)?;
-            Ok((prefs, rows))
-        },
-        cx,
-        |v, (prefs, rows), _| {
-            v.app().native_settings.continue_prefs = Some(prefs);
-            v.app().home.continue_rows = rows;
-        },
-    );
-}
-
-fn hero_sources(
-    settings: &HomeCatalogSettings,
-    catalogs: &[Catalog],
-    selected: &[String],
-    a: &Desktop,
-    wide: bool,
-    cx: &Context<Player>,
-) -> Option<Div> {
-    use crate::{
-        locale::tr,
-        locale_format::{Arg, text},
-    };
-    let mut counts = std::collections::BTreeMap::new();
-    for catalog in catalogs {
-        *counts.entry(service::catalog_key(catalog)).or_insert(0_u32) += 1;
-    }
-    let catalogs: Vec<_> = catalogs
-        .iter()
-        .filter(|c| {
-            let key = service::catalog_key(c);
-            !key.starts_with("collection_") && counts[&key] == 1
-        })
-        .collect();
-    if !settings.hero_enabled || catalogs.is_empty() {
-        return None;
-    }
-    let cap = nuvio_core::home_catalog::HERO_SOURCE_SELECTION_LIMIT;
-    let expanded = a.native_settings.hero_sources_expanded;
-    let name = |c: &Catalog| {
-        let key = service::catalog_key(c);
-        if let Some(title) = settings
-            .items
-            .iter()
-            .find(|row| row.key == key)
-            .map(|row| row.custom_title.trim())
-            .filter(|title| !title.is_empty())
-        {
-            return title.to_owned();
-        }
-        if let Some(server) = crate::services::media_servers::home::resumed(c) {
-            return format!("{server} · Continue watching");
-        }
-        let clean = if c.entry.name.trim().is_empty() {
-            c.manifest.name.trim()
-        } else {
-            c.entry.name.trim()
-        };
-        let kind = match c.entry.kind.as_str() {
-            "movie" => tr(cx, "media_movies", "Movies"),
-            "series" => tr(cx, "media_series", "Series"),
-            other => other,
-        };
-        if kind.is_empty() || crate::services::media_servers::home::connection(c).is_some() {
-            clean.into()
-        } else {
-            format!("{clean} - {kind}")
-        }
-    };
-    let active = catalogs
-        .iter()
-        .filter(|c| selected.contains(&service::catalog_key(c)))
-        .map(|c| name(c))
-        .collect::<Vec<_>>();
-    let summary = if active.is_empty() {
-        tr(
-            cx,
-            "settings_homescreen_no_sources_selected",
-            "No hero sources selected",
-        )
-        .to_owned()
-    } else {
-        active.join(", ")
-    };
-    let count = text(
-        cx,
-        "settings_homescreen_selected_count",
-        "%1$d of %2$d selected",
-        &[Arg::Number(active.len() as i32), Arg::Number(cap as i32)],
-    );
-    let rtl = crate::locale::is_rtl(cx);
-    let muted_ink = rgb(nuvio_core::theme::TEXT_MUTED.to_rgb_u32());
-    let primary_ink = rgb(nuvio_core::theme::TEXT_PRIMARY.to_rgb_u32());
-    let palette = shell::colors(a);
-    let border = rgb(0x252525);
-    let flip = |v: &mut Player, cx: &mut Context<Player>| {
-        let settings = &mut v.app().native_settings;
-        settings.hero_sources_expanded = !settings.hero_sources_expanded;
-        cx.notify();
-    };
-    let expander = div()
-        .id("hero-sources")
-        .role(Role::Button)
-        .tab_index(0)
-        .aria_label(count.clone())
-        .aria_description(summary.clone())
-        .aria_expanded(expanded)
-        .cursor_pointer()
-        .focus(|s| s.border_1().border_color(rgb(0xf5f5f5)))
-        .flex()
-        .flex_none()
-        .when(rtl, |s| s.flex_row_reverse().text_align(gpui::TextAlign::Right))
-        .items_start()
-        .justify_between()
-        .w_full()
-        .min_h(px(66.))
-        .px(px(15.))
-        .py(px(12.))
-        .gap_3()
-        .child(
-            col()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
-                .child(
-                    div()
-                        .text_color(primary_ink)
-                        .text_size(px(16.))
-                        .line_height(px(20.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(count),
-                )
-                .child(
-                    div()
-                        .text_color(muted_ink)
-                        // The release and GPUI use different text shapers at fractional size.
-                        // Match the summary advance without changing its 18 px line box.
-                        .text_size(px(13.32))
-                        .line_height(px(18.))
-                        .relative()
-                        .top(px(0.5))
-                        .child(summary),
-                ),
-        )
-        .child(
-            gpui::svg()
-                .flex_none()
-                .size(px(24.))
-                .mt(px(2.))
-                .text_color(muted_ink)
-                .path(if expanded {
-                    "hero-source-up"
-                } else {
-                    "hero-source-down"
-                }),
-        )
-        .on_click(cx.listener(move |v, _, _, cx| flip(v, cx)))
-        .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
-            if activate_key(e) {
-                cx.stop_propagation();
-                flip(v, cx);
-            }
-        }));
-    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-    let expander = expander.relative().child(
-        gpui::canvas(
-            |_, _, _| (),
-            |bounds, _, _, _| {
-                fixture::capture(&"hero-source-expander".into(), bounds);
-            },
-        )
-        .absolute()
-        .inset_0(),
-    );
-    let mut surface = col()
-        .gap_0()
-        .w_full()
-        .rounded(px(24.))
-        .border_1()
-        .border_color(border)
-        .overflow_hidden()
-        .bg(rgb(palette.background_elevated.to_rgb_u32()))
-        .child(expander);
-    if expanded {
-        for catalog in catalogs {
-            let key = service::catalog_key(catalog);
-            let on = selected.contains(&key);
-            let locked = !on && active.len() >= cap;
-            let subtitle = if locked {
-                text(
-                    cx,
-                    "settings_homescreen_limit_reached",
-                    "%1$s • Limit reached (max %2$d)",
-                    &[Arg::Text(&catalog.manifest.name), Arg::Number(cap as i32)],
-                )
-            } else {
-                catalog.manifest.name.clone()
-            };
-            let title = name(catalog);
-            let indent = px(if wide { 77. } else { 65. });
-            let divider = div()
-                .h(px(1.))
-                .bg(border)
-                .flex_none()
-                .when(rtl, |s| s.mr(indent))
-                .when(!rtl, |s| s.ml(indent));
-            let knob = div()
-                .size(px(if on { 24. } else { 16. }))
-                .rounded_full()
-                .bg(if on {
-                    rgb(palette.on_secondary.to_rgb_u32())
-                } else {
-                    muted_ink
-                });
-            let switch = row()
-                .w(px(52.))
-                .h(px(32.))
-                .gap_0()
-                .flex_none()
-                .rounded_full()
-                .when(on != rtl, |s| s.justify_end())
-                .when(on == rtl, |s| s.justify_start())
-                .px(px(if on { 4. } else { 8. }))
-                .bg(if on {
-                    rgb(palette.secondary.to_rgb_u32())
-                } else {
-                    rgb(0x242829)
-                })
-                .when(locked, |s| {
-                    s.bg(gpui::rgba(0)).border_1().border_color(rgb(0x46484a))
-                })
-                .child(if locked { knob.opacity(0.55) } else { knob });
-            let enabled = !locked && !a.loading;
-            let apply = key.clone();
-            let switch_row = row()
-                .id(format!("hero-source:{key}"))
-                .role(Role::Switch)
-                .aria_label(title.clone())
-                .aria_description(subtitle.clone())
-                .aria_toggled(if on {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                })
-                .when(rtl, |s| s.flex_row_reverse().text_align(gpui::TextAlign::Right))
-                .w_full()
-                .flex_none()
-                .min_h(px(if wide { 80. } else { 76. }))
-                .py(px(if wide { 16. } else { 14. }))
-                .px(px(if wide { 19. } else { 15. }))
-                .justify_between()
-                .child(
-                    col()
-                        .min_w_0()
-                        .flex_1()
-                        .gap_1()
-                        .when(locked, |c| c.opacity(0.70))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(primary_ink)
-                                .text_size(px(16.))
-                                .line_height(px(24.))
-                                .relative()
-                                .top(px(2.))
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_color(muted_ink)
-                                .text_size(px(15.))
-                                .line_height(px(20.))
-                                .child(subtitle),
-                        ),
-                )
-                .child(switch)
-                .when(enabled, |r| {
-                    let click = apply.clone();
-                    r.cursor_pointer()
-                        .tab_index(0)
-                        .focus(|s| s.border_1().border_color(rgb(0xf5f5f5)))
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            v.home_setting(HomeSetting::HeroSource(click.clone(), !on), cx)
-                        }))
-                        .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
-                            if activate_key(e) {
-                                cx.stop_propagation();
-                                v.home_setting(HomeSetting::HeroSource(apply.clone(), !on), cx);
-                            }
-                        }))
-                });
-            #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-            let switch_row = switch_row.relative().child(
-                gpui::canvas(
-                    |_, _, _| (),
-                    move |bounds, _, _, _| {
-                        fixture::capture(&format!("hero-source:{key}").into(), bounds);
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            );
-            surface = surface.child(divider).child(switch_row);
-        }
-    }
-    let heading = crate::locale::resource(cx, "settings_homescreen_section_hero_sources", "Hero catalogs");
-    Some(
-        col()
-            .w_full()
-            .gap(px(if wide { 12. } else { 10. }))
-            .child(
-                div()
-                    .px(px(24.))
-                    .text_size(px(14.))
-                    .line_height(px(16.))
-                    .relative()
-                    .top(px(1.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(muted_ink)
-                    .when(rtl, |s| s.text_align(gpui::TextAlign::Right))
-                    .child(heading.to_uppercase()),
-            )
-            .child(surface),
-    )
-}
-
-fn home(mut p: Div, a: &Desktop, wide: bool, cx: &Context<Player>) -> Div {
-    let Some((settings, catalogs, trailers, hero)) = a.native_settings.home.as_ref() else {
-        return p;
-    };
-    p = p
-        .gap(px(18.))
-        .child(super::home_layout::group(a, settings, wide, cx));
-    if let Some(picker) = hero_sources(settings, catalogs, hero, a, wide, cx) {
-        p = p.child(picker);
-    }
-    // Preserve native-only capabilities without mixing them into the release's Home Layout group.
-    p = p
-        .child(toggle(
-            "home-trailers",
-            "Hero trailers",
-            "Play supported trailers muted in the Home banner. Watch pages open only on request.",
-            *trailers,
-            cx,
-            |on, v, cx| v.home_trailers(on, cx),
-        ))
-        .child(link(
-            "home-continue",
-            "Continue Watching",
-            "Cards, progress, and next episodes",
-            cx,
-        ));
-    p
-}
-
-fn stream_appearance(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    let Some(prefs) = a.native_settings.stream_appearance else {
-        return p.child(muted(if a.loading {
-            "Loading stream preferences…"
-        } else {
-            "Stream preferences unavailable."
-        }));
-    };
-    let top = prefs.placement == StreamBadgePlacement::Top;
-    p.child(section("Badges"))
-        .child(toggle(
-            "stream-size-badges",
-            "File-size badges",
-            "Show the size when provided by the source",
-            prefs.sizes,
-            cx,
-            |on, v, cx| v.change_stream_appearance(StreamAppearanceChange::Sizes(on), cx),
-        ))
-        .child(settings_row(
-            "stream-badge-position",
-            "Badge position",
-            "Place badges above or below the stream name",
-            if top { "Top" } else { "Bottom" },
-            cx,
-            move |v, cx| {
-                v.change_stream_appearance(
-                    StreamAppearanceChange::Placement(if top {
-                        StreamBadgePlacement::Bottom
-                    } else {
-                        StreamBadgePlacement::Top
-                    }),
-                    cx,
-                )
-            },
-        ))
-        .child(section("Display"))
-        .child(toggle(
-            "stream-addon-logos",
-            "Addon logo",
-            "Show the source logo when one is available",
-            prefs.logos,
-            cx,
-            |on, v, cx| v.change_stream_appearance(StreamAppearanceChange::Logos(on), cx),
-        ))
-        .child(settings_row(
-            "reset-stream-display",
-            "Reset stream display",
-            "Restore the default badge position, sizes and logos",
-            "",
-            cx,
-            |v, cx| v.change_stream_appearance(StreamAppearanceChange::Reset, cx),
-        ))
-}
-
-fn advanced(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    if matches!(a.host, Some(Host::Cloud(_))) {
-        p = p.child(section("Startup").child(link(
-            "advanced-account",
-            "Account",
-            "Remember the last selected profile",
-            cx,
-        )));
-    }
-    if let Some(enabled) = a.native_settings.discord_allowed {
-        p = p.child(section(crate::locale::tr(cx, "settings_advanced_section_discord", "Discord")).child(toggle(
-            "discord-rich-presence",
-            crate::locale::tr(cx, "settings_advanced_discord_rich_presence", "Discord Rich Presence"),
-            "Share only “Watching a movie” or “Watching a series” with the local Discord app. No title, time, art or browsing activity is shared.",
-            enabled,
-            cx,
-            |on, v, cx| v.set_discord_presence(on, cx),
-        )));
-    }
-    p = p.child(section("Privacy").child(link(
-        "advanced-search",
-        "Search history",
-        "View or clear recent searches",
-        cx,
-    )));
-    p = p.child(
-        section(crate::locale::tr(
-            cx,
-            "settings_advanced_section_controller",
-            "Controller",
-        ))
-        .child(settings_row(
-            "advanced-controller",
-            crate::locale::tr(cx, "settings_advanced_controller_input", "Controller Input"),
-            crate::locale::tr(
-                cx,
-                "settings_advanced_controller_input_description",
-                "Use a gamepad to navigate and control playback.",
-            ),
-            "›",
-            cx,
-            |v, cx| v.open_setting("Gamepad", cx),
-        )),
-    );
-    if let Some(stats) = a.native_settings.storage.as_ref() {
-        let figures = section("Local storage")
-            .child(muted(format!(
-                "{} saved items · {} addons",
-                stats.library, stats.addons
-            )))
-            .child(muted(format!(
-                "{} artwork files · {:.1} MiB on disk",
-                stats.artwork_entries,
-                stats.artwork_bytes as f64 / (1024. * 1024.)
-            )));
-        p = p.child(figures);
-        if let Some(path) = stats.artwork_path.as_ref() {
-            p=p.child(section("Artwork cache").child(muted(path.display().to_string()))
-                .child(settings_row("trim-artwork","Trim artwork cache","Clear artwork from memory and evict old disk entries above its budget. Does not delete watch history or downloads.","›",cx,|v,cx|v.trim_settings_artwork(cx))));
-        }
-    }
-    p
-}
-
-fn integrations(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    p = p.child(link(
-        "playback-usenet",
-        "Usenet",
-        "Configure private providers and Newznab indexers",
-        cx,
-    ));
-    p = p
-        .child(link(
-            "installed-plugins",
-            "Plugins",
-            "Installed repositories and providers",
-            cx,
-        ))
-        .child(settings_row(
-            "manage-integrations",
-            "Addons",
-            "Review, enable or disable installed providers",
-            "›",
-            cx,
-            |v, cx| v.section(Section::Addons, cx),
-        ));
-    if matches!(a.host, Some(Host::Cloud(_))) {
-        p = p.child(settings_row(
-            "watch-party",
-            "Watch Party",
-            "Create or join a synchronized watch party",
-            "›",
-            cx,
-            |v, cx| v.open_party(None, cx),
-        ));
-    }
-    p = p.child(settings_row(
-        "tmdb-metadata",
-        "TMDB enrichment",
-        "People, production metadata and related titles",
-        "›",
-        cx,
-        |v, cx| v.open_metadata_preferences(cx),
-    ));
-    p.child(link(
-        "saved-tracking",
-        "Tracking",
-        "View saved tracking connections and tracking addons",
-        cx,
-    ))
-}
-
-#[cfg(test)]
-#[test]
-fn settings_search_ranks_actual_pages_and_respects_profile_availability() {
-    let matching = |query: &str, cloud: bool| matching_with(query, cloud, |hit| (hit.label, hit.desc));
-    assert_eq!(matching("  AUDIO ", false)[0].target, Target::Page("Audio"));
-    assert_eq!(
-        matching("clear searches", false)[0].target,
-        Target::Page("Search history")
-    );
-    assert!(matching("watch party", false).is_empty());
-    assert_eq!(matching("watch party", true)[0].target, Target::WatchParty);
-    assert!(matching("   ", true).is_empty());
 }
 
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
@@ -2418,7 +979,7 @@ pub(super) mod fixture {
         app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
             .unwrap();
     }
-    fn press(app: &mut HeadlessAppContext, win: WindowHandle<Player>, label: &str) {
+    pub(in crate::desktop) fn press(app: &mut HeadlessAppContext, win: WindowHandle<Player>, label: &str) {
         let viewport = app
             .update_window(win.into(), |_, w, _| w.viewport_size())
             .unwrap();
@@ -2832,9 +1393,8 @@ pub(super) mod fixture {
         app.simulate_window_scale_factor_change(win.into(), 1.0);
         wait(&mut app, win, |a| !a.loading && a.data.is_some());
         update(&mut app, win, |v, cx| v.section(Section::Settings, cx));
-        press(&mut app, win, "Services");
-        press(&mut app, win, "Integrations");
-        wait(&mut app, win, |a| !a.loading);
+        press(&mut app, win, "Watch");
+        press(&mut app, win, "Content & Discovery");
         press(&mut app, win, "Plugins");
         wait(&mut app, win, |a| {
             !a.loading
@@ -2957,16 +1517,17 @@ pub(super) mod fixture {
             .save(scratch.join("settings-dutch-services.png"))
             .unwrap();
 
-        // The text enters through the native field and Enter opens the canonical route, not
-        // a second ad-hoc translated page ID.
+        // The text enters through the native field, and what it finds opens the canonical route,
+        // not a second ad-hoc translated page ID.
         press(&mut app, win, "Search settings");
         draw(&mut app, win);
         app.update_window(win.into(), |_, w, cx| {
-            for key in ["g", "e", "a", "v", "a", "n", "c", "e", "e", "r", "d", "enter"] {
+            for key in ["g", "e", "a", "v", "a", "n", "c", "e", "e", "r", "d"] {
                 w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
             }
         })
         .unwrap();
+        press(&mut app, win, "Geavanceerd");
         wait(&mut app, win, |a| {
             matches!(&a.page,Page::Setting(s) if s=="Advanced") && !a.loading
         });
@@ -2990,7 +1551,7 @@ pub(super) mod fixture {
         );
         press(&mut app, win, "Controller Input");
         wait(&mut app, win, |a| {
-            matches!(&a.page,Page::Setting(s) if s=="Gamepad") && !a.loading
+            matches!(&a.page,Page::Setting(s) if s=="Advanced") && !a.loading
         });
         assert!(!update(&mut app, win, |v, _| v
             .app()
@@ -3081,26 +1642,18 @@ pub(super) mod fixture {
         press(&mut app, win, "Look");
         press(&mut app, win, "Layout");
         press(&mut app, win, "Streams");
-        wait(&mut app, win, |a| {
-            !a.loading && a.native_settings.stream_appearance.is_some()
-        });
-        press(&mut app, win, "File-size badges");
-        wait(&mut app, win, |a| {
-            !a.loading && a.native_settings.stream_appearance.is_some_and(|p| !p.sizes)
-        });
-        press(&mut app, win, "Badge position");
-        wait(&mut app, win, |a| {
-            !a.loading
-                && a.native_settings
-                    .stream_appearance
-                    .is_some_and(|p| p.placement == StreamBadgePlacement::Top)
-        });
-        press(&mut app, win, "Addon logo");
-        wait(&mut app, win, |a| {
-            !a.loading && a.native_settings.stream_appearance.is_some_and(|p| p.logos)
-        });
-        let saved = data.stream_appearance().unwrap();
-        assert!(!saved.sizes && saved.logos && saved.placement == StreamBadgePlacement::Top);
+        let look = |app: &mut HeadlessAppContext, sizes, placement, logos| {
+            press(app, win, "Size badges");
+            press(app, win, "Badge position");
+            press(app, win, if placement == StreamBadgePlacement::Top { "Top" } else { "Bottom" });
+            press(app, win, "Addon logo");
+            wait(app, win, |_| {
+                let saved = data.stream_appearance();
+                saved.sizes == sizes && saved.placement == placement && saved.logos == logos
+            });
+        };
+        wait(&mut app, win, |a| a.setting_values().is_some());
+        look(&mut app, false, StreamBadgePlacement::Top, true);
         draw(&mut app, win);
         app.capture_screenshot(win.into())
             .unwrap()
@@ -3126,6 +1679,7 @@ pub(super) mod fixture {
             ..Default::default()
         };
         let open_streams = |v: &mut Player, _: &mut Context<Player>| {
+            v.app().native_settings.stream_appearance = Some(data.stream_appearance());
             v.app().navigate(
                 Page::Streams {
                     meta: meta.clone(),
@@ -3142,18 +1696,8 @@ pub(super) mod fixture {
             .save(scratch.join("stream-results-customized.png"))
             .unwrap();
         update(&mut app, win, |v, cx| v.open_setting("Streams", cx));
-        wait(&mut app, win, |a| {
-            !a.loading && a.native_settings.stream_appearance.is_some()
-        });
-        press(&mut app, win, "Reset stream display");
-        wait(&mut app, win, |a| {
-            !a.loading
-                && a.native_settings
-                    .stream_appearance
-                    .is_some_and(|p| p.sizes && !p.logos && p.placement == StreamBadgePlacement::Bottom)
-        });
-        let defaults = data.stream_appearance().unwrap();
-        assert!(defaults.sizes && !defaults.logos && defaults.placement == StreamBadgePlacement::Bottom);
+        wait(&mut app, win, |a| a.setting_values().is_some());
+        look(&mut app, true, StreamBadgePlacement::Bottom, false);
         update(&mut app, win, open_streams);
         draw(&mut app, win);
         let reset = app.capture_screenshot(win.into()).unwrap();
@@ -3221,7 +1765,7 @@ pub(super) mod fixture {
             win
         };
         let open_edit = |app: &mut HeadlessAppContext, win| {
-            press(app, win, "Edit profile");
+            press(app, win, "Edit Profile");
             wait(app, win, |a| matches!(a.page, Page::EditProfile(_)) && !a.loading);
         };
         let enter = |app: &mut HeadlessAppContext, win: WindowHandle<Player>, keys: &[&'static str]| {
@@ -3313,38 +1857,12 @@ pub(super) mod fixture {
             assert!(seen["category:Look"].right() < seen["Search settings"].left());
         });
 
-        super::super::language::ARABIC_BUTTON.set(None);
-        update(&mut app, win, |v, cx| v.open_setting("App language", cx));
-        draw(&mut app, win);
-        let point = super::super::language::ARABIC_BUTTON
-            .get()
-            .expect("Arabic option was painted");
-        assert!(point.0 > 0. && point.0 < 1100. && point.1 > 0. && point.1 < 860.);
-        let position = gpui::point(px(point.0), px(point.1));
-        app.update_window(win.into(), |_, w, cx| {
-            w.simulate_mouse_move(position, cx);
-            w.draw(cx).clear(cx);
-            w.dispatch_event(
-                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                    button: gpui::MouseButton::Left,
-                    position,
-                    click_count: 1,
-                    modifiers: Default::default(),
-                    first_mouse: false,
-                }),
-                cx,
-            );
-            w.dispatch_event(
-                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                    button: gpui::MouseButton::Left,
-                    position,
-                    click_count: 1,
-                    modifiers: Default::default(),
-                }),
-                cx,
-            );
-        })
-        .unwrap();
+        update(&mut app, win, |v, cx| v.open_setting("Appearance", cx));
+        press(&mut app, win, "App Language");
+        let arabic = update(&mut app, win, |_, cx| {
+            crate::locale::resource(cx, "lang_arabic", "").to_owned()
+        });
+        press(&mut app, win, &arabic);
         wait(&mut app, win, |a| {
             !a.loading && nuvio_storage::app_language::load(&preferences).as_deref() == Some("ar")
         });
@@ -3987,7 +2505,7 @@ pub(super) mod fixture {
                         && a.native_settings
                             .home
                             .as_ref()
-                            .is_some_and(|p| p.3.len() == count)
+                            .is_some_and(|p| p.2.len() == count)
                 });
             };
             picker(&mut app, win);
@@ -4036,7 +2554,7 @@ pub(super) mod fixture {
                         && a.native_settings
                             .home
                             .as_ref()
-                            .is_some_and(|p| p.3.len() == count)
+                            .is_some_and(|p| p.2.len() == count)
                 });
             }
             selected(&["second", "third"]);
@@ -4342,11 +2860,12 @@ pub(super) mod fixture {
         press(&mut app, win, "Search settings");
         draw(&mut app, win);
         app.update_window(win.into(), |_, w, cx| {
-            for key in ["a", "u", "d", "i", "o", "enter"] {
+            for key in ["a", "u", "d", "i", "o"] {
                 w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
             }
         })
         .unwrap();
+        press(&mut app, win, "Audio");
         wait(&mut app, win, |a| {
             matches!(&a.page,Page::Setting(s) if s=="Audio") && !a.loading
         });
@@ -4370,7 +2889,7 @@ pub(super) mod fixture {
             win,
             |a| matches!(&a.page,Page::Setting(s) if s=="Detail Page"),
         );
-        press(&mut app, win, "Overall ratings");
+        press(&mut app, win, "Overall Ratings");
         wait(&mut app, win, |a| {
             !a.loading
                 && a.data
@@ -4422,11 +2941,8 @@ pub(super) mod fixture {
             nuvio_core::theme::AppTheme::Ocean
         );
         press(&mut app, win, "Custom theme");
-        wait(
-            &mut app,
-            win,
-            |a| matches!(&a.page,Page::Setting(page) if page=="Custom color"),
-        );
+        draw(&mut app, win);
+        assert!(update(&mut app, win, |v, _| v.app().native_settings.controls.modal()));
         press(&mut app, win, "Hex color");
         draw(&mut app, win);
         app.update_window(win.into(), |_, w, cx| {

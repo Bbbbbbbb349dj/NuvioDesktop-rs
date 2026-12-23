@@ -8,7 +8,7 @@ use nuvio_core::{
 use nuvio_player::{
     languages::{self, audio_option, subtitle_option},
     next_episode::{NextEpisodeThresholdMode, UpNextSettings},
-    skip_intro::{AutoSkipSegmentType, SkipSegmentsSettings},
+    skip_intro::SkipSegmentsSettings,
 };
 use nuvio_storage::profile_setting_key;
 
@@ -46,8 +46,7 @@ pub struct PlaybackPreferences {
     pub secondary_audio: Option<String>,
     pub primary_subtitle: String,
     pub secondary_subtitle: Option<String>,
-    pub skip_intro: bool,
-    pub(crate) introdb: bool,
+    pub(crate) skip: SkipSegmentsSettings,
     pub chapters: bool,
     pub threshold: UpNextSettings,
     /// `streamAutoPlayTimeoutSeconds`.
@@ -94,63 +93,25 @@ impl Default for StreamAppearance {
     }
 }
 
-#[derive(Clone, Copy)]
-pub enum StreamAppearanceChange {
-    Sizes(bool),
-    Logos(bool),
-    Placement(StreamBadgePlacement),
-    Reset,
+impl StreamAppearance {
+    pub(crate) fn of(read: impl Fn(&str) -> Option<String>) -> Self {
+        let defaults = Self::default();
+        let flag = |key, unset| read(key).map_or(unset, |on| on.trim().eq_ignore_ascii_case("true"));
+        Self {
+            sizes: flag(STREAM_SIZES, defaults.sizes),
+            logos: flag(STREAM_LOGOS, defaults.logos),
+            placement: StreamBadgePlacement::parse_storage(read(STREAM_PLACEMENT).as_deref()),
+        }
+    }
 }
 
-const STREAM_SIZES: &str = "show_file_size_badges";
-const STREAM_LOGOS: &str = "show_addon_logo";
-const STREAM_PLACEMENT: &str = "stream_badge_placement";
+pub(crate) const STREAM_SIZES: &str = "show_file_size_badges";
+pub(crate) const STREAM_LOGOS: &str = "show_addon_logo";
+pub(crate) const STREAM_PLACEMENT: &str = "stream_badge_placement";
 
 impl Data {
-    /// The imported badge packs (`stream_badge_rules`), or the ones kept under the key debrid
-    /// results used before.
-    pub(super) fn stream_badge_rules(&self) -> nuvio_core::badges::StreamBadgeRules {
-        ["stream_badge_rules", "debrid_stream_badge_rules"]
-            .into_iter()
-            .find_map(|key| {
-                let raw = self.preference(key).ok().flatten()?;
-                nuvio_core::badges::parse_stream_badge_rules(&raw)
-            })
-            .unwrap_or_default()
-    }
-
-    pub fn stream_appearance(&self) -> Result<StreamAppearance> {
-        let defaults = StreamAppearance::default();
-        let flag = |key, fallback| -> Result<_> {
-            Ok(self
-                .preference(key)?
-                .map_or(fallback, |v| v.trim().eq_ignore_ascii_case("true")))
-        };
-        Ok(StreamAppearance {
-            sizes: flag(STREAM_SIZES, defaults.sizes)?,
-            logos: flag(STREAM_LOGOS, defaults.logos)?,
-            placement: StreamBadgePlacement::parse_storage(self.preference(STREAM_PLACEMENT)?.as_deref()),
-        })
-    }
-
-    pub fn set_stream_appearance(&self, change: StreamAppearanceChange) -> Result<StreamAppearance> {
-        match change {
-            StreamAppearanceChange::Sizes(value) => {
-                self.put_preference(STREAM_SIZES, Some(if value { "true" } else { "false" }))?
-            }
-            StreamAppearanceChange::Logos(value) => {
-                self.put_preference(STREAM_LOGOS, Some(if value { "true" } else { "false" }))?
-            }
-            StreamAppearanceChange::Placement(value) => {
-                self.put_preference(STREAM_PLACEMENT, Some(value.storage_value()))?
-            }
-            StreamAppearanceChange::Reset => {
-                for key in [STREAM_SIZES, STREAM_LOGOS, STREAM_PLACEMENT] {
-                    self.put_preference(key, None)?;
-                }
-            }
-        }
-        self.stream_appearance()
+    pub fn stream_appearance(&self) -> StreamAppearance {
+        StreamAppearance::of(|key| self.preference(key).ok().flatten())
     }
 }
 
@@ -168,9 +129,12 @@ pub(crate) const SUBTITLE_USE_FORCED: &str = "subtitle_use_forced_subtitles";
 pub(crate) const SUBTITLE_SHOW_PREFERRED: &str = "subtitle_show_only_preferred_languages";
 pub(crate) const SUBTITLE: &str = "preferred_subtitle_language";
 pub(crate) const SUBTITLE_SECONDARY: &str = "secondary_preferred_subtitle_language";
-pub(crate) const INTRODB_LOOKUP: &str = "gpui_introdb_public_lookup";
 pub(crate) const SKIP_INTRO: &str = "skip_intro_enabled";
 pub(crate) const AUTO_SKIP: &str = "auto_skip_segment_types";
+pub(crate) const ANIME_SKIP: &str = "animeskip_enabled";
+pub(crate) const ANIME_SKIP_CLIENT: &str = "animeskip_client_id";
+pub(crate) const SUBMIT_SEGMENTS: &str = "intro_submit_enabled";
+pub(crate) const INTRODB_KEY: &str = "introdb_api_key";
 /// The switch there was before each kind of segment got its own.
 pub(crate) const AUTO_SKIP_CREDITS: &str = "auto_skip_movie_credits";
 pub(crate) const DECODER: &str = "decoder_priority";
@@ -200,16 +164,7 @@ pub(crate) fn audio_language(code: &str) -> Option<String> {
 pub(crate) fn subtitle_language(code: &str) -> Option<String> {
     language(code, SUBTITLE_OPTIONS)
 }
-/// `autoSkipSegmentTypes`: what is skipped without asking.
-pub(crate) fn auto_skipped(read: impl Fn(&str) -> Option<String>) -> Vec<AutoSkipSegmentType> {
-    match read(AUTO_SKIP) {
-        Some(saved) => SkipSegmentsSettings::decode_auto_skip_csv(Some(&saved)),
-        None if read(AUTO_SKIP_CREDITS).is_some_and(|on| on.trim() == "true") => {
-            vec![AutoSkipSegmentType::MovieCredits]
-        }
-        None => Vec::new(),
-    }
-}
+pub(crate) use nuvio_gpui_tracking::skip_settings;
 /// The "Up next" choices, within their limits.
 pub(crate) fn up_next(read: impl Fn(&str) -> Option<String>) -> UpNextSettings {
     let defaults = UpNextSettings::default();
@@ -304,15 +259,6 @@ impl ThemeProfile {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct Diagnostics {
-    pub library: usize,
-    pub addons: usize,
-    pub artwork_bytes: u64,
-    pub artwork_entries: usize,
-    pub artwork_path: Option<std::path::PathBuf>,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TrackingStatus {
     pub trakt: bool,
@@ -352,14 +298,6 @@ impl Data {
 
     pub(crate) fn save_native_resize_mode(&self, mode: nuvio_core::ResizeMode) -> Result<()> {
         self.put_preference("resize_mode", Some(mode.supported_on_desktop().storage_name()))
-    }
-
-    pub(crate) fn introdb_allowed(&self) -> Result<bool> {
-        Ok(self.preference(INTRODB_LOOKUP)?.as_deref() == Some("true")
-            && self
-                .preference(SKIP_INTRO)?
-                .as_deref()
-                .is_none_or(|v| v != "false"))
     }
 
     pub fn native_playback_settings(&self) -> Result<PlaybackPreferences> {
@@ -410,8 +348,7 @@ impl Data {
                 .preference(SUBTITLE_SECONDARY)?
                 .as_deref()
                 .and_then(subtitle_language),
-            skip_intro: flag(SKIP_INTRO, true)?,
-            introdb: flag(INTRODB_LOOKUP, false)?,
+            skip: skip_settings(|key| self.preference(key).ok().flatten()),
             chapters: flag(CHAPTERS, true)?,
             plain_subtitle_style: nuvio_core::subtitle_style::SubtitleStyleState::load(|k| {
                 self.preference(k).ok().flatten()
@@ -503,28 +440,6 @@ impl Data {
         self.set_native_theme(AppTheme::Custom)
     }
 
-    pub fn native_diagnostics(&self) -> Result<Diagnostics> {
-        let (artwork_bytes, artwork_entries) = self
-            .images
-            .as_ref()
-            .map(nuvio_net::ImageCache::stats)
-            .unwrap_or_default();
-        Ok(Diagnostics {
-            library: self.library()?.len(),
-            addons: self.addon_list()?.len(),
-            artwork_bytes,
-            artwork_entries,
-            artwork_path: self.images.as_ref().map(|cache| cache.dir().to_owned()),
-        })
-    }
-
-    pub fn trim_artwork_cache(&self) -> Result<Diagnostics> {
-        if let Some(cache) = &self.images {
-            cache.evict_to_budget();
-        }
-        self.native_diagnostics()
-    }
-
     /// The filter of the existing provider credential records is boolean-only; no token, slug,
     /// active-network validity, or pending OAuth information leaves the profile service.
     pub fn saved_tracking_status(&self) -> Result<TrackingStatus> {
@@ -580,13 +495,15 @@ mod tests {
     #[test]
     fn the_old_credits_switch_counts_until_a_kind_is_chosen() {
         let saved = |list: Option<&'static str>| {
-            auto_skipped(move |key| match key {
+            let settings = skip_settings(move |key| match key {
                 AUTO_SKIP => list.map(str::to_owned),
                 AUTO_SKIP_CREDITS => Some("true".into()),
                 _ => None,
-            })
+            });
+            settings.auto_skip_segment_types
         };
-        assert_eq!(saved(None), [AutoSkipSegmentType::MovieCredits]);
+        use nuvio_player::skip_intro::AutoSkipSegmentType::MovieCredits;
+        assert_eq!(saved(None), [MovieCredits]);
         assert_eq!(saved(Some("")), []);
         assert_eq!(saved(Some("INTRO")).len(), 1);
     }

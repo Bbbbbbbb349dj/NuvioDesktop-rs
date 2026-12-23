@@ -1,6 +1,7 @@
 //! Native application adapter. Stores are the same SQLite databases as the Tauri client.
 //! No Tauri or renderer types; production never uses a test fixture or the Compose data folder.
 pub(crate) mod addon_config;
+pub(crate) mod badge_packs;
 pub(crate) mod calendar;
 pub(crate) mod cloud_library;
 pub(crate) mod comments;
@@ -554,13 +555,6 @@ impl Data {
             .get_setting(&key)
             .map_err(err)?
             .is_some_and(|s| s.trim().eq_ignore_ascii_case("false")))
-    }
-    pub fn set_recent(&self, enabled: bool) -> Result<bool> {
-        let key = nuvio_storage::profile_setting_key("recent_searches_enabled", self.profile);
-        self.db
-            .set_setting(&key, if enabled { "true" } else { "false" })
-            .map_err(err)?;
-        Ok(enabled)
     }
     pub fn search_history(&self) -> Result<Vec<String>> {
         if !self.recent_enabled()? {

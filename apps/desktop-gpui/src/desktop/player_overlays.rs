@@ -211,9 +211,8 @@ impl Player {
                             .child(row.addon_name.clone()),
                     ),
             );
-            let look = playing.app.native_settings.stream_appearance.unwrap_or_default();
-            lines.extend(streams::badge_row(row, look, playing.app, cx).map(|badges| badges.py(px(6.))));
         }
+        lines.extend(streams::playing_badges(playing.app));
         lines
     }
 }

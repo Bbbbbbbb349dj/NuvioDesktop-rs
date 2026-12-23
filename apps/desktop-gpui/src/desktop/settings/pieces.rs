@@ -1,0 +1,484 @@
+//! Smaller parts that some of the Settings pages share: chips, lone switches, the button beside a
+//! label and rows that can be dragged.
+use super::controls::{Act, group, label, switch, words};
+use super::*;
+use gpui::{AnyElement, Rgba, rgba, svg};
+use std::rc::Rc;
+
+/// `NuvioChip`: one of a few choices, 48 px high for the pointer.
+pub(super) fn chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    chosen: bool,
+    enabled: bool,
+    a: &Desktop,
+    cx: &Context<Player>,
+    run: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+) -> AnyElement {
+    let label = label.into();
+    let accent = shell::colors(a).secondary.to_rgb_u32();
+    let (edge, fill, ink) = match (enabled, chosen) {
+        (false, _) => (rgba(0x252a2aff), rgba(0), rgba(dialog::MUTED << 8 | 97)),
+        (true, true) => (rgba(accent << 8 | 191), rgba(0xffffff26), rgb(dialog::TEXT)),
+        (true, false) => (rgba(0x3a4040ff), rgba(0), rgb(dialog::MUTED)),
+    };
+    let chip = div()
+        .max_w_full()
+        .px(px(11.))
+        .py(px(7.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(edge)
+        .bg(fill)
+        .text_color(ink)
+        .text_size(px(14. * dialog::SCALE))
+        .line_height(px(18. * dialog::SCALE))
+        .font_weight(FontWeight::SEMIBOLD)
+        .truncate()
+        .child(label.clone());
+    pressed(id, label, chosen, enabled, cx, run)
+        .min_h(px(48.))
+        .child(chip)
+        .into_any_element()
+}
+/// Material's `FilterChip`, as the page of the poster cards has them.
+pub(super) fn filter_chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    chosen: bool,
+    a: &Desktop,
+    cx: &Context<Player>,
+    run: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+) -> AnyElement {
+    let label = label.into();
+    let (edge, fill, ink) = if chosen {
+        let fill = rgb(shell::colors(a).focus_background.to_rgb_u32());
+        (fill, fill, rgb(dialog::TEXT))
+    } else {
+        (rgb(0x49454f), rgba(0), rgb(dialog::MUTED))
+    };
+    let chip = words(14., 18.)
+        .h(px(32.))
+        .px(px(13.))
+        .flex()
+        .items_center()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(edge)
+        .bg(fill)
+        .text_color(ink)
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label.clone());
+    pressed(id, label, chosen, true, cx, run)
+        .child(chip)
+        .into_any_element()
+}
+fn pressed(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    chosen: bool,
+    enabled: bool,
+    cx: &Context<Player>,
+    run: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+) -> Stateful<Div> {
+    let target = div()
+        .id(id)
+        .role(Role::RadioButton)
+        .aria_label(label.clone())
+        .aria_selected(chosen)
+        .max_w_full()
+        .flex()
+        .items_center()
+        .rounded(px(10.))
+        .border_2()
+        .border_color(rgba(0))
+        .m(px(-2.));
+    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+    let target = target.relative().child(marked(label));
+    target.when(enabled, |s| {
+        s.tab_index(0)
+            .cursor_pointer()
+            .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
+            .on_click(cx.listener(move |v, _, _, cx| run(v, cx)))
+    })
+}
+#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+pub(super) fn marked(label: SharedString) -> impl IntoElement {
+    let probe = gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, _, _| fixture::capture(&label, bounds),
+    );
+    probe.absolute().inset_0()
+}
+
+pub(super) fn chips(all: impl IntoIterator<Item = AnyElement>) -> Div {
+    div().flex().flex_wrap().gap(px(8.)).children(all)
+}
+/// `SettingsChipRow`: what is chosen, the chips, and what the choice does.
+pub(super) fn chip_row(
+    title: &'static str,
+    about: &'static str,
+    choices: impl IntoIterator<Item = AnyElement>,
+    foot: Option<&'static str>,
+) -> Div {
+    let muted = rgb(dialog::MUTED);
+    div()
+        .px(px(20.))
+        .py(px(16.))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(words(15., 22.).font_weight(FontWeight::MEDIUM).child(title))
+                .child(words(14., 20.).text_color(muted).child(about)),
+        )
+        .child(chips(choices))
+        .children(foot.map(|foot| words(12., 16.).text_color(muted).child(foot)))
+}
+
+/// A switch by itself, for a row that does something else when it is pressed.
+pub(super) fn lone_switch(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    on: bool,
+    a: &Desktop,
+    cx: &Context<Player>,
+    run: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+) -> Stateful<Div> {
+    let (id, run) = (id.into(), Rc::new(run));
+    let click = run.clone();
+    div()
+        .id(ElementId::Name(id.clone()))
+        .role(Role::Switch)
+        .aria_label(label.into())
+        .aria_toggled(if on {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
+        .flex_none()
+        .rounded_full()
+        .border_2()
+        .border_color(rgba(0))
+        .tab_index(0)
+        .cursor_pointer()
+        .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
+        .child(switch(&id, on, true, a, cx))
+        .on_click(cx.listener(move |v, _, _, cx| {
+            cx.stop_propagation();
+            click(v, cx);
+        }))
+        .on_key_down(cx.listener(move |v, event: &KeyDownEvent, _, cx| {
+            if activate_key(event) {
+                cx.stop_propagation();
+                run(v, cx);
+            }
+        }))
+}
+
+/// A switch with its title, inside a card that has its own padding (`padded = false`).
+pub(super) fn flush_switch(
+    id: &'static str,
+    title: impl Into<SharedString>,
+    on: bool,
+    a: &Desktop,
+    cx: &Context<Player>,
+    run: impl Fn(bool, &mut Player, &mut Context<Player>) + 'static,
+) -> Stateful<Div> {
+    let title = title.into();
+    let run = Rc::new(run);
+    let click = run.clone();
+    let row = div()
+        .id(id)
+        .role(Role::Switch)
+        .aria_label(title.clone())
+        .aria_toggled(if on {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .rounded(px(12.))
+        .tab_index(0)
+        .cursor_pointer()
+        .focus_visible(|s| s.bg(rgba(0xffffff14)))
+        .child(
+            words(15., 22.)
+                .flex_1()
+                .min_w_0()
+                .font_weight(FontWeight::MEDIUM)
+                .child(title.clone()),
+        )
+        .child(switch(&id.into(), on, true, a, cx))
+        .on_click(cx.listener(move |v, _, _, cx| click(!on, v, cx)))
+        .on_key_down(cx.listener(move |v, event: &KeyDownEvent, _, cx| {
+            if activate_key(event) {
+                cx.stop_propagation();
+                run(!on, v, cx);
+            }
+        }));
+    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+    let row = row.relative().child(marked(title));
+    row
+}
+
+/// The text button beside a label (`.section-head .action`).
+pub(super) fn action(
+    id: &'static str,
+    label: &'static str,
+    a: &Desktop,
+    cx: &Context<Player>,
+    run: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+) -> Stateful<Div> {
+    words(16., 20.)
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .flex_none()
+        .rounded(px(6.))
+        .text_color(rgb(shell::colors(a).secondary.to_rgb_u32()))
+        .font_weight(FontWeight::SEMIBOLD)
+        .tab_index(0)
+        .cursor_pointer()
+        .focus_visible(|s| s.bg(rgba(0xffffff14)))
+        .on_click(cx.listener(move |v, _, _, cx| run(v, cx)))
+        .child(label)
+}
+/// A label with a button at the end of its line, over a part of a page.
+pub(super) fn headed(title: &'static str, action: Option<Stateful<Div>>) -> Div {
+    let head = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .child(label(title))
+        .children(action);
+    div().w_full().flex().flex_col().gap(px(12.)).child(head)
+}
+
+/// One of two or three looks to choose from, with a drawing of it.
+pub(super) struct Sample {
+    pub(super) id: &'static str,
+    pub(super) label: &'static str,
+    pub(super) about: &'static str,
+    pub(super) chosen: bool,
+    pub(super) height: f32,
+    pub(super) drawing: AnyElement,
+    pub(super) run: Act,
+}
+pub(super) fn samples(all: Vec<Sample>, a: &Desktop, cx: &Context<Player>) -> Div {
+    let accent = shell::colors(a).secondary.to_rgb_u32();
+    let surface = rgb(shell::colors(a).background_elevated.to_rgb_u32());
+    let sample = |sample: Sample| {
+        let Sample {
+            id,
+            label,
+            about,
+            chosen,
+            height,
+            drawing,
+            run,
+        } = sample;
+        let check = chosen.then(|| {
+            svg()
+                .path("material:checkCircle")
+                .absolute()
+                .top_0()
+                .right_0()
+                .size(px(24.))
+                .text_color(rgb(accent))
+        });
+        let option = div()
+            .id(id)
+            .role(Role::RadioButton)
+            .aria_label(label)
+            .aria_selected(chosen)
+            .flex_1()
+            .min_w_0()
+            .px(px(10.))
+            .py(px(14.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(12.))
+            .border_2()
+            .border_color(rgba(0))
+            .bg(if chosen { rgba(accent << 8 | 20) } else { surface })
+            .tab_index(0)
+            .cursor_pointer()
+            .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
+            .on_click(cx.listener(move |v, _, _, cx| run(v, cx)))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(height))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .px(px(12.))
+                            .py(px(16.))
+                            .rounded(px(12.))
+                            .bg(if chosen { rgba(accent << 8 | 26) } else { surface })
+                            .child(drawing),
+                    )
+                    .children(check),
+            )
+            .child(
+                words(14., 20.)
+                    .max_w_full()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(if chosen { accent } else { dialog::TEXT }))
+                    .child(label),
+            )
+            .child(
+                words(12., 16.)
+                    .text_center()
+                    .line_clamp(2)
+                    .text_color(rgb(dialog::MUTED))
+                    .child(about),
+            );
+        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+        let option = option.relative().child(marked(label.into()));
+        option
+    };
+    div().flex().gap(px(12.)).children(all.into_iter().map(sample))
+}
+
+/// A line of a drawing.
+pub(super) fn stroke(width: gpui::Length, height: f32, ink: Rgba) -> Div {
+    div().w(width).h(px(height)).flex_none().rounded(px(2.)).bg(ink)
+}
+
+/// What is dragged: one row of `list`.
+#[derive(Clone)]
+struct Held {
+    list: &'static str,
+    key: SharedString,
+    title: SharedString,
+}
+struct Ghost(SharedString);
+impl Render for Ghost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        words(15., 22.)
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(8.))
+            .bg(rgb(0x383838))
+            .text_color(rgb(dialog::TEXT))
+            .child(self.0.clone())
+    }
+}
+/// `NuvioDragHandle`: moves its row to where it is let go, or a step with the arrow keys.
+pub(super) fn handle(
+    list: &'static str,
+    key: impl Into<SharedString>,
+    title: impl Into<SharedString>,
+    label: &'static str,
+    cx: &Context<Player>,
+    step: impl Fn(bool, &mut Player, &mut Context<Player>) + 'static,
+) -> Stateful<Div> {
+    let held = Held {
+        list,
+        key: key.into(),
+        title: title.into(),
+    };
+    div()
+        .id(ElementId::Name(format!("{list}-handle-{}", held.key).into()))
+        .role(Role::Button)
+        .aria_label(format!("{label}: {}", held.title))
+        .flex_none()
+        .size(px(48.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_2()
+        .border_color(rgba(0))
+        .tab_index(0)
+        .cursor_grab()
+        .hover(|s| s.bg(rgba(dialog::MUTED << 8 | 20)))
+        .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
+        .child(
+            svg()
+                .path("material:dragHandle")
+                .size(px(24.))
+                .text_color(rgb(dialog::MUTED)),
+        )
+        .on_drag(held, |held, _, _, cx| cx.new(|_| Ghost(held.title.clone())))
+        .on_key_down(cx.listener(move |v, event: &KeyDownEvent, _, cx| {
+            let earlier = match event.keystroke.key.as_str() {
+                "up" => true,
+                "down" => false,
+                _ => return,
+            };
+            cx.stop_propagation();
+            step(earlier, v, cx);
+        }))
+}
+/// Where a dragged row of `list` can be let go.
+pub(super) fn landing(
+    row: Stateful<Div>,
+    list: &'static str,
+    key: impl Into<SharedString>,
+    a: &Desktop,
+    cx: &Context<Player>,
+    run: impl Fn(&str, &mut Player, &mut Context<Player>) + 'static,
+) -> Stateful<Div> {
+    let key: SharedString = key.into();
+    let accent = rgb(shell::colors(a).secondary.to_rgb_u32());
+    let over = key.clone();
+    row.border_2()
+        .border_dashed()
+        .border_color(rgba(0))
+        .drag_over::<Held>(move |s, held, _, _| {
+            if held.list == list && held.key != over {
+                s.border_color(accent)
+            } else {
+                s
+            }
+        })
+        .on_drop(cx.listener(move |v, held: &Held, _, cx| {
+            if held.list == list && held.key != key {
+                run(&held.key, v, cx);
+            }
+        }))
+}
+
+/// `HomescreenSummaryCard` and other cards of a few lines.
+pub(super) fn summary(title: &'static str, text: String, hint: &'static str, a: &Desktop) -> Div {
+    let muted = rgb(dialog::MUTED);
+    group(a)
+        .p(px(16.))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(words(16., 20.).font_weight(FontWeight::SEMIBOLD).child(title))
+        .child(words(14., 20.).text_color(muted).child(text))
+        .child(words(12., 16.).text_color(muted).child(hint))
+}
+/// `HomeEmptyStateCard`.
+pub(super) fn nothing(title: &'static str, text: &'static str, a: &Desktop) -> Div {
+    group(a)
+        .p(px(18.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(words(18., 24.).font_weight(FontWeight::SEMIBOLD).child(title))
+        .child(
+            words(15., 22.)
+                .text_color(rgb(dialog::MUTED))
+                .child(text),
+        )
+}

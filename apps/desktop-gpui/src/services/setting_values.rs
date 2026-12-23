@@ -12,6 +12,10 @@ pub(crate) struct Values {
     saved: HashMap<&'static str, Option<String>>,
 }
 impl Values {
+    /// Whether these were read, and not those of another page.
+    pub(crate) fn has(&self, keys: &[&'static str]) -> bool {
+        keys.iter().all(|key| self.saved.contains_key(key))
+    }
     /// What is stored, as it is.
     pub(crate) fn raw(&self, key: &str) -> Option<String> {
         debug_assert!(self.saved.contains_key(key), "{key} was not read");

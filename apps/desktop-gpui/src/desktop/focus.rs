@@ -25,6 +25,8 @@ impl Inputs {
             Field::PartyCode,
             Field::PartyMessage,
             Field::PlaybackPartyMessage,
+            Field::SegmentStart,
+            Field::SegmentEnd,
             Field::Email,
             Field::Password,
             Field::Pin,

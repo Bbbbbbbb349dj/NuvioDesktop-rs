@@ -179,29 +179,30 @@ async fn check(page: &str) -> Result<Status> {
     .await
 }
 
-pub(super) fn about(p: Div, cx: &Context<Player>) -> Div {
-    let p = p.child(muted(format!(
-        "Nuvio GPUI • {} • {}",
-        env!("CARGO_PKG_VERSION"),
-        std::env::consts::OS
-    )));
-    if let Some(page) = release_page(BUILT_RELEASE_PAGE) {
-        p.child(button("gpui-release-check","Check for updates",cx,move|v,cx| {
-            if v.app().loading {return}
-            v.job(check(page),cx,|v,status,_|{
-                let notice=match status {
-                    Status::Available(version)=>format!("GPUI {version} is listed for this platform. Check the publisher and platform signature before installing."),
-                    Status::Current(version)=>format!("No newer stable GPUI version was found. Latest listed for this platform: {version}."),
-                    Status::NoCandidate=>"No stable GPUI package for this platform was found among the recent releases.".into(),
-                };
-                v.app().notice=Some(notice);
+/// What a build with a channel of its own offers in About.
+pub(super) fn rows(a: &Desktop, cx: &Context<Player>) -> Option<Div> {
+    use super::controls::{Row, card};
+    let page = release_page(BUILT_RELEASE_PAGE)?;
+    let check = move |v: &mut Player, cx: &mut Context<Player>| {
+        if v.app().loading {
+            return;
+        }
+        v.job(check(page), cx, |v, status, _| {
+            v.app().notice = Some(match status {
+                Status::Available(version) => format!("GPUI {version} is listed for this platform. Check the publisher and platform signature before installing."),
+                Status::Current(version) => format!("No newer stable GPUI version was found. Latest listed for this platform: {version}."),
+                Status::NoCandidate => "No stable GPUI package for this platform was found among the recent releases.".into(),
             });
-        }))
-        .child(button("gpui-release-notes","Open GPUI releases",cx,move|_,cx|cx.open_url(page)))
-        .child(muted("Checks the dedicated GPUI releases channel. This app does not download, verify or install packages."))
-    } else {
-        p.child(muted("This build has no GPUI release channel configured."))
-    }
+        });
+    };
+    let about = "Checks the dedicated GPUI releases channel. This app does not download, verify or install packages.";
+    let rows = vec![
+        Row::open("gpui-release-check", "Check for updates", about, check),
+        Row::open("gpui-release-notes", "Open GPUI releases", "", move |_, cx| {
+            cx.open_url(page)
+        }),
+    ];
+    Some(card(rows, a, cx))
 }
 
 #[cfg(test)]

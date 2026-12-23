@@ -19,6 +19,8 @@ impl Player {
     pub(super) fn open_calendar(&mut self, cx: &mut Context<Self>) {
         self.open_calendar_screen(false, cx)
     }
+    /// Not reachable: the desktop release has no page of notifications.
+    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     pub(super) fn open_notifications(&mut self, cx: &mut Context<Self>) {
         self.open_calendar_screen(true, cx)
     }

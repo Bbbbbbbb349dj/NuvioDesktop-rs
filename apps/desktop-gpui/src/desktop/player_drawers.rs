@@ -38,6 +38,8 @@ impl Rows {
 pub(super) enum Drawer {
     Episodes(Episodes),
     Sources(Sources),
+    /// Where a part of the episode starts and ends, for IntroDB.
+    Submission,
 }
 pub(super) struct Episodes {
     season: Option<i32>,
@@ -103,11 +105,11 @@ impl Player {
         match self.drawer() {
             Some(Drawer::Episodes(_)) => true,
             Some(Drawer::Sources(sources)) => sources.from_episodes,
-            None => false,
+            Some(Drawer::Submission) | None => false,
         }
     }
     pub(crate) fn sources_drawer_open(&self) -> bool {
-        self.playback_panel_open() && !self.episodes_drawer_open()
+        matches!(self.drawer(), Some(Drawer::Sources(_))) && !self.episodes_drawer_open()
     }
     pub(crate) fn clear_playback_panel(&mut self) {
         if let Some(a) = self.desktop.as_mut() {
@@ -115,7 +117,7 @@ impl Player {
         }
     }
 
-    fn open_drawer(&mut self, drawer: Drawer) {
+    pub(super) fn open_drawer(&mut self, drawer: Drawer) {
         self.cancel_auto_next();
         self.panel = None;
         self.app().playback_navigation.panel = Some(drawer);
@@ -314,13 +316,17 @@ impl Player {
         self.play_row_at_with_intent(meta, video, row, same.then_some(position), !same || !paused, cx);
     }
 
-    pub(crate) fn playback_drawer(&self, width: f32, cx: &Context<Self>) -> Option<Div> {
+    pub(crate) fn playback_drawer(&self, width: f32, height: f32, cx: &Context<Self>) -> Option<Div> {
         let drawer = self.drawer()?;
+        if matches!(drawer, Drawer::Submission) {
+            return self.submission_panel(width, height, cx);
+        }
         let (meta, current, _) = self.playback_route()?;
         let panel_width = (width - 24.).clamp(0., 520.);
         let content = match drawer {
             Drawer::Episodes(episodes) => self.episodes_panel(episodes, meta, cx),
             Drawer::Sources(sources) => self.sources_panel(sources, meta, cx),
+            Drawer::Submission => return None,
         };
         let panel = content
             .absolute()

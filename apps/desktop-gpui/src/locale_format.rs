@@ -13,6 +13,32 @@ pub(crate) fn text(cx: &App, key: &str, english: &'static str, args: &[Arg<'_>])
         .unwrap_or_else(|| english.to_owned())
 }
 
+/// What the shared code says, in the interface's language: it names a text and what is missing in it
+/// (`nuvio_core::ui_text`), possibly inside of a longer message.
+pub(crate) fn message(cx: &App, raw: &str) -> String {
+    use nuvio_core::ui_text::{END, SEPARATOR, START};
+    let mut shown = String::new();
+    let mut rest = raw;
+    while let Some((before, (named, after))) = rest
+        .split_once(START)
+        .and_then(|(before, rest)| Some((before, rest.split_once(END)?)))
+    {
+        shown.push_str(before);
+        let mut parts = named.split(SEPARATOR);
+        let key = parts.next().unwrap_or_default();
+        let args: Vec<_> = parts
+            .map(|part| part.parse().map_or(Arg::Text(part), Arg::Number))
+            .collect();
+        match crate::locale::resource(cx, key, "") {
+            "" => shown.push_str(key),
+            pattern => shown.push_str(&text(cx, key, pattern, &args)),
+        }
+        rest = after;
+    }
+    shown.push_str(rest);
+    shown
+}
+
 fn format_pattern(pattern: &str, args: &[Arg<'_>]) -> Option<String> {
     let mut result = String::new();
     let mut remaining = pattern;
@@ -33,7 +59,7 @@ fn format_pattern(pattern: &str, args: &[Arg<'_>]) -> Option<String> {
         let (position, rest) = remaining.split_once('$')?;
         let index = position.parse::<usize>().ok()?.checked_sub(1)?;
         match (args.get(index)?, rest.as_bytes().first()?) {
-            (Arg::Number(value), b'd') => write!(&mut result, "{value}").ok()?,
+            (Arg::Number(value), b'd' | b's') => write!(&mut result, "{value}").ok()?,
             (Arg::Text(value), b's') => result.push_str(value),
             _ => return None,
         }

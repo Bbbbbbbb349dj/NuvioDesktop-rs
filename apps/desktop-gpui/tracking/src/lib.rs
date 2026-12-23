@@ -45,6 +45,7 @@ fallback! {
     simkl "../../../desktop/src-tauri/src/simkl.rs",
     simkl_library "../../../desktop/src-tauri/src/simkl_library.rs",
     simkl_tracking "../../../desktop/src-tauri/src/simkl_tracking.rs",
+    skip_segments "../../../desktop/src-tauri/src/skip_segments.rs",
     source_coordinator "../../../desktop/src-tauri/src/source_coordinator.rs",
     tracking "../../../desktop/src-tauri/src/tracking.rs",
     tracking_ratings "../../../desktop/src-tauri/src/tracking_ratings.rs",
@@ -85,6 +86,34 @@ pub(crate) mod api {
         pub preferred_language: String,
         pub secondary_language: Option<String>,
     }
+    pub(crate) fn load_skip_segments_settings(
+        state: &ApiState,
+    ) -> Result<nuvio_player::skip_intro::SkipSegmentsSettings, String> {
+        Ok(crate::skip_settings(|key| state.get_setting(key).ok().flatten()))
+    }
+    /// Where IntroDB answers.
+    pub(crate) fn introdb_base_url() -> Option<String> {
+        if let Some(stand_in) = crate::INTRODB.lock().ok()?.clone() {
+            return Some(stand_in);
+        }
+        crate::build_env::runtime_override("INTRODB_API_URL")
+            .or_else(|| option_env!("INTRODB_API_URL").map(ToString::to_string))
+            .or_else(|| Some("https://api.introdb.app".to_string()))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+    /// The IMDb id the details of a title name, for one whose own id is another service's.
+    pub(crate) async fn playing_meta_imdb_id(
+        state: &ApiState,
+        kind: &str,
+        parent_meta_id: &str,
+    ) -> Option<String> {
+        let meta = fetch_meta(state, kind, parent_meta_id).await.ok();
+        meta.filter(|meta| meta.id == parent_meta_id)
+            .and_then(|meta| meta.imdb_id)
+            .filter(|imdb_id| imdb_id.starts_with("tt"))
+    }
+
     pub(crate) fn load_subtitle_settings(state: &ApiState) -> Result<SubtitleSettings, String> {
         let read = |key: &str| {
             let saved = state.get_setting(key).map_err(|error| error.to_string())?;
@@ -128,6 +157,41 @@ pub(crate) mod api {
             .load_library(state.profile())
             .map_err(|error| error.to_string())
     }
+}
+
+/// `api.rs::load_skip_segments_settings`, from saved settings.
+pub fn skip_settings(
+    read: impl Fn(&str) -> Option<String>,
+) -> nuvio_player::skip_intro::SkipSegmentsSettings {
+    use nuvio_player::skip_intro::{AutoSkipSegmentType, SkipSegmentsSettings};
+    let flag = |key: &str| read(key).and_then(|on| on.trim().parse::<bool>().ok());
+    let credits = flag("auto_skip_movie_credits").unwrap_or(false);
+    SkipSegmentsSettings {
+        skip_intro_enabled: flag("skip_intro_enabled")
+            .unwrap_or(SkipSegmentsSettings::default().skip_intro_enabled),
+        auto_skip_segment_types: match read("auto_skip_segment_types") {
+            Some(saved) => SkipSegmentsSettings::decode_auto_skip_csv(Some(&saved)),
+            // What was saved before there was more than one to choose from.
+            None if credits => vec![AutoSkipSegmentType::MovieCredits],
+            None => Vec::new(),
+        },
+        anime_skip_enabled: flag("animeskip_enabled").unwrap_or(false),
+        anime_skip_client_id: read("animeskip_client_id").unwrap_or_default(),
+        intro_submit_enabled: flag("intro_submit_enabled").unwrap_or(false),
+        intro_db_api_key: read("introdb_api_key").unwrap_or_default(),
+    }
+}
+
+/// A test's own server in the place of IntroDB.
+static INTRODB: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+pub fn stand_in_for_introdb(address: Option<String>) {
+    *INTRODB.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = address;
+}
+pub fn introdb_has_stand_in() -> bool {
+    INTRODB
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some()
 }
 
 /// Only what decides whether an external player can open what is playing.

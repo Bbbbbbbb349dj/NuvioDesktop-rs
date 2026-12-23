@@ -71,6 +71,21 @@ impl Data {
             .unwrap_or_default()
     }
 
+    /// Whether series offer to be shuffled at all.
+    pub(crate) fn offers_shuffle(&self) -> bool {
+        self.shuffle_profile().available
+    }
+    /// `shuffleSetAvailable`. What was chosen for each series stays.
+    pub(crate) fn offer_shuffle(&self, available: bool) -> Result<bool> {
+        let profile = EpisodeShuffleProfile {
+            available,
+            ..self.shuffle_profile()
+        };
+        let raw = serde_json::to_string(&profile).map_err(err)?;
+        self.put_preference(STORAGE, Some(&raw))?;
+        Ok(available)
+    }
+
     /// How the episodes of this title are shuffled, or `None` where that is not offered.
     pub(crate) fn shuffle_settings(&self, m: &MetaDetails) -> Option<EpisodeShuffleSettings> {
         let profile = self.shuffle_profile();

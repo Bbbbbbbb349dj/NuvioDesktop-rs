@@ -46,7 +46,7 @@ fn real_desktop_introdb_catalog_skip() {
         .unwrap();
     data.set(CHAPTERS, false);
     data.set(SKIP_INTRO, false);
-    assert!(!data.introdb_allowed().unwrap());
+    nuvio_gpui_tracking::stand_in_for_introdb(Some(format!("http://{endpoint}")));
     let mut app = HeadlessAppContext::with_platform(
         gpui_platform::current_platform(true).text_system(),
         Arc::new(crate::assets::Assets),
@@ -96,7 +96,6 @@ fn real_desktop_introdb_catalog_skip() {
         action(app, win, |p, cx| {
             p.dismiss_player(cx);
             let a = p.app();
-            a.playback_navigation.intro_lookup.endpoint = Some(endpoint);
             a.navigate(
                 Page::Streams {
                     meta: meta.clone(),
@@ -126,20 +125,14 @@ fn real_desktop_introdb_catalog_skip() {
             .unwrap()
             .is_none()
     );
-    for (meta, video, start, target, is_movie) in [
-        (movie("tt0000001"), "tt0000001", 93_000, 101_300, true),
-        (episode, "tt0000002:1:2", 7_000, 15_400, false),
+    for (meta, video, start, target) in [
+        (movie("tt0000001"), "tt0000001", 93_000, 101_300),
+        (episode, "tt0000002:1:2", 7_000, 15_400),
     ] {
         open(&mut app, meta, video, start);
         wait(&mut app, win, "provider-backed skip prompt", |p| {
             let playback = &p.output.playback;
-            let intervals = p
-                .desktop
-                .as_ref()
-                .unwrap()
-                .playback_navigation
-                .intro_lookup
-                .combine(&[], is_movie, playback.duration_ms);
+            let intervals = p.skip_intervals();
             nuvio_player::skip_intro::active_skip_interval(
                 &intervals,
                 playback.position_ms,
@@ -153,7 +146,8 @@ fn real_desktop_introdb_catalog_skip() {
         });
     }
     worker.join().unwrap();
-    open(&mut app, movie("srv1:private"), "tt0000001", 93_000);
+    // What a media server plays is asked about nowhere.
+    open(&mut app, movie("srv1:private"), "srv1:private", 93_000);
     assert!(!action(&mut app, win, |p, cx| p
         .playback_prompts(24., 172., 1024., cx)
         .is_some()));

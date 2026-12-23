@@ -112,7 +112,7 @@ impl Player {
         page.resume = resume;
         let search = {
             rt().spawn(async move {
-                let appearance = d.stream_appearance().ok();
+                let appearance = Some(d.stream_appearance());
                 (appearance, d.search_streams(&m, &video, force).await)
             })
         };
@@ -438,17 +438,15 @@ impl Player {
                 let navigation = playback_navigation::Preferences::from(&prefs);
                 let resize_mode = prefs.resize_mode;
                 let interface = prefs.interface;
+                let start = position.unwrap_or(resume.position_ms.unwrap_or_default());
+                let fraction = resume.progress_fraction.filter(|_| position.is_none());
                 v.open_config_with_tracks(
                     nuvio_core::PlayerInitConfig {
                         source_url: prepared.url,
                         play_when_ready,
                         header_lines: prepared.headers,
-                        initial_position_ms: position.unwrap_or(resume.position_ms.unwrap_or_default()),
-                        initial_progress_fraction: if position.is_some() {
-                            None
-                        } else {
-                            resume.progress_fraction
-                        },
+                        initial_position_ms: start,
+                        initial_progress_fraction: fraction,
                         decoder_priority: prefs.decoder_priority,
                         ..Default::default()
                     },
@@ -471,6 +469,7 @@ impl Player {
                 v.interface = interface;
                 v.app().playback_navigation.preferences = navigation;
                 if v.commands.is_some() {
+                    v.find_segments(&s, start, fraction, cx);
                     if !automatic {
                         v.app().home.continue_resume = None;
                     }
