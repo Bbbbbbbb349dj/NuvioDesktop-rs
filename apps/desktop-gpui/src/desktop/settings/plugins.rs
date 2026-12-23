@@ -696,6 +696,8 @@ fn provider(one: &PluginScraper, repository: Option<&str>, a: &Desktop, cx: &Con
                 .on_click(cx.listener(move |v, _, _, cx| v.test_plugin(id.clone(), cx)))
         })
         .child(say(cx, text));
+    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+    let test = test.relative().child(pieces::marked(say(cx, text).into()));
     let found = ui.tests.get(&one.id).filter(|found| !found.is_empty());
     let found = found.map(|found| {
         let row = |Found(title, address): &Found| {

@@ -983,6 +983,19 @@ pub(super) mod fixture {
         app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
             .unwrap();
     }
+    /// A page that is still read shows its rows a little later.
+    fn await_row(app: &mut HeadlessAppContext, win: WindowHandle<Player>, label: &str) {
+        let start = Instant::now();
+        loop {
+            app.run_until_parked();
+            draw(app, win);
+            if POSITIONS.with_borrow(|seen| seen.contains_key(label)) {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(8), "{label} was not shown");
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    }
     pub(in crate::desktop) fn press(app: &mut HeadlessAppContext, win: WindowHandle<Player>, label: &str) {
         let viewport = app
             .update_window(win.into(), |_, w, _| w.viewport_size())
@@ -1104,6 +1117,7 @@ pub(super) mod fixture {
             measurements::fixture_sample(data);
             v.open_setting(usenet::ALL, cx);
         });
+        await_row(&mut app, win, "usenet-statistics");
         press(&mut app, win, "usenet-statistics");
         wait(&mut app, win, |a| here(a, usenet::STATS));
         let read = |a: &Desktop| a.data.as_ref().unwrap().usenet_counts().unwrap().unwrap();
@@ -1176,6 +1190,7 @@ pub(super) mod fixture {
         wait(&mut app, win, |a| !a.loading && a.data.is_some());
         use nuvio_engines::usenet::ranking::{editing::starting_draft, profile::StreamRankingKey};
         update(&mut app, win, |v, cx| v.open_setting(usenet::ALL, cx));
+        await_row(&mut app, win, "usenet-customize");
         press(&mut app, win, "usenet-customize");
         wait(
             &mut app,
@@ -1331,7 +1346,8 @@ pub(super) mod fixture {
         wait(&mut app, win, |a| {
             matches!(&a.page,Page::Setting(s) if s=="Advanced") && !a.loading
         });
-        assert!(!update(&mut app, win, |v, _| v
+        // It only leads there: the gamepad works until it is turned off.
+        assert!(update(&mut app, win, |v, _| v
             .app()
             .data
             .as_ref()
@@ -1637,6 +1653,9 @@ pub(super) mod fixture {
             .unwrap();
         app.simulate_window_scale_factor_change(win.into(), 1.);
         wait(&mut app, win, |a| !a.loading && a.data.is_some());
+        // Only the active window tells its fields about the focus.
+        app.update_window(win.into(), |_, w, _| w.activate_window())
+            .unwrap();
         update(&mut app, win, |v, cx| v.section(Section::Settings, cx));
         draw(&mut app, win);
         POSITIONS.with_borrow(|seen| {
@@ -1680,6 +1699,8 @@ pub(super) mod fixture {
             w.dispatch_keystroke(gpui::Keystroke::parse("left").unwrap(), cx);
         })
         .unwrap();
+        // The field hears that it has the focus with the next frame.
+        draw(&mut app, win);
         assert!(
             app.update_window(win.into(), |entity, w, cx| {
                 entity.downcast::<Player>().ok().unwrap().update(cx, |v, _| {
@@ -2062,7 +2083,7 @@ pub(super) mod fixture {
         show(&mut app);
         let keys = labels(&mut app);
         let language = |name| ("Languages".to_owned(), name);
-        assert!(keys.contains_key(&language("Off".to_owned())));
+        assert!(keys.contains_key(&language("None".to_owned())));
         assert!(keys.contains_key(&language("English".to_owned())));
         assert!(keys.contains_key(&language("Unknown".to_owned())));
         assert!(
@@ -2084,7 +2105,7 @@ pub(super) mod fixture {
                 .any(|r| r.selected && r.label.contains("Unknown fixture"))
         });
         // The panel stays open after a choice.
-        tap(&mut app, "Languages", "Off");
+        tap(&mut app, "Languages", "None");
         until(&mut app, |v| {
             v.output.playback.subtitle_tracks.iter().all(|r| !r.selected)
         });
@@ -2386,6 +2407,9 @@ pub(super) mod fixture {
             win
         };
         let wide = open(&mut app, 1100., 860.);
+        // Only the active window tells its fields about the focus.
+        app.update_window(wide.into(), |_, w, _| w.activate_window())
+            .unwrap();
         let key = |app: &mut HeadlessAppContext, win: WindowHandle<Player>, key: &'static str| {
             draw(app, win);
             app.update_window(win.into(), |_, w, cx| {
@@ -2414,6 +2438,8 @@ pub(super) mod fixture {
         assert!(update(&mut app, wide, |v, _| v.app().native_settings.category
             == Category::Watch));
         key(&mut app, wide, "right");
+        // The field hears that it has the focus with the next frame.
+        draw(&mut app, wide);
         assert!(update(&mut app, wide, |v, _| v.app().fields.focus
             == Some(Field::SettingsSearch)));
         press(&mut app, wide, "Watch");
