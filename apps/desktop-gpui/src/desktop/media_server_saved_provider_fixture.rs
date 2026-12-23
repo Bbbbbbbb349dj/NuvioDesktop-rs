@@ -1,6 +1,6 @@
 use super::*;
 use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
-use nuvio_engines::servers::PLEX_ID;
+use nuvio_engines::servers::{EMBY_ID, PLEX_ID};
 use serde_json::json;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -362,7 +362,8 @@ fn real_desktop_saved_plex_emby_scoped_relay_playback_and_back() {
         &emby.base,
         EMBY_TOKEN,
     );
-    assert!(other.media_servers().unwrap().is_empty());
+    let none = rt().block_on(other.media_servers()).unwrap();
+    assert!(none.connections.is_empty());
     assert!(
         rt().block_on(other.server_shelf("fixture-plex", "1", 0))
             .is_err()
@@ -394,28 +395,20 @@ fn real_desktop_saved_plex_emby_scoped_relay_playback_and_back() {
     });
     act(&mut app, win, |v, cx| {
         v.section(Section::Library, cx);
-        v.open_media_servers(cx);
+        v.open_setting("Media servers", cx);
     });
     wait(&mut app, win, "saved providers", |v| {
-        !v.app().loading && v.app().media_servers.connections.len() == 2
+        v.app().native_settings.servers.connections().len() == 2
     });
     assert_eq!(count(), 0);
-    for (index, provider, title, listener) in [
-        (0, PLEX_ID, PLEX_TITLE, &plex),
-        (1, EMBY_ID, EMBY_TITLE, &emby),
-    ] {
+    for (provider, title, listener) in [(PLEX_ID, PLEX_TITLE, &plex), (EMBY_ID, EMBY_TITLE, &emby)] {
         let identity = format!("fixture-{provider}");
-        click(&mut app, win, ("saved", index));
-        click(&mut app, win, ("browse", 0));
-        wait(&mut app, win, "scoped library shelf", |v| {
-            v.app()
-                .media_servers
-                .shelf
-                .as_ref()
-                .is_some_and(|s| s.connection == identity && s.titles.len() == 1)
-                && !v.app().loading
-        });
-        click(&mut app, win, ("title", 0));
+        let data = act(&mut app, win, |v, _| v.app().data.clone().unwrap());
+        let shelf = rt().block_on(data.server_shelf(&identity, "1", 0)).unwrap();
+        assert_eq!(shelf.titles.len(), 1);
+        let item = ServerItemRef::parse(Some(&shelf.titles[0].id)).unwrap();
+        assert_eq!(item.connection_id, identity);
+        act(&mut app, win, |v, cx| v.open_server_item(item, cx));
         wait(
             &mut app,
             win,
@@ -452,7 +445,7 @@ fn real_desktop_saved_plex_emby_scoped_relay_playback_and_back() {
             };
             let row = rows[0].clone();
             assert!(row.url.is_none() && row.behavior_hints.clear_keys.is_none());
-            assert_eq!(row.addon_id, "builtin:media-server");
+            assert_eq!(row.addon_id, format!("server:{identity}"));
             (a.data.clone().unwrap(), meta.id.clone(), video.clone(), row)
         });
         let before = count();
@@ -506,21 +499,8 @@ fn real_desktop_saved_plex_emby_scoped_relay_playback_and_back() {
             &mut app,
             win,
             "back to the same saved server library",
-            |v| {
-                matches!(&v.app().page,Page::Setting(s) if s=="Media servers")
-                    && v.app()
-                        .media_servers
-                        .shelf
-                        .as_ref()
-                        .is_some_and(|shelf| shelf.connection == identity)
-            },
+            |v| matches!(&v.app().page,Page::Setting(s) if s=="Media servers"),
         );
-        act(&mut app, win, |v, cx| {
-            let a = v.app();
-            a.media_servers.opened = None;
-            a.media_servers.shelf = None;
-            cx.notify();
-        });
         assert_eq!(listener.refused.load(Ordering::Acquire), 0);
     }
 }

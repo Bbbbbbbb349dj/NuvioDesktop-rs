@@ -141,7 +141,10 @@ fn styled_input(
 ) -> Stateful<Div> {
     let raw = a.fields.get(f);
     let empty = raw.is_empty();
-    let shown = matches!(f, Field::SettingSecret | Field::MetadataKey) && a.native_settings.controls.reveal;
+    let shown = matches!(
+        f,
+        Field::SettingSecret | Field::MetadataKey | Field::ServerPassword
+    ) && a.native_settings.controls.reveal;
     let protected = Fields::protected(f) && !shown;
     let text = if empty {
         label.to_owned()

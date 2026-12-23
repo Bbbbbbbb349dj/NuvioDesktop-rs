@@ -41,7 +41,6 @@ impl Fields {
                 | Field::UsenetSecret
                 | Field::SettingSecret
                 | Field::ServerPassword
-                | Field::ServerUsername
         )
     }
     pub(super) fn pointer(&mut self, field: Field, index: usize, extend: bool) {

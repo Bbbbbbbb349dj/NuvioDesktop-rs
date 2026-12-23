@@ -42,6 +42,8 @@ mod playback;
 mod release_check;
 mod saved;
 mod search;
+pub(super) mod servers;
+mod sign_in;
 mod system;
 pub(super) mod trackers;
 mod watching;
@@ -64,6 +66,7 @@ pub(super) struct Screen {
     pub(super) controls: controls::Ui,
     debrid: debrid::Ui,
     metadata: metadata::Ui,
+    pub(super) servers: servers::Ui,
     values: Option<Values>,
     /// How many changes were made to them.
     changes: u64,
@@ -533,7 +536,8 @@ pub(super) fn handles(page: &str) -> bool {
             | "Usenet sorting"
             | "Usenet statistics"
             | "Usenet diagnostics"
-            | "Media servers"
+            | servers::ALL
+            | servers::ONE
             | "Tracking"
             | "Playback"
             | "Stream selection"
@@ -617,6 +621,7 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
         }
         "Tracking" => view.load_trackers(cx),
         debrid::ROUTE => view.load_debrid(cx),
+        servers::ALL | servers::ONE => view.load_servers(cx),
         metadata::TMDB => metadata::load(view, metadata::TMDB, cx),
         metadata::RATINGS => metadata::load(view, metadata::RATINGS, cx),
         "Detail Page" => {
@@ -945,7 +950,8 @@ pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context
         "Usenet sorting" => p.child(super::usenet::render_sorting(a, cx)),
         "Usenet statistics" => p.child(super::usenet::render_statistics(a, cx)),
         "Usenet diagnostics" => p.child(super::usenet::render_diagnostics(a)),
-        "Media servers" => p.child(super::media_servers::render(a, cx)),
+        servers::ALL => servers::all(p, a, cx),
+        servers::ONE => servers::one(p, a, cx),
         "Tracking" => trackers::screen(p, a, cx),
 
         "Content discovery" => menus::discovery(p, a, cx),

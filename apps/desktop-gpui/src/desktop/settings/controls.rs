@@ -696,6 +696,20 @@ impl Player {
     ) {
         self.open_setting_dialog(Rc::new(show), None, None, cx);
     }
+    /// A dialog of several steps with fields of its own: what Enter does in them, and what follows
+    /// once it is closed.
+    pub(super) fn ask_sheet(
+        &mut self,
+        show: impl Fn(&Desktop, &Context<Player>) -> Dialog + 'static,
+        submit: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+        closed: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_setting_dialog(Rc::new(show), None, Some(Rc::new(closed)), cx);
+        if let Some(ask) = self.app().native_settings.controls.asks.last_mut() {
+            ask.submit = Some(Rc::new(submit));
+        }
+    }
     /// The same with what follows once it is closed.
     pub(super) fn ask_until(
         &mut self,
@@ -907,7 +921,10 @@ pub(super) fn outlined(
     let active = a.fields.focus == Some(field);
     let floats = active || !hint.is_empty() || !a.fields.get(field).is_empty();
     // Without a title there is no way to show it either.
-    let secret = matches!(field, Field::SettingSecret | Field::MetadataKey) && !title.is_empty();
+    let secret = matches!(
+        field,
+        Field::SettingSecret | Field::MetadataKey | Field::ServerPassword
+    ) && !title.is_empty();
     let label = if floats { words(12., 16.) } else { words(15., 22.) };
     let label = label
         .absolute()

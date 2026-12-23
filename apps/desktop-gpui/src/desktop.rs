@@ -44,6 +44,7 @@ mod library_lists;
 mod links;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod localized_stream_details_fixture;
+#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod media_servers;
 mod motion;
 mod navigation;
@@ -318,7 +319,6 @@ impl Fields {
     }
 }
 pub struct Desktop {
-    media_servers: media_servers::Ui,
     calendar: calendar::Screen,
     usenet_settings: usenet::Ui,
     poster_width_options: bool,
@@ -448,7 +448,6 @@ impl Drop for Desktop {
 impl Desktop {
     fn new() -> Self {
         Self {
-            media_servers: Default::default(),
             calendar: Default::default(),
             usenet_settings: Default::default(),
             native_settings: Default::default(),
@@ -817,11 +816,6 @@ impl Player {
         )
     }
     fn open_setting(&mut self, name: &str, cx: &mut Context<Self>) {
-        if name == "Media servers" {
-            self.open_media_servers(cx);
-            return;
-        }
-
         if matches!(name, "Usenet statistics" | "Usenet diagnostics") {
             self.open_usenet_measurements(name, cx);
             return;
@@ -869,7 +863,13 @@ impl Player {
             Field::Search => self.on_query_edit(cx),
             Field::HomeDisplayName => self.catalog_name_edited(cx),
             Field::ThemeColor => self.theme_color_edited(cx),
-            Field::SettingText | Field::SettingSecret | Field::SettingArea => self.setting_text_edited(),
+            Field::SettingText | Field::SettingSecret | Field::SettingArea => {
+                self.setting_text_edited();
+                self.server_field_edited(field);
+            }
+            Field::ServerAddress | Field::ServerUsername | Field::ServerPassword => {
+                self.server_field_edited(field)
+            }
             _ => {}
         }
     }
@@ -1070,9 +1070,9 @@ impl Player {
                     Field::Name | Field::ProfileAvatar => self.save_profile(cx),
                     Field::MetadataKey => self.save_metadata_key(cx),
                     Field::ThemeColor => self.save_theme_color(cx),
-                    Field::ServerAddress => self.app().fields.focus_on(Field::ServerUsername),
-                    Field::ServerUsername => self.app().fields.focus_on(Field::ServerPassword),
-                    Field::ServerPassword => self.connect_media_server(cx),
+                    Field::ServerAddress | Field::ServerUsername | Field::ServerPassword => {
+                        self.submit_setting(cx)
+                    }
                     Field::UsenetValue | Field::UsenetSecret => self.apply_usenet_field(cx),
                     Field::SettingText | Field::SettingSecret | Field::SettingArea => self.submit_setting(cx),
                     Field::PartyCode | Field::PartyMessage => self.party_submit(cx),

@@ -15,14 +15,17 @@ extern crate self as tauri;
 pub use {gio, glib};
 
 mod host;
-pub use host::{AppHandle, Emitter, Event, Host, Listener, Manager, State, async_runtime};
+pub use host::{ActiveApi, AppHandle, Emitter, Event, Host, Listener, Manager, State, async_runtime};
 mod library;
 pub use library::{LISTS_CHANGED, Library, Lists, Saved, Section};
 mod schedule;
 pub use schedule::Schedule;
+mod server;
+pub(crate) use server::marks as servers_watched;
+pub use server::{SERVER_REQUEST_CANCELLED, ServerSource};
 mod title;
-pub use title::{EpisodeScope, EpisodeWatched, TitleWatched};
 pub use nuvio_gpui_tracking_macros::command;
+pub use title::{EpisodeScope, EpisodeWatched, TitleWatched};
 mod profile;
 pub use profile::{
     ContinueWatching, MdbListLibraryListOption, Profile, REMOVAL_CONFIRMATION_REQUIRED, trakt_api,
@@ -46,6 +49,12 @@ fallback! {
     mdblist_tracking "../../../desktop/src-tauri/src/mdblist_tracking.rs",
     media_roots "../../../desktop/src-tauri/src/media_roots.rs",
     related "../../../desktop/src-tauri/src/related.rs",
+    server_marks "../../../desktop/src-tauri/src/servers_watched.rs",
+    servers "../../../desktop/src-tauri/src/servers.rs",
+    servers_matcher "../../../desktop/src-tauri/src/servers_matcher.rs",
+    servers_plex "../../../desktop/src-tauri/src/servers_plex.rs",
+    servers_silo "../../../desktop/src-tauri/src/servers_silo.rs",
+    servers_streams "../../../desktop/src-tauri/src/servers_streams.rs",
     shuffle "../../../desktop/src-tauri/src/shuffle.rs",
     simkl "../../../desktop/src-tauri/src/simkl.rs",
     simkl_library "../../../desktop/src-tauri/src/simkl_library.rs",
@@ -135,6 +144,17 @@ pub(crate) mod api {
     }
 
     pub async fn fetch_meta(state: &ApiState, kind: &str, id: &str) -> Result<MetaDetails, String> {
+        use nuvio_engines::servers::models::ServerItemRef;
+        if let Some(item) = ServerItemRef::parse(Some(id)) {
+            let asked = crate::servers::call(state, &item.connection_id, |provider, session| {
+                let item = item.item_id.clone();
+                async move { provider.details(&session, &item).await }
+            });
+            let details = asked
+                .await
+                .map_err(|error| crate::servers::server_error_code(&error))?;
+            return Ok(details.meta);
+        }
         state.host.details(kind.to_owned(), id.to_owned()).await
     }
     /// The dates of a series are read past every cache.
@@ -314,13 +334,18 @@ pub(crate) mod tmdb {
     }
 }
 
-pub(crate) mod servers {
-    pub(crate) fn api_http() -> nuvio_net::HttpClient {
-        static CLIENT: std::sync::OnceLock<nuvio_net::HttpClient> = std::sync::OnceLock::new();
-        CLIENT
-            .get_or_init(|| nuvio_net::HttpClient::api(nuvio_net::NetConfig::default()).expect("API HTTP client"))
-            .clone()
+/// Playing from a server and downloading from it are the native app's (`services/media_servers.rs`).
+pub(crate) mod servers_playback {
+    use nuvio_core::streams::StreamItem;
+    use nuvio_engines::servers::{ServerError, ServerFailure};
+    use std::sync::Arc;
+    pub(crate) async fn prepare(
+        _: &Arc<crate::api::ApiState>,
+        _: StreamItem,
+    ) -> Result<StreamItem, ServerError> {
+        Err(ServerError::Failure(ServerFailure::Unsupported))
     }
+    pub(crate) use prepare as prepare_download;
 }
 
 /// Addons that ask for playback and library events are served by the native app
@@ -344,35 +369,6 @@ pub(crate) mod addon_events {
         _: AddonLibraryAction,
         _: &[String],
     ) {
-    }
-}
-
-/// Marks on media servers are not carried over yet.
-pub(crate) mod servers_watched {
-    use crate::api::ApiState;
-    use nuvio_trackers::watched::WatchedItem;
-    use std::sync::Arc;
-
-    pub(crate) fn is_server_item(item: &WatchedItem) -> bool {
-        nuvio_core::library::is_server_item_id(Some(&item.id))
-    }
-    pub(crate) async fn apply(
-        _: &Arc<ApiState>,
-        _: Option<&crate::AppHandle>,
-        _: i32,
-        _: &[WatchedItem],
-        _: bool,
-    ) {
-    }
-    pub(crate) fn mirror(
-        _: &Arc<ApiState>,
-        _: Option<&crate::AppHandle>,
-        _: &tokio::runtime::Handle,
-        _: i32,
-        _: &[WatchedItem],
-        _: bool,
-    ) -> Result<Option<tokio::task::JoinHandle<()>>, String> {
-        Ok(None)
     }
 }
 

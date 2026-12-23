@@ -22,6 +22,8 @@ pub(crate) enum Event {
     Ratings,
     /// The debrid accounts, their settings or a sign-in are different.
     Debrid,
+    /// Something could not be done, by the name of its text.
+    Toast(&'static str),
     /// What another player waits for before it opens a stream.
     Step(Option<&'static str>),
     /// The dates of the calendar are being read, or some are there. The flag says that it is done.
@@ -95,6 +97,10 @@ fn event(name: &str, payload: &serde_json::Value) -> Option<Event> {
         }
         "tracking-ratings" => return Some(Event::Ratings),
         "debrid-changed" => return Some(Event::Debrid),
+        "servers-toast" => {
+            const FAILED: &str = "servers_watched_failed";
+            return (payload.as_str() == Some(FAILED)).then_some(Event::Toast(FAILED));
+        }
         "external-player-overlay" => {
             let step = payload
                 .as_str()

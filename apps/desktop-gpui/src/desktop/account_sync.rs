@@ -101,6 +101,16 @@ impl Player {
                     });
                     continue;
                 }
+                if let Event::Toast(key) = event {
+                    let _ = this.update(cx, |v, cx| {
+                        let text = crate::locale::resource(cx, key, "").to_owned();
+                        if let Some(a) = v.desktop.as_mut() {
+                            a.notify(text);
+                            cx.notify();
+                        }
+                    });
+                    continue;
+                }
                 cx.background_executor().timer(SETTLE).await;
                 let mut news = vec![event];
                 while let Ok(more) = events.try_recv() {
@@ -130,7 +140,12 @@ impl Player {
         for event in news {
             match event {
                 Event::Changed(more) => changed = changed.and(*more),
-                Event::Accounts | Event::Ratings | Event::Debrid | Event::Step(_) | Event::Calendar(_) => {}
+                Event::Accounts
+                | Event::Ratings
+                | Event::Debrid
+                | Event::Step(_)
+                | Event::Toast(_)
+                | Event::Calendar(_) => {}
             }
         }
         if changed.library

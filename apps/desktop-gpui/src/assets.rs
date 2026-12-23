@@ -68,6 +68,9 @@ impl AssetSource for Assets {
         if let Some(logo) = path.strip_prefix("tracking/") {
             return Ok(tracking_logo(logo).map(Cow::Borrowed));
         }
+        if let Some(logo) = path.strip_prefix("server-") {
+            return Ok(server_logo(logo).map(Cow::Borrowed));
+        }
         if let Some(logo) = path.strip_prefix("rating-") {
             return Ok(rating_logo(logo).map(Cow::Borrowed));
         }
@@ -155,6 +158,17 @@ fn tracking_logo(name: &str) -> Option<&'static [u8]> {
         "simkl.svg" => include_bytes!("../../desktop/ui/public/images/simkl_logo_glyph.svg"),
         "simkl-word.svg" => include_bytes!("../../desktop/ui/public/images/simkl_logo_wordmark.svg"),
         "mdblist.svg" => include_bytes!("../../desktop/ui/public/images/mdblist_logo.svg"),
+        _ => return None,
+    })
+}
+
+/// The logos of the media servers.
+fn server_logo(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "jellyfin.png" => include_bytes!("../../desktop/ui/public/images/jellyfin_logo.png"),
+        "emby.svg" => include_bytes!("../../desktop/ui/public/images/emby_logo.svg"),
+        "plex.svg" => include_bytes!("../../desktop/ui/public/images/plex_logo.svg"),
+        "silo.svg" => include_bytes!("../../desktop/ui/public/images/silo_logo.svg"),
         _ => return None,
     })
 }

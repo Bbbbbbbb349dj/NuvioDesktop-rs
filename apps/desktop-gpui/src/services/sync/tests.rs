@@ -639,7 +639,7 @@ async fn rows_of_media_servers_stay_on_this_computer() {
         "remoteServerId": "s", "remoteUserId": "u", "userName": "u", "credentialRef": "k1",
         "libraries": [{"id": "l1", "name": "Films", "kind": "movie", "selected": true}]});
     let server = serde_json::from_value(server).unwrap();
-    rig.data.persist_server_list(&[server]).unwrap();
+    rig.data.seed_servers(&[server], "secret");
     let mut session = rig.opened().await;
     let edit = |change: Edit| {
         let before = rig.data.native_catalog_settings().unwrap();

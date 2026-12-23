@@ -113,6 +113,9 @@ impl ApiState {
         }
         details.push((key, meta.clone()));
     }
+    pub(crate) fn cached_meta(&self, kind: &str, id: &str) -> Option<MetaDetails> {
+        self.shuffle_cached_meta(kind, id)
+    }
     pub(crate) fn shuffle_cached_meta(&self, kind: &str, id: &str) -> Option<MetaDetails> {
         let key = format!("{kind}:{id}");
         let details = self.details.lock().unwrap_or_else(PoisonError::into_inner);
@@ -177,6 +180,12 @@ impl AppHandle {
             host,
         }
     }
+    /// How this app names itself to the services it signs in to.
+    pub(crate) fn package_info(&self) -> PackageInfo {
+        PackageInfo {
+            version: env!("CARGO_PKG_VERSION"),
+        }
+    }
     pub(crate) fn host(&self) -> &dyn Host {
         &*self.host
     }
@@ -188,6 +197,10 @@ impl AppHandle {
             listener(Event);
         }
     }
+}
+
+pub(crate) struct PackageInfo {
+    pub(crate) version: &'static str,
 }
 
 /// An event the included modules listen to. None of them reads its payload.
