@@ -44,7 +44,7 @@ mod home_scroll_router;
 mod jelly;
 mod library;
 mod library_lists;
-mod lines;
+pub(crate) mod lines;
 use lines::Lines;
 mod links;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]

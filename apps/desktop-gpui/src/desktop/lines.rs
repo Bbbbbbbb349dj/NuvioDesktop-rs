@@ -54,6 +54,12 @@ pub(crate) trait Lines: Styled + Sized {
             .my(px(around))
     }
 
+    /// Lines of a height of their own, which may be lower than the letters. A `g` keeps its tail
+    /// where the text is cut off, and the text takes no more room.
+    fn whole(self, size: f32, line: f32) -> Self {
+        self.lines_of(line / size, size, line)
+    }
+
     /// Letters of `size` in one line of a chip or a button that is as high as what it says.
     fn one_line(self, size: f32, line: f32) -> Self {
         self.text_size(px(size)).line_height(px(height(size, line)))
@@ -117,6 +123,14 @@ mod tests {
         assert!((layout(51.84, 56.16, 1.) - 60.65).abs() < 0.01);
         // Material's own small text has the system's font.
         assert!((layout(12.96, 17.28, 1.) - 17.24).abs() < 0.01);
+    }
+
+    #[test]
+    fn low_lines_stay_as_high_as_they_were() {
+        let (size, line) = (28., 32.48);
+        let (inside, around) = room(size, line, line / size);
+        assert!((inside + around).abs() < 0.001);
+        assert!(line + 2. * inside >= size * 1.33);
     }
 
     #[test]

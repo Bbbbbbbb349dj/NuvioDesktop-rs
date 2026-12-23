@@ -20,6 +20,7 @@ Notes from the first testers are in here too.
 | Player, side panels | Colours, and the larger sizes of a wide window, were those of a small one with no theme. Not all providers were listed. An episode that had not aired could not be opened |
 | Player, controls | Keys and the wheel brought them up. They hid under a pointer that rested on them, and while a side panel was open. They came and went without a fade |
 | Player, warnings | They were under the shades of the controls, and had other names than the official ones |
+| Player, title | The tail of a `g` or a `y` was cut off: the lines are lower than the system font's letters |
 | Title page | A press on the back button also reached Play. The row of a collection was not wide |
 | Hover preview | Its picture had square corners |
 | Settings | The track of a switch that is off, disabled switches, the corners of the first and last row of some groups, the four kinds of slider row, the preview of the subtitles, the labels of Tracking, the drawings of the episode cards, and the place of Background Mode in Home Layout |

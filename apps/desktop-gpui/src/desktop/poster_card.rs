@@ -137,8 +137,7 @@ impl Over {
                     corner
                         .max_w(px(text * scale))
                         .truncate()
-                        .text_size(px(12.96 * scale))
-                        .line_height(px(15.12 * scale))
+                        .whole(12.96 * scale, 15.12 * scale)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(TEXT))
                         .child(title.clone())

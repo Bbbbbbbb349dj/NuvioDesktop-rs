@@ -892,8 +892,7 @@ impl Player {
                     div()
                         .max_w_full()
                         .truncate()
-                        .text_size(px(10.))
-                        .line_height(px(12.))
+                        .whole(10., 12.)
                         .text_color(rgb(ink.muted))
                         .child(row.addon_name.clone()),
                 )

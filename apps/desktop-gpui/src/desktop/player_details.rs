@@ -229,13 +229,7 @@ fn facts(items: Vec<(&'static str, Option<String>)>) -> Option<Div> {
                         .text_color(rgba(0xffffff80))
                         .child(label),
                 )
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(16.))
-                        .line_height(px(18.7))
-                        .child(value),
-                ),
+                .child(div().truncate().whole(16., 18.7).child(value)),
         )
     });
     let items: Vec<_> = items.collect();
@@ -266,8 +260,7 @@ fn part(title: &str) -> Div {
 fn quiet(text: String) -> Div {
     div()
         .truncate()
-        .text_size(px(14.))
-        .line_height(px(16.4))
+        .whole(14., 16.4)
         .text_color(rgba(0xffffffb3))
         .child(text)
 }
@@ -313,8 +306,7 @@ impl Player {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(16.))
-                                    .line_height(px(18.7))
+                                    .whole(16., 18.7)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(name),
                             )

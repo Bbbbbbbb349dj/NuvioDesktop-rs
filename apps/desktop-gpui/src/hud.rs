@@ -17,7 +17,10 @@ use gpui::{
 };
 use nuvio_core::{AppTheme, theme};
 
-use crate::{Command, Panel, Player, desktop::motion};
+use crate::{
+    Command, Panel, Player,
+    desktop::{lines::Lines as _, motion},
+};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Metrics {
@@ -765,8 +768,7 @@ impl Player {
                         .child(
                             div()
                                 .max_w(px(760.))
-                                .text_size(px(m.title))
-                                .line_height(px(m.title * 1.16))
+                                .whole(m.title, m.title * 1.16)
                                 .relative()
                                 .top(px(-1.))
                                 .font_weight(FontWeight::BOLD)
