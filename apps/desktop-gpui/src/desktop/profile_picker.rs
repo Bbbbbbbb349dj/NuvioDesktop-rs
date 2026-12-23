@@ -1,6 +1,10 @@
 //! Native counterpart of 0.1.44-beta ProfileSelectionScreen and ProfileMeshBackground.
 //! The background is an analytic, low resolution sprite, not a reference screen image.
-use super::*;
+use super::{
+    parts::icon,
+    profile_editor::{PinDialog, pin_dialog},
+    *,
+};
 use gpui::{App, Div, FontWeight, RenderImage, Role, Stateful, Window, canvas, div, px, rgb, rgba};
 use nuvio_core::theme::Rgba;
 use nuvio_sync::NuvioProfile;
@@ -15,7 +19,7 @@ const TEXT: u32 = 0xf5f7f8;
 const FALLBACK_COLOR: u32 = 0x1e88e5;
 
 fn color(p: &NuvioProfile) -> u32 {
-    u32::from_str_radix(p.avatar_color_hex.trim_start_matches('#'), 16).unwrap_or(FALLBACK_COLOR) & 0xffffff
+    super::profile_editor::color(&p.avatar_color_hex)
 }
 
 fn center() -> Div {
@@ -67,7 +71,7 @@ fn action(
         ))
 }
 
-fn card(p: &NuvioProfile, editing: bool, cx: &Context<Player>) -> Stateful<Div> {
+fn card(p: &NuvioProfile, editing: bool, a: &Desktop, cx: &Context<Player>) -> Stateful<Div> {
     let n = if p.name.is_empty() {
         format!("Profile {}", p.profile_index)
     } else {
@@ -75,7 +79,7 @@ fn card(p: &NuvioProfile, editing: bool, cx: &Context<Player>) -> Stateful<Div> 
     };
     let i = p.profile_index;
     let locked = p.pin_enabled;
-    let c = color(p);
+    let (c, ground, picture) = super::profile_editor::face(p, 256, 50., a);
     let initial = n.chars().next().unwrap_or('?').to_uppercase().collect::<String>();
     col()
         .id(("profile", i as usize))
@@ -97,15 +101,20 @@ fn card(p: &NuvioProfile, editing: bool, cx: &Context<Player>) -> Stateful<Div> 
             center()
                 .size(px(110.))
                 .relative()
-                .child(
-                    center()
-                        .size(px(100.))
-                        .rounded_full()
-                        .border_2()
-                        .border_color(rgba(c << 8 | 102))
-                        .bg(rgba(c << 8 | 38))
-                        .child(text(initial, 41.04, 44., FontWeight::BOLD, c)),
-                )
+                .when(picture.is_some(), |halo| {
+                    halo.rounded_full().bg(rgba(ground << 8 | 51))
+                })
+                .child({
+                    let circle = center().size(px(100.)).rounded_full().overflow_hidden();
+                    match picture {
+                        Some(picture) => circle.bg(rgb(ground)).child(picture),
+                        None => circle
+                            .border_2()
+                            .border_color(rgba(c << 8 | 102))
+                            .bg(rgba(c << 8 | 38))
+                            .child(text(initial, 41.04, 44., FontWeight::BOLD, c)),
+                    }
+                })
                 .when(editing || locked, |card| {
                     card.child(
                         center()
@@ -117,13 +126,11 @@ fn card(p: &NuvioProfile, editing: bool, cx: &Context<Player>) -> Stateful<Div> 
                             .border_2()
                             .border_color(rgb(0x0d0d0d))
                             .bg(rgb(if editing { 0xf5f5f5 } else { 0x222222 }))
-                            .child(text(
-                                if editing { "✎" } else { "▣" }.into(),
-                                16.,
-                                16.,
-                                FontWeight::BOLD,
-                                if editing { 0x111111 } else { GREY },
-                            )),
+                            .child(if editing {
+                                icon("material:roundedEdit", 16., 0x111111)
+                            } else {
+                                icon("material:lock", 14., GREY)
+                            }),
                     )
                 }),
         )
@@ -143,7 +150,13 @@ fn card(p: &NuvioProfile, editing: bool, cx: &Context<Player>) -> Stateful<Div> 
             }
             cx.notify()
         }))
-        .on_click(cx.listener(move |v, _, _, cx| v.enter_profile(i, n.clone(), locked, cx)))
+        .on_click(cx.listener(move |v, _, _, cx| {
+            if editing {
+                v.edit_profile(Some(i), cx)
+            } else {
+                v.enter_profile(i, n.clone(), locked, cx)
+            }
+        }))
 }
 
 fn add(cx: &Context<Player>) -> Stateful<Div> {
@@ -192,6 +205,15 @@ fn add(cx: &Context<Player>) -> Stateful<Div> {
         .on_click(cx.listener(|v, _, _, cx| v.profile_editor(true, cx)))
 }
 
+/// `ProfileBackgroundBackdrop`: the picture the last profile chose, under a scrim.
+fn background(state: &ProfileState, a: &Desktop) -> Option<Div> {
+    let last = state.active_profile.as_ref().or(state.profiles.first())?;
+    let shown = a.looks.background(last)?;
+    let shown = super::profile_editor::picture(&shown, 1920, 0., a)?;
+    let scrim = div().absolute().inset_0().bg(rgba(0x00000047));
+    Some(div().absolute().inset_0().child(shown).child(scrim))
+}
+
 pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Context<Player>) -> Div {
     let tablet = f32::from(window.viewport_size().width) >= 768.;
     let tint = state
@@ -209,7 +231,7 @@ pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Co
     let mut cards: Vec<_> = state
         .profiles
         .iter()
-        .map(|p| card(p, a.manage_profiles, cx).into_any_element())
+        .map(|p| card(p, a.manage_profiles, a, cx).into_any_element())
         .collect();
     if (a.manage_profiles || state.profiles.is_empty()) && state.profiles.len() < 6 {
         cards.push(add(cx).into_any_element());
@@ -296,7 +318,19 @@ pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Co
             .iter()
             .find(|p| p.profile_index == index && p.pin_enabled)
     {
-        super::account_view::pin(&profile.name, a, cx)
+        let dialog = PinDialog {
+            prompt: profile.name.clone(),
+            filled: if a.loading { 4 } else { a.fields.pin.len() },
+            error: a.notice.clone(),
+            focus: None,
+        };
+        pin_dialog(
+            dialog,
+            Player::profile_pin_digit,
+            Player::erase_profile_pin,
+            a,
+            cx,
+        )
     } else {
         flow
     };
@@ -346,6 +380,7 @@ pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Co
             .absolute()
             .inset_0(),
         )
+        .children(background(state, a))
         .child(
             div()
                 .id("profiles-page")

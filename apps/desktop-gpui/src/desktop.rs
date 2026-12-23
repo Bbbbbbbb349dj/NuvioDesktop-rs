@@ -51,6 +51,7 @@ mod media_servers;
 mod motion;
 mod navigation;
 mod next_episode;
+mod parts;
 mod party;
 pub(crate) use party::PlaybackDock;
 mod people;
@@ -66,6 +67,7 @@ mod player_overlays;
 mod poster_preview;
 mod poster_shelf;
 mod poster_style;
+mod profile_editor;
 mod profile_picker;
 mod profile_switcher;
 mod rating_sheet;
@@ -178,7 +180,6 @@ enum Page {
     Catalog(Arc<Rail>),
     Setting(String),
     EditProfile(nuvio_sync::ProfileDraft),
-    ConfirmDelete(i32),
     ConfirmLogout,
     TrackingConsent(Arc<nuvio_core::addons::AddonManifest>, bool),
 }
@@ -387,6 +388,9 @@ pub struct Desktop {
     library_display: library::saved::Display,
     library_manager: Option<library::manage::Manager>,
     collection_draft: Option<library::editor::Session>,
+    profile_form: profile_editor::Form,
+    /// What the profiles of the account can look like.
+    looks: services::profiles::Looks,
     /// The collection that is about to be deleted, once that is confirmed.
     collection_delete: Option<(nuvio_core::collections::Collection, gpui::FocusHandle)>,
     addons: Vec<ManagedAddon>,
@@ -504,6 +508,8 @@ impl Desktop {
             library_display: Default::default(),
             library_manager: None,
             collection_draft: None,
+            profile_form: Default::default(),
+            looks: Default::default(),
             collection_delete: None,
             addons: vec![],
             addon_remove: None,
@@ -733,12 +739,8 @@ impl Player {
                 a.fields = Fields::default();
                 a.selected_profile = None;
                 a.back.clear();
-                if a.manage_profiles {
-                    a.manage_profiles = false;
-                    v.profile_editor(false, cx)
-                } else {
-                    v.profile_ready(cx)
-                }
+                a.manage_profiles = false;
+                v.profile_ready(cx)
             },
         );
     }
@@ -831,9 +833,11 @@ impl Player {
                 v.app().artwork.clear(cx);
                 let mut clean = Desktop::new();
                 clean.host = h;
+                clean.looks = std::mem::take(&mut v.app().looks);
                 clean.auto_profile = false;
                 clean.navigate(Page::Profiles(s), false);
                 v.desktop = Some(clean);
+                v.read_looks(cx);
             });
             return;
         }
@@ -866,6 +870,10 @@ impl Player {
 
     fn desktop_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
+        if matches!(self.app().page, Page::EditProfile(_)) && self.profile_form_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if key == "escape" && self.app().native_settings.home_display_editor.is_some() {
             self.cancel_home_display_name(cx);
             cx.stop_propagation();

@@ -1,11 +1,12 @@
 //! `DownloadsScreen`: what is downloading, the films and the series that are there, the page of a
 //! series, and what can be done with one of them.
-use super::{
-    editor::parts::{icon, press, words},
-    sheet,
-};
+use super::sheet;
 use crate::{
-    desktop::{dialog, scrollbar, shell, *},
+    desktop::{
+        dialog,
+        parts::{icon, press, words},
+        scrollbar, shell, *,
+    },
     locale::tr,
     locale_format::{Arg, plural, text},
 };

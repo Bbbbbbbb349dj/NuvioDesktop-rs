@@ -2,7 +2,7 @@
 //! (`CollectionManagementScreen`, `CollectionEditorScreen`).
 use super::*;
 use crate::{
-    desktop::{Field, dialog, scrollbar},
+    desktop::{Field, dialog, parts, scrollbar},
     locale::tr,
     locale_format::{Arg, text},
     services::library::editor::{CatalogChoice, CollectionChange, CollectionDraft},
@@ -10,7 +10,6 @@ use crate::{
 use nuvio_core::collections::CollectionSource;
 
 mod pages;
-pub(super) mod parts;
 mod picker;
 mod trakt;
 pub(in crate::desktop) use pages::delete_dialog;

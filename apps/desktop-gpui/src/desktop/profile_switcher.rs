@@ -89,10 +89,6 @@ impl Switcher {
     }
 }
 
-fn color(profile: &NuvioProfile) -> u32 {
-    u32::from_str_radix(profile.avatar_color_hex.trim_start_matches('#'), 16).unwrap_or(0x1e88e5) & 0xffffff
-}
-
 fn label(profile: &NuvioProfile, cx: &Context<Player>) -> String {
     if profile.name.trim().is_empty() {
         crate::locale_format::text(
@@ -108,11 +104,7 @@ fn label(profile: &NuvioProfile, cx: &Context<Player>) -> String {
 
 /// `ActiveProfileMiniAvatar`: the profile's picture, else its initial on its own color.
 pub(super) fn avatar(profile: &NuvioProfile, selected: bool, size: f32, a: &Desktop) -> Div {
-    let shade = color(profile);
-    let picture = profile.avatar_url.as_deref().and_then(|url| {
-        let cache = a.data.as_ref()?.images.as_ref()?.clone();
-        Some(a.artwork.panel(cache, url.to_owned(), 128, size / 2.).size_full())
-    });
+    let (shade, ground, picture) = profile_editor::face(profile, 128, size / 2., a);
     div()
         .flex_none()
         .size(px(size))
@@ -122,7 +114,11 @@ pub(super) fn avatar(profile: &NuvioProfile, selected: bool, size: f32, a: &Desk
         .flex()
         .items_center()
         .justify_center()
-        .bg(rgba(shade << 8 | if picture.is_some() { 255 } else { 38 }))
+        .bg(rgba(if picture.is_some() {
+            ground << 8 | 255
+        } else {
+            shade << 8 | 38
+        }))
         .text_color(rgb(shade))
         .text_size(px(size * 0.45 * 1.08))
         .font_weight(FontWeight::BOLD)
@@ -745,6 +741,7 @@ impl Player {
                 let mut clean = Desktop::new();
                 clean.host = a.host.take();
                 clean.finishing = a.finishing.clone();
+                clean.looks = std::mem::take(&mut a.looks);
                 clean.auto_profile = false;
                 clean.switcher.profiles = std::mem::take(&mut a.switcher.profiles);
                 clean.input_focus = a.input_focus.take();

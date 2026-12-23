@@ -23,6 +23,7 @@ pub(crate) mod people;
 pub(crate) mod plugin_inventory;
 mod plugins;
 pub(crate) mod poster;
+pub(crate) mod profiles;
 pub(crate) mod ratings;
 pub(crate) mod resume_launch;
 pub(crate) mod search;

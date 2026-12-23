@@ -71,7 +71,7 @@ pub(super) fn own_page(page: &Page) -> bool {
     )
 }
 /// The header of a page of its own, with what the page adds at its end.
-fn screen_header(
+pub(super) fn screen_header(
     title: impl Into<gpui::SharedString>,
     end: Option<gpui::Stateful<Div>>,
     a: &Desktop,
@@ -96,7 +96,7 @@ fn screen_header(
             let _ = window.update(cx, |_, window, _| window.toggle_fullscreen());
         });
     });
-    let title = editor::parts::words(38., 42.)
+    let title = super::parts::words(38., 42.)
         .flex_1()
         .min_w_0()
         .truncate()

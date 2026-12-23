@@ -50,7 +50,7 @@ fn shows_progress(a: &Desktop) -> bool {
         Page::Streams { .. } => {
             a.stream_fetch == streams::status::FetchState::Loading || a.stream_opening.is_some()
         }
-        Page::Section(Section::Search) => true,
+        Page::Section(Section::Search) | Page::EditProfile(_) => true,
         page => library::own_page(page),
     }
 }

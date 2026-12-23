@@ -285,8 +285,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         Page::People(page) => super::people::render(page, a, (width, height), window, cx),
         Page::MetadataPreferences => super::people::preferences(a, cx),
         Page::Profiles(s) => super::profile_picker::render(s, a, window, cx),
-        Page::EditProfile(d) => super::account_view::profile(d, a, cx),
-        Page::ConfirmDelete(i) => super::account_view::confirm_delete(*i, cx),
+        Page::EditProfile(d) => super::profile_editor::view(d, a, width, window, cx),
         Page::ConfirmLogout => super::account_view::confirm_signout(a, cx),
         Page::TrackingConsent(m, checked) => super::account_view::consent(m, *checked, cx),
         Page::Section(s) => {
@@ -443,7 +442,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         }
     };
     let full_calendar = matches!(a.page, Page::Calendar(false));
-    let own_page = super::library::own_page(&a.page);
+    let own_page = super::library::own_page(&a.page) || matches!(a.page, Page::EditProfile(_));
     let own_header = full_calendar || own_page;
     let main = a
         .data
@@ -478,7 +477,6 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     | Page::Details(_)
                     | Page::Opening(_)
                     | Page::Streams { .. }
-                    | Page::EditProfile(_)
                     | Page::ConfirmLogout
             )
         {
@@ -499,7 +497,6 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     | Page::Details(_)
                     | Page::Opening(_)
                     | Page::Streams { .. }
-                    | Page::EditProfile(_)
                     | Page::ConfirmLogout
             )
         {
@@ -634,6 +631,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .children(super::library::manage::overlay(a, height, cx))
         .children(super::library::editor::overlay(a, height, cx))
         .children(super::library::editor::delete_dialog(a, window, cx))
+        .children(super::profile_editor::overlay(a, window, cx))
         .children(super::profile_switcher::popup(a, width, height, cx))
         .children(super::toast::busy(a))
         .children(super::toast::overlay(a))
