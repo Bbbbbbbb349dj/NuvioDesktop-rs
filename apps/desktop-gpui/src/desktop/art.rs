@@ -20,9 +20,14 @@ mod moving;
 /// How much stays of what is out of sight. What is on screen always does: a page with more pictures
 /// than this would otherwise load them again and again.
 const MAX_ITEMS: usize = 320;
-/// Room for a few pages of posters next to three pictures as wide as the window: the featured title's
-/// and its neighbors', which have to be there when it moves on.
-const MAX_RGBA: usize = 96 * 1024 * 1024;
+/// Room for a few pages of posters next to the pictures as wide as the window.
+const MAX_RGBA: usize = 80 * 1024 * 1024;
+/// How many pictures as wide as the window stay once they are out of sight: the featured title before,
+/// and the page that was open. One takes 8 MB here and more on the graphics card, and the next featured
+/// title gets its picture ready while the one before it shows.
+const WIDE: usize = 2;
+/// How large a picture as wide as the window is at most.
+const WIDE_EDGE: u32 = 1920;
 /// How many pictures are on their way at a time, which is mostly waiting for servers.
 const PENDING: usize = 16;
 /// How many are decoded at a time, which takes a processor core and the whole picture's memory.
@@ -107,15 +112,31 @@ impl State {
     /// Makes room for a picture, but not of one that is on screen: the least used goes first.
     fn make_room(&mut self, bytes: usize) -> Vec<Arc<RenderImage>> {
         let mut gone = Vec::new();
-        while self.ready.len() >= MAX_ITEMS || self.bytes + bytes > MAX_RGBA {
-            let unseen = |old: &mut Entry| old.frame + 1 < self.frame;
-            let Some(old) = self.ready.pop_front_if(unseen) else {
+        let frame = self.frame;
+        let unseen = |old: &Entry| old.frame + 1 < frame;
+        let wide = |old: &Entry| old.key.1 == WIDE_EDGE && old.image.is_some() && unseen(old);
+        let mut extra = self
+            .ready
+            .iter()
+            .filter(|old| wide(old))
+            .count()
+            .saturating_sub(WIDE);
+        while extra > 0
+            && let Some(old) = self.ready.iter().position(wide)
+        {
+            gone.extend(self.ready.remove(old));
+            extra -= 1;
+        }
+        let mut left = self.bytes.saturating_sub(gone.iter().map(|old| old.bytes).sum());
+        while self.ready.len() >= MAX_ITEMS || left + bytes > MAX_RGBA {
+            let Some(old) = self.ready.pop_front_if(|old| unseen(old)) else {
                 break;
             };
-            self.bytes = self.bytes.saturating_sub(old.bytes);
-            gone.extend(old.image);
+            left = left.saturating_sub(old.bytes);
+            gone.push(old);
         }
-        gone
+        self.bytes = left;
+        gone.into_iter().filter_map(|old| old.image).collect()
     }
 }
 impl Artwork {
@@ -265,7 +286,7 @@ impl Artwork {
             .borrow()
             .ready
             .iter()
-            .find(|e| e.key.1 == 1920 && !e.key.2 && e.key.0 == url)
+            .find(|e| e.key.1 == WIDE_EDGE && !e.key.2 && e.key.0 == url)
             .and_then(|e| e.dominant_rgb)
     }
     /// The best image of this artwork already decoded for the profile. Starts no request.
@@ -421,7 +442,7 @@ impl Artwork {
     ) -> Canvas<()> {
         self.placed(
             cache,
-            (url, 1920, false),
+            (url, WIDE_EDGE, false),
             px(0.).into(),
             move |bounds, picture| {
                 let frame = Bounds::new(
@@ -435,7 +456,7 @@ impl Artwork {
 
     /// All of a backdrop.
     pub(super) fn whole(&self, cache: ImageCache, url: String) -> Canvas<()> {
-        self.placed(cache, (url, 1920, false), px(0.).into(), contain_high)
+        self.placed(cache, (url, WIDE_EDGE, false), px(0.).into(), contain_high)
     }
 
     /// A title's logo, against the left edge.
@@ -528,7 +549,9 @@ fn decode(bytes: Vec<u8>, edge: u32, blur: bool) -> Option<Decoded> {
     reader.limits(limits);
     let original = reader.decode().ok()?;
     let mut image = original.thumbnail(edge, edge).to_rgba8();
-    let dominant_rgb = (edge == 1920 && !blur).then(|| detail_swatch(&image)).flatten();
+    let dominant_rgb = (edge == WIDE_EDGE && !blur)
+        .then(|| detail_swatch(&image))
+        .flatten();
     if blur {
         let scale = image.width().max(image.height()) as f32 / 384.;
         image = image::imageops::blur(&image, (18. * scale).clamp(5., 36.));
@@ -537,7 +560,7 @@ fn decode(bytes: Vec<u8>, edge: u32, blur: bool) -> Option<Decoded> {
         p.0.swap(0, 2)
     }
     // A page's backdrop and a hidden picture stay still.
-    let moving = (edge < 1920 && !blur && moving::moves(&file)).then_some(file);
+    let moving = (edge < WIDE_EDGE && !blur && moving::moves(&file)).then_some(file);
     let bytes = image.as_raw().len() + moving.as_ref().map_or(0, |file| file.len());
     Some(Decoded {
         bytes,
@@ -604,6 +627,38 @@ mod tests {
         add(&mut state, 9_999, 12);
         assert_eq!(state.ready.len(), MAX_ITEMS);
         assert_eq!(state.bytes, MAX_ITEMS * 1024);
+    }
+    #[test]
+    fn few_pictures_as_wide_as_the_window_stay_once_they_are_out_of_sight() {
+        let picture = |edge: u32| {
+            let pixels = image::RgbaImage::new(2, 2);
+            Entry {
+                key: (String::new(), edge, false),
+                frame: 0,
+                image: Some(Arc::new(RenderImage::new([image::Frame::new(pixels)]))),
+                bytes: 16,
+                dominant_rgb: None,
+                moving: None,
+            }
+        };
+        let mut state = State::default();
+        for n in 0..6_u64 {
+            let (mut wide, mut card) = (picture(WIDE_EDGE), picture(384));
+            // The last two are on screen.
+            (wide.frame, card.frame) = (n, n);
+            (wide.key.0, card.key.0) = (n.to_string(), n.to_string());
+            state.ready.extend([wide, card]);
+            state.bytes += 32;
+        }
+        state.frame = 5;
+        assert_eq!(state.make_room(16).len(), 2);
+        assert_eq!(state.bytes, 10 * 16);
+        let left = |edge| {
+            let kept = state.ready.iter().filter(move |entry| entry.key.1 == edge);
+            kept.map(|entry| entry.key.0.as_str()).collect::<Vec<_>>()
+        };
+        assert_eq!(left(WIDE_EDGE), ["2", "3", "4", "5"]);
+        assert_eq!(left(384), ["0", "1", "2", "3", "4", "5"]);
     }
     #[test]
     fn episode_spoiler_decode_blurs_without_mutating_the_original() {

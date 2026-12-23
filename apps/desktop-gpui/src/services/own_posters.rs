@@ -108,7 +108,8 @@ impl OwnPosters {
         (poster.is_some() || wide.is_some()).then(|| MetaPreview {
             poster: poster.or_else(|| m.poster.clone()),
             landscape_poster: wide.or_else(|| m.landscape_poster.clone()),
-            ..m.clone()
+            banner: m.banner.clone(),
+            ..MetaPreview::default()
         })
     }
     /// `withCustomPosterContinueWatching`.

@@ -403,7 +403,9 @@ pub(super) fn listed(
                     .child(date)
             }))
         });
-    let (item, source) = (m.clone(), key.clone());
+    // One copy for all that can be done with the card.
+    let title = Rc::new(m.clone());
+    let (item, source) = (title.clone(), key.clone());
     let picture = art.map(str::to_owned);
     let card = zoom_menu::opens(
         card,
@@ -411,7 +413,7 @@ pub(super) fn listed(
         move |v, bounds: Bounds<Pixels>, cx| {
             let over = over.clone();
             v.open_poster_actions(
-                item.clone(),
+                (*item).clone(),
                 list.clone(),
                 zoom_menu::Source {
                     key: source.clone(),
@@ -426,11 +428,11 @@ pub(super) fn listed(
         },
         cx,
     );
-    let (kind, title) = (m.kind.clone(), m.id.clone());
+    let opened = title.clone();
     let card = super::spatial::bare_target(card, key.clone(), a, cx, move |v, cx| {
-        v.open_details(kind.clone(), title.clone(), cx)
+        v.open_details(opened.kind.clone(), opened.id.clone(), cx)
     });
-    let card = super::poster_preview::attach(card, m, a, cx);
+    let card = super::poster_preview::attach(card, title, a, cx);
     let frame = ElementId::from((gpui::SharedString::from(key.clone()), 0_usize));
     div()
         .id(frame)

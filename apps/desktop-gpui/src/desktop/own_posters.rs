@@ -30,7 +30,7 @@ impl Desktop {
             _ => return None,
         })
     }
-    /// The title with the posters its card shows here, when they are the user's own.
+    /// The pictures its card shows here, and nothing else of the title, when they are the user's own.
     pub(super) fn own_title(&self, m: &MetaPreview) -> Option<MetaPreview> {
         let own = &self.data.as_ref()?.own_posters;
         if own.pattern().is_empty() {

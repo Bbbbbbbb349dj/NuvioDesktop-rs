@@ -81,6 +81,14 @@ libloading = "0.8"
 [profile.dev]
 debug = 0
 
+# For what is given to others: the settings the release is built with (`Cargo.toml` of the repository).
+# A tenth less work per frame, for a build that takes several times as long.
+[profile.dist]
+inherits = "release"
+codegen-units = 1
+lto = "thin"
+strip = "debuginfo"
+
 # GPUI 0.3 draws behind the child windows of its window on Windows. The player needs the opposite:
 # `vendor/gpui_renderer_d3d11/README.md`.
 [patch.crates-io]

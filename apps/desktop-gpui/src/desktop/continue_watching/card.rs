@@ -620,7 +620,9 @@ pub(super) fn card(
             )
             .children(code)
     });
-    let (clicked, pressed) = (item.clone(), item.clone());
+    // One copy for all that can be done with the card.
+    let activation = Rc::new(item.clone());
+    let (clicked, pressed) = (activation.clone(), activation.clone());
     let source = key.clone();
     let picture = art.map(str::to_owned);
     let card = div()
@@ -637,7 +639,7 @@ pub(super) fn card(
         .on_click(cx.listener(move |v, _, _, cx| {
             // The release of a press that opened the menu is no click.
             if v.app().zoom.is_none() {
-                v.continue_from_home(clicked.clone(), cx)
+                v.continue_from_home((*clicked).clone(), cx)
             }
         }));
     let card = zoom_menu::opens(
@@ -653,7 +655,7 @@ pub(super) fn card(
                 fills: false,
                 cover: Rc::new(move |w, h| face.draw(w, h)),
             };
-            v.open_continue_actions(pressed.clone(), source, cx);
+            v.open_continue_actions((*pressed).clone(), source, cx);
         },
         cx,
     );
@@ -666,9 +668,8 @@ pub(super) fn card(
         .absolute()
         .inset_0(),
     );
-    let activation = item.clone();
     let card = super::super::spatial::bare_target(card, key.clone(), a, cx, move |v, cx| {
-        v.continue_from_home(activation.clone(), cx)
+        v.continue_from_home((*activation).clone(), cx)
     });
     div()
         .id((SharedString::from(format!("frame:{key}")), index))

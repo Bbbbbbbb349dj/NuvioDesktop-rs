@@ -54,14 +54,13 @@ impl Preview {
 }
 pub(super) fn attach(
     card: Stateful<Div>,
-    item: &MetaPreview,
+    item: Rc<MetaPreview>,
     a: &Desktop,
     cx: &Context<Player>,
 ) -> Stateful<Div> {
     if !a.data.as_ref().is_some_and(|d| d.poster.hover_preview_enabled) {
         return card;
     }
-    let item = item.clone();
     let motion_item = item.clone();
     let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
     let measure = bounds.clone();
