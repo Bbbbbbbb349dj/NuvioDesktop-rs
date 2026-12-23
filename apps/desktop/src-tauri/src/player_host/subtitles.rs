@@ -1068,8 +1068,10 @@ impl PlayerHost {
                                 state.selected_index = None;
                                 state.selected_file = None;
                                 state.sync = Capture::default();
-                                pending_subtitle = Some(PendingAction::Disable { had_external });
                             }
+                            // libmpv may not have chosen a track yet. It is told all the same, or it
+                            // turns its default one on a moment later.
+                            pending_subtitle = Some(PendingAction::Disable { had_external });
                             state.applied = true;
                             state.user_explicit = true;
                         }
