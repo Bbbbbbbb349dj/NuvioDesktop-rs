@@ -1,6 +1,6 @@
 //! What the account keeps row by row: the library, the progress and the watched history. The
 //! stored state marks the rows that still have to be sent, so those survive a restart.
-use super::{Halt, Link, Removals, Step};
+use super::{Gone, Halt, Link, Removals, Step, comes};
 use nuvio_core::{library::is_server_item_id, watched::WatchedDeleteKey};
 use nuvio_trackers::{
     WatchProgressEntry, WatchProgressState, WatchedState,
@@ -57,10 +57,16 @@ pub(super) fn history_read(link: &Link, progress: &Progress, watched: &Watched) 
         && stored_marks(link)?.delta_initialized)
 }
 
+/// Where the removals that still have to be sent are kept.
+const REMOVED_PROGRESS: &str = "gpui_removed_progress";
+const REMOVED_MARKS: &str = "gpui_removed_marks";
+
 /// `WatchProgressRepository`.
 pub(super) struct Progress {
     pub ready: bool,
     pub changed: bool,
+    /// Something could not be sent: the account may have newer rows by now.
+    behind: bool,
     rows: Removals<()>,
 }
 
@@ -78,7 +84,8 @@ impl Progress {
         Ok(Self {
             ready: false,
             changed: false,
-            rows: Removals::new(progress_keys(&link.data.progress()?)),
+            behind: false,
+            rows: Removals::open(link, REMOVED_PROGRESS, progress_keys(&link.data.progress()?))?,
         })
     }
 
@@ -98,10 +105,14 @@ impl Progress {
         if !self.ready {
             return self.first(link).await;
         }
-        self.send(link).await?;
-        if !kept_in_account(link)? {
-            return Ok(());
+        if kept_in_account(link)? {
+            self.changes(link).await?;
         }
+        self.send(link).await
+    }
+
+    /// What changed in the account since the last read. Before anything that waited here is sent.
+    async fn changes(&mut self, link: &Link) -> Step {
         loop {
             let state = link.data.progress()?;
             if !state.delta_initialized {
@@ -124,7 +135,7 @@ impl Progress {
                 let last = events.iter().map(|event| event.event_id).max().unwrap_or(cursor);
                 let kept: Vec<_> = events
                     .iter()
-                    .filter(|event| !gone.contains_key(&event.resolved_progress_key()))
+                    .filter(|event| comes(gone, &event.resolved_progress_key(), event.last_watched))
                     .cloned()
                     .collect();
                 let changed = state.apply_delta(&kept).changed;
@@ -149,7 +160,7 @@ impl Progress {
         self.changed |= self.store(link, |state, gone| {
             let kept: Vec<_> = records
                 .iter()
-                .filter(|record| !gone.contains_key(&record.resolved_progress_key()))
+                .filter(|record| comes(gone, &record.resolved_progress_key(), record.last_watched))
                 .cloned()
                 .collect();
             let changed = state.apply_snapshot(&kept, false);
@@ -164,7 +175,7 @@ impl Progress {
     fn store(
         &mut self,
         link: &Link,
-        mut change: impl FnMut(&mut WatchProgressState, &BTreeMap<String, ()>) -> bool,
+        mut change: impl FnMut(&mut WatchProgressState, &mut BTreeMap<String, Gone<()>>) -> bool,
     ) -> Step<bool> {
         let known = &self.rows;
         let (rows, changed) = link.data.db.update_watch_progress(link.data.profile, |raw| {
@@ -173,7 +184,7 @@ impl Progress {
             // This runs again when the rows changed meanwhile, so it starts from a copy.
             let mut rows = known.clone();
             rows.look(progress_keys(&state));
-            let changed = change(&mut state, &rows.gone);
+            let changed = change(&mut state, &mut rows.gone);
             rows.known = progress_keys(&state);
             let after = state.encode();
             ((after != before).then_some(after), (rows, changed))
@@ -193,8 +204,15 @@ impl Progress {
             // delete the account's. They are read again instead.
             self.rows = Removals::new(progress_keys(&state));
             self.snapshot(link).await?;
-        } else {
+        } else if kept {
             self.rows.look(progress_keys(&state));
+        } else {
+            // A service keeps the progress now. What was removed before that still has to go.
+            self.rows.replace(progress_keys(&state));
+        }
+        self.rows.save(link, REMOVED_PROGRESS)?;
+        if std::mem::replace(&mut self.behind, true) && kept {
+            self.changes(link).await?;
         }
         let state = link.data.progress()?;
         let unsent: Vec<WatchProgressEntry> = state
@@ -214,15 +232,14 @@ impl Progress {
                 (changed.then(|| state.encode()), ())
             })?;
         }
-        if !kept {
-            self.rows.gone.clear();
-        }
         let gone: Vec<String> = self.rows.gone.keys().cloned().collect();
         if !gone.is_empty() {
             link.ask(link.accounts.delete_watch_progress(link.data.profile, &gone))
                 .await?;
             self.rows.gone.retain(|key, _| !gone.contains(key));
+            self.rows.save(link, REMOVED_PROGRESS)?;
         }
+        self.behind = false;
         Ok(())
     }
 }
@@ -231,6 +248,7 @@ impl Progress {
 pub(super) struct Watched {
     pub ready: bool,
     pub changed: bool,
+    behind: bool,
     rows: Removals<WatchedDeleteKey>,
 }
 
@@ -253,7 +271,8 @@ impl Watched {
         Ok(Self {
             ready: false,
             changed: false,
-            rows: Removals::new(watched_keys(&stored_marks(link)?)),
+            behind: false,
+            rows: Removals::open(link, REMOVED_MARKS, watched_keys(&stored_marks(link)?))?,
         })
     }
 
@@ -272,10 +291,14 @@ impl Watched {
         if !self.ready {
             return self.first(link).await;
         }
-        self.send(link).await?;
-        if !kept_in_account(link)? {
-            return Ok(());
+        if kept_in_account(link)? {
+            self.changes(link).await?;
         }
+        self.send(link).await
+    }
+
+    /// What changed in the account since the last read. Before anything that waited here is sent.
+    async fn changes(&mut self, link: &Link) -> Step {
         loop {
             let state = stored_marks(link)?;
             if !state.delta_initialized {
@@ -294,12 +317,13 @@ impl Watched {
                 let kept: Vec<_> = events
                     .iter()
                     .filter(|event| {
-                        !gone.contains_key(&watched_item_key(
+                        let key = watched_item_key(
                             &event.content_type,
                             &event.content_id,
                             event.season,
                             event.episode,
-                        ))
+                        );
+                        comes(gone, &key, event.watched_at)
                     })
                     .cloned()
                     .collect();
@@ -335,12 +359,13 @@ impl Watched {
             let kept: Vec<_> = records
                 .iter()
                 .filter(|record| {
-                    !gone.contains_key(&watched_item_key(
+                    let key = watched_item_key(
                         &record.content_type,
                         &record.content_id,
                         record.season,
                         record.episode,
-                    ))
+                    );
+                    comes(gone, &key, record.watched_at)
                 })
                 .cloned()
                 .collect();
@@ -355,7 +380,7 @@ impl Watched {
     fn store(
         &mut self,
         link: &Link,
-        mut change: impl FnMut(&mut WatchedState, &BTreeMap<String, WatchedDeleteKey>) -> bool,
+        mut change: impl FnMut(&mut WatchedState, &mut BTreeMap<String, Gone<WatchedDeleteKey>>) -> bool,
     ) -> Step<bool> {
         let known = &self.rows;
         let (rows, changed) = link.data.db.update_watched(link.data.profile, |raw| {
@@ -364,7 +389,7 @@ impl Watched {
             // This runs again when the rows changed meanwhile, so it starts from a copy.
             let mut rows = known.clone();
             rows.look(watched_keys(&state));
-            let changed = change(&mut state, &rows.gone);
+            let changed = change(&mut state, &mut rows.gone);
             rows.known = watched_keys(&state);
             let after = state.encode();
             ((after != before).then_some(after), (rows, changed))
@@ -379,8 +404,8 @@ impl Watched {
         }
         let state = stored_marks(link)?;
         if !kept_in_account(link)? {
-            self.rows = Removals::new(watched_keys(&state));
-            return Ok(());
+            self.rows.replace(watched_keys(&state));
+            return self.send_removals(link).await;
         }
         if !state.delta_initialized {
             // As for the progress: lost rows are read again, never deleted from the account.
@@ -388,6 +413,10 @@ impl Watched {
             self.snapshot(link).await?;
         } else {
             self.rows.look(watched_keys(&state));
+        }
+        self.rows.save(link, REMOVED_MARKS)?;
+        if std::mem::replace(&mut self.behind, true) {
+            self.changes(link).await?;
         }
         let state = stored_marks(link)?;
         let unsent: Vec<WatchedItem> = state
@@ -405,11 +434,17 @@ impl Watched {
                 (changed.then(|| state.encode()), ())
             })?;
         }
+        self.send_removals(link).await?;
+        self.behind = false;
+        Ok(())
+    }
+
+    async fn send_removals(&mut self, link: &Link) -> Step {
         let gone: Vec<(String, WatchedDeleteKey)> = self
             .rows
             .gone
             .iter()
-            .map(|(key, row)| (key.clone(), row.clone()))
+            .map(|(key, gone)| (key.clone(), gone.row.clone()))
             .collect();
         if !gone.is_empty() {
             let keys: Vec<_> = gone.iter().map(|(_, row)| row.clone()).collect();
@@ -418,6 +453,7 @@ impl Watched {
             for (key, _) in gone {
                 self.rows.gone.remove(&key);
             }
+            self.rows.save(link, REMOVED_MARKS)?;
         }
         Ok(())
     }

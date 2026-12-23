@@ -6,7 +6,10 @@ use nuvio_engines::servers::sync::{
     RefusedServerTypes, ServerSyncSnapshot, SyncedServer, merge_synced_servers, to_sync_payload,
 };
 use nuvio_sync::AuthError;
-use std::{collections::HashSet, sync::OnceLock};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::OnceLock,
+};
 
 #[derive(Default)]
 pub(super) struct Servers {
@@ -51,6 +54,30 @@ async fn upload(link: &Link, snapshot: ServerSyncSnapshot) -> Step {
     }
 }
 
+/// The servers here with what other devices added and removed since the last exchange (`synced`). A
+/// server that both have is the one from here, where something was just changed.
+fn beside(local: &[SyncedServer], theirs: &[SyncedServer], synced: &HashSet<String>) -> Vec<SyncedServer> {
+    let here: HashMap<String, &SyncedServer> = local.iter().map(|server| (server.key(), server)).collect();
+    let there: HashSet<String> = theirs.iter().map(SyncedServer::key).collect();
+    let kept = theirs.iter().filter_map(|server| {
+        let key = server.key();
+        match here.get(&key) {
+            Some(local) => Some((*local).clone()),
+            None => (!synced.contains(&key)).then(|| server.clone()),
+        }
+    });
+    let new = local.iter().filter(|server| {
+        let key = server.key();
+        !there.contains(&key) && !synced.contains(&key)
+    });
+    kept.chain(new.cloned()).collect()
+}
+
+fn read(theirs: serde_json::Value) -> Step<Vec<SyncedServer>> {
+    serde_json::from_value(theirs)
+        .map_err(|_| Halt::Failed("the media servers of the account could not be read"))
+}
+
 /// This profile has a server, or exchanged one before.
 fn has_any(link: &Link) -> Step<bool> {
     let data = &link.data;
@@ -73,8 +100,36 @@ impl Servers {
         match here(link) {
             // The first one, for an account that had none.
             Some(local) if local.synced_keys.is_none() => self.exchange(link).await,
-            Some(local) if local.pending_push => upload(link, local).await,
+            Some(local) if local.pending_push => self.change(link, local).await,
             _ => Ok(()),
+        }
+    }
+
+    /// The whole list goes to the account, so it is read first: another device may have added a
+    /// server since. Upstream sends its own (`MediaServerSync.kt:83-88`).
+    async fn change(&mut self, link: &Link, local: ServerSyncSnapshot) -> Step {
+        let theirs = link
+            .ask(link.accounts.pull_media_servers(link.data.profile))
+            .await?;
+        let (Some(theirs), Some(synced)) = (theirs, &local.synced_keys) else {
+            return upload(link, local).await;
+        };
+        let theirs = read(theirs)?;
+        let merged = beside(&local.servers, &theirs, synced);
+        let same: HashSet<String> = local.servers.iter().map(SyncedServer::key).collect();
+        if merged.len() == same.len() && merged.iter().all(|server| same.contains(&server.key())) {
+            return upload(link, local).await;
+        }
+        let keys = theirs.iter().map(SyncedServer::key).collect();
+        let tracking = link.data.tracking();
+        if !tracking.server_sync_apply(&local, &merged, &keys) {
+            return Err(Halt::Failed("the media servers changed during the exchange"));
+        }
+        tracking.server_sync_pending();
+        self.changed = true;
+        match here(link) {
+            Some(local) => upload(link, local).await,
+            None => Ok(()),
         }
     }
 
@@ -84,7 +139,7 @@ impl Servers {
             && local.synced_keys.is_some()
             && local.pending_push
         {
-            return upload(link, local).await;
+            return self.change(link, local).await;
         }
         let theirs = link
             .ask(link.accounts.pull_media_servers(link.data.profile))
@@ -101,8 +156,7 @@ impl Servers {
             }
             return Ok(());
         };
-        let theirs: Vec<SyncedServer> = serde_json::from_value(theirs)
-            .map_err(|_| Halt::Failed("the media servers of the account could not be read"))?;
+        let theirs = read(theirs)?;
         let merged = merge_synced_servers(&local.servers, &theirs, local.synced_keys.as_ref());
         let keys: HashSet<String> = theirs.iter().map(SyncedServer::key).collect();
         let tracking = link.data.tracking();

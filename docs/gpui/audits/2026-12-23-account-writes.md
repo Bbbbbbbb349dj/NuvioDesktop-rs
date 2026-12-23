@@ -1,8 +1,8 @@
 # Native GPUI app: what it writes to accounts, 2026-12-23
 
-Source audited: `0fba1c97`. Reference: upstream NuvioDesktop `7ecfd69ec` (Compose). Only the audit is done here; no application code is changed.
+Source audited: `0fba1c97`. Reference: upstream NuvioDesktop `7ecfd69ec` (Compose). The audit changed no application code; the fixes came after it.
 
-**Status: done. 11 findings: 1 P0 (fixed in work/core-sync), 2 P1, 8 P2.** Ten are confirmed by a test and one is suspected.
+**Status: done, and fixed except GAW-10. 11 findings: 1 P0, 2 P1, 8 P2.** Ten are confirmed by a test and one is suspected. What each fix does is under its heading.
 
 | | Severity | What happens to the account | Only here |
 |---|---|---|---|
@@ -22,7 +22,7 @@ How it is checked: the code on both sides, and tests against stand-ins on this c
 
 Severity: P0 damages or deletes data of the account; P1 writes wrong data in common use; P2 the rest. **Confirmed** means that a test shows it; **suspected** says what is missing.
 
-Tests that prove a finding are committed with `#[ignore = "GAW-..."]`, because they fail until it is fixed. Unless it says otherwise they are in `apps/desktop-gpui/src/services/sync/tests/audit.rs`:
+The tests that prove the findings are in the suites now; only the one of GAW-10 is ignored. Unless it says otherwise they are in `apps/desktop-gpui/src/services/sync/tests/audit.rs`:
 
 ```
 cd apps/desktop-gpui && cargo test --locked --bin nuvio-gpui -- --ignored tests::audit
@@ -89,6 +89,8 @@ A version without the fix must not be used with MDBList connected.
 
 ## GAW-02 (P1, confirmed): hiding or renaming one row mixes up the Home layout
 
+**Fixed.** Hiding, renaming and following the addons keep every number. A move puts the known rows into the places that known rows had, new ones go to the end, and the rows of other addons stay where they are.
+
 **What the person does.** One of their addons is switched off, or is on and has never been read on this computer (it is down, or its address only works on another one). In Settings they hide or rename any row of another addon.
 
 **What happens to the account.** The rows this computer knows get the numbers 0, 1, 2… again, and the others keep their old ones. The layout of the account is then a mixture: `one, a, b, c, two, three` becomes `one, a, two, b, three, c`. Every device that shows the rows of that addon gets it. Nothing in the app says so, because the missing rows are not listed.
@@ -104,6 +106,8 @@ A version without the fix must not be used with MDBList connected.
 **Suggested fix.** For `Enabled`, `Title` and `Follow`, keep the `order` a row has and give one only to rows without it (after the largest one). For a move, put the known rows back into the places that known rows had in the whole stored list, so that the others do not move. `Reset` can stay as it is.
 
 ## GAW-03 (P1, confirmed): marking a season marks the episodes already watched again
+
+**Fixed.** Only what is not watched yet is marked, for a season, the previous ones and a whole series. A deviation from upstream.
 
 **What the person does.** They have watched part of a season, and use "Mark season as watched". The same happens with "Mark previous seasons" and with the mark of a whole series.
 
@@ -121,6 +125,8 @@ A version without the fix must not be used with MDBList connected.
 
 ## GAW-04 (P2, confirmed): editing a media server removes one that another device added
 
+**Fixed.** The list is read before a change is sent. Servers added elsewhere come in, and the ones removed there go. A server that both have is the one from here, so a name changed on two devices is the last one that was sent. A deviation from upstream.
+
 **What the person does.** The app is open. On another device they add a second media server. Then they switch off, rename or edit the first one here.
 
 **What happens to the account.** The list of this computer replaces the whole list, and the new server is gone from the account and, later, from the other device.
@@ -135,6 +141,8 @@ A version without the fix must not be used with MDBList connected.
 
 ## GAW-05 (P2, confirmed): progress that waited goes over newer progress
 
+**Fixed.** The changes of the account are read before anything that waited is sent, in every periodic exchange and after a failed one.
+
 **What the person does.** They watch something here while the account cannot be reached, and leave the app open. They go on with the same title on another device. Then the connection here returns.
 
 **What happens to the account.** The old position and the old mark are sent before the account is read, and replace the newer ones: position 60 000 of an earlier time goes over 500 000 of a later one.
@@ -148,6 +156,8 @@ A version without the fix must not be used with MDBList connected.
 **Suggested fix.** When rows waited after a failure, read the changes first and send only what is still newer. The merge used when reading already keeps the newer row.
 
 ## GAW-06 (P2, confirmed): a removal that could not be sent is forgotten, or comes too late
+
+**Fixed.** Removals are kept with their time until the account has them, also after a restart and when another service keeps the progress by then. A row that is newer than its removal stays.
 
 **What the person does.** They remove a title from Continue Watching, or take a mark off, while the account cannot be reached.
 
@@ -169,6 +179,8 @@ The removals are also sent after the additions (`rows.rs`, `send`), so an additi
 
 ## GAW-07 (P2, confirmed): with Trakt just connected, removing a card also deletes the account's progress
 
+**Fixed.** One answer for both, with the default of the release.
+
 **What the person does.** They connect Trakt and leave the tracking settings as they are. Trakt is then the source of Continue Watching, as in the original. They remove a card.
 
 **What happens to the account.** The card goes from Trakt, which is right, and the progress of that title is also deleted from the Nuvio account. After any change in the tracking settings, also to "Trakt", the account keeps it.
@@ -182,6 +194,8 @@ The removals are also sent after the additions (`rows.rs`, `send`), so an additi
 **Suggested fix.** Decode the missing setting (`TrackingSettings::decode(None)`) instead of answering Nuvio, or ask `Profile::progress_source`, so that there is one answer.
 
 ## GAW-08 (P2, confirmed): editing a profile sends the list read at the start
+
+**Fixed.** The list is read first. Without it, or without the edited profile in it, nothing is sent. A deviation from upstream.
 
 **What the person does.** With the app open, they rename or delete a profile on another device. Then they edit a different profile here.
 
@@ -197,6 +211,8 @@ The removals are also sent after the additions (`rows.rs`, `send`), so an additi
 
 ## GAW-09 (P2, confirmed): one unknown Continue Watching value resets the others
 
+**Fixed.** Each field is read by itself, and a change is written over what was stored.
+
 **What the person does.** Another device with a later version stores a value that this one does not know, such as a new way to sort. Here they dismiss a card.
 
 **What happens to the account.** The whole text is read as "nothing saved". The defaults go back with the one card, and the hidden row, the order and all the cards dismissed before are lost on every device.
@@ -211,6 +227,8 @@ The removals are also sent after the additions (`rows.rs`, `send`), so an additi
 
 ## GAW-10 (P2, confirmed): an edit after an empty answer replaces what the account had
 
+**Not fixed.** No known fault makes the service answer like that, and an account that was emptied on purpose looks the same. Its test stays ignored.
+
 **What the person does.** The service answers a read with success and nothing in it. They then change one thing of that kind.
 
 **What happens to the account.** The change is sent as the whole content: one new addon replaces all the others, one key replaces the keys of the other services, one setting replaces the sections this version does not know, one row of Home the unknown fields. **No known fault makes the service answer like that**, and without a change nothing is sent.
@@ -224,6 +242,8 @@ The removals are also sent after the additions (`rows.rs`, `send`), so an additi
 **Suggested fix.** When a part that had content at the last exchange comes back empty, read it again before anything is sent, and believe it only the second time.
 
 ## GAW-11 (P2, suspected): Save stays on when the lists of a title could not be read
+
+**Fixed.** Nothing can be chosen or saved until the lists were read. The dialog can be closed and opened again.
 
 **What the person does.** MDBList is connected and has not answered since the app started. They open the lists of a title that is in the library and in lists of Trakt. The dialog shows an error in red and every list without a tick. They tick one and press Save.
 

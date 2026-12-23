@@ -1350,13 +1350,14 @@ pub async fn continue_watching_items(
 pub fn load_preferences(api: &ApiState, profile: i32) -> ContinueWatchingPreferences {
     let database = api.database();
     let key = nuvio_storage::profile_setting_key(preferences::STORAGE_KEY, profile);
-    let mut prefs =
-        ContinueWatchingPreferences::from_payload(database.get_setting(&key).ok().flatten().as_deref());
+    let stored = database.get_setting(&key).ok().flatten();
+    let mut prefs = ContinueWatchingPreferences::from_payload(stored.as_deref());
     let legacy = nuvio_storage::profile_setting_key("continue_watching.dismissed", profile);
     if let Ok(Some(raw)) = database.get_setting(&legacy) {
         let ids: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
         let added = ids.iter().filter(|id| prefs.add_dismissed(id)).count();
-        if added == 0 || database.set_setting(&key, &prefs.to_payload()).is_ok() {
+        let payload = prefs.to_payload_over(stored.as_deref());
+        if added == 0 || database.set_setting(&key, &payload).is_ok() {
             let _ = database.remove_setting(&legacy);
         }
     }
@@ -1370,8 +1371,12 @@ fn write_preferences(
     prefs: &ContinueWatchingPreferences,
 ) -> Result<(), String> {
     let key = nuvio_storage::profile_setting_key(preferences::STORAGE_KEY, profile);
+    let stored = api
+        .database()
+        .get_setting(&key)
+        .map_err(|error| error.to_string())?;
     api.database()
-        .set_setting(&key, &prefs.to_payload())
+        .set_setting(&key, &prefs.to_payload_over(stored.as_deref()))
         .map_err(|error| error.to_string())
 }
 

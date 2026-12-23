@@ -130,23 +130,76 @@ impl Link {
 #[derive(Clone)]
 struct Removals<K> {
     known: BTreeMap<String, K>,
-    gone: BTreeMap<String, K>,
+    gone: BTreeMap<String, Gone<K>>,
 }
-impl<K> Removals<K> {
+/// A row removed here, and when.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Gone<K> {
+    row: K,
+    at: i64,
+}
+impl<K: Clone + serde::Serialize + serde::de::DeserializeOwned> Removals<K> {
     fn new(known: BTreeMap<String, K>) -> Self {
         Self {
             known,
             gone: BTreeMap::new(),
         }
     }
+    /// With what was removed the last time the app ran and could not be sent.
+    fn open(link: &Link, name: &str, known: BTreeMap<String, K>) -> Step<Self> {
+        let raw = link
+            .data
+            .db
+            .get_setting(&profile_setting_key(name, link.data.profile))?;
+        let mut rows = Self::new(known);
+        rows.gone = raw
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        rows.gone.retain(|key, _| !rows.known.contains_key(key));
+        Ok(rows)
+    }
+    /// Keeps the removals for the next start.
+    fn save(&self, link: &Link, name: &str) -> Step {
+        let key = profile_setting_key(name, link.data.profile);
+        let saved = link.data.db.get_setting(&key)?;
+        let now = (!self.gone.is_empty())
+            .then(|| serde_json::to_string(&self.gone))
+            .transpose()
+            .map_err(|_| Halt::Failed("the local data could not be written"))?;
+        if saved == now {
+            return Ok(());
+        }
+        match now {
+            Some(now) => link.data.db.set_setting(&key, &now)?,
+            None => link.data.db.remove_setting(&key)?,
+        }
+        Ok(())
+    }
+    /// What is not there any more was removed here.
     fn look(&mut self, now: BTreeMap<String, K>) {
+        let at = super::now();
         let before = std::mem::replace(&mut self.known, now);
         self.gone.extend(
             before
                 .into_iter()
-                .filter(|(key, _)| !self.known.contains_key(key)),
+                .filter(|(key, _)| !self.known.contains_key(key))
+                .map(|(key, row)| (key, Gone { row, at })),
         );
         self.gone.retain(|key, _| !self.known.contains_key(key));
+    }
+    /// The rows changed for another reason than that somebody removed them.
+    fn replace(&mut self, now: BTreeMap<String, K>) {
+        self.known = now;
+        self.gone.retain(|key, _| !self.known.contains_key(key));
+    }
+}
+
+/// Whether a row of the account may come here: not when it was removed here, unless it is from later.
+fn comes<K>(gone: &mut BTreeMap<String, Gone<K>>, key: &str, at: i64) -> bool {
+    match gone.get(key) {
+        Some(removed) if at > removed.at => gone.remove(key).is_some(),
+        Some(_) => false,
+        None => true,
     }
 }
 

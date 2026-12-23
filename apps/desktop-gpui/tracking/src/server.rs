@@ -89,6 +89,10 @@ impl Profile {
         }
         applied
     }
+    /// What was changed here still has to be sent.
+    pub fn server_sync_pending(&self) {
+        crate::servers::server_sync_mark_pending(&self.api, self.api.profile());
+    }
     pub fn server_sync_pushed(&self, sent: &ServerSyncSnapshot) {
         crate::servers::server_sync_mark_pushed(&self.api, sent);
     }

@@ -998,7 +998,6 @@ mod profiles {
     /// The list was read when the app started. Another device renamed one profile since, and deleted
     /// another.
     #[tokio::test]
-    #[ignore = "GAW-08: the list read at the start replaces the one of the account"]
     async fn editing_a_profile_leaves_what_another_device_did_to_the_others() {
         let server = MockServer::start().await;
         let accounts = accounts(&server);

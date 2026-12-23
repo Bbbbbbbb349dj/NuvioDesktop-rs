@@ -25,9 +25,18 @@ struct Picker {
     chosen: Lists,
     /// The lists are being read, or the choice is being saved.
     pending: bool,
+    /// Which lists it is in is known. Until then none is chosen, and to save that would take it out of
+    /// all of them.
+    known: bool,
     error: Option<String>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+}
+impl Picker {
+    /// It can be changed and saved.
+    fn ready(&self) -> bool {
+        self.known && !self.pending
+    }
 }
 struct Removal {
     change: Change,
@@ -231,6 +240,7 @@ impl Player {
                     chosen: tabs.iter().map(|tab| (tab.key.clone(), false)).collect(),
                     tabs,
                     pending: true,
+                    known: false,
                     error: None,
                     focus: focus.clone(),
                     scroll: ScrollHandle::new(),
@@ -258,6 +268,7 @@ impl Player {
                         let is_in = |tab: &LibraryListTab| lists.get(&tab.key) == Some(&true);
                         picker.chosen = tabs.iter().map(|tab| (tab.key.clone(), is_in(tab))).collect();
                         picker.tabs = tabs;
+                        picker.known = true;
                     }
                     Ok(Err(why)) if !why.trim().is_empty() => {
                         picker.error = Some(message(why.trim(), cx));
@@ -296,7 +307,7 @@ impl Player {
     /// `toggleTrackingLibraryMembership`: choosing one status of a service leaves its others.
     fn toggle_list(&mut self, key: &str, cx: &mut Context<Self>) {
         let picker = self.app().library_lists.picker.as_mut();
-        let Some(picker) = picker.filter(|picker| !picker.pending) else {
+        let Some(picker) = picker.filter(|picker| picker.ready()) else {
             return;
         };
         choose(&picker.tabs, &mut picker.chosen, key);
@@ -305,7 +316,7 @@ impl Player {
 
     fn save_lists(&mut self, cx: &mut Context<Self>) {
         let picker = self.app().library_lists.picker.as_mut();
-        let Some(picker) = picker.filter(|picker| !picker.pending) else {
+        let Some(picker) = picker.filter(|picker| picker.ready()) else {
             return;
         };
         picker.pending = true;
@@ -429,7 +440,7 @@ fn lists(picker: &Picker, a: &Desktop, window: &Window, cx: &Context<Player>) ->
                     about: String::new(),
                     leading: None,
                     chosen: picker.chosen.get(&key) == Some(&true),
-                    enabled: !picker.pending,
+                    enabled: picker.ready(),
                     one_of_many: tab.selection_group.is_some(),
                 };
                 let choose = move |v: &mut Player, cx: &mut Context<Player>| v.toggle_list(&key, cx);
@@ -472,7 +483,7 @@ fn lists(picker: &Picker, a: &Desktop, window: &Window, cx: &Context<Player>) ->
         buttons: vec![
             dialog::Button::plain(tr(cx, "action_cancel", "Cancel"), close).enabled(!picker.pending),
             dialog::Button::accent(tr(cx, "action_save", "Save"), |v, _, cx| v.save_lists(cx))
-                .enabled(!picker.pending),
+                .enabled(picker.ready()),
         ],
     };
     dialog::panel(panel, &picker.focus, close, a, window, cx)

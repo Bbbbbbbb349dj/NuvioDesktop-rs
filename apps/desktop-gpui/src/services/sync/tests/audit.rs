@@ -1,6 +1,6 @@
 //! What the app may never do to an account, whatever the account or the network answers
-//! (`docs/gpui/audits/2026-12-23-account-writes.md`). The ignored tests fail until the finding that
-//! each one names is fixed.
+//! (`docs/gpui/audits/2026-12-23-account-writes.md`). The ignored test fails until the finding that
+//! it names is fixed.
 use super::*;
 use crate::services::catalog_settings::Edit;
 use nuvio_core::meta::{MetaDetails, MetaVideo};
@@ -331,7 +331,6 @@ fn layout_there(rig: &Rig) -> Vec<String> {
 }
 
 #[tokio::test]
-#[ignore = "GAW-02: the rows of an addon that is off or could not be read are mixed with the others"]
 async fn an_edited_row_leaves_the_rows_not_known_here_in_their_place() {
     let away = |id: &str, order: i32| {
         let mut row = home_row(id, order, true);
@@ -459,7 +458,6 @@ fn connect_trakt(rig: &Rig) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "GAW-03: the episodes watched before are marked again"]
 async fn marking_a_season_leaves_the_episodes_watched_before_as_they_are() {
     let (base, asked, _turn) = trakt().await;
     let rig = Rig::new(|_| {}).await;
@@ -519,7 +517,6 @@ async fn marking_a_season_leaves_the_episodes_watched_before_as_they_are() {
 }
 
 #[tokio::test]
-#[ignore = "GAW-04: the list of this computer replaces the one of the account"]
 async fn editing_a_media_server_keeps_one_another_computer_added_meanwhile() {
     use crate::services::media_servers::tests::TURN;
     use nuvio_engines::servers::{JELLYFIN_ID, ServerConnection};
@@ -571,7 +568,6 @@ fn watched_elsewhere(rig: &Rig) {
 }
 
 #[tokio::test]
-#[ignore = "GAW-05: what waited here goes over what is newer in the account"]
 async fn progress_that_waited_does_not_go_over_newer_progress() {
     let rig = Rig::new(used).await;
     let mut session = rig.opened().await;
@@ -599,7 +595,6 @@ fn remove_one(rig: &Rig) {
 }
 
 #[tokio::test]
-#[ignore = "GAW-06: a removal that could not be sent is forgotten when the app closes"]
 async fn a_removal_that_could_not_be_sent_is_sent_on_the_next_start() {
     let rig = Rig::new(used).await;
     let mut session = rig.opened().await;
@@ -618,7 +613,6 @@ async fn a_removal_that_could_not_be_sent_is_sent_on_the_next_start() {
 }
 
 #[tokio::test]
-#[ignore = "GAW-06: a removal that waited deletes what was watched since"]
 async fn a_removal_that_waited_leaves_what_was_watched_since() {
     let rig = Rig::new(used).await;
     let mut session = rig.opened().await;
@@ -634,7 +628,6 @@ async fn a_removal_that_waited_leaves_what_was_watched_since() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "GAW-07: the sync does not know that Trakt keeps the progress"]
 async fn a_card_of_trakt_that_goes_leaves_the_progress_of_the_account() {
     let (_, asked, _turn) = trakt().await;
     // With the source chosen, and as it is before anybody opens the tracking settings.
@@ -667,7 +660,6 @@ async fn a_card_of_trakt_that_goes_leaves_the_progress_of_the_account() {
 }
 
 #[tokio::test]
-#[ignore = "GAW-09: one value that is not known here resets all the others"]
 async fn an_unknown_preference_does_not_reset_the_others() {
     let stored =
         r#"{"isVisible":false,"sort_mode":"LATER_MODE","dismissedNextUpKeys":["tt91","tt92"],"later":1}"#;

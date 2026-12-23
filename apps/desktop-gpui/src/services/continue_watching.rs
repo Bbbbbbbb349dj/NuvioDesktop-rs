@@ -92,14 +92,11 @@ impl Data {
                 .map_err(err)
         };
         let raw = match read(tracking::TRAKT_SETTINGS_STORAGE_KEY)? {
-            Some(raw) => raw,
-            // A profile without saved settings has never chosen a service.
-            None => match read("tracking_settings")? {
-                Some(raw) => raw,
-                None => return Ok(WatchProgressSource::NuvioSync),
-            },
+            Some(raw) => Some(raw),
+            None => read("tracking_settings")?,
         };
-        let requested = tracking::TrackingSettings::decode(Some(&raw)).watch_progress_source;
+        // Without saved settings it is the release's own choice, as for the services themselves.
+        let requested = tracking::TrackingSettings::decode(raw.as_deref()).watch_progress_source;
         let connected = self.saved_tracking_status()?;
         Ok(tracking::effective_watch_progress_source(
             requested,

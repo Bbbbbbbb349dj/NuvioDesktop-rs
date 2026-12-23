@@ -935,8 +935,20 @@ impl Accounts {
                 None => self.profile_state().await,
             };
         }
+        let _guard = profile_creation_mutex().lock().await;
         let scope = self.profile_scope().await?;
-        let existing = self.runtime(&scope).await.state.profiles.clone();
+        // The whole list goes back, so it is read first: another device may have changed the others.
+        // Upstream sends the one it read when it started (`ProfileRepository.kt:303-341`).
+        let existing = self
+            .pull_profiles_outcome(&scope)
+            .await?
+            .ok_or(AuthError::Transport)?;
+        if !existing
+            .iter()
+            .any(|profile| Some(profile.profile_index) == draft.profile_index)
+        {
+            return Err(AuthError::Rejected(404));
+        }
         // `createProfile`/`updateProfile` send the name as typed (`ProfileRepository.kt:255-345`).
         let name = draft.name.clone();
         let color = normalized_color(&draft.avatar_color_hex);

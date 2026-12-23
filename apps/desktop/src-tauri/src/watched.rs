@@ -965,6 +965,16 @@ pub(crate) fn reconcile_series(app: &AppHandle, api: &Arc<ApiState>, profile: i3
     }
 }
 
+/// The ones of a group that are not watched yet. Marking the others again would put today's date on
+/// them, and a service would count one more play of each. Upstream marks them all
+/// (`WatchingActions.kt:202-223`).
+fn unwatched(api: &ApiState, profile: i32, items: Vec<WatchedItem>) -> Vec<WatchedItem> {
+    let state = load(api, profile);
+    let mut items = items;
+    items.retain(|item| !state.is_watched(&item.id, &item.kind, item.season, item.episode));
+    items
+}
+
 /// `WatchingActions.toggleEpisodeWatched` / `togglePreviousEpisodesWatched` /
 /// `toggleSeasonWatched`: marks or unmarks the episodes, clears their progress and reconciles
 /// the series.
@@ -986,7 +996,7 @@ fn toggle_episodes(
     if currently_watched {
         unmark(app, api, profile, &items);
     } else {
-        mark(app, api, profile, &items);
+        mark(app, api, profile, &unwatched(api, profile, items));
     }
     let video_ids: Vec<String> = episodes
         .iter()
@@ -1366,7 +1376,7 @@ fn toggle_series(
         crate::watch_progress::clear_progress(app, api, profile, &video_ids, Some(&meta.id));
         set_fully_watched(false);
     } else {
-        mark(app, api, profile, &items);
+        mark(app, api, profile, &unwatched(api, profile, items));
         set_fully_watched(true);
         crate::watch_progress::clear_progress(app, api, profile, &video_ids, Some(&meta.id));
     }

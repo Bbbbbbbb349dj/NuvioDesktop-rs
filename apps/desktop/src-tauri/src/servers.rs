@@ -1256,6 +1256,19 @@ pub(crate) fn server_sync_apply(
     true
 }
 
+/// What was changed here is still to be sent, after the servers of the account were put beside it.
+pub(crate) fn server_sync_mark_pending(api: &ApiState, profile_id: i32) {
+    ensure_loaded(api);
+    {
+        let mut guard = runtime().lock().unwrap_or_else(|e| e.into_inner());
+        if guard.loaded_profile != Some(profile_id) {
+            return;
+        }
+        guard.sync_state.pending_push = true;
+    }
+    persist_sync_state(api, profile_id);
+}
+
 /// `ServerRepository.markPushed`.
 pub(crate) fn server_sync_mark_pushed(api: &ApiState, snapshot: &ServerSyncSnapshot) {
     ensure_loaded(api);
