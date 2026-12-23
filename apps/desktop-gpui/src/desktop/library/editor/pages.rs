@@ -34,7 +34,6 @@ pub(super) fn list(list: &[Collection], a: &Desktop, cx: &Context<Player>) -> Di
     let page = gap(12.)
         .child(card(a).p(px(18.)).child(large_note(count)))
         .child(new);
-    let page = page.child(super::super::editor_archive::actions(cx));
     if list.is_empty() {
         if a.loading {
             return page;

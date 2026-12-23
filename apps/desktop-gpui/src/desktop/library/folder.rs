@@ -701,7 +701,7 @@ pub(super) fn view(folder: &Folder, a: &Desktop, width: f32, cx: &Context<Player
             let head = catalog::header(folder.title.clone(), Some(about.clone()), cx);
             div().flex_none().px(px(pad)).child(head)
         }
-        None => shell::page_header(Some(folder.title.clone()), a, pad, cx),
+        None => shell::page_header(Some(folder.title.clone()), None, a, pad, cx),
     };
     let tabs = (!folder.rows && folder.about.is_none()).then(|| {
         let tabs = (usize::from(folder.all) + folder.tabs.len() > 1).then(|| tab_row(folder, pad, a, cx));

@@ -98,6 +98,16 @@ impl Screen {
     pub(super) fn discard_plugin_confirmation(&mut self) -> bool {
         self.plugin_confirmation.take().is_some()
     }
+    /// What is wrong with the text of the open dialog.
+    pub(super) fn error(&self) -> &str {
+        &self.text_error
+    }
+    pub(super) fn set_error(&mut self, why: String) {
+        self.text_error = why;
+    }
+    pub(super) fn clear_error(&mut self) {
+        self.text_error.clear();
+    }
     pub(super) fn account_user(&self) -> Option<&User> {
         self.account.as_ref().map(|(user, _)| user)
     }

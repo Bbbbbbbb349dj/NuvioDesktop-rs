@@ -452,8 +452,14 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             let title = super::library::page_title(&a.page, cx);
             let pad = super::home::padding(width);
             root = root.child(
-                super::shell::page_header(title, a, pad, cx)
-                    .when(side, |header| header.ml(px(super::shell::reserved(a)))),
+                super::shell::page_header(
+                    title,
+                    super::library::exchange::actions(&a.page, a, cx),
+                    a,
+                    pad,
+                    cx,
+                )
+                .when(side, |header| header.ml(px(super::shell::reserved(a)))),
             )
         }
         if !person_page

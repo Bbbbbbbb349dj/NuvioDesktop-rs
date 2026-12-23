@@ -1,5 +1,5 @@
 //! Native library subroutes. No account data is retained outside the active view stack.
-use super::view::{button, col, heading, row};
+use super::view::col;
 use super::{ActivePlayback, Context, Desktop, Page, Player, rt};
 mod arrange;
 mod cloud;
@@ -9,7 +9,7 @@ mod downloads_view;
 pub(in crate::desktop) mod editor;
 pub(super) use downloads::{DownloadQueue, stream_download_offered};
 pub(super) use downloads_view::overlay as downloads_overlay;
-mod editor_archive;
+pub(super) mod exchange;
 mod folder;
 use folder::source_failure;
 pub(super) mod folder_card;
@@ -39,7 +39,7 @@ pub(super) fn page_title(page: &Page, cx: &Context<Player>) -> Option<String> {
         return None;
     };
     match screen {
-        Screen::Editor(editor::Editor::List(_) | editor::Editor::Import(_)) => {
+        Screen::Editor(editor::Editor::List(_)) => {
             Some(crate::locale::tr(cx, "collections_header", "Collections").to_owned())
         }
         _ => None,

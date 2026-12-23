@@ -281,7 +281,14 @@ mod tests {
 
 /// `NuvioScreenHeader` of a page that covers the tabs: back, its title and full screen. It stays
 /// above the page's scroll.
-pub(super) fn page_header(title: Option<String>, a: &Desktop, pad: f32, cx: &Context<Player>) -> Div {
+/// The header of a page, with what it adds at the end.
+pub(super) fn page_header(
+    title: Option<String>,
+    end: Option<[Stateful<Div>; 2]>,
+    a: &Desktop,
+    pad: f32,
+    cx: &Context<Player>,
+) -> Div {
     let text = 0xf5f7f8;
     let control = |id: &'static str, label: &'static str, icon: &'static str| {
         div()
@@ -347,6 +354,7 @@ pub(super) fn page_header(title: Option<String>, a: &Desktop, pad: f32, cx: &Con
             )
             .on_click(|_, w, _| w.toggle_fullscreen()),
         )
+        .children(end.into_iter().flatten())
 }
 
 impl Player {

@@ -595,7 +595,7 @@ fn slider_row(
 }
 
 /// One of the answers of a dialog (`DialogOption`).
-pub(super) struct Pick {
+pub(in crate::desktop) struct Pick {
     pub(super) label: String,
     pub(super) about: String,
     pub(super) leading: Option<AnyElement>,
@@ -627,28 +627,28 @@ impl Pick {
 
 /// A dialog of a Settings page. It is made again for every frame, so it follows what it changes.
 #[derive(Default)]
-pub(super) struct Dialog {
-    pub(super) title: String,
-    pub(super) message: String,
-    pub(super) error: String,
-    pub(super) picks: Vec<Pick>,
+pub(in crate::desktop) struct Dialog {
+    pub(in crate::desktop) title: String,
+    pub(in crate::desktop) message: String,
+    pub(in crate::desktop) error: String,
+    pub(in crate::desktop) picks: Vec<Pick>,
     /// Several of them can be chosen.
-    pub(super) many: bool,
+    pub(in crate::desktop) many: bool,
     /// It stays open once something is chosen.
-    pub(super) stays: bool,
-    pub(super) extra: Option<AnyElement>,
+    pub(in crate::desktop) stays: bool,
+    pub(in crate::desktop) extra: Option<AnyElement>,
     /// Small lines under what can be chosen.
-    pub(super) foot: Vec<Div>,
+    pub(in crate::desktop) foot: Vec<Div>,
     /// Without buttons there is one that closes the dialog.
-    pub(super) buttons: Vec<dialog::Button>,
+    pub(in crate::desktop) buttons: Vec<dialog::Button>,
     /// There is no button at all.
-    pub(super) bare: bool,
+    pub(in crate::desktop) bare: bool,
     /// On a sheet at the bottom edge of the window instead.
-    pub(super) sheet: bool,
+    pub(in crate::desktop) sheet: bool,
     /// A sheet of many rows: lower ones, without lines between them.
-    pub(super) dense: bool,
+    pub(in crate::desktop) dense: bool,
     /// Stays under what scrolls on a sheet.
-    pub(super) pinned: Option<AnyElement>,
+    pub(in crate::desktop) pinned: Option<AnyElement>,
 }
 
 /// A list of which one is chosen (`LanguageSelectionDialog`).
@@ -661,7 +661,7 @@ pub(super) fn one_of(title: &str, picks: Vec<Pick>) -> Dialog {
 }
 
 impl Player {
-    pub(super) fn ask_setting(
+    pub(in crate::desktop) fn ask_setting(
         &mut self,
         show: impl Fn(&Desktop, &Context<Player>) -> Dialog + 'static,
         cx: &mut Context<Self>,
@@ -686,7 +686,7 @@ impl Player {
     }
 
     /// A dialog with the text field of the settings in it, and what Enter does there.
-    pub(super) fn ask_with_text(
+    pub(in crate::desktop) fn ask_with_text(
         &mut self,
         show: impl Fn(&Desktop, &Context<Player>) -> Dialog + 'static,
         submit: impl Fn(&mut Player, &mut Context<Player>) + 'static,
@@ -795,7 +795,7 @@ impl Player {
         true
     }
     /// The same from where there is no window at hand.
-    pub(super) fn drop_setting_dialog(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(in crate::desktop) fn drop_setting_dialog(&mut self, cx: &mut Context<Self>) -> bool {
         let a = self.app();
         let Some(closed) = a.native_settings.controls.asks.pop() else {
             return false;

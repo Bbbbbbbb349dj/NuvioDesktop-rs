@@ -24,7 +24,6 @@ const GIF: Field = Field::Form(6);
 #[derive(Clone)]
 pub(in crate::desktop) enum Editor {
     List(Arc<Vec<Collection>>),
-    Import(Arc<crate::services::library::archive::Archive>),
     /// The collection that is open for changes, in `Desktop::collection_draft`.
     Open,
 }
@@ -79,7 +78,7 @@ impl Session {
 }
 
 /// Puts the saved collections on the pages to come back to.
-pub(super) fn refresh_return_routes(back: &mut [Page], list: &Arc<Vec<Collection>>) {
+fn refresh_return_routes(back: &mut [Page], list: &Arc<Vec<Collection>>) {
     for page in back {
         if let Page::LibraryExtras(Screen::Editor(Editor::List(known))) = page {
             *known = list.clone();
@@ -214,7 +213,7 @@ impl Player {
     }
 
     /// What was saved is what Home and the list of the collections show from now on.
-    fn show_collections(&mut self, list: Vec<Collection>, cx: &mut Context<Self>) {
+    pub(super) fn show_collections(&mut self, list: Vec<Collection>, cx: &mut Context<Self>) {
         let a = self.app();
         a.home_collections = list.clone();
         let list = Arc::new(list);
@@ -418,7 +417,6 @@ fn merged(
 
 pub(super) fn view(e: &Editor, a: &Desktop, window: &gpui::Window, cx: &Context<Player>) -> Div {
     match e {
-        Editor::Import(archive) => super::editor_archive::import_confirmation(archive, cx),
         Editor::List(list) => pages::list(list, a, cx),
         Editor::Open => match &a.collection_draft {
             Some(session) => pages::open(session, a, window, cx),

@@ -83,7 +83,10 @@ fn styled_input(
     } else if protected && !(auth.is_some() && f == Field::Password && a.auth_ui.revealed) {
         "•".repeat(raw.encode_utf16().count())
     } else {
-        raw.to_owned()
+        // Something long that was pasted is not all drawn, and it is on one line.
+        const SHOWN: usize = 4_000;
+        let line = |letter: char| if letter.is_control() { ' ' } else { letter };
+        raw.chars().take(SHOWN).map(line).collect()
     };
     let selected = a.fields.selection.clone();
     let marked = a.fields.marked.clone();
