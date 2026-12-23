@@ -29,8 +29,7 @@ The code and the settings of plugins stay on this computer, as in the release.
 background: Home fills up as each one answers. The manifests of all addons that are on are read again when
 a profile opens (`AddonRepository.initialize`), which also gets those that did not answer the last time.
 A profile that uses the addons of the first profile reads that list and never sends one. An addon that
-wants to follow what is watched is installed like the others, but it is told nothing by this app until it
-is added here (`services/library_events.rs`).
+follows what is watched works like the others: the user agreed to it on the device where it was added.
 
 **Calendar.** `calendar.rs` of the fallback app does its own exchange, between what it reads and what it
 asks, so it is not a part of `services/sync/`. It is the only included module that gets the account, and

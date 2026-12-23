@@ -50,15 +50,19 @@ and Usenet (`usenet*.rs`).
   Continue Watching, whose removal ends it.
 - Trakt keeps a copy of the account here, and reads it again every five minutes or with `Sync now`. For a profile of an account the
   services are read with the account's activity, every 15 minutes and when the window returns.
-- The account sync stays the only part that talks to the Nuvio account.
+- The addons that ask to follow the user hear what the release tells them, by its own `addon_events.rs`: what is
+  saved or taken out of the library, watched marks, and the start, the pause and the end of a playback, also in
+  another player. The user agrees to it when such an addon is added, here or on another device of the account.
+  Until 2026-12-23 only an addon that was added since the app was opened heard of saved titles, over checks of its
+  own.
+- The account sync stays the only part that talks to the Nuvio account, with the calendar's dates as the
+  exception.
 
 Sessions, choices and caches are stored where the release stores them, so both apps can read them.
 
 ## Not part of it yet
 
 - Finding out that the network is back does not read the source again.
-- Addons that ask for library events hear about saved titles, not about watched marks
-  (`services/library_events.rs`).
 
 ## Checks
 
