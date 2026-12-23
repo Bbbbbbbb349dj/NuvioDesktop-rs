@@ -512,7 +512,12 @@ fn drop_target(
             }
         }))
 }
-fn compact_block(rows: &[Row], snapshot: &Snapshot, app: &Desktop, cx: &gpui::Context<Player>) -> Stateful<Div> {
+fn compact_block(
+    rows: &[Row],
+    snapshot: &Snapshot,
+    app: &Desktop,
+    cx: &gpui::Context<Player>,
+) -> Stateful<Div> {
     let first = &rows[0].definition;
     let key = first.key.clone();
     let control = div()
@@ -531,15 +536,17 @@ fn compact_block(rows: &[Row], snapshot: &Snapshot, app: &Desktop, cx: &gpui::Co
                 .child(first.addon_name.clone()),
         )
         .child(
-            words(14., 20.).text_color(rgb(dialog::MUTED)).child(crate::locale_format::plural(
-                cx,
-                [
-                    "settings_homescreen_addon_catalog_count.one",
-                    "settings_homescreen_addon_catalog_count.other",
-                ],
-                ["%1$d catalog", "%1$d catalogs"],
-                rows.len() as i32,
-            )),
+            words(14., 20.)
+                .text_color(rgb(dialog::MUTED))
+                .child(crate::locale_format::plural(
+                    cx,
+                    [
+                        "settings_homescreen_addon_catalog_count.one",
+                        "settings_homescreen_addon_catalog_count.other",
+                    ],
+                    ["%1$d catalog", "%1$d catalogs"],
+                    rows.len() as i32,
+                )),
         );
     let control = drop_target(control, snapshot, key.clone(), app, cx);
     #[cfg(test)]

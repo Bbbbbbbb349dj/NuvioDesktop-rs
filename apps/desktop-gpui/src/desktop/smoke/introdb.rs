@@ -1,6 +1,19 @@
 use super::*;
 use crate::services::settings::{CHAPTERS, SKIP_INTRO};
 
+/// Whether something is offered over the video.
+fn prompted(player: &mut Player, cx: &mut Context<Player>) -> bool {
+    let place = crate::desktop::Prompts {
+        pad: 24.,
+        bottom: 148.,
+        width: 1024.,
+        height: 576.,
+        controls: true,
+        titled: true,
+    };
+    player.playback_prompts(place, cx).is_some()
+}
+
 #[test]
 #[ignore = "real native skip click, generated media and loopback IntroDB"]
 fn real_desktop_introdb_catalog_skip() {
@@ -115,9 +128,7 @@ fn real_desktop_introdb_catalog_skip() {
         wait(app, win, "paused", |p| p.output.playback.paused);
     };
     open(&mut app, movie("tt0000001"), "tt0000001", 93_000);
-    assert!(!action(&mut app, win, |p, cx| p
-        .playback_prompts(24., 172., 1024., cx)
-        .is_some()));
+    assert!(!action(&mut app, win, prompted));
     data.set(SKIP_INTRO, true);
     assert!(
         data.db
@@ -140,7 +151,7 @@ fn real_desktop_introdb_catalog_skip() {
             )
             .is_some_and(|(_, action)| action.target_ms == target)
         });
-        click(&mut app, win, 83., 380.);
+        super::super::settings::fixture::press(&mut app, win, "skip-segment");
         wait(&mut app, win, "actual skip seek", |p| {
             p.output.playback.paused && (p.output.playback.position_ms - target).abs() <= 400
         });
@@ -148,8 +159,6 @@ fn real_desktop_introdb_catalog_skip() {
     worker.join().unwrap();
     // What a media server plays is asked about nowhere.
     open(&mut app, movie("srv1:private"), "srv1:private", 93_000);
-    assert!(!action(&mut app, win, |p, cx| p
-        .playback_prompts(24., 172., 1024., cx)
-        .is_some()));
+    assert!(!action(&mut app, win, prompted));
     action(&mut app, win, |p, cx| p.dismiss_player(cx));
 }

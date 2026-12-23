@@ -6,7 +6,9 @@ use super::controls::{
 use super::*;
 use crate::locale::{Locale, OPTIONS};
 use gpui::{Rgba, linear_color_stop, linear_gradient, rgba};
-use nuvio_core::theme::{AppTheme, CustomThemeColors, ThemePalette, format_hex_color, palette_for, parse_hex_color};
+use nuvio_core::theme::{
+    AppTheme, CustomThemeColors, ThemePalette, format_hex_color, palette_for, parse_hex_color,
+};
 
 /// The colour that is being made. The sliders keep their own place: a grey has no hue of its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -85,7 +87,10 @@ fn theme_name(theme: AppTheme, cx: &gpui::App) -> &'static str {
     crate::locale::resource(cx, &key, theme.label())
 }
 fn shades(palette: &ThemePalette) -> Vec<Rgba> {
-    let stops = palette.accent_gradient.iter().map(|color| rgb(color.to_rgb_u32()));
+    let stops = palette
+        .accent_gradient
+        .iter()
+        .map(|color| rgb(color.to_rgb_u32()));
     let stops: Vec<_> = stops.collect();
     if stops.is_empty() {
         vec![rgb(palette.secondary.to_rgb_u32())]
@@ -97,11 +102,7 @@ fn shades(palette: &ThemePalette) -> Vec<Rgba> {
 /// colours: a third one fades in over the second half.
 fn painted(swatch: Div, stops: &[Rgba]) -> Div {
     let two = |from: Rgba, to: Rgba, angle: f32, reach: f32| {
-        linear_gradient(
-            angle,
-            linear_color_stop(from, 0.),
-            linear_color_stop(to, reach),
-        )
+        linear_gradient(angle, linear_color_stop(from, 0.), linear_color_stop(to, reach))
     };
     match *stops {
         [] => swatch,
@@ -241,7 +242,9 @@ fn languages(_: &Desktop, cx: &Context<Player>) -> Dialog {
     let pick = |(code, key): &(&'static str, &'static str)| {
         let code = *code;
         let name = crate::locale::resource(cx, key, code);
-        Pick::new(name, Some(code) == selected, move |v, cx| v.choose_app_language(code, cx))
+        Pick::new(name, Some(code) == selected, move |v, cx| {
+            v.choose_app_language(code, cx)
+        })
     };
     Dialog {
         sheet: true,
@@ -382,8 +385,12 @@ fn editor(a: &Desktop, cx: &Context<Player>) -> Dialog {
         .rgb())
     };
     let hues = (0..7).map(|i| full(i as f32 * 60., 1.)).collect();
-    let channels: [(&str, f32, f32, Vec<Rgba>, fn(&mut Hsv, f32)); 3] = [
-        ("custom_theme_hue", draft.hue, 359., hues, |hsv, value| hsv.hue = value),
+    /// Its name, its value and the most it can be, the colours along it, and what moving it does.
+    type Channel = (&'static str, f32, f32, Vec<Rgba>, fn(&mut Hsv, f32));
+    let channels: [Channel; 3] = [
+        ("custom_theme_hue", draft.hue, 359., hues, |hsv, value| {
+            hsv.hue = value
+        }),
         (
             "custom_theme_saturation",
             draft.saturation,
@@ -399,7 +406,7 @@ fn editor(a: &Desktop, cx: &Context<Player>) -> Dialog {
             |hsv, value| hsv.brightness = value,
         ),
     ];
-    let channel = |(key, value, most, colors, change): (&'static str, f32, f32, Vec<Rgba>, fn(&mut Hsv, f32))| {
+    let channel = |(key, value, most, colors, change): Channel| {
         let shown = move |value: f32, _: &gpui::App| {
             if most > 1. {
                 format!("{}°", value.round())
@@ -437,7 +444,13 @@ fn editor(a: &Desktop, cx: &Context<Player>) -> Dialog {
         .flex()
         .flex_col()
         .gap(px(8.))
-        .child(div().flex().flex_wrap().gap(px(4.)).children(SWATCHES.map(swatch)))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(4.))
+                .children(SWATCHES.map(swatch)),
+        )
         .children(channels.map(channel));
     let hex = say(cx, "custom_theme_hex_title");
     let active = a.fields.focus == Some(Field::ThemeColor);
@@ -559,7 +572,10 @@ mod tests {
             let back = Hsv::of(color).rgb();
             for shift in [0, 8, 16] {
                 let channel = |color: u32| i64::from(color >> shift & 255);
-                assert!((channel(color) - channel(back)).abs() <= 1, "{color:06x} → {back:06x}");
+                assert!(
+                    (channel(color) - channel(back)).abs() <= 1,
+                    "{color:06x} → {back:06x}"
+                );
             }
         }
         assert_eq!(Hsv::of(0xff0000).hue, 0.);

@@ -25,9 +25,15 @@ pub(super) fn backgrounds(
     run: fn(Mode, &mut Player, &mut Context<Player>),
 ) -> Div {
     let chips = BACKGROUNDS.into_iter().enumerate().map(|(i, (mode, key))| {
-        chip((id, i), say(cx, key), mode == current, true, a, cx, move |v, cx| {
-            run(mode, v, cx)
-        })
+        chip(
+            (id, i),
+            say(cx, key),
+            mode == current,
+            true,
+            a,
+            cx,
+            move |v, cx| run(mode, v, cx),
+        )
     });
     let foot = BACKGROUNDS.into_iter().find(|(mode, _)| *mode == current);
     let foot = foot.map(|(_, key)| say(cx, &format!("{key}_description")));
@@ -114,7 +120,9 @@ fn sources(
     }
     let name = |(key, catalog): &(String, &Catalog)| {
         let own = settings.items.iter().find(|item| item.key == *key);
-        let own = own.map(|item| item.custom_title.trim()).filter(|title| !title.is_empty());
+        let own = own
+            .map(|item| item.custom_title.trim())
+            .filter(|title| !title.is_empty());
         match own {
             Some(own) => own.to_owned(),
             None => super::super::home::catalog_name(catalog, true, cx),
@@ -187,7 +195,9 @@ fn sources(
                 .text_color(rgb(dialog::MUTED)),
         );
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-    let head = head.relative().child(pieces::marked("hero-source-expander".into()));
+    let head = head
+        .relative()
+        .child(pieces::marked("hero-source-expander".into()));
     let full = picked.len() >= LIMIT;
     let row = |entry: &(String, &Catalog)| {
         let (key, catalog) = entry;

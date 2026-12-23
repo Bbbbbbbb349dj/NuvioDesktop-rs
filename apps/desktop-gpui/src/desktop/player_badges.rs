@@ -21,7 +21,12 @@ struct Playing {
 impl Playing {
     /// The file and the name of the source, as far as they say something.
     fn names(row: Option<&StreamItem>) -> impl Iterator<Item = &str> {
-        let names = row.map(|row| [row.behavior_hints.filename.as_deref().unwrap_or_default(), row.label()]);
+        let names = row.map(|row| {
+            [
+                row.behavior_hints.filename.as_deref().unwrap_or_default(),
+                row.label(),
+            ]
+        });
         let names = names.into_iter().flatten().map(str::trim);
         names.filter(|name| !name.is_empty())
     }

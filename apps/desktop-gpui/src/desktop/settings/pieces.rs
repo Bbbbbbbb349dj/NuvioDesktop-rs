@@ -476,9 +476,5 @@ pub(super) fn nothing(title: &'static str, text: &'static str, a: &Desktop) -> D
         .flex_col()
         .gap(px(8.))
         .child(words(18., 24.).font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(
-            words(15., 22.)
-                .text_color(rgb(dialog::MUTED))
-                .child(text),
-        )
+        .child(words(15., 22.).text_color(rgb(dialog::MUTED)).child(text))
 }

@@ -9,7 +9,10 @@ use nuvio_player::{
         should_auto_skip,
     },
 };
-use std::collections::HashSet;
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+};
 
 /// Seeks that follow each other this closely start where the last one goes (`PendingSeekWindow`).
 const PENDING_SEEK: Duration = Duration::from_millis(1_500);
@@ -29,12 +32,42 @@ pub(super) struct Segments {
     /// Where the user last went from, and where to.
     seek: Option<(i64, i64)>,
     pending: Option<(i64, Instant)>,
+    pub(super) prompt: Prompt,
+    /// The top of what is said over the timeline, in the window.
+    pub(super) heading: std::rc::Rc<Cell<Option<f32>>>,
 }
 /// A question that is given up once nobody waits for the answer.
 struct Request(tokio::task::AbortHandle);
 impl Drop for Request {
     fn drop(&mut self) {
         self.0.abort();
+    }
+}
+
+/// The button that skips what plays.
+#[derive(Default)]
+pub(super) struct Prompt {
+    /// What it was last there for, since when it runs out, and whether it did.
+    state: RefCell<(String, Option<Instant>, bool)>,
+    pub(super) lift: Cell<Option<motion::Glide>>,
+}
+impl Prompt {
+    /// Whether it is there, and how much of its time is over while it runs out. That is only while
+    /// the controls are hidden.
+    pub(super) fn shown(&self, part: &str, controls: bool, now: Instant) -> Option<Option<f32>> {
+        const STAYS: Duration = Duration::from_secs(10);
+        let mut state = self.state.borrow_mut();
+        if state.0 != part {
+            *state = (part.to_owned(), None, false);
+        }
+        if controls {
+            state.1 = None;
+            return Some(None);
+        }
+        let since = *state.1.get_or_insert(now);
+        let spent = now.saturating_duration_since(since);
+        state.2 |= spent >= STAYS;
+        (!state.2).then(|| Some(spent.as_secs_f32() / STAYS.as_secs_f32()))
     }
 }
 
@@ -122,7 +155,11 @@ impl Player {
                 let Some(a) = v.desktop.as_mut() else { return };
                 let segments = &mut a.playback_navigation.segments;
                 // Something else may have been opened since.
-                if segments.request.as_ref().is_some_and(|request| request.0.id() == ours) {
+                if segments
+                    .request
+                    .as_ref()
+                    .is_some_and(|request| request.0.id() == ours)
+                {
                     segments.request = None;
                     segments.known = known;
                     cx.notify();
@@ -137,9 +174,7 @@ impl Player {
         let playback = &self.output.playback;
         let (position, duration) = (playback.position_ms, playback.duration_ms);
         if let Some(a) = self.desktop.as_mut() {
-            a.playback_navigation
-                .segments
-                .moved(position, duration, command);
+            a.playback_navigation.segments.moved(position, duration, command);
         }
     }
 
@@ -193,6 +228,21 @@ mod tests {
             segments.next(&parts, &[Intro, Outro], 1_701_000, LONG),
             Some(1_760_000)
         );
+    }
+
+    #[test]
+    fn the_button_runs_out_while_the_controls_are_hidden() {
+        let (prompt, start) = (Prompt::default(), Instant::now());
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        assert_eq!(prompt.shown("a", false, at(0)), Some(Some(0.)));
+        assert_eq!(prompt.shown("a", false, at(5)), Some(Some(0.5)));
+        // The controls start it over.
+        assert_eq!(prompt.shown("a", true, at(6)), Some(None));
+        assert_eq!(prompt.shown("a", false, at(8)), Some(Some(0.)));
+        assert_eq!(prompt.shown("a", false, at(18)), None);
+        assert_eq!(prompt.shown("a", true, at(19)), Some(None));
+        assert_eq!(prompt.shown("a", false, at(20)), None);
+        assert_eq!(prompt.shown("b", false, at(21)), Some(Some(0.)), "another part");
     }
 
     #[test]

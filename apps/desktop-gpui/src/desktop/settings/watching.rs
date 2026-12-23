@@ -48,7 +48,10 @@ pub(super) fn screen(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
             "use_episode_thumbnails_description",
         )
     } else {
-        ("use_episode_thumbnails_calendar_title", "calendar_only_description")
+        (
+            "use_episode_thumbnails_calendar_title",
+            "calendar_only_description",
+        )
     };
     let mut next = vec![
         switch(
@@ -140,18 +143,14 @@ fn asked<T: PartialEq + Copy + 'static>(
     cx: &Context<Player>,
 ) -> Dialog {
     let pick = |(value, key): (T, &str)| {
-        let choose = move |v: &mut Player, cx: &mut Context<Player>| {
-            v.change_continue_watching(change(value), cx)
-        };
+        let choose =
+            move |v: &mut Player, cx: &mut Context<Player>| v.change_continue_watching(change(value), cx);
         Pick::new(say(cx, &format!("{PAGE}_{key}")), Some(value) == current, choose)
             .about(say(cx, &format!("{PAGE}_{key}_desc")))
     };
     Dialog {
         bare: true,
-        ..one_of(
-            say(cx, &format!("{PAGE}_{title}")),
-            options.map(pick).into(),
-        )
+        ..one_of(say(cx, &format!("{PAGE}_{title}")), options.map(pick).into())
     }
 }
 fn clicks(a: &Desktop, cx: &Context<Player>) -> Dialog {
@@ -170,7 +169,9 @@ impl Player {
         if self.app().loading {
             return;
         }
-        let Some(data) = self.app().data.clone() else { return };
+        let Some(data) = self.app().data.clone() else {
+            return;
+        };
         self.job(
             async move {
                 let prefs = data.set_continue_preference(setting)?;

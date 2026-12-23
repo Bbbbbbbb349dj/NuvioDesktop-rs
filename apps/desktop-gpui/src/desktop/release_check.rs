@@ -195,7 +195,8 @@ pub(super) fn rows(a: &Desktop, cx: &Context<Player>) -> Option<Div> {
             });
         });
     };
-    let about = "Checks the dedicated GPUI releases channel. This app does not download, verify or install packages.";
+    let about =
+        "Checks the dedicated GPUI releases channel. This app does not download, verify or install packages.";
     let rows = vec![
         Row::open("gpui-release-check", "Check for updates", about, check),
         Row::open("gpui-release-notes", "Open GPUI releases", "", move |_, cx| {

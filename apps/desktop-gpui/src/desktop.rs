@@ -49,6 +49,7 @@ mod navigation;
 mod next_episode;
 mod party;
 pub(crate) use party::PlaybackDock;
+pub(crate) use playback_navigation::Prompts;
 mod people;
 pub(crate) mod playback_navigation;
 pub(crate) mod playback_subtitles;
@@ -72,9 +73,9 @@ mod series;
 mod settings;
 mod shell;
 mod shuffle;
+mod skip_segments;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod smoke;
-mod skip_segments;
 mod smooth_scroll;
 mod source_policy;
 mod spatial;
@@ -82,8 +83,8 @@ mod startup;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod startup_fixture;
 mod streams;
-mod submit_segment;
 mod stretch;
+mod submit_segment;
 mod text_field;
 mod toast;
 mod tooltip;
@@ -918,6 +919,18 @@ impl Player {
         }
         let a = self.app();
         if key == "escape" && a.preview.dismiss() {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if key == "escape"
+            && matches!(a.page, Page::Section(Section::Settings))
+            && !a.fields.get(Field::SettingsSearch).is_empty()
+        {
+            a.fields.get_mut(Field::SettingsSearch).clear();
+            if a.fields.focus == Some(Field::SettingsSearch) {
+                a.fields.focus_on(Field::SettingsSearch);
+            }
             cx.stop_propagation();
             cx.notify();
             return;

@@ -686,20 +686,24 @@ impl Player {
             .right(px(m.pad))
             .bottom(px(m.bottom))
             .when(height > 210. && !pip, |progress| {
-                progress
-                    .child(
-                        div()
-                            .max_w(px(760.))
-                            .text_size(px(m.title))
-                            .line_height(px(m.title * 1.16))
-                            .relative()
-                            .top(px(-1.))
-                            .font_weight(FontWeight::BOLD)
-                            .line_clamp(2)
-                            .child(self.title.clone()),
-                    )
-                    .children(self.playing_lines(m.episode, m.meta, cx))
-                    .child(div().h(px(10.)))
+                progress.child(
+                    div()
+                        .relative()
+                        .children(self.note_heading())
+                        .child(
+                            div()
+                                .max_w(px(760.))
+                                .text_size(px(m.title))
+                                .line_height(px(m.title * 1.16))
+                                .relative()
+                                .top(px(-1.))
+                                .font_weight(FontWeight::BOLD)
+                                .line_clamp(2)
+                                .child(self.title.clone()),
+                        )
+                        .children(self.playing_lines(m.episode, m.meta, cx))
+                        .child(div().h(px(10.))),
+                )
             })
             .child(self.timeline(cx))
             .child(
@@ -1048,9 +1052,18 @@ impl Render for Player {
         let root = root
             .when_some(
                 (self.pip.is_none() && self.panel.is_none() && !self.playback_panel_open())
-                    // Keep the prompts anchored independently of the transport's timeout.
-                    // Otherwise hovering a previously hidden HUD relocates its actionable target.
-                    .then(|| self.playback_prompts(m.pad, m.bottom + 148., width, cx))
+                    .then(|| {
+                        let prompts = crate::desktop::Prompts {
+                            pad: m.pad,
+                            // `--overlay-bottom`, with `--slider-touch` between 22 and 28 px.
+                            bottom: m.bottom + (m.bottom / 2. + 14.) + 98.,
+                            width,
+                            height,
+                            controls: transport,
+                            titled: transport && height > 210.,
+                        };
+                        self.playback_prompts(prompts, cx)
+                    })
                     .flatten(),
                 |root, prompts| root.child(prompts),
             )

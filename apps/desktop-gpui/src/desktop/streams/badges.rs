@@ -24,7 +24,9 @@ pub(in crate::desktop) fn image(
     let (least, most) = (*wide.start(), *wide.end());
     let aspect = a.artwork.aspect(url, EDGE);
     let width = aspect.map_or(least, |aspect| (height * aspect).clamp(least, most));
-    let picture = a.artwork.fitted(images.clone(), url.to_owned(), EDGE, 6., ObjectFit::Contain);
+    let picture = a
+        .artwork
+        .fitted(images.clone(), url.to_owned(), EDGE, 6., ObjectFit::Contain);
     let picture = picture.w(px(width)).h(px(height));
     Some(div().flex_none().child(picture))
 }

@@ -293,7 +293,10 @@ pub(super) fn integrations(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         |v, cx| v.open_metadata_preferences(cx),
     );
     let mut rows = vec![tmdb.logo("rating-tmdb.png")];
-    if a.data.as_ref().is_some_and(|data| data.engines.usenet.installed()) {
+    if a.data
+        .as_ref()
+        .is_some_and(|data| data.engines.usenet.installed())
+    {
         rows.push(opens(
             "Usenet",
             "compose_settings_page_usenet",

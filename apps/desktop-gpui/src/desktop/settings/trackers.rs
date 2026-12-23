@@ -431,27 +431,30 @@ type Link = (&'static str, &'static str, bool, Run);
 fn footer(links: Vec<Link>, cx: &Context<Player>) -> Div {
     let alone = links.len() == 1;
     let shares = [0.95, 1.05, 1.55];
-    let links = links.into_iter().zip(shares).map(|((id, key, enabled, run), share)| {
-        let label = say(cx, key);
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label)
-            .px(px(2.))
-            .py(px(10.))
-            .rounded(px(6.))
-            .text_size(px(12. * dialog::SCALE))
-            .line_height(px(14. * dialog::SCALE))
-            .font_weight(FontWeight::SEMIBOLD)
-            .when(!alone, |s| {
-                let s = s.flex_1().flex_grow(share);
-                s.min_w_0().text_center().truncate()
-            })
-            .map(|s| pressable(s, enabled, run, cx))
-            .when(!enabled, |s| s.text_color(rgba(0xffffff61)))
-            .when(enabled, |s| s.hover(|s| s.underline()))
-            .child(label)
-    });
+    let links = links
+        .into_iter()
+        .zip(shares)
+        .map(|((id, key, enabled, run), share)| {
+            let label = say(cx, key);
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .px(px(2.))
+                .py(px(10.))
+                .rounded(px(6.))
+                .text_size(px(12. * dialog::SCALE))
+                .line_height(px(14. * dialog::SCALE))
+                .font_weight(FontWeight::SEMIBOLD)
+                .when(!alone, |s| {
+                    let s = s.flex_1().flex_grow(share);
+                    s.min_w_0().text_center().truncate()
+                })
+                .map(|s| pressable(s, enabled, run, cx))
+                .when(!enabled, |s| s.text_color(rgba(0xffffff61)))
+                .when(enabled, |s| s.hover(|s| s.underline()))
+                .child(label)
+        });
     let row = div().flex().items_center().gap(px(2.)).min_h(px(48.));
     row.children(links)
 }

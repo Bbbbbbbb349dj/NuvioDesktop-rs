@@ -44,6 +44,9 @@ pub(super) struct Glide {
     since: Option<Instant>,
 }
 impl Glide {
+    pub(super) fn goal(self) -> f32 {
+        self.to
+    }
     fn sample(self, now: Instant, length: Duration, curve: fn(f32) -> f32) -> (f32, bool) {
         let Some(since) = self.since else {
             return (self.to, false);

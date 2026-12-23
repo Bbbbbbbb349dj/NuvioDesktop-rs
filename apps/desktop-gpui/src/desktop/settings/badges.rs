@@ -40,7 +40,10 @@ fn own_pack<'a>(values: &Values, packs: &'a StreamBadgeRules) -> Option<&'a str>
 
 const POSITIONS: [(StreamBadgePlacement, &str); 2] = [
     (StreamBadgePlacement::Top, "settings_stream_badge_position_top"),
-    (StreamBadgePlacement::Bottom, "settings_stream_badge_position_bottom"),
+    (
+        StreamBadgePlacement::Bottom,
+        "settings_stream_badge_position_bottom",
+    ),
 ];
 
 pub(super) fn screen(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
@@ -162,7 +165,11 @@ fn positions(a: &Desktop, cx: &Context<Player>) -> Dialog {
         let option = option.relative().child(pieces::marked(label.into()));
         option
     };
-    let options = div().flex().flex_col().gap(px(12.)).children(POSITIONS.map(option));
+    let options = div()
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .children(POSITIONS.map(option));
     Dialog {
         title: say(cx, "settings_stream_badge_position_dialog_title").into(),
         message: say(cx, "settings_stream_badge_position_dialog_description").into(),
@@ -182,7 +189,10 @@ fn player_packs(a: &Desktop, cx: &Context<Player>) -> Dialog {
             v.save_settings(vec![(packs::PLAYER_PACK, Some(address.clone()))], cx)
         })
     };
-    let same = pick(say(cx, "settings_stream_player_badges_same").into(), String::new());
+    let same = pick(
+        say(cx, "settings_stream_player_badges_same").into(),
+        String::new(),
+    );
     let each = packs.imports.iter().map(|pack| &pack.source_url);
     let each = each.map(|address| pick(address.clone(), address.clone()));
     Dialog {
@@ -456,8 +466,11 @@ fn pack_card(
         )
 }
 
+/// The name and number of a group, unless it is what is in none, and its badges.
+type Group<'a> = (Option<(&'a str, usize)>, Vec<&'a StreamBadgeFilter>);
+
 /// `badgePreviewSections`: the badges with an image, by group, and the rest under a title of its own.
-fn groups(pack: &StreamBadgeImport) -> Vec<(Option<(&str, usize)>, Vec<&StreamBadgeFilter>)> {
+fn groups(pack: &StreamBadgeImport) -> Vec<Group<'_>> {
     let shown = |filter: &&StreamBadgeFilter| !filter.image_url.trim().is_empty();
     let filters: Vec<_> = pack.filters.iter().filter(shown).collect();
     let mut used = Vec::new();
@@ -487,16 +500,15 @@ fn preview_of(address: &str, a: &Desktop, cx: &Context<Player>) -> Dialog {
     let groups = pack.map(groups).unwrap_or_default();
     let count: usize = groups.iter().map(|(_, badges)| badges.len()).sum();
     let count = [Arg::Number(count as i32)];
-    let content = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(12.))
-        .child(note(fill(cx, "settings_fusion_badge_preview_count", &count)));
+    let content = div().w_full().flex().flex_col().gap(px(12.)).child(note(fill(
+        cx,
+        "settings_fusion_badge_preview_count",
+        &count,
+    )));
     let content = if groups.is_empty() {
         content.child(note(say(cx, "settings_fusion_badge_preview_empty")))
     } else {
-        let group = |(name, badges): (Option<(&str, usize)>, Vec<&StreamBadgeFilter>)| {
+        let group = |(name, badges): Group| {
             let title = match name {
                 None => say(cx, "settings_fusion_badge_other_group_title").to_owned(),
                 Some((name, _)) if !name.trim().is_empty() => name.to_owned(),
@@ -541,8 +553,8 @@ fn preview_of(address: &str, a: &Desktop, cx: &Context<Player>) -> Dialog {
 /// `StreamBadgeChipSize.PREVIEW`: 24 dp high, with an image of 18.
 fn badge_chip(badge: &StreamBadgeFilter, a: &Desktop) -> Option<AnyElement> {
     use super::super::streams::badge_image;
-    let fill: Option<Rgba> = streams::badge_color(&badge.tag_color)
-        .filter(|_| badge.tag_style.eq_ignore_ascii_case("filled"));
+    let fill: Option<Rgba> =
+        streams::badge_color(&badge.tag_color).filter(|_| badge.tag_style.eq_ignore_ascii_case("filled"));
     let image = badge_image(&badge.image_url, 18., 30.0..=104., a)?;
     let chip = div()
         .flex_none()

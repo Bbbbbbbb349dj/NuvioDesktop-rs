@@ -377,6 +377,7 @@ pub(super) fn panel(
 }
 
 /// `NuvioModalBottomSheet`: `content` on a sheet over the bottom edge of the window.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn sheet(
     id: &'static str,
     label: SharedString,

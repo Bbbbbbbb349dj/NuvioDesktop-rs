@@ -54,14 +54,49 @@ impl Place {
         // The pages of playback are found under its name.
         const PLAYBACK: &str = "compose_settings_page_playback";
         match self {
-            About => ("About", "material:info", "compose_settings_category_about", SYSTEM),
-            Account => ("Account", "material:person", "compose_settings_page_account", "settings_group_you"),
-            Addons => ("Addons", "material:extension", "compose_settings_page_addons", WATCH),
-            Advanced => ("Advanced", "material:build", "compose_settings_page_advanced", SYSTEM),
-            Appearance => ("Appearance", "material:palette", "settings_appearance_title", LOOK),
+            About => (
+                "About",
+                "material:info",
+                "compose_settings_category_about",
+                SYSTEM,
+            ),
+            Account => (
+                "Account",
+                "material:person",
+                "compose_settings_page_account",
+                "settings_group_you",
+            ),
+            Addons => (
+                "Addons",
+                "material:extension",
+                "compose_settings_page_addons",
+                WATCH,
+            ),
+            Advanced => (
+                "Advanced",
+                "material:build",
+                "compose_settings_page_advanced",
+                SYSTEM,
+            ),
+            Appearance => (
+                "Appearance",
+                "material:palette",
+                "settings_appearance_title",
+                LOOK,
+            ),
             Audio => ("Audio", "material:volumeUp", PLAYBACK, WATCH),
-            Catalogs => (catalogs::ROUTE, "material:grid", "compose_settings_page_layout", LOOK),
-            Collections => ("Collections", "material:style", "compose_settings_page_layout", LOOK),
+            Catalogs => (
+                catalogs::ROUTE,
+                "material:grid",
+                "compose_settings_page_layout",
+                LOOK,
+            ),
+            Collections => (
+                "Collections",
+                "material:style",
+                "compose_settings_page_layout",
+                LOOK,
+            ),
             ContentDiscovery => (
                 "Content discovery",
                 "material:explore",
@@ -74,9 +109,24 @@ impl Place {
                 "compose_settings_page_continue_watching",
                 LOOK,
             ),
-            HomeLayout => ("Home Layout", "material:dashboard", "compose_settings_page_homescreen", LOOK),
-            HoverPreview => ("Hover preview", "material:style", "compose_settings_page_hover_preview", LOOK),
-            Integrations => ("Integrations", "material:link", "compose_settings_page_integrations", SERVICES),
+            HomeLayout => (
+                "Home Layout",
+                "material:dashboard",
+                "compose_settings_page_homescreen",
+                LOOK,
+            ),
+            HoverPreview => (
+                "Hover preview",
+                "material:style",
+                "compose_settings_page_hover_preview",
+                LOOK,
+            ),
+            Integrations => (
+                "Integrations",
+                "material:link",
+                "compose_settings_page_integrations",
+                SERVICES,
+            ),
             Interface => ("Player interface", "material:layers", PLAYBACK, WATCH),
             Layout => ("Layout", "material:grid", "compose_settings_page_layout", LOOK),
             Licenses => (
@@ -85,12 +135,27 @@ impl Place {
                 "compose_settings_page_licenses_attributions",
                 SYSTEM,
             ),
-            MediaServers => ("Media servers", "material:dns", "compose_settings_page_media_servers", WATCH),
-            MetaScreen => ("Detail Page", "material:description", "compose_settings_page_meta_screen", LOOK),
+            MediaServers => (
+                "Media servers",
+                "material:dns",
+                "compose_settings_page_media_servers",
+                WATCH,
+            ),
+            MetaScreen => (
+                "Detail Page",
+                "material:description",
+                "compose_settings_page_meta_screen",
+                LOOK,
+            ),
             P2p => ("P2P streaming", "material:hub", PLAYBACK, WATCH),
             Playback => ("Playback", "material:play", PLAYBACK, WATCH),
             Player => ("Player", "material:smartDisplay", PLAYBACK, WATCH),
-            Plugins => ("Plugins", "material:power", "compose_settings_page_plugins", WATCH),
+            Plugins => (
+                "Plugins",
+                "material:power",
+                "compose_settings_page_plugins",
+                WATCH,
+            ),
             Poster => (
                 "Poster customization",
                 "material:roundedCorner",
@@ -99,7 +164,12 @@ impl Place {
             ),
             SkipSegments => ("Skip segments", "material:fastForward", PLAYBACK, WATCH),
             StreamSelection => ("Stream selection", "material:playlistPlay", PLAYBACK, WATCH),
-            Streams => ("Streams", "material:viewList", "compose_settings_page_streams", LOOK),
+            Streams => (
+                "Streams",
+                "material:viewList",
+                "compose_settings_page_streams",
+                LOOK,
+            ),
             Subtitles => ("Subtitles", "material:subtitles", PLAYBACK, WATCH),
             Supporters => (
                 "Supporters & contributors",
@@ -107,9 +177,24 @@ impl Place {
                 "compose_settings_page_supporters_contributors",
                 SYSTEM,
             ),
-            SwitchProfile => ("Profiles", "material:people", "compose_settings_page_account", "settings_group_you"),
-            Tmdb => ("TMDB", "material:link", "compose_settings_page_tmdb_enrichment", SERVICES),
-            Tracking => ("Tracking", "material:sync", "compose_settings_page_tracking", SERVICES),
+            SwitchProfile => (
+                "Profiles",
+                "material:people",
+                "compose_settings_page_account",
+                "settings_group_you",
+            ),
+            Tmdb => (
+                "TMDB",
+                "material:link",
+                "compose_settings_page_tmdb_enrichment",
+                SERVICES,
+            ),
+            Tracking => (
+                "Tracking",
+                "material:sync",
+                "compose_settings_page_tracking",
+                SERVICES,
+            ),
             UpNext => ("Up Next", "material:queuePlayNext", PLAYBACK, WATCH),
             Usenet => ("Usenet", "material:dns", "compose_settings_page_usenet", SERVICES),
             Video => ("Video", "material:videoSettings", PLAYBACK, WATCH),
@@ -125,8 +210,8 @@ impl Place {
     }
 }
 
-/// Its place, its name, what is said about it and its section, in the order they are found in. What
-/// this app does not have yet is not among them.
+/// Its place, its name, what is said about it and its section, in the order they are found in. More
+/// than one text can be said about it, or be its name. What this app does not have yet is not here.
 #[rustfmt::skip]
 const ENTRIES: &[(Place, &str, &str, &str)] = &[
     (SwitchProfile, "compose_settings_root_switch_profile_title", "compose_settings_root_switch_profile_description", "compose_settings_root_account_section"),
@@ -173,7 +258,7 @@ const ENTRIES: &[(Place, &str, &str, &str)] = &[
     (Advanced, "settings_advanced_clear_cw_cache", "settings_advanced_clear_cw_cache_subtitle", "settings_advanced_section_cache"),
     (ContinueWatching, "compose_settings_page_continue_watching", "settings_appearance_continue_watching_description", ""),
     (Poster, "compose_settings_page_poster_customization", "settings_appearance_poster_customization_description", ""),
-    (HomeLayout, "BACKGROUNDS", "settings_homescreen_background_mode_description", "settings_homescreen_section_hero"),
+    (HomeLayout, "settings_meta_background_mode_normal settings_meta_background_mode_cinematic settings_meta_background_mode_dominant", "settings_homescreen_background_mode_description", "settings_homescreen_section_hero"),
     (Poster, "settings_poster_show_library_badge", "settings_appearance_poster_customization_description", "settings_appearance_section_home"),
     (HoverPreview, "compose_settings_page_hover_preview", "settings_appearance_hover_preview_description", ""),
     (Addons, "compose_settings_page_addons", "settings_content_discovery_addons_description", ""),
@@ -269,18 +354,11 @@ const ENTRIES: &[(Place, &str, &str, &str)] = &[
     (Tracking, "settings_trakt_comments", "settings_trakt_comments_description", "settings_tracking_features"),
     (Tracking, "trakt_more_like_this_source_title", "trakt_more_like_this_source_subtitle", "settings_tracking_features"),
 ];
-/// `home-background-mode` is found by the names of its choices.
-const BACKGROUNDS: &str = "BACKGROUNDS";
-const BACKGROUND_MODES: [&str; 3] = [
-    "settings_meta_background_mode_normal",
-    "settings_meta_background_mode_cinematic",
-    "settings_meta_background_mode_dominant",
-];
 
 struct Entry {
     place: Place,
     title: String,
-    about: &'static str,
+    about: String,
     page: &'static str,
     section: &'static str,
     category: &'static str,
@@ -289,7 +367,7 @@ impl Entry {
     fn matches(&self, words: &[&str]) -> bool {
         let text = [
             self.title.as_str(),
-            self.about,
+            self.about.as_str(),
             self.page,
             self.section,
             self.category,
@@ -300,7 +378,7 @@ impl Entry {
     /// What is said about it, or else where it is.
     fn described(self) -> String {
         if !self.about.trim().is_empty() {
-            return self.about.to_owned();
+            return self.about;
         }
         let mut place = vec![self.page, self.section];
         place.retain(|part| !part.trim().is_empty());
@@ -323,16 +401,16 @@ fn entries(
             _ => true,
         };
         let text = |key: &'static str| if key.is_empty() { "" } else { say(key) };
+        let texts = |keys: &'static str, between| {
+            let texts: Vec<_> = keys.split_whitespace().map(text).collect();
+            texts.join(between)
+        };
         there.then(|| {
             let (_, _, page, category) = place.page();
             Entry {
                 place,
-                title: if title == BACKGROUNDS {
-                    BACKGROUND_MODES.map(text).join(" · ")
-                } else {
-                    text(title).to_owned()
-                },
-                about: text(about),
+                title: texts(title, " · "),
+                about: texts(about, " "),
                 page: text(page),
                 section: text(section),
                 category: text(category),
@@ -422,7 +500,12 @@ pub(super) fn field(a: &Desktop, cx: &Context<super::Player>) -> Div {
         .top(px(4.))
         .right(px(0.))
     });
-    let whole = div().relative().w_full().child(input).child(glass).children(clear);
+    let whole = div()
+        .relative()
+        .w_full()
+        .child(input)
+        .child(glass)
+        .children(clear);
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     let whole = whole.child(pieces::marked("Search settings".into()));
     whole
@@ -445,6 +528,20 @@ mod tests {
         assert!(hits("sheen amoled", false).is_empty());
         // The pages of playback are found under its name.
         assert!(hits("page_playback downmix", false).contains(&Audio));
+    }
+
+    #[test]
+    fn every_text_is_one_of_the_interface() {
+        let known: Vec<_> = include_str!("../../../locales.keys").lines().collect();
+        for (place, title, about, section) in ENTRIES {
+            let (_, _, page, category) = place.page();
+            for key in [title, about, section, page, category]
+                .join(" ")
+                .split_whitespace()
+            {
+                assert!(known.contains(&key), "{key}");
+            }
+        }
     }
 
     #[test]

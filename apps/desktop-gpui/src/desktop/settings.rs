@@ -7,9 +7,7 @@ use super::{
 use crate::services::{
     Catalog,
     setting_values::Values,
-    settings::{
-        self as service, HomeSetting, StreamAppearance, StreamBadgePlacement,
-    },
+    settings::{self as service, HomeSetting, StreamAppearance, StreamBadgePlacement},
     stream_policy::{Mode as SourceMode, Scope as SourceScope},
 };
 use gpui::{Div, ElementId, FocusHandle, FontWeight, Role, SharedString, Stateful, div, px, rgb};
@@ -153,11 +151,9 @@ fn category_for(name: &str) -> Category {
         | "Continue Watching" => Category::Look,
         "Integrations" | "Tracking" | "Plugins" | "TMDB" | "Metadata" | "Usenet" | "Usenet sorting"
         | "Usenet statistics" | "Usenet diagnostics" | "Debrid" => Category::Services,
-        "About"
-        | "Advanced"
-        | "Gamepad"
-        | "Licenses & attributions"
-        | "Supporters & contributors" => Category::System,
+        "About" | "Advanced" | "Gamepad" | "Licenses & attributions" | "Supporters & contributors" => {
+            Category::System
+        }
         _ => Category::Watch,
     }
 }
@@ -944,6 +940,11 @@ pub(super) mod fixture {
     thread_local! {
         static POSITIONS: RefCell<BTreeMap<String, Bounds<Pixels>>> = const { RefCell::new(BTreeMap::new()) };
     }
+    /// Tells where its parent is, by a name.
+    pub(in crate::desktop) fn marked(name: &'static str) -> gpui::Canvas<()> {
+        let mark = gpui::canvas(|_, _, _| (), move |bounds, _, _, _| capture(&name.into(), bounds));
+        mark.absolute().inset_0()
+    }
     pub(in crate::desktop) fn capture(label: &SharedString, bounds: Bounds<Pixels>) {
         POSITIONS.with_borrow_mut(|seen| {
             seen.insert(label.to_string(), bounds);
@@ -1645,7 +1646,15 @@ pub(super) mod fixture {
         let look = |app: &mut HeadlessAppContext, sizes, placement, logos| {
             press(app, win, "Size badges");
             press(app, win, "Badge position");
-            press(app, win, if placement == StreamBadgePlacement::Top { "Top" } else { "Bottom" });
+            press(
+                app,
+                win,
+                if placement == StreamBadgePlacement::Top {
+                    "Top"
+                } else {
+                    "Bottom"
+                },
+            );
             press(app, win, "Addon logo");
             wait(app, win, |_| {
                 let saved = data.stream_appearance();
@@ -2942,7 +2951,11 @@ pub(super) mod fixture {
         );
         press(&mut app, win, "Custom theme");
         draw(&mut app, win);
-        assert!(update(&mut app, win, |v, _| v.app().native_settings.controls.modal()));
+        assert!(update(&mut app, win, |v, _| v
+            .app()
+            .native_settings
+            .controls
+            .modal()));
         press(&mut app, win, "Hex color");
         draw(&mut app, win);
         app.update_window(win.into(), |_, w, cx| {

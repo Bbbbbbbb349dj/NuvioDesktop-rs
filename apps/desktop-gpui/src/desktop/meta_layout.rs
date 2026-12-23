@@ -266,11 +266,18 @@ fn list(layout: &Layout, a: &Desktop, cx: &Context<Player>) -> Stateful<Div> {
             items.get(at).map(|item| item.key)
         };
         let (before, after) = (near(-1), near(1));
-        let grip = handle(LIST, key.name(), title, say(cx, "action_reorder"), cx, move |earlier, v, cx| {
-            if let Some(to) = if earlier { before } else { after } {
-                v.change_detail_page(Change::Move { from: key, to }, cx);
-            }
-        });
+        let grip = handle(
+            LIST,
+            key.name(),
+            title,
+            say(cx, "action_reorder"),
+            cx,
+            move |earlier, v, cx| {
+                if let Some(to) = if earlier { before } else { after } {
+                    v.change_detail_page(Change::Move { from: key, to }, cx);
+                }
+            },
+        );
         let row = div()
             .id(ElementId::Name(format!("{LIST}-{}", key.name()).into()))
             .px(px(18.))
@@ -297,9 +304,7 @@ fn list(layout: &Layout, a: &Desktop, cx: &Context<Player>) -> Stateful<Div> {
                 v.change_detail_page(Change::Move { from, to: key }, cx);
             }
         });
-        div()
-            .when(i > 0, |s| s.child(divider()))
-            .child(row)
+        div().when(i > 0, |s| s.child(divider())).child(row)
     };
     group(a)
         .id("details-section-list")
@@ -310,7 +315,9 @@ fn list(layout: &Layout, a: &Desktop, cx: &Context<Player>) -> Stateful<Div> {
 
 impl Player {
     fn change_detail_page(&mut self, change: Change, cx: &mut Context<Self>) {
-        let Some(data) = self.app().data.clone() else { return };
+        let Some(data) = self.app().data.clone() else {
+            return;
+        };
         self.job(async move { data.edit_meta(change) }, cx, |v, next, _| {
             if let Some(data) = v.app().data.as_mut() {
                 data.meta_screen = next
@@ -318,7 +325,9 @@ impl Player {
         });
     }
     fn offer_shuffle(&mut self, on: bool, cx: &mut Context<Self>) {
-        let Some(data) = self.app().data.clone() else { return };
+        let Some(data) = self.app().data.clone() else {
+            return;
+        };
         self.job(async move { data.offer_shuffle(on) }, cx, |v, on, _| {
             v.app().native_settings.shuffles = Some(on);
         });

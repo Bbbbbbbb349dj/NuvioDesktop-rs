@@ -19,21 +19,25 @@ const SWITCH: Duration = Duration::from_millis(150);
 pub(super) type Act = Rc<dyn Fn(&mut Player, &mut Context<Player>)>;
 type Flip = Rc<dyn Fn(bool, &mut Player, &mut Context<Player>)>;
 type Slide = Rc<dyn Fn(f32, &mut Player, &mut Context<Player>)>;
+type Said = Rc<dyn Fn(f32, &gpui::App) -> String>;
+type Show<T> = Rc<dyn Fn(&Desktop, &Context<Player>) -> T>;
+/// Something that is found out while a frame is drawn, by the control it is about.
+type Kept<T> = std::cell::RefCell<HashMap<SharedString, Rc<Cell<Option<T>>>>>;
 
 /// What the controls of the open page remember between frames.
 #[derive(Default)]
 pub(in crate::desktop) struct Ui {
     /// The slider that is held or was just moved by a key, and its value.
     held: Option<(SharedString, f32)>,
-    tracks: std::cell::RefCell<HashMap<SharedString, Rc<Cell<Option<Bounds<Pixels>>>>>>,
-    thumbs: std::cell::RefCell<HashMap<SharedString, Rc<Cell<Option<motion::Glide>>>>>,
+    tracks: Kept<Bounds<Pixels>>,
+    thumbs: Kept<motion::Glide>,
     /// The open dialogs, each over the one before it.
     asks: Vec<Ask>,
     /// The secret that is being typed is shown.
     pub(in crate::desktop) reveal: bool,
 }
 struct Ask {
-    show: Rc<dyn Fn(&Desktop, &Context<Player>) -> Dialog>,
+    show: Show<Dialog>,
     /// What Enter does in its text field.
     submit: Option<Act>,
     focus: FocusHandle,
@@ -79,7 +83,7 @@ pub(super) struct Slider {
     pub(super) value: f32,
     pub(super) range: std::ops::RangeInclusive<f32>,
     pub(super) step: f32,
-    pub(super) shown: Rc<dyn Fn(f32, &gpui::App) -> String>,
+    pub(super) shown: Said,
     /// Runs at every step on the way, and not only once the slider is let go.
     pub(super) live: bool,
     pub(super) run: Slide,
@@ -664,12 +668,7 @@ impl Player {
     ) {
         self.open_setting_dialog(Rc::new(show), None, cx);
     }
-    fn open_setting_dialog(
-        &mut self,
-        show: Rc<dyn Fn(&Desktop, &Context<Player>) -> Dialog>,
-        submit: Option<Act>,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_setting_dialog(&mut self, show: Show<Dialog>, submit: Option<Act>, cx: &mut Context<Self>) {
         let (focus, window) = (cx.focus_handle(), self.main_window);
         let typing = submit.is_some();
         self.app().native_settings.controls.asks.push(Ask {
@@ -820,7 +819,7 @@ pub(super) struct TextQuestion {
     pub(super) secret: bool,
     pub(super) clears: bool,
     /// Shown above the field.
-    pub(super) above: Rc<dyn Fn(&Desktop, &Context<Player>) -> AnyElement>,
+    pub(super) above: Show<AnyElement>,
 }
 /// A line of a dialog, smaller than its message.
 pub(super) fn note(text: impl Into<SharedString>) -> Div {
@@ -844,18 +843,11 @@ pub(super) fn outlined(
     let active = a.fields.focus == Some(field);
     let floats = active || !hint.is_empty() || !a.fields.get(field).is_empty();
     let secret = field == Field::SettingSecret;
-    let label = if floats {
-        words(12., 16.)
-    } else {
-        words(15., 22.)
-    };
+    let label = if floats { words(12., 16.) } else { words(15., 22.) };
     let label = label
         .absolute()
         .when(floats, |s| {
-            s.top(px(-8.))
-                .left(px(12.))
-                .px(px(4.))
-                .bg(dialog::surface(a))
+            s.top(px(-8.)).left(px(12.)).px(px(4.)).bg(dialog::surface(a))
         })
         .when(!floats, |s| s.top(px(17.)).left(px(16.)))
         .text_color(if active { rgba(accent) } else { rgb(MUTED) })
@@ -898,12 +890,7 @@ pub(super) fn outlined(
         .top(px(4.))
         .right(px(4.))
     });
-    div()
-        .relative()
-        .w_full()
-        .child(input)
-        .child(label)
-        .children(eye)
+    div().relative().w_full().child(input).child(label).children(eye)
 }
 
 /// An `IconButton`: 24 px in 48.
@@ -974,13 +961,7 @@ fn sheet_content(
                 s.text_color(rgb(accent)).font_weight(FontWeight::SEMIBOLD)
             })
             .children(pick.leading)
-            .child(
-                words(15., 22.)
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(label.clone()),
-            )
+            .child(words(15., 22.).flex_1().min_w_0().truncate().child(label.clone()))
             .when(pick.chosen, |s| {
                 let check = svg()
                     .path("material:check")
@@ -989,7 +970,10 @@ fn sheet_content(
             });
         #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
         let row = {
-            let probe = canvas(|_, _, _| (), move |bounds, _, _, _| fixture::capture(&label, bounds));
+            let probe = canvas(
+                |_, _, _| (),
+                move |bounds, _, _, _| fixture::capture(&label, bounds),
+            );
             row.child(probe.absolute().inset_0())
         };
         div()

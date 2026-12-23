@@ -95,7 +95,9 @@ impl Player {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(a) = self.desktop.as_mut() else { return false };
+        let Some(a) = self.desktop.as_mut() else {
+            return false;
+        };
         let writing = a
             .fields
             .focus
@@ -289,7 +291,13 @@ impl Player {
                     .font_weight(FontWeight::BOLD)
                     .child(tr("submit_intro_title", "Submit Timestamps")),
             )
-            .child(button("submission-close", tr("action_close", "Close"), a, cx, close));
+            .child(button(
+                "submission-close",
+                tr("action_close", "Close"),
+                a,
+                cx,
+                close,
+            ));
         let types = div()
             .flex()
             .flex_col()

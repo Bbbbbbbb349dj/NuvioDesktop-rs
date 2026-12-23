@@ -35,7 +35,11 @@ impl Player {
         }
         a.stream_fetch = streams::status::FetchState::Loading;
         self.read_external_players(cx);
-        let auto = if refresh { None } else { self.begin_auto_choice(&m, &video) };
+        let auto = if refresh {
+            None
+        } else {
+            self.begin_auto_choice(&m, &video)
+        };
         self.follow_streams(d, m, video, refresh, auto, cx);
         self.open_kept_link(cx);
         cx.notify();
@@ -402,7 +406,15 @@ impl Player {
                     };
                     let tracking = outside.is_none().then(|| d.watch_playback(&s));
                     let presence_allowed = discord::allowed(&d).unwrap_or(false);
-                    Ok::<_, String>((d, s, resume, prefs, prepared, (outside, tracking), presence_allowed))
+                    Ok::<_, String>((
+                        d,
+                        s,
+                        resume,
+                        prefs,
+                        prepared,
+                        (outside, tracking),
+                        presence_allowed,
+                    ))
                 }
                 .await;
                 Ok(setup)

@@ -17,7 +17,9 @@ mod shimmer;
 pub(super) mod status;
 
 pub(super) use actions::{Consent, overlay};
-pub(super) use badges::{color as badge_color, image as badge_image, playing as playing_badges, row as badge_row};
+pub(super) use badges::{
+    color as badge_color, image as badge_image, playing as playing_badges, row as badge_row,
+};
 
 pub(super) type Route = status::RouteStamp<MetaDetails, nuvio_storage::Database>;
 

@@ -431,9 +431,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             };
             super::settings::render(name, a, width - rail, cx)
         }
-        Page::Setting(name) => {
-            col().child(heading(super::settings::page_caption(name, cx).to_owned()))
-        }
+        Page::Setting(name) => col().child(heading(super::settings::page_caption(name, cx).to_owned())),
     };
     let full_calendar = matches!(a.page, Page::Calendar(false));
     let full_editor = super::library::editor_full_window(&a.page);

@@ -7,7 +7,9 @@ use crate::{
     locale_format::Arg,
     services::poster::{CardDepth, Edit},
 };
-use gpui::{AnyElement, Bounds, MouseButton, Pixels, canvas, linear_color_stop, linear_gradient, relative, rgba};
+use gpui::{
+    AnyElement, Bounds, MouseButton, Pixels, canvas, linear_color_stop, linear_gradient, relative, rgba,
+};
 use std::{cell::Cell, rc::Rc};
 
 /// The numbers of the card depth while they are tuned.
@@ -182,12 +184,7 @@ fn choices(
 }
 /// A card whose parts have no lines between them.
 fn sheet(a: &Desktop) -> Div {
-    group(a)
-        .px(px(20.))
-        .py(px(18.))
-        .flex()
-        .flex_col()
-        .gap(px(14.))
+    group(a).px(px(20.)).py(px(18.)).flex().flex_col().gap(px(14.))
 }
 fn hint(text: &'static str) -> Div {
     words(14., 20.).text_color(rgb(dialog::MUTED)).child(text)
@@ -573,8 +570,16 @@ fn pad(depth: &CardDepth, a: &Desktop, cx: &Context<Player>) -> AnyElement {
         .cursor(gpui::CursorStyle::Crosshair)
         .children((1..4).map(|i| line(i, true)))
         .children((1..4).map(|i| line(i, false)))
-        .child(axis("settings_card_depth_pad_edge_axis").right(px(10.)).bottom(px(6.)))
-        .child(axis("settings_card_depth_pad_sheen_axis").left(px(10.)).top(px(6.)))
+        .child(
+            axis("settings_card_depth_pad_edge_axis")
+                .right(px(10.))
+                .bottom(px(6.)),
+        )
+        .child(
+            axis("settings_card_depth_pad_sheen_axis")
+                .left(px(10.))
+                .top(px(6.)),
+        )
         .child(thumb)
         .child(probe.absolute().inset_0())
         .on_mouse_down(

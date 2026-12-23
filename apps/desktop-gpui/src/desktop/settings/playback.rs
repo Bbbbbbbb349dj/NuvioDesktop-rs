@@ -674,8 +674,7 @@ impl Sheet<'_, '_> {
             (Segment::Outro, "settings_playback_auto_skip_outro"),
             (Segment::MovieCredits, "settings_playback_auto_skip_movie_credits"),
         ];
-        let chosen =
-            |values: &Values| service::skip_settings(|key| values.raw(key)).auto_skip_segment_types;
+        let chosen = |values: &Values| service::skip_settings(|key| values.raw(key)).auto_skip_segment_types;
         let settings = service::skip_settings(|key| self.values.raw(key));
         let skipped = &settings.auto_skip_segment_types;
         let names = SEGMENTS.iter().filter(|(kind, _)| skipped.contains(kind));

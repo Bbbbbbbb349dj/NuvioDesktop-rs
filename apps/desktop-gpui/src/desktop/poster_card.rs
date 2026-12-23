@@ -176,48 +176,48 @@ pub(super) fn depth_over(style: &services::poster::CardDepth, radius: f32) -> An
     );
     let white = |alpha: f32| rgba(0xffffff00 | (alpha.clamp(0., 1.) * 255.) as u32);
     canvas(
-            |_, _, _| (),
-            move |bounds, (), window, _| {
-                let height = bounds.size.height;
-                let upper = Bounds::new(bounds.origin, gpui::size(bounds.size.width, height * 0.22));
-                window.with_content_mask(Some(gpui::ContentMask { bounds: upper }), |window| {
-                    let ground = linear_gradient(
-                        180.,
-                        linear_color_stop(white(sheen), 0.),
-                        linear_color_stop(white(0.), 0.22),
-                    );
-                    window.paint_quad(gpui::fill(bounds, ground).corner_radii(px(radius)));
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let height = bounds.size.height;
+            let upper = Bounds::new(bounds.origin, gpui::size(bounds.size.width, height * 0.22));
+            window.with_content_mask(Some(gpui::ContentMask { bounds: upper }), |window| {
+                let ground = linear_gradient(
+                    180.,
+                    linear_color_stop(white(sheen), 0.),
+                    linear_color_stop(white(0.), 0.22),
+                );
+                window.paint_quad(gpui::fill(bounds, ground).corner_radii(px(radius)));
+            });
+            // A border has one color, so the edge is drawn in bands.
+            const BANDS: usize = 12;
+            for band in 0..BANDS {
+                let t = (band as f32 + 0.5) / BANDS as f32;
+                let middle = 0.33 + 0.67 * coverage;
+                let light = if t < 0.5 {
+                    1. + (middle - 1.) * t * 2.
+                } else {
+                    middle + (coverage - middle) * (t - 0.5) * 2.
+                };
+                let part = Bounds::new(
+                    bounds.origin + point(px(0.), height * (band as f32 / BANDS as f32)),
+                    gpui::size(bounds.size.width, height / BANDS as f32),
+                );
+                window.with_content_mask(Some(gpui::ContentMask { bounds: part }), |window| {
+                    window.paint_quad(gpui::quad(
+                        bounds,
+                        px(radius),
+                        rgba(0),
+                        px(1.),
+                        white(edge * light),
+                        Default::default(),
+                    ));
                 });
-                // A border has one color, so the edge is drawn in bands.
-                const BANDS: usize = 12;
-                for band in 0..BANDS {
-                    let t = (band as f32 + 0.5) / BANDS as f32;
-                    let middle = 0.33 + 0.67 * coverage;
-                    let light = if t < 0.5 {
-                        1. + (middle - 1.) * t * 2.
-                    } else {
-                        middle + (coverage - middle) * (t - 0.5) * 2.
-                    };
-                    let part = Bounds::new(
-                        bounds.origin + point(px(0.), height * (band as f32 / BANDS as f32)),
-                        gpui::size(bounds.size.width, height / BANDS as f32),
-                    );
-                    window.with_content_mask(Some(gpui::ContentMask { bounds: part }), |window| {
-                        window.paint_quad(gpui::quad(
-                            bounds,
-                            px(radius),
-                            rgba(0),
-                            px(1.),
-                            white(edge * light),
-                            Default::default(),
-                        ));
-                    });
-                }
-            },
-        )
-        .absolute()
-        .inset_0()
-        .into_any_element()
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
 }
 
 /// The picture a wide card shows: made for it, unless the profile wants the logo over the banner.

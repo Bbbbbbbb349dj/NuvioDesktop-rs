@@ -1,13 +1,60 @@
 //! What the player knows about the title it has open, and the prompts over the video.
 use super::*;
-use gpui::{Div, div, px, rgb, rgba};
+use gpui::{Div, Stateful, div, px, rgba};
 use nuvio_player::content_end::{content_end_percent, credits_start_seconds};
 use nuvio_player::next_episode::{SkipInterval, UpNextSettings};
 use nuvio_player::skip_intro::{
-    SkipSegmentsSettings, active_skip_interval, skip_prompt_label, skip_prompt_label_key,
+    SkipSegmentsSettings, active_skip_interval, auto_skip_key, skip_prompt_label, skip_prompt_label_key,
 };
 use nuvio_player::skip_sources::merge_skip_intervals;
 use std::borrow::Cow;
+
+/// The corners of the skip prompt.
+const CORNER: f32 = 16.;
+/// The line at the bottom of the skip prompt, between its corners, and how much of it is over.
+fn running_out(part: f32) -> gpui::Canvas<()> {
+    const THICK: f32 = 3.;
+    let line = gpui::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            // How far in the corner is where the line starts.
+            let inset = CORNER - (CORNER * CORNER - (CORNER - THICK) * (CORNER - THICK)).sqrt();
+            let radii = gpui::point(px(CORNER), px(CORNER));
+            let (left, right) = (bounds.left(), bounds.right());
+            let (top, bottom) = (bounds.top(), bounds.bottom());
+            let mut path = gpui::PathBuilder::fill();
+            path.move_to(gpui::point(left + px(inset), top));
+            path.arc_to(
+                radii,
+                px(0.),
+                false,
+                false,
+                gpui::point(left + px(CORNER), bottom),
+            );
+            path.line_to(gpui::point(right - px(CORNER), bottom));
+            path.arc_to(radii, px(0.), false, false, gpui::point(right - px(inset), top));
+            path.close();
+            let Ok(path) = path.build() else { return };
+            window.paint_path(path.clone(), rgba(0xffffff26));
+            let mut done = bounds;
+            done.size.width *= part;
+            let done = Some(gpui::ContentMask { bounds: done });
+            window.with_content_mask(done, |window| window.paint_path(path, rgba(0x1e1e1ed9)));
+        },
+    );
+    line.w_full().h(px(THICK))
+}
+
+/// Where the prompts over the video go.
+pub(crate) struct Prompts {
+    pub(crate) pad: f32,
+    pub(crate) bottom: f32,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    /// The controls are there, and the title with them.
+    pub(crate) controls: bool,
+    pub(crate) titled: bool,
+}
 
 #[derive(Clone)]
 pub(super) struct Preferences {
@@ -219,61 +266,103 @@ impl Player {
         self.interact(cx)
     }
 
-    pub(crate) fn playback_prompts(
-        &self,
-        pad: f32,
-        bottom: f32,
-        width: f32,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
-        self.playback_route()?;
+    /// Where the title over the timeline starts, for the prompt that stays above it.
+    pub(crate) fn note_heading(&self) -> Option<gpui::Canvas<()>> {
+        let top = self
+            .desktop
+            .as_ref()?
+            .playback_navigation
+            .segments
+            .heading
+            .clone();
+        let measure = gpui::canvas(
+            move |bounds, _, _| top.set(Some(bounds.top().into())),
+            |_, (), _, _| {},
+        );
+        Some(measure.absolute().inset_0())
+    }
+
+    /// `skip-prompt`: over the video while something can be skipped. With the controls hidden it goes
+    /// away after a while, and it is there again with them, above the title.
+    fn skip_prompt(&self, place: &Prompts, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        const HEIGHT: f32 = 44.;
+        self.skip_target()?;
         let playback = &self.output.playback;
         let intervals = self.skip_intervals();
+        let (interval, action) =
+            active_skip_interval(&intervals, playback.position_ms, playback.duration_ms)?;
+        let segments = &self.desktop.as_ref()?.playback_navigation.segments;
+        let (key, text) = (
+            skip_prompt_label_key(interval, action),
+            skip_prompt_label(interval, action),
+        );
+        let label = crate::locale::tr(cx, key, text);
+        let now = cx.background_executor().now();
+        let shown = segments
+            .prompt
+            .shown(&auto_skip_key(interval), place.controls, now)?;
+        let base = place.height - place.bottom;
+        let lift = segments.heading.get().filter(|_| place.titled).map_or(0., |top| {
+            let wanted = (base - top + 14.).ceil().max(0.);
+            wanted.min((base - HEIGHT - 12.).max(0.))
+        });
+        // It is above the title at once, and takes its time down again.
+        let slot = &segments.prompt.lift;
+        let last = slot.get().map_or(0., |glide| glide.goal());
+        if lift > last {
+            slot.set(None);
+        }
+        let length = Duration::from_millis(220);
+        let (lift, moving) = motion::glide(slot, lift, length, motion::ease_out, cx);
+        let row = div()
+            .h(px(HEIGHT))
+            .px(px(18.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(14.))
+            .line_height(px(16.8))
+            .child(crate::hud::icon("icon-skip-next", 20.))
+            .child(label);
+        let progress = shown.map(running_out);
+        let prompt = div()
+            .id("skip-segment")
+            .role(gpui::Role::Button)
+            .tab_stop(true)
+            .cursor_pointer()
+            .aria_label(label)
+            .on_click(cx.listener(move |v, _, window, cx| {
+                cx.stop_propagation();
+                if v.skip_target() == Some(action.target_ms) {
+                    v.skip_segment(window, cx);
+                }
+            }))
+            .occlude()
+            .absolute()
+            .left(px(place.pad))
+            .bottom(px(place.bottom + lift))
+            .flex()
+            .flex_col()
+            .rounded(px(CORNER))
+            .bg(rgba(0x1e1e1ed9))
+            .child(row)
+            .children(progress)
+            .children(motion::next_frame(moving || shown.is_some()));
+        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+        let prompt = prompt.child(settings::fixture::marked("skip-segment"));
+        Some(prompt)
+    }
+
+    pub(crate) fn playback_prompts(&self, place: Prompts, cx: &Context<Self>) -> Option<Div> {
+        self.playback_route()?;
+        let Prompts {
+            pad, bottom, width, ..
+        } = place;
         let mut layer = div().absolute().inset_0();
         let mut any = false;
-        if self.skip_target().is_some()
-            && let Some((i, action)) =
-                active_skip_interval(&intervals, playback.position_ms, playback.duration_ms)
-        {
+        if let Some(prompt) = self.skip_prompt(&place, cx) {
             any = true;
-            let label = crate::locale::tr(cx, skip_prompt_label_key(i, action), skip_prompt_label(i, action));
-            let position = playback.position_ms as f64 / 1000.0;
-            let fraction = ((position - i.start_time) / (i.end_time - i.start_time)).clamp(0., 1.) as f32;
-            layer = layer.child(
-                div()
-                    .id("skip-segment")
-                    .role(gpui::Role::Button)
-                    .tab_stop(true)
-                    .cursor_pointer()
-                    .aria_label(label)
-                    .child(label)
-                    .on_click(cx.listener(move |v, _, window, cx| {
-                        cx.stop_propagation();
-                        if v.skip_target() == Some(action.target_ms) {
-                            v.skip_segment(window, cx);
-                        }
-                    }))
-                    .occlude()
-                    .absolute()
-                    .left(px(pad))
-                    .bottom(px(bottom))
-                    .h(px(48.))
-                    .py(px(12.))
-                    .px(px(18.))
-                    .text_size(px(14.))
-                    .overflow_hidden()
-                    .rounded(px(16.))
-                    .bg(rgba(0x1e1e1ed9))
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .w(gpui::relative(fraction))
-                            .h(px(2.))
-                            .bg(rgb(0xf5f5f5)),
-                    ),
-            );
+            layer = layer.child(prompt);
         }
         if let Some(card) = self.next_episode_card(width, cx) {
             let skip_visible = std::mem::replace(&mut any, true);
