@@ -218,7 +218,7 @@ impl Player {
         }
     }
 
-    fn focus_soon(&self, focus: FocusHandle, cx: &mut Context<Self>) {
+    pub(super) fn focus_soon(&self, focus: FocusHandle, cx: &mut Context<Self>) {
         let window = self.main_window;
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| focus.focus(window, cx));

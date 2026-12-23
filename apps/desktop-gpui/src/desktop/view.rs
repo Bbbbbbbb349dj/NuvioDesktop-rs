@@ -444,17 +444,12 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     };
     let full_calendar = matches!(a.page, Page::Calendar(false));
     let own_page = super::library::own_page(&a.page);
-    let downloads_own_header = super::library::downloads_own_header(&a.page) || full_calendar || own_page;
+    let own_header = full_calendar || own_page;
     let main = a
         .data
         .as_ref()
         .and_then(|_| super::shell::main_tab(&a.page))
-        .filter(|_| {
-            !full_calendar
-                && !own_page
-                && !standalone_addons
-                && !super::library::downloads_full_window(&a.page)
-        });
+        .filter(|_| !full_calendar && !own_page && !standalone_addons);
     let side =
         main.is_some() && a.appearance.layout == nuvio_core::settings::DesktopNavigationLayout::Sidebar;
     let settings = super::settings::is_settings_page(&a.page);
@@ -476,7 +471,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         if !a.back.is_empty()
             && !person_page
             && !settings
-            && !downloads_own_header
+            && !own_header
             && !matches!(
                 a.page,
                 Page::Catalog(_)
@@ -496,7 +491,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         }
         if !person_page
             && !settings
-            && !downloads_own_header
+            && !own_header
             && !matches!(
                 a.page,
                 Page::Section(Section::Home | Section::Search | Section::Library | Section::Addons)
@@ -614,9 +609,10 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     let root = root.when_some(super::series::season_actions::menu(a, cx), |r, menu| {
         r.relative().child(menu)
     });
-    let root = root
-        .relative()
-        .when_some(super::library::downloads_overlay(a, cx), |r, p| r.child(p));
+    let root = root.relative().when_some(
+        super::library::downloads_overlay(a, height, window, cx),
+        |r, p| r.child(p),
+    );
     let root = root.when_some(super::comments::overlay(a, height, cx), |r, sheet| {
         r.relative().child(sheet)
     });

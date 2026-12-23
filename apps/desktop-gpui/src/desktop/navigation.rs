@@ -208,6 +208,12 @@ impl Player {
                 self.show_home(cx);
             } else if library::saved::shown_on(&self.app().page) {
                 self.refresh_library(cx)
+            } else if matches!(
+                self.app().page,
+                Page::LibraryExtras(library::Screen::Downloads(_))
+            ) {
+                self.refresh_downloads();
+                cx.notify();
             } else if let Some((data, title, kept)) = restored {
                 self.restore_title(kept, cx);
                 self.job(

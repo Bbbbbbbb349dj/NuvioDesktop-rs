@@ -50,7 +50,7 @@ raw-window-handle = "0.6"
 smallvec = "1"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-rustix = { version = "1.1", features = ["fs", "process"] }
+rustix = { version = "1.1", features = ["fs"] }
 
 # `ui_scale.rs`, and what `crates/nuvio-platform/src/sleep.rs` uses.
 [target.'cfg(windows)'.dependencies]

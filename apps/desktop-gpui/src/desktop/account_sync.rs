@@ -154,6 +154,7 @@ impl Player {
         let Some(a) = self.desktop.as_mut() else { return };
         a.leave_account();
         before_exit(join_all(std::mem::take(&mut a.finishing)).map(|_| ()));
+        before_exit(a.download_queue.end());
         if let Some(presence) = a.presence.release() {
             before_exit(async move {
                 let _ = rt().spawn_blocking(move || presence.shutdown()).await;
@@ -201,6 +202,9 @@ impl Player {
 
     fn show_synced(&mut self, news: Pulled, cx: &mut Context<Self>) {
         let titles = news.settings || news.library || news.progress || news.watched;
+        if titles {
+            self.refresh_downloads();
+        }
         match self.app().page.clone() {
             Page::Section(Section::Home) => {
                 self.refresh_home(false, cx);

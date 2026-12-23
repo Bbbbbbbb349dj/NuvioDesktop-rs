@@ -8,6 +8,7 @@ pub(crate) mod comments;
 pub(crate) mod continue_watching;
 pub(crate) mod debrid;
 pub(crate) mod details;
+pub(crate) mod downloads;
 pub(crate) mod engine;
 pub(crate) mod external_player;
 pub(crate) mod home;

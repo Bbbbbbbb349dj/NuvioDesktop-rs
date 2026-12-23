@@ -244,7 +244,7 @@ fn in_units(bytes: u64) -> (String, &'static str, &'static str) {
         _ => (bytes.to_string(), "unit_bytes_b", "B"),
     }
 }
-fn size(bytes: u64, cx: &gpui::App) -> String {
+pub(super) fn size(bytes: u64, cx: &gpui::App) -> String {
     let (number, key, english) = in_units(bytes);
     let unit = match key {
         "unit_bytes_gb" => tr(cx, "unit_bytes_gb", "GB"),

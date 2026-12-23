@@ -12,7 +12,7 @@ const OPTION: u32 = 0xffffff0a;
 pub(super) fn say(cx: &gpui::App, key: &str) -> &'static str {
     crate::locale::tr(cx, key, "")
 }
-pub(super) fn words(size: f32, line: f32) -> Div {
+pub(in crate::desktop::library) fn words(size: f32, line: f32) -> Div {
     div().text_size(px(size * 1.08)).line_height(px(line * 1.08))
 }
 fn ink(text: Div) -> Div {
@@ -21,7 +21,7 @@ fn ink(text: Div) -> Div {
 fn faint(text: Div) -> Div {
     text.text_color(rgb(dialog::MUTED))
 }
-pub(super) fn icon(path: &'static str, size: f32, color: u32) -> gpui::Svg {
+pub(in crate::desktop::library) fn icon(path: &'static str, size: f32, color: u32) -> gpui::Svg {
     svg().path(path).flex_none().size(px(size)).text_color(rgb(color))
 }
 pub(super) fn accent(a: &Desktop) -> u32 {
@@ -68,7 +68,7 @@ pub(super) fn panel(name: impl Into<SharedString>, about: Option<String>, a: &De
 }
 
 /// Whatever can be pressed. Its look is up to the caller.
-pub(super) fn press(
+pub(in crate::desktop::library) fn press(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     cx: &Context<Player>,

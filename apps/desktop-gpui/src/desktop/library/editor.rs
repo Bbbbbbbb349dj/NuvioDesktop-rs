@@ -10,7 +10,7 @@ use crate::{
 use nuvio_core::collections::CollectionSource;
 
 mod pages;
-mod parts;
+pub(super) mod parts;
 mod picker;
 mod trakt;
 pub(in crate::desktop) use pages::delete_dialog;

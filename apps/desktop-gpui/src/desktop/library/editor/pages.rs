@@ -6,8 +6,8 @@ use super::{
     },
     *,
 };
-use crate::desktop::{home, library::saved, shell};
-use gpui::{FontWeight, KeyDownEvent, Stateful, rgba};
+use crate::desktop::{home, shell};
+use gpui::{FontWeight, Stateful, rgba};
 
 fn gap(space: f32) -> Div {
     div().flex().flex_col().gap(px(space))
@@ -125,11 +125,8 @@ fn actions(
 impl Player {
     fn confirm_delete_collection(&mut self, collection: Collection, cx: &mut Context<Self>) {
         let focus = cx.focus_handle();
-        self.app().collection_delete = Some((collection, focus.clone()));
-        let window = self.main_window;
-        cx.defer(move |cx| {
-            let _ = window.update(cx, |_, window, cx| focus.focus(window, cx));
-        });
+        self.focus_soon(focus.clone(), cx);
+        self.app().collection_delete = Some((collection, focus));
         cx.notify();
     }
 
@@ -230,7 +227,7 @@ pub(super) fn open(session: &Session, a: &Desktop, window: &gpui::Window, cx: &C
         .size_full()
         .flex()
         .flex_col()
-        .child(header(say(cx, name), a, window, cx))
+        .child(screen_header(say(cx, name), None, a, window, cx))
         .child(
             div()
                 .relative()
@@ -244,57 +241,6 @@ pub(super) fn open(session: &Session, a: &Desktop, window: &gpui::Window, cx: &C
                 )),
         )
         .children(bar)
-}
-
-fn header(name: &'static str, a: &Desktop, window: &gpui::Window, cx: &Context<Player>) -> Div {
-    let back = saved::icon_button(
-        "editor-back",
-        tr(cx, "action_back", "Back"),
-        saved::icon("nav-back", dialog::TEXT),
-        a,
-        cx,
-        Player::back_screen,
-    );
-    let (label, path) = if window.is_fullscreen() {
-        let label = tr(cx, "action_exit_fullscreen", "Exit fullscreen");
-        (label, "icon-fullscreen-exit")
-    } else {
-        (tr(cx, "action_fullscreen", "Fullscreen"), "icon-fullscreen")
-    };
-    let fullscreen = saved::icon_button(
-        "editor-fullscreen",
-        label,
-        saved::icon(path, dialog::TEXT),
-        a,
-        cx,
-        |v, cx| {
-            let window = v.main_window;
-            cx.defer(move |cx| {
-                let _ = window.update(cx, |_, window, _| window.toggle_fullscreen());
-            });
-        },
-    );
-    let name = words(38., 42.)
-        .flex_1()
-        .min_w_0()
-        .truncate()
-        // Letters reach below their line.
-        .pb(px(8.))
-        .mb(px(-8.))
-        .font_weight(FontWeight::BOLD)
-        .text_color(rgb(dialog::TEXT))
-        .child(name);
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .px(px(16.))
-        .pt(px(10.))
-        .pb(px(4.))
-        .child(back)
-        .child(name)
-        .child(fullscreen)
 }
 
 fn collection(session: &Session, a: &Desktop, cx: &Context<Player>) -> (Div, Option<Div>) {
@@ -828,12 +774,6 @@ pub(super) fn genres(
         let choose = move |v: &mut Player, cx: &mut Context<Player>| v.choose_genre(genre.clone(), cx);
         option(("genre-option", n), name, None, chosen, a, cx, choose)
     });
-    let close = |v: &mut Player, cx: &mut Context<Player>| {
-        if let Some(session) = v.app().editing() {
-            session.genre = None;
-        }
-        cx.notify();
-    };
     let head = gap(4.)
         .flex_none()
         .child(
@@ -849,52 +789,13 @@ pub(super) fn genres(
         .overflow_y_scroll()
         .track_scroll(&session.genre_scroll)
         .children(rows);
-    let handle = div()
-        .flex_none()
-        .mx_auto()
-        .w(px(36.))
-        .h(px(4.))
-        .rounded_full()
-        .bg(rgb(0x3a4040));
-    let sheet = gap(12.)
-        .id("genre-sheet")
-        .role(Role::Dialog)
-        .aria_label(say(cx, "collections_editor_genre_filter"))
-        .on_key_down(cx.listener(move |v, event: &KeyDownEvent, _, cx| {
-            if event.keystroke.key == "escape" {
-                cx.stop_propagation();
-                close(v, cx);
-            }
-        }))
-        .occlude()
-        .w_full()
-        .max_w(px(620.))
-        .max_h(px(height * 0.92))
-        .rounded(px(28.))
-        .border_1()
-        .border_color(rgba(0xffffff1a))
-        .bg(rgb(shell::colors(a).background_elevated.to_rgb_u32()))
-        .px(px(20.))
-        .pt(px(12.))
-        .pb(px(20.))
-        .child(handle)
-        .child(head)
-        .child(list);
-    let scrim = div()
-        .id("genre-scrim")
-        .absolute()
-        .inset_0()
-        .bg(rgba(0x0000008f))
-        .on_click(cx.listener(move |v, _, _, cx| close(v, cx)));
-    let place = div()
-        .absolute()
-        .left_0()
-        .right_0()
-        .bottom(px(10.))
-        .px(px(10.))
-        .flex()
-        .justify_center()
-        .child(sheet);
-    let layer = div().id("genre-modal").absolute().inset_0().occlude();
-    Some(layer.child(scrim).child(place))
+    let content = gap(12.).px(px(20.)).pb(px(20.)).child(head).child(list);
+    let close = |v: &mut Player, cx: &mut Context<Player>| {
+        if let Some(session) = v.app().editing() {
+            session.genre = None;
+        }
+        cx.notify();
+    };
+    let label = say(cx, "collections_editor_genre_filter");
+    Some(sheet::sheet("genre-sheet", label, height, close, content, a, cx))
 }
