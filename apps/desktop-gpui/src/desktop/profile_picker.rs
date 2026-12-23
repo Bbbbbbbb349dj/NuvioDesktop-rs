@@ -60,7 +60,7 @@ fn action(
         .border_1()
         .border_color(rgba(if active { 0xf5f5f566 } else { 0x969ca34d }))
         .when(active, |v| v.bg(rgba(0xf5f5f526)))
-        .focus(|s| s.border_color(rgb(0xf5f5f5)))
+        .focus_visible(|s| s.border_color(rgb(0xf5f5f5)))
         .on_click(cx.listener(move |v, _, _, cx| cb(v, cx)))
         .child(text(
             label.into(),
@@ -96,7 +96,7 @@ fn card(p: &NuvioProfile, editing: bool, a: &Desktop, cx: &Context<Player>) -> S
         .justify_start()
         .rounded(px(20.))
         .cursor_pointer()
-        .focus(|s| s.bg(rgba(0xffffff12)))
+        .focus_visible(|s| s.bg(rgba(0xffffff12)))
         .child(
             center()
                 .size(px(110.))
@@ -172,7 +172,7 @@ fn add(cx: &Context<Player>) -> Stateful<Div> {
         .justify_start()
         .rounded(px(20.))
         .cursor_pointer()
-        .focus(|s| s.bg(rgba(0xffffff12)))
+        .focus_visible(|s| s.bg(rgba(0xffffff12)))
         .child(
             center().size(px(110.)).child(
                 center()

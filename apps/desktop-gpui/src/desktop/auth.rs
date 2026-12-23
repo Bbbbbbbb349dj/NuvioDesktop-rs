@@ -314,7 +314,7 @@ fn control(
                 })
             })
         })
-        .focus(|s| s.border_1().border_color(rgb(0xbab3cd)))
+        .focus_visible(|s| s.border_1().border_color(rgb(0xbab3cd)))
         .when(!enabled, |s| s.opacity(0.55))
         .child(line(
             label,
@@ -380,7 +380,7 @@ fn auth_field(
                 .cursor_pointer()
                 .justify_center()
                 .rounded_full()
-                .focus(|s| s.bg(rgba(0xffffff20)))
+                .focus_visible(|s| s.bg(rgba(0xffffff20)))
                 .child(
                     svg()
                         .path(if revealed {

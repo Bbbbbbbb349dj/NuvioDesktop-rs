@@ -258,8 +258,11 @@ fn category_button(index: usize, a: &Desktop, selected: bool, cx: &Context<Playe
         .gap_3()
         .mx_3()
         .my(px(2.))
-        .px_4()
-        .py_3()
+        // With the border, 16 and 12.
+        .px(px(15.))
+        .py(px(11.))
+        .border_1()
+        .border_color(gpui::transparent_black())
         .rounded(px(10.))
         .font_weight(if selected {
             FontWeight::SEMIBOLD
@@ -270,7 +273,7 @@ fn category_button(index: usize, a: &Desktop, selected: bool, cx: &Context<Playe
         .text_color(rgb(if selected { 0xf5f7f8 } else { 0x969ca3 }))
         .when(selected, |s| s.bg(rgb(indicator)))
         .hover(|s| s.bg(rgb(0x303030)))
-        .focus(|s| s.border_1().border_color(rgb(0xf5f5f5)))
+        .focus_visible(|s| s.border_color(rgb(0xf5f5f5)))
         .child(
             div()
                 .size(px(32.))
@@ -793,12 +796,15 @@ pub(super) fn settings_row(
         .gap_4()
         .w_full()
         .min_h(px(64.))
-        .px_4()
-        .py_2()
+        // With the border, 16 and 8.
+        .px(px(15.))
+        .py(px(7.))
+        .border_1()
+        .border_color(gpui::transparent_black())
         .rounded(px(10.))
         .bg(rgb(shell::palette().background_card.to_rgb_u32()))
         .hover(|s| s.bg(rgb(0x303030)))
-        .focus(|s| s.border_1().border_color(rgb(0xf5f5f5)))
+        .focus_visible(|s| s.border_color(rgb(0xf5f5f5)))
         .child(
             col()
                 .gap_1()
