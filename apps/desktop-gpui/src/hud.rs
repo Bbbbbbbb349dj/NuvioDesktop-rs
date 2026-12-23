@@ -982,7 +982,15 @@ impl Render for Player {
             .on_key_up(cx.listener(Self::key_up))
             .on_drop(cx.listener(Self::drop_files));
         let mode = nuvio_player::mpv_session::effective_resize_mode(self.resize_mode, self.pip.is_some());
+        let target = crate::presentation::Viewport::new([width, height], window.scale_factor(), mode);
+        // libmpv has fitted a shared picture. Doing it again would move it by parts of a pixel and blur it.
+        let fitted = self.output.shared
+            && self.output.frame.as_ref().zip(target).is_some_and(|(frame, target)| {
+                let size = frame.size(0);
+                [size.width.0, size.height.0] == target.pixels()
+            });
         let fit = match mode {
+            _ if fitted => ObjectFit::Fill,
             nuvio_core::ResizeMode::Fit => ObjectFit::Contain,
             nuvio_core::ResizeMode::Zoom | nuvio_core::ResizeMode::Fill => ObjectFit::Cover,
             nuvio_core::ResizeMode::Stretch => ObjectFit::Fill,
@@ -1005,7 +1013,7 @@ impl Render for Player {
             frame.follow(self.picture_ratio(), window, cx);
         }
 
-        if let Some(target) = crate::presentation::Viewport::new([width, height], window.scale_factor(), mode)
+        if let Some(target) = target
             && let Some(connection) = &self.commands
         {
             connection.set_viewport(target);

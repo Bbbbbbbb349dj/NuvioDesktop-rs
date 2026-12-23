@@ -12,7 +12,7 @@ const MAX_PIXELS: f64 = 4096.0 * 2160.0;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Viewport {
     physical: [u32; 2],
-    /// The pixels of the window itself, which a scale such as 1.25 does not always fill.
+    /// The pixels that GPUI paints of it, which a scale such as 1.25 does not always fill.
     pixels: [i32; 2],
     mode: ResizeMode,
 }
@@ -23,7 +23,8 @@ impl Viewport {
             return None;
         }
         let physical = logical.map(|v| (f64::from(v) * f64::from(scale)).ceil().max(1.0) as u32);
-        let pixels = logical.map(|v| (f64::from(v) * f64::from(scale)).round().max(1.0) as i32);
+        // GPUI paints half a pixel as none (`round_half_toward_zero`).
+        let pixels = logical.map(|v| (f64::from(v * scale) - 0.5).ceil().max(1.0) as i32);
         Some(Self {
             physical,
             pixels,
@@ -103,6 +104,16 @@ mod tests {
             Some([720, 405])
         );
         assert_eq!(frame_extent(uhd, None), Some([1280, 720]));
+    }
+
+    #[test]
+    fn a_picture_that_fills_the_window_has_the_pixels_that_gpui_paints() {
+        let pixels = |size, scale| Viewport::new(size, scale, ResizeMode::Fit).unwrap().pixels();
+        assert_eq!(pixels([1025., 577.], 1.), [1025, 577]);
+        assert_eq!(pixels([1025., 577.], 1.25), [1281, 721]);
+        assert_eq!(pixels([1025., 577.], 1.5), [1537, 865]);
+        assert_eq!(pixels([1026., 579.], 1.25), [1282, 724]);
+        assert_eq!(pixels([0.1, 0.1], 1.), [1, 1]);
     }
 
     #[test]
