@@ -256,9 +256,11 @@ impl State {
         })
     }
 
-    /// The list that scrolls an item up and down: the narrowest at its place.
-    fn page<'a>(&self, rect: Rect, areas: &'a [Area]) -> Option<&'a Area> {
-        let (x, _) = rect.center();
+    /// The list that scrolls an item up and down: the narrowest at its place, or at that of its row,
+    /// which can have the card far beyond the window's edge.
+    fn page<'a>(&self, rect: Rect, row: Option<usize>, areas: &'a [Area]) -> Option<&'a Area> {
+        let row = row.and_then(|row| areas.get(row));
+        let (x, _) = row.map_or(rect, |row| row.view).center();
         areas
             .iter()
             .filter(|area| !area.pane.is_row() && (area.view.left..area.view.right).contains(&x))
@@ -273,7 +275,7 @@ impl State {
             .filter(|stop| stop.place != Place::Aside)
             .filter_map(|stop| {
                 let row = self.row(stop, areas);
-                let there = stop.shown || row.is_some() || self.page(stop.rect, areas).is_some();
+                let there = stop.shown || row.is_some() || self.page(stop.rect, row, areas).is_some();
                 let item = Item {
                     rect: stop.rect,
                     row,
@@ -418,7 +420,7 @@ impl State {
         let (_, areas) = self.open();
         if way.is_upright() {
             let down = way == Direction::Down;
-            let page = self.page(from.rect, areas);
+            let page = self.page(from.rect, from.row, areas);
             let at = page.map_or(0., |page| page.pane.at());
             if !down && !modal && at <= 0. {
                 let rail = self.rail_entry(Some(from.rect), true);
@@ -486,7 +488,7 @@ impl State {
         };
         let (_, areas) = self.open();
         let row = item.row.map(|row| areas[row].clone());
-        let page = self.page(stop.rect, areas).cloned();
+        let page = self.page(stop.rect, item.row, areas).cloned();
         if self.follow == Follow::Edge || self.fence.is_some() {
             if let Some(row) = row {
                 let left = stop.rect.left - row.view.left;
@@ -861,7 +863,7 @@ impl Spatial {
         let state = self.0.borrow();
         let (_, areas) = state.open();
         let stop = state.chosen(window).filter(|stop| !stop.on_rail());
-        let around = stop.and_then(|stop| state.page(stop.rect, areas));
+        let around = stop.and_then(|stop| state.page(stop.rect, state.row(stop, areas), areas));
         let widest = || {
             let pages = areas.iter().filter(|area| !area.pane.is_row());
             pages.max_by(|a, b| a.view.width().total_cmp(&b.view.width()))
@@ -1001,6 +1003,12 @@ impl Spatial {
         glides.find(|glide| !glide.pane.is_row()).map(|glide| glide.to)
     }
 
+    /// As if no row had been in use yet.
+    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+    pub(super) fn forget_rows(&self) {
+        self.0.borrow_mut().recent.clear();
+    }
+
     /// The middle of what has the focus.
     pub(super) fn focused_center(&self, window: &Window) -> Option<gpui::Point<Pixels>> {
         let state = self.0.borrow();
@@ -1123,5 +1131,41 @@ fn scope(a: &Desktop) -> String {
         Page::Catalog(r) => format!("catalog:{}", services::settings::catalog_key(&r.catalog)),
         Page::Setting(name) => format!("setting:{name}"),
         other => format!("page:{:?}", std::mem::discriminant(other)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_beyond_the_edge_scrolls_the_page_of_its_row() {
+        let rect = |left, top, right, bottom| Rect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let page = Area {
+            pane: Pane::Page(Target::from(&ScrollHandle::new())),
+            view: rect(90., 0., 1920., 1111.),
+        };
+        let row = Area {
+            pane: Pane::Row(ScrollHandle::new()),
+            view: rect(90., 880., 1920., 1260.),
+        };
+        let areas = [page, row];
+        let state = State::default();
+        let found = |left, row| {
+            let card = rect(left, 880., left + 240., 1240.);
+            state
+                .page(card, row, &areas)
+                .is_some_and(|area| !area.pane.is_row())
+        };
+        // Its middle is on screen, then beyond the right edge and the left one.
+        for left in [900., 1890., -200.] {
+            assert!(found(left, Some(1)), "{left}");
+        }
+        assert!(found(900., None) && !found(1890., None));
     }
 }

@@ -225,4 +225,20 @@ fn real_desktop_arrows_and_wheel_reach_all_of_a_long_home() {
         assert!(!id.is_empty() && !id.starts_with("nav:"));
         assert!(at.y > px(0.) && at.y < px(720.), "{id} is at {at:?}");
     }
+
+    // Below the eighth card is one beyond the window's edge: its row and the page both go to it.
+    action(&mut app, win, |v, _| v.app().spatial.forget_rows());
+    for _ in 0..7 {
+        press(&mut app, "right");
+        settle(&mut app);
+    }
+    for _ in 0..6 {
+        let (before, ..) = chosen(&mut app);
+        press(&mut app, "down");
+        settle(&mut app);
+        let (id, at, _) = chosen(&mut app);
+        assert_ne!(id, before);
+        let window = gpui::Bounds::new(Default::default(), size(px(1280.), px(720.)));
+        assert!(window.contains(&at), "{id} is at {at:?}");
+    }
 }
