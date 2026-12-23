@@ -22,6 +22,12 @@ pub(crate) enum Event {
     Ratings,
     /// The debrid accounts, their settings or a sign-in are different.
     Debrid,
+    /// Built-in Usenet tries another release (`usenet::Access::attempt`).
+    Attempt,
+    /// The tuner of the Usenet providers is further (`nuvio_gpui_tracking::tuning`).
+    Tuning,
+    /// The Usenet statistics, the limits of its indexers or the last start are different.
+    Usenet,
     /// Something could not be done, by the name of its text.
     Toast(&'static str),
     /// What another player waits for before it opens a stream.
@@ -97,6 +103,8 @@ fn event(name: &str, payload: &serde_json::Value) -> Option<Event> {
         }
         "tracking-ratings" => return Some(Event::Ratings),
         "debrid-changed" => return Some(Event::Debrid),
+        "usenet-tune-progress" => return Some(Event::Tuning),
+        "usenet-stats" | "usenet-indexer-status" | "usenet-startup-report" => return Some(Event::Usenet),
         "servers-toast" => {
             const FAILED: &str = "servers_watched_failed";
             return (payload.as_str() == Some(FAILED)).then_some(Event::Toast(FAILED));
@@ -111,6 +119,16 @@ fn event(name: &str, payload: &serde_json::Value) -> Option<Event> {
         _ => return None,
     };
     (changed != none).then_some(Event::Changed(changed))
+}
+
+impl Slot {
+    /// Tells the screens of something that the services do not tell themselves.
+    pub(crate) fn tell(&self, event: Event) {
+        let listener = self.listener.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(listener) = listener.as_ref() {
+            let _ = listener.send(event);
+        }
+    }
 }
 
 impl Data {

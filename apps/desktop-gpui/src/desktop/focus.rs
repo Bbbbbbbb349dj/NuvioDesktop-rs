@@ -15,8 +15,6 @@ impl Inputs {
             Field::ServerAddress,
             Field::ServerUsername,
             Field::ServerPassword,
-            Field::UsenetValue,
-            Field::UsenetSecret,
             Field::SettingText,
             Field::SettingSecret,
             Field::SettingArea,

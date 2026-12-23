@@ -20,6 +20,11 @@ mod library;
 pub use library::{LISTS_CHANGED, Library, Lists, Saved, Section};
 mod schedule;
 pub use schedule::Schedule;
+mod news;
+pub use news::{
+    FallbackReason, OpenFailure, Opened, TunePhase, TuneProgress, Usenet, end_usenet, install_usenet,
+    release_usenet, stop_tuning, tuning, usenet_in_front, usenet_plays,
+};
 mod server;
 pub(crate) use server::marks as servers_watched;
 pub use server::{SERVER_REQUEST_CANCELLED, ServerSource};
@@ -69,6 +74,9 @@ fallback! {
     trakt_library "../../../desktop/src-tauri/src/trakt_library.rs",
     trakt_progress "../../../desktop/src-tauri/src/trakt_progress.rs",
     trakt_watched "../../../desktop/src-tauri/src/trakt_watched.rs",
+    usenet "../../../desktop/src-tauri/src/usenet.rs",
+    usenet_platform "../../../desktop/src-tauri/src/usenet_platform.rs",
+    usenet_storage "../../../desktop/src-tauri/src/usenet_storage.rs",
     watch_progress "../../../desktop/src-tauri/src/watch_progress.rs",
     watched "../../../desktop/src-tauri/src/watched.rs",
 }
@@ -96,6 +104,17 @@ pub(crate) mod api {
 
     /// `LibraryRemovalConfirmationRequiredException`, as `api.rs` marks it.
     pub const REMOVAL_CONFIRMATION_REQUIRED: &str = "removal-confirmation-required:";
+
+    /// `api.rs`: whether results carry their size as a badge.
+    pub(crate) struct StreamBadgeSettings {
+        pub show_file_size_badges: bool,
+    }
+    pub(crate) fn load_stream_badge_settings(state: &ApiState) -> StreamBadgeSettings {
+        let saved = state.get_setting("show_file_size_badges").ok().flatten();
+        StreamBadgeSettings {
+            show_file_size_badges: saved.and_then(|on| on.trim().parse().ok()).unwrap_or(true),
+        }
+    }
 
     /// The languages subtitles are wanted in.
     pub(crate) struct SubtitleSettings {
@@ -245,10 +264,28 @@ pub mod player_host {
         pub behavior_hints: nuvio_core::streams::StreamBehaviorHints,
         pub torrent: Option<()>,
     }
+
+    /// The player's own list of releases follows the search's in the native app.
+    #[derive(Default)]
+    pub struct PlayerHost;
+    impl PlayerHost {
+        pub(crate) fn arrange_usenet_outcomes(&self, _: &crate::AppHandle) {}
+    }
 }
 
 pub(crate) mod stream_auto_play {
     use nuvio_core::stream_auto_play::cache;
+
+    /// The native app keeps the last link itself (`services/last_link.rs`).
+    #[derive(serde::Deserialize)]
+    pub struct LinkCacheTarget {}
+    pub(crate) fn save_link(
+        _: &crate::api::ApiState,
+        _: &LinkCacheTarget,
+        _: cache::CachedStreamLink,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 
     /// `BingeGroupCacheRepository.save`.
     pub(crate) fn save_binge_group(

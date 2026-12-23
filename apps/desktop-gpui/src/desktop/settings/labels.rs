@@ -38,7 +38,10 @@ pub(super) fn page<'a>(cx: &App, route: &'a str) -> &'a str {
         "Tracking" => ("compose_settings_page_tracking", "Tracking"),
         "Media servers" => ("compose_settings_page_media_servers", "Media servers"),
         super::servers::ONE => ("compose_settings_page_media_server", "Media server"),
-        "Usenet" => ("compose_settings_page_usenet", "Usenet"),
+        super::usenet::ALL => ("compose_settings_page_usenet", "Usenet"),
+        super::usenet::SORTING => ("compose_settings_page_usenet_sorting", "Usenet sorting"),
+        super::usenet::STATS => ("compose_settings_page_usenet_stats", "Usenet statistics"),
+        super::usenet::DIAGNOSTICS => ("compose_settings_page_usenet_diagnostics", "Usenet diagnostics"),
         "Advanced" => ("compose_settings_page_advanced", "Advanced"),
         "About" => ("compose_settings_category_about", "About"),
         "Supporters & contributors" => (

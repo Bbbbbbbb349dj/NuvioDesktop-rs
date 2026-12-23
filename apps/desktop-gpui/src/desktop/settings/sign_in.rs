@@ -292,7 +292,7 @@ fn said(text: impl Into<SharedString>, waits: bool, bad: bool, a: &Desktop) -> A
         .into_any_element()
 }
 /// `SignInPrimaryButton`. While it works it only turns, or says so with `busy`.
-fn primary(
+pub(super) fn primary(
     id: &'static str,
     text: &'static str,
     enabled: bool,

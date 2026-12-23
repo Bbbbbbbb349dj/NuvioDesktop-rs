@@ -61,9 +61,8 @@ impl Desktop {
             self.fields.server_password.clear();
         }
 
-        if !matches!(&page,Page::Setting(name) if name=="Usenet") {
-            self.usenet_settings = usenet::Ui::default();
-            self.fields.usenet_value.clear();
+        if !matches!(&page, Page::Setting(name) if settings::usenet::is(name)) {
+            self.native_settings.usenet = Default::default();
         }
 
         // A title that was still loading is not a page to come back to.
@@ -191,18 +190,10 @@ impl Player {
                 }
                 _ => None,
             };
-            let restore_usenet = matches!(&p, Page::Setting(s) if s == "Usenet")
-                .then(|| a.data.clone())
-                .flatten();
             a.navigate(p, false);
             self.rejoin_streams(cx);
-            if let Some(data) = restore_usenet {
-                if data.db.provider_credentials_available() {
-                    self.job(async move { data.usenet_profile_config() }, cx, |v, config, _| {
-                        v.app().usenet_settings.restore_sources(config);
-                    });
-                }
-            } else if home {
+            settings::usenet::resume(self, cx);
+            if home {
                 self.show_home(cx);
             } else if library::saved::shown_on(&self.app().page) {
                 self.refresh_library(cx)

@@ -96,7 +96,6 @@ mod toast;
 mod tooltip;
 mod topbar;
 mod trailer;
-mod usenet;
 mod view;
 mod zoom_menu;
 use crate::{
@@ -188,8 +187,6 @@ enum Field {
     ServerAddress,
     ServerUsername,
     ServerPassword,
-    UsenetValue,
-    UsenetSecret,
     SettingText,
     SettingSecret,
     /// The same text over several lines.
@@ -216,7 +213,7 @@ enum Field {
     MetadataKey,
 }
 /// How many fields a form can have.
-const FORM: usize = 29;
+const FORM: usize = 38;
 #[derive(Default)]
 struct Fields {
     auth_edit_epoch: auth_interaction::EditEpoch,
@@ -224,14 +221,13 @@ struct Fields {
     server_address: String,
     server_username: String,
     server_password: String,
-    usenet_value: String,
     setting_value: String,
     theme_color: String,
     settings_search: String,
     home_display_name: String,
     cloud_library_search: String,
     plugin_repository: String,
-    form: [String; FORM],
+    form: std::collections::BTreeMap<u8, String>,
     party_code: String,
     party_message: String,
     playback_party_message: String,
@@ -263,7 +259,6 @@ impl Fields {
 
     fn get(&self, f: Field) -> &str {
         match f {
-            Field::UsenetValue | Field::UsenetSecret => &self.usenet_value,
             Field::SettingText | Field::SettingSecret | Field::SettingArea => &self.setting_value,
             Field::ServerAddress => &self.server_address,
             Field::ServerUsername => &self.server_username,
@@ -282,7 +277,7 @@ impl Fields {
             Field::HomeDisplayName => &self.home_display_name,
             Field::CloudLibrarySearch => &self.cloud_library_search,
             Field::PluginRepository => &self.plugin_repository,
-            Field::Form(place) => &self.form[place as usize],
+            Field::Form(place) => self.form.get(&place).map_or("", String::as_str),
             Field::PartyMessage => &self.party_message,
             Field::PlaybackPartyMessage => &self.playback_party_message,
             Field::SegmentStart => &self.segment_start,
@@ -291,7 +286,6 @@ impl Fields {
     }
     fn get_mut(&mut self, f: Field) -> &mut String {
         match f {
-            Field::UsenetValue | Field::UsenetSecret => &mut self.usenet_value,
             Field::SettingText | Field::SettingSecret | Field::SettingArea => &mut self.setting_value,
             Field::ServerAddress => &mut self.server_address,
             Field::ServerUsername => &mut self.server_username,
@@ -310,7 +304,7 @@ impl Fields {
             Field::HomeDisplayName => &mut self.home_display_name,
             Field::CloudLibrarySearch => &mut self.cloud_library_search,
             Field::PluginRepository => &mut self.plugin_repository,
-            Field::Form(place) => &mut self.form[place as usize],
+            Field::Form(place) => self.form.entry(place).or_default(),
             Field::PartyMessage => &mut self.party_message,
             Field::PlaybackPartyMessage => &mut self.playback_party_message,
             Field::SegmentStart => &mut self.segment_start,
@@ -320,7 +314,6 @@ impl Fields {
 }
 pub struct Desktop {
     calendar: calendar::Screen,
-    usenet_settings: usenet::Ui,
     poster_width_options: bool,
     stream_filter: Option<String>,
     /// The page scroller of the screens that keep no position of their own.
@@ -449,7 +442,6 @@ impl Desktop {
     fn new() -> Self {
         Self {
             calendar: Default::default(),
-            usenet_settings: Default::default(),
             native_settings: Default::default(),
             party: Default::default(),
             playback_navigation: Default::default(),
@@ -816,21 +808,6 @@ impl Player {
         )
     }
     fn open_setting(&mut self, name: &str, cx: &mut Context<Self>) {
-        if matches!(name, "Usenet statistics" | "Usenet diagnostics") {
-            self.open_usenet_measurements(name, cx);
-            return;
-        }
-
-        if name == "Usenet sorting" {
-            self.open_usenet_sorting(cx);
-            return;
-        }
-
-        if name == "Usenet" {
-            self.open_usenet_settings(cx);
-            return;
-        }
-
         if settings::open(self, name, cx) {
             return;
         }
@@ -866,10 +843,12 @@ impl Player {
             Field::SettingText | Field::SettingSecret | Field::SettingArea => {
                 self.setting_text_edited();
                 self.server_field_edited(field);
+                settings::usenet::edited(self, field, cx);
             }
             Field::ServerAddress | Field::ServerUsername | Field::ServerPassword => {
                 self.server_field_edited(field)
             }
+            Field::Form(_) => settings::usenet::edited(self, field, cx),
             _ => {}
         }
     }
@@ -1073,7 +1052,6 @@ impl Player {
                     Field::ServerAddress | Field::ServerUsername | Field::ServerPassword => {
                         self.submit_setting(cx)
                     }
-                    Field::UsenetValue | Field::UsenetSecret => self.apply_usenet_field(cx),
                     Field::SettingText | Field::SettingSecret | Field::SettingArea => self.submit_setting(cx),
                     Field::PartyCode | Field::PartyMessage => self.party_submit(cx),
                     // These are written over the player, which has keys of its own.

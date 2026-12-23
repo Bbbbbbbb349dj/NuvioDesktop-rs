@@ -57,6 +57,7 @@ impl Drop for Profile {
             task.abort();
         }
         crate::trakt::clear_local_state(&self.app);
+        crate::news::leave(self);
         self.app.state::<Shell>().open(None);
     }
 }

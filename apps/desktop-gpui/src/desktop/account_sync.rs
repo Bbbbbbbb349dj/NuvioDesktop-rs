@@ -101,6 +101,19 @@ impl Player {
                     });
                     continue;
                 }
+                if let Event::Attempt | Event::Tuning = event {
+                    let _ = this.update(cx, |v, cx| {
+                        if let Some(a) = v.desktop.as_mut() {
+                            let usenet = a.data.as_ref().map(|data| &data.engines.usenet);
+                            let said = usenet.and_then(|usenet| usenet.attempt());
+                            if let Some(said) = said.filter(|_| event == Event::Attempt) {
+                                a.notify(said);
+                            }
+                            cx.notify();
+                        }
+                    });
+                    continue;
+                }
                 if let Event::Toast(key) = event {
                     let _ = this.update(cx, |v, cx| {
                         let text = crate::locale::resource(cx, key, "").to_owned();
@@ -141,6 +154,9 @@ impl Player {
             match event {
                 Event::Changed(more) => changed = changed.and(*more),
                 Event::Accounts
+                | Event::Attempt
+                | Event::Tuning
+                | Event::Usenet
                 | Event::Ratings
                 | Event::Debrid
                 | Event::Step(_)
@@ -163,6 +179,9 @@ impl Player {
         if open && news.contains(&Event::Debrid) {
             self.read_debrid(cx);
         }
+        if open && news.contains(&Event::Usenet) {
+            self.usenet_news(cx);
+        }
         if open && (news.contains(&Event::Accounts) || news.contains(&Event::Ratings)) {
             self.read_title_again(cx);
         }
@@ -171,6 +190,7 @@ impl Player {
 
     /// The window is in front again.
     pub(crate) fn window_returned(&mut self) {
+        nuvio_gpui_tracking::usenet_in_front(true);
         if let Some(sync) = self.desktop.as_ref().and_then(|a| a.sync.as_ref()) {
             sync.foreground();
         }
@@ -182,6 +202,7 @@ impl Player {
         a.leave_account();
         before_exit(join_all(std::mem::take(&mut a.finishing)).map(|_| ()));
         before_exit(a.download_queue.end());
+        before_exit(nuvio_gpui_tracking::end_usenet());
         if let Some(presence) = a.presence.release() {
             before_exit(async move {
                 let _ = rt().spawn_blocking(move || presence.shutdown()).await;

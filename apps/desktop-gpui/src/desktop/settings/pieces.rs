@@ -233,6 +233,19 @@ pub(super) fn flush_switch(
     cx: &Context<Player>,
     run: impl Fn(bool, &mut Player, &mut Context<Player>) + 'static,
 ) -> Stateful<Div> {
+    let look = words(15., 22.).font_weight(FontWeight::MEDIUM);
+    switch_beside(look, id, title, on, a, cx, run)
+}
+/// The same with a title that looks another way.
+pub(super) fn switch_beside(
+    look: Div,
+    id: &'static str,
+    title: impl Into<SharedString>,
+    on: bool,
+    a: &Desktop,
+    cx: &Context<Player>,
+    run: impl Fn(bool, &mut Player, &mut Context<Player>) + 'static,
+) -> Stateful<Div> {
     let title = title.into();
     let run = Rc::new(run);
     let click = run.clone();
@@ -253,13 +266,7 @@ pub(super) fn flush_switch(
         .tab_index(0)
         .cursor_pointer()
         .focus_visible(|s| s.bg(rgba(0xffffff14)))
-        .child(
-            words(15., 22.)
-                .flex_1()
-                .min_w_0()
-                .font_weight(FontWeight::MEDIUM)
-                .child(title.clone()),
-        )
+        .child(look.flex_1().min_w_0().child(title.clone()))
         .child(switch(&id.into(), on, true, a, cx))
         .on_click(cx.listener(move |v, _, _, cx| click(!on, v, cx)))
         .on_key_down(cx.listener(move |v, event: &KeyDownEvent, _, cx| {

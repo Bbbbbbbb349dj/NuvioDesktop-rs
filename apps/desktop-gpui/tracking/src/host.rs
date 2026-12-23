@@ -226,6 +226,10 @@ impl<T> Deref for State<'_, T> {
 
 pub trait Manager {
     fn state<T: Default + Send + Sync + 'static>(&self) -> State<'_, T>;
+    /// Every state is there, since it is made when it is first asked for.
+    fn try_state<T: Default + Send + Sync + 'static>(&self) -> Option<State<'_, T>> {
+        Some(self.state())
+    }
 }
 impl Manager for AppHandle {
     fn state<T: Default + Send + Sync + 'static>(&self) -> State<'_, T> {
@@ -313,6 +317,10 @@ pub mod async_runtime {
         ) -> std::task::Poll<Self::Output> {
             std::pin::Pin::new(&mut self.0).poll(cx)
         }
+    }
+    /// Not from inside the runtime.
+    pub fn block_on<F: Future>(work: F) -> F::Output {
+        runtime().block_on(work)
     }
     pub fn spawn_blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> {
         JoinHandle(runtime().spawn_blocking(work))

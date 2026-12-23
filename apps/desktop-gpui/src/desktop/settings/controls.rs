@@ -58,7 +58,9 @@ pub(super) fn say(cx: &gpui::App, key: &str) -> &'static str {
 }
 /// The same with what is missing in it.
 pub(super) fn fill(cx: &gpui::App, key: &str, args: &[crate::locale_format::Arg]) -> String {
-    crate::locale_format::text(cx, key, say(cx, key), args)
+    let text = crate::locale_format::text(cx, key, say(cx, key), args);
+    debug_assert!(!text.contains("%1$"), "{key} is filled with something else");
+    text
 }
 
 enum Icon {
@@ -265,7 +267,7 @@ pub(super) fn plain_card(rows: Vec<Row>, a: &Desktop, cx: &Context<Player>) -> D
 pub(super) fn line_of(row: Row, a: &Desktop, cx: &Context<Player>) -> AnyElement {
     line(row, false, false, a, cx)
 }
-fn line(row: Row, first: bool, last: bool, a: &Desktop, cx: &Context<Player>) -> AnyElement {
+pub(super) fn line(row: Row, first: bool, last: bool, a: &Desktop, cx: &Context<Player>) -> AnyElement {
     if matches!(row.kind, Kind::Note) {
         return note(row.title).px(px(20.)).py(px(14.)).into_any_element();
     }
@@ -858,6 +860,9 @@ impl Player {
         if ui.asking && ui.controls.modal() {
             return true;
         }
+        if usenet::holds(self, cx) {
+            return true;
+        }
         if !self.drop_setting_dialog(cx) {
             return false;
         }
@@ -877,7 +882,7 @@ impl Player {
         }
         if matches!(
             a.fields.focus,
-            Some(Field::SettingText | Field::SettingSecret | Field::SettingArea)
+            Some(Field::SettingText | Field::SettingSecret | Field::SettingArea | Field::Form(_))
         ) {
             a.fields.focus = None;
             a.fields.marked = None;

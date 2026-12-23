@@ -66,14 +66,24 @@ impl Locale {
         Ok(next)
     }
     fn text(&self, key: &str) -> Option<&'static str> {
-        lookup(self.effective, key)
-            .or_else(|| match self.effective {
-                "pt-BR" => lookup("pt", key),
-                "zh-Hant" => lookup("zh", key),
-                _ => None,
-            })
-            .or_else(|| lookup("en", key))
+        text_in(self.effective, key)
     }
+}
+fn text_in(code: &str, key: &str) -> Option<&'static str> {
+    lookup(code, key)
+        .or_else(|| match code {
+            "pt-BR" => lookup("pt", key),
+            "zh-Hant" => lookup("zh", key),
+            _ => None,
+        })
+        .or_else(|| lookup("en", key))
+}
+/// The language of the interface, for what is written away from it.
+static SPOKEN: std::sync::RwLock<&str> = std::sync::RwLock::new("en");
+/// A release resource without the interface at hand.
+pub(crate) fn spoken(key: &str) -> Option<&'static str> {
+    let code = *SPOKEN.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+    text_in(code, key)
 }
 /// The shipped AppLanguage direction set. Device mode uses the already resolved
 /// supported locale; unsupported device languages retain the English LTR fallback.
@@ -104,6 +114,10 @@ pub(crate) fn resource(cx: &App, key: &str, fallback: &'static str) -> &'static 
         .unwrap_or(fallback)
 }
 pub(crate) fn initialize(cx: &mut App) {
+    cx.observe_global::<Locale>(|cx| {
+        *SPOKEN.write().unwrap_or_else(std::sync::PoisonError::into_inner) = code(cx);
+    })
+    .detach();
     let loading = cx.background_spawn(async {
         crate::services::app_data_root().ok().map(|r| {
             Locale::load(

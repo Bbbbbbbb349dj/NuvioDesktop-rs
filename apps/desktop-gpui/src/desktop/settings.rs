@@ -46,6 +46,7 @@ pub(super) mod servers;
 mod sign_in;
 mod system;
 pub(super) mod trackers;
+pub(super) mod usenet;
 mod watching;
 
 #[path = "plugin_inventory.rs"]
@@ -67,6 +68,7 @@ pub(super) struct Screen {
     debrid: debrid::Ui,
     metadata: metadata::Ui,
     pub(super) servers: servers::Ui,
+    pub(super) usenet: usenet::Ui,
     values: Option<Values>,
     /// How many changes were made to them.
     changes: u64,
@@ -171,10 +173,7 @@ fn category_for(name: &str) -> Category {
         | "Plugins"
         | metadata::TMDB
         | metadata::RATINGS
-        | "Usenet"
-        | "Usenet sorting"
-        | "Usenet statistics"
-        | "Usenet diagnostics"
+        | usenet::ALL
         | debrid::ROUTE => Category::Services,
         "About" | "Advanced" | "Gamepad" | "Licenses & attributions" | "Supporters & contributors" => {
             Category::System
@@ -532,10 +531,10 @@ pub(super) fn handles(page: &str) -> bool {
             | "Streams"
             | "Appearance"
             | "P2P streaming"
-            | "Usenet"
-            | "Usenet sorting"
-            | "Usenet statistics"
-            | "Usenet diagnostics"
+            | usenet::ALL
+            | usenet::SORTING
+            | usenet::STATS
+            | usenet::DIAGNOSTICS
             | servers::ALL
             | servers::ONE
             | "Tracking"
@@ -622,6 +621,7 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
         "Tracking" => view.load_trackers(cx),
         debrid::ROUTE => view.load_debrid(cx),
         servers::ALL | servers::ONE => view.load_servers(cx),
+        page if usenet::is(page) => usenet::load(view, page, cx),
         metadata::TMDB => metadata::load(view, metadata::TMDB, cx),
         metadata::RATINGS => metadata::load(view, metadata::RATINGS, cx),
         "Detail Page" => {
@@ -680,6 +680,7 @@ pub(super) fn reread(view: &mut Player, page: &str, cx: &mut Context<Player>) {
         page if playback::is(page) => playback::load(view, cx),
         "Streams" => badges::load(view, cx),
         debrid::ROUTE => view.read_debrid(cx),
+        page if usenet::is(page) => view.read_usenet(cx),
         metadata::TMDB => metadata::read(view, metadata::TMDB, cx),
         metadata::RATINGS => metadata::read(view, metadata::RATINGS, cx),
         "Continue Watching" => view.read_for_page(
@@ -946,10 +947,7 @@ pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context
             look::screen(p, a, available_width - around, cx)
         }
         "Layout" => menus::layout(p, a, cx),
-        "Usenet" => p.child(super::usenet::render(a, cx)),
-        "Usenet sorting" => p.child(super::usenet::render_sorting(a, cx)),
-        "Usenet statistics" => p.child(super::usenet::render_statistics(a, cx)),
-        "Usenet diagnostics" => p.child(super::usenet::render_diagnostics(a)),
+        page if usenet::is(page) => usenet::screen(page, p, a, cx),
         servers::ALL => servers::all(p, a, cx),
         servers::ONE => servers::one(p, a, cx),
         "Tracking" => trackers::screen(p, a, cx),
@@ -1132,56 +1130,51 @@ pub(super) mod fixture {
             }],
             ..Default::default()
         };
+        use crate::services::usenet::measurements;
+        measurements::fixture_engine();
+        let here = |a: &Desktop, page: &str| matches!(&a.page, Page::Setting(open) if open == page);
         update(&mut app, win, |v, cx| {
             let data = v.app().data.as_ref().unwrap();
             data.save_usenet_profile_config(&config).unwrap();
-            crate::services::usenet::measurements::fixture_sample(&data.engines.usenet, &config);
-            v.open_setting("Usenet", cx);
+            measurements::fixture_sample(data);
+            v.open_setting(usenet::ALL, cx);
         });
+        press(&mut app, win, "usenet-statistics");
+        wait(&mut app, win, |a| here(a, usenet::STATS));
+        let read = |a: &Desktop| a.data.as_ref().unwrap().usenet_counts().unwrap().unwrap();
+        let (indexer, provider) = (&config.indexers[0].id, &config.providers[0].id);
+        let searches = |a: &Desktop| read(a).indexers[indexer].counts.map(|counts| counts.searches);
         wait(&mut app, win, |a| {
-            !a.loading && matches!(&a.page, Page::Setting(s) if s == "Usenet")
+            read(a).providers[provider]
+                .counts
+                .is_some_and(|counts| counts.bytes == 4096)
         });
-        press(&mut app, win, "Statistics");
-        wait(&mut app, win, |a| {
-            !a.loading && matches!(&a.page, Page::Setting(s) if s == "Usenet statistics")
-        });
-        let read = |app: &mut HeadlessAppContext| {
-            update(app, win, |v, _| {
-                v.app()
-                    .data
-                    .as_ref()
-                    .unwrap()
-                    .engines
-                    .usenet
-                    .measurements(&config)
-            })
-        };
-        assert_eq!(read(&mut app).providers[0].1.counts.unwrap().bytes, 4096);
         draw(&mut app, win);
         app.capture_screenshot(win.into())
             .unwrap()
             .save(scratch.join("usenet-statistics-native.png"))
             .unwrap();
-        press(&mut app, win, "TV shows");
-        assert!(read(&mut app).indexers[0].1.counts.is_none());
+        press(&mut app, win, "usenet-content");
+        press(&mut app, win, "Shows");
+        wait(&mut app, win, |a| searches(a).is_none());
+        press(&mut app, win, "usenet-content");
         press(&mut app, win, "Movies");
-        assert_eq!(read(&mut app).indexers[0].1.counts.unwrap().searches, 1);
-        press(&mut app, win, "Reset statistics");
-        press(&mut app, win, "Cancel reset");
-        assert_eq!(read(&mut app).indexers[0].1.counts.unwrap().searches, 1);
-        press(&mut app, win, "Reset statistics");
-        press(&mut app, win, "Clear statistics");
-        assert!(read(&mut app).indexers[0].1.counts.is_none());
-        update(&mut app, win, |v, cx| v.back_screen(cx));
-        wait(&mut app, win, |a| {
-            !a.loading && matches!(&a.page, Page::Setting(s) if s == "Usenet")
+        wait(&mut app, win, |a| searches(a) == Some(1));
+        press(&mut app, win, "usenet-reset");
+        assert!(update(&mut app, win, |v, cx| {
+            let asks = v.app().native_settings.controls.modal();
+            v.drop_setting_dialog(cx);
+            asks
+        }));
+        assert!(update(&mut app, win, |v, _| searches(v.app()) == Some(1)));
+        update(&mut app, win, |v, _| {
+            v.app().data.as_ref().unwrap().reset_usenet_counts()
         });
-        press(&mut app, win, "Diagnostics");
-        wait(
-            &mut app,
-            win,
-            |a| matches!(&a.page, Page::Setting(s) if s == "Usenet diagnostics"),
-        );
+        wait(&mut app, win, |a| searches(a).is_none());
+        update(&mut app, win, |v, cx| v.back_screen(cx));
+        wait(&mut app, win, |a| here(a, usenet::ALL));
+        press(&mut app, win, "usenet-last-startup");
+        wait(&mut app, win, |a| here(a, usenet::DIAGNOSTICS));
         draw(&mut app, win);
         app.capture_screenshot(win.into())
             .unwrap()
@@ -1216,49 +1209,33 @@ pub(super) mod fixture {
             .unwrap();
         app.simulate_window_scale_factor_change(win.into(), 1.0);
         wait(&mut app, win, |a| !a.loading && a.data.is_some());
-        // The parent Usenet route is opened on synthetic standalone storage; the
-        // sorting destination and every edit below use actual painted controls.
-        update(&mut app, win, |v, cx| v.open_setting("Usenet", cx));
-        wait(&mut app, win, |a| {
-            !a.loading && matches!(&a.page, Page::Setting(s) if s == "Usenet")
-        });
-        press(&mut app, win, "Sorting");
-        wait(&mut app, win, |a| {
-            !a.loading && matches!(&a.page, Page::Setting(s) if s == "Usenet sorting")
-        });
-        let read = |app: &mut HeadlessAppContext| {
-            update(app, win, |v, _| {
-                v.app().data.as_ref().unwrap().usenet_sorting().unwrap()
-            })
+        use nuvio_engines::usenet::ranking::{editing::starting_draft, profile::StreamRankingKey};
+        update(&mut app, win, |v, cx| v.open_setting(usenet::ALL, cx));
+        press(&mut app, win, "usenet-customize");
+        wait(
+            &mut app,
+            win,
+            |a| matches!(&a.page, Page::Setting(open) if open == usenet::SORTING),
+        );
+        let read = |a: &Desktop| a.data.as_ref().unwrap().usenet_profile_config().unwrap();
+        let initial = update(&mut app, win, |v, _| read(v.app()));
+        let order = |config: &nuvio_engines::usenet::model::UsenetSourceConfiguration| {
+            starting_draft(&config.ranking, config.sort).sort
         };
-        let initial = read(&mut app);
-        press(&mut app, win, "Move Size up");
-        press(&mut app, win, "1. Size");
-        assert_eq!(read(&mut app), initial);
-        press(&mut app, win, "Discard sorting changes");
-        assert_eq!(read(&mut app), initial);
-        draw(&mut app, win);
-        assert!(POSITIONS.with_borrow(|seen| seen.contains_key("1. Resolution")));
-        press(&mut app, win, "Move Size up");
-        press(&mut app, win, "1. Size");
-        press(&mut app, win, "Save sorting");
-        wait(&mut app, win, |a| {
-            !a.loading && a.notice.as_deref() == Some("Usenet sorting saved for this profile.")
-        });
-        let ranking = read(&mut app).ranking.profile().unwrap();
-        assert_eq!(
-            ranking.sort[0],
-            nuvio_engines::usenet::ranking::profile::StreamRankingSort::ascending(
-                nuvio_engines::usenet::ranking::profile::StreamRankingKey::Size
-            )
-        );
-        assert!(
-            crate::services::usenet::sorting_preview(&ranking)
-                .unwrap()
-                .results[0]
-                .title
-                .contains("1080p")
-        );
+        let before = order(&initial);
+        let at = before
+            .iter()
+            .position(|one| one.key == StreamRankingKey::Size)
+            .unwrap();
+        let up = format!("usenet-priority-up-{at}");
+        press(&mut app, win, &up);
+        assert_eq!(update(&mut app, win, |v, _| read(v.app())), initial);
+        press(&mut app, win, "Discard changes");
+        press(&mut app, win, &up);
+        press(&mut app, win, "Save");
+        wait(&mut app, win, |a| read(a) != initial);
+        let after = order(&update(&mut app, win, |v, _| read(v.app())));
+        assert_eq!((after[at - 1], after[at]), (before[at], before[at - 1]));
         press(&mut app, win, "Preview sorting");
         draw(&mut app, win);
         app.capture_screenshot(win.into())

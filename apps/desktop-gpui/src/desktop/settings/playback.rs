@@ -1273,7 +1273,7 @@ const LANGUAGES: [(&str, &str); 78] = [
     ("vi", "lang_vietnamese"), ("cy", "lang_welsh"), ("zu", "lang_zulu"),
 ];
 
-fn language_name(code: &str) -> Option<&'static str> {
+pub(super) fn language_name(code: &str) -> Option<&'static str> {
     let mut languages = LANGUAGES.iter();
     let known = languages.find(|(known, _)| known.eq_ignore_ascii_case(code))?;
     Some(known.1)
