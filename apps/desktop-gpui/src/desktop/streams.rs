@@ -11,6 +11,7 @@ use gpui::{
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 mod actions;
+mod backdrop;
 mod badges;
 mod open;
 mod shimmer;
@@ -655,33 +656,15 @@ pub(super) fn screen(
         .w_full()
         .h(px(height))
         .overflow_hidden()
-        .bg(rgb(0x171b20));
-    if let Some((c, url)) = a
-        .data
-        .as_ref()
-        .and_then(|d| d.images.as_ref())
-        .zip(m.background.as_ref().or(m.poster.as_ref()))
-    {
-        scene = scene.child(
-            a.artwork
-                .panel(c.clone(), url.clone(), 1920, 0.)
-                .absolute()
-                .inset_0()
-                .size_full(),
-        )
-    }
-    scene = scene.child(div().absolute().inset_0().bg(linear_gradient(
-        180.,
-        linear_color_stop(rgba(0x00000033), 0.),
-        linear_color_stop(rgba(0x00000099), 1.),
-    )));
+        .child(backdrop::view(m, a, (width, height)));
     if !narrow {
+        let side = backdrop::title_width(width, height, left);
         let mut identity = col()
             .absolute()
             .left_0()
             .top_0()
             .bottom_0()
-            .w(px(left))
+            .w(px(side))
             .p(px(24.))
             .items_center()
             .justify_center()
@@ -695,7 +678,7 @@ pub(super) fn screen(
             identity = identity.child(
                 a.artwork
                     .fitted(cache.clone(), url.clone(), 560, 0., ObjectFit::Contain)
-                    .w(px((left - 48.) * 0.8))
+                    .w(px((side - 48.) * 0.8))
                     .h(px(120.)),
             )
         } else {
