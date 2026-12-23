@@ -4,8 +4,8 @@ use super::*;
 use crate::Command;
 use crate::services::stream_policy::Choice;
 use gpui::{
-    Div, FontWeight, Role, SharedString, Stateful, Task, div, linear_color_stop, linear_gradient, px, rgb,
-    rgba,
+    AnimationExt as _, Div, FontWeight, Role, SharedString, Stateful, Task, div, linear_color_stop,
+    linear_gradient, px, rgb, rgba,
 };
 use nuvio_core::meta::MetaVideo;
 use nuvio_core::release_date::{is_episode_release_aired, now_epoch_ms};
@@ -33,7 +33,19 @@ pub(super) struct State {
     question: Option<(Instant, Task<()>)>,
     /// What comes next while the series is shuffled.
     shuffled: Option<Option<String>>,
+    drag: Option<Drag>,
 }
+/// The card is held, or on its way out to the right.
+struct Drag {
+    from: f32,
+    by: f32,
+    moved: bool,
+    leaving: bool,
+}
+/// How far the pointer goes before the card follows it.
+const HOLDS: f32 = 8.;
+/// `.next-episode-card.dismissed`.
+const LEAVES: Duration = Duration::from_millis(320);
 struct Run {
     /// Started by the card and not by the user: leaving the end of the episode stops it.
     automatic: bool,
@@ -167,6 +179,76 @@ impl Player {
             state.visible = false;
         }
     }
+    fn drag(&mut self) -> Option<&mut Drag> {
+        let next = &mut self.desktop.as_mut()?.playback_navigation.next;
+        next.drag.as_mut().filter(|drag| !drag.leaving)
+    }
+    fn hold_next_card(&mut self, x: f32) {
+        let next = &mut self.app().playback_navigation.next;
+        next.drag = (next.question.is_none()).then_some(Drag {
+            from: x,
+            by: 0.,
+            moved: false,
+            leaving: false,
+        });
+    }
+    pub(crate) fn drag_next_card(&mut self, event: &gpui::MouseMoveEvent, cx: &mut Context<Self>) {
+        let held = event.pressed_button == Some(gpui::MouseButton::Left);
+        let Some(drag) = self.drag() else { return };
+        let by = f32::from(event.position.x) - drag.from;
+        if !held {
+            self.app().playback_navigation.next.drag = None;
+        } else if by > HOLDS || drag.moved {
+            drag.moved = true;
+            drag.by = by.max(0.);
+        } else {
+            return;
+        }
+        cx.notify();
+    }
+    /// Far enough to the right the card goes, with what it was about to do. Otherwise it is back.
+    pub(crate) fn drop_next_card(&mut self, window: &gpui::Window, cx: &mut Context<Self>) {
+        let pad = crate::hud::metrics(window.viewport_size().width.into()).pad;
+        let Some(drag) = self.drag().filter(|drag| drag.moved) else {
+            return;
+        };
+        drag.leaving = drag.by > 2. * pad;
+        if drag.leaving {
+            self.app().playback_navigation.next.run = None;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(LEAVES).await;
+                let _ = this.update(cx, |v, cx| {
+                    if v.next_state()
+                        .is_some_and(|next| next.drag.as_ref().is_some_and(|drag| drag.leaving))
+                    {
+                        v.cancel_auto_next();
+                        v.app().playback_navigation.next.drag = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        } else {
+            drag.by = 0.;
+        }
+        cx.notify();
+    }
+    /// The card where it stands, held or leaving.
+    pub(super) fn placed_next_card(&self, card: Stateful<Div>, right: f32, wide: f32) -> gpui::AnyElement {
+        let drag = self.next_state().and_then(|next| next.drag.as_ref());
+        let by = drag.map_or(0., |drag| drag.by);
+        let card = card.absolute().right(px(right - by));
+        if !drag.is_some_and(|drag| drag.leaving) {
+            return card.into_any_element();
+        }
+        let leave = gpui::Animation::new(LEAVES).with_easing(gpui::ease_out_quint());
+        card.with_animation("up-next-leaves", leave, move |card, t| {
+            card.right(px(right - by - wide * t))
+                .opacity((1. - t / 0.75).max(0.))
+        })
+        .into_any_element()
+    }
+
     pub(crate) fn cancel_active_auto_next(&mut self) -> bool {
         let running = self.next_state().is_some_and(|state| state.run.is_some());
         if running {
@@ -616,10 +698,30 @@ impl Player {
                         .focus_visible(|card| card.border_color(rgb(0xf5f5f5)))
                         .on_click(cx.listener(|v, _, window, cx| {
                             cx.stop_propagation();
+                            let next = &mut v.app().playback_navigation.next;
+                            // It was dragged and let go, which is no press.
+                            if next.drag.as_ref().is_some_and(|drag| drag.moved) {
+                                if next.drag.as_ref().is_some_and(|drag| !drag.leaving) {
+                                    next.drag = None;
+                                }
+                                return;
+                            }
+                            next.drag = None;
                             v.focus.focus(window, cx);
                             v.play_next_episode(cx)
                         }))
                 })
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|v, event: &gpui::MouseDownEvent, _, _| {
+                        v.hold_next_card(event.position.x.into());
+                    }),
+                )
+                .on_mouse_move(cx.listener(|v, event, _, cx| v.drag_next_card(event, cx)))
+                .on_mouse_up(
+                    gpui::MouseButton::Left,
+                    cx.listener(|v, _, window, cx| v.drop_next_card(window, cx)),
+                )
                 .when(asking, |card| {
                     let exit = text("player_still_watching_exit", "Exit");
                     card.child(

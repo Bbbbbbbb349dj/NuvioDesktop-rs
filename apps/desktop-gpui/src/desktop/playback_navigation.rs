@@ -366,16 +366,13 @@ impl Player {
             } else {
                 292.
             };
-            layer = layer.child(
-                card.absolute()
-                    .right(px(pad))
-                    .bottom(px(if skip_visible && width < 560. {
-                        bottom + 55.
-                    } else {
-                        bottom
-                    }))
-                    .w(px(wanted.min(width - 2. * pad).max(0.))),
-            );
+            let wide = wanted.min(width - 2. * pad).max(0.);
+            let card = card.w(px(wide)).bottom(px(if skip_visible && width < 560. {
+                bottom + 55.
+            } else {
+                bottom
+            }));
+            layer = layer.child(self.placed_next_card(card, pad, wide));
         }
         any.then_some(layer)
     }

@@ -856,6 +856,7 @@ impl Player {
 
     fn pointer_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.hold_speed_motion(e, window);
+        self.drag_next_card(e, cx);
         if let Some(from) = self.pip_press {
             let moved = |a: gpui::Pixels, b: gpui::Pixels| f32::from(a - b).abs() > 6.;
             if e.pressed_button != Some(MouseButton::Left) {
@@ -899,6 +900,7 @@ impl Player {
 
     fn release(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_hold_speed();
+        self.drop_next_card(window, cx);
         self.pip_press = None;
         if let Some((left, width, _)) = self.volume_drag {
             self.drag_volume(e.position.x.into(), left, width, cx);

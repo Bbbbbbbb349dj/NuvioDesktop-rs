@@ -328,6 +328,7 @@ struct Player {
     volume: player_volume::RememberedVolume,
     captions: Option<hud::caption_style::CaptionLook>,
     captions_save: Option<Task<()>>,
+    caption_fonts: hud::caption_style::CaptionFonts,
     captions_opacity: i32,
     shortcuts: shortcuts::Shortcuts,
     resize_mode: nuvio_core::ResizeMode,
@@ -464,6 +465,7 @@ impl Player {
             volume: player_volume::RememberedVolume::new(None),
             captions: None,
             captions_save: None,
+            caption_fonts: Default::default(),
             captions_opacity: 100,
             shortcuts: Default::default(),
             resize_mode: nuvio_core::ResizeMode::Fit,
@@ -744,6 +746,9 @@ impl Player {
         self.cancel_hold_speed();
         self.clear_playback_panel();
         self.panel = (self.panel != Some(panel)).then_some(panel);
+        if self.panel == Some(Panel::Subtitles) {
+            self.caption_fonts = hud::caption_style::CaptionFonts::read();
+        }
         self.subtitles_opened = hud::Opened::of(&self.subtitle_panel());
     }
 

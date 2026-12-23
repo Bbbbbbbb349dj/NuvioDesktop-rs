@@ -4,6 +4,8 @@ use super::{
     ink::Ink,
     *,
 };
+use crate::services::subtitle_fonts;
+use gpui::SharedString;
 use nuvio_core::subtitle_style::{
     BOTTOM_OFFSET_MAX, COLOR_SWATCHES, FONT_SIZE_MAX_SP, FONT_SIZE_MIN_SP, SubtitleStyleState, color_alpha,
     with_alpha_percent,
@@ -15,6 +17,21 @@ use std::time::Duration;
 pub(crate) struct CaptionLook {
     pub(crate) plain: SubtitleStyleState,
     pub(crate) ass: SubtitleStyleState,
+}
+
+/// The fonts the user added, and whether the last one could not be.
+#[derive(Default)]
+pub(crate) struct CaptionFonts {
+    own: Vec<subtitle_fonts::Font>,
+    failed: bool,
+}
+impl CaptionFonts {
+    pub(crate) fn read() -> Self {
+        Self {
+            own: subtitle_fonts::installed(),
+            failed: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -112,12 +129,66 @@ impl Player {
         })
     }
 
+    /// `subtitleFont`.
+    fn choose_caption_font(&mut self, id: String, cx: &mut Context<Self>) {
+        self.change_captions(|style| style.appearance.font_id = id, cx);
+    }
+
+    /// `subtitleFontImport`: a font file of the user's own, which every style can use then.
+    fn import_caption_font_here(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else { return };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let imported = cx
+                .background_spawn(async move { subtitle_fonts::import(&path) })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                v.caption_fonts = CaptionFonts::read();
+                match imported {
+                    Ok(id) => v.choose_caption_font(id, cx),
+                    Err(_) => v.caption_fonts.failed = true,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `subtitleFontRemove`: what was written with it goes back to the first font.
+    fn remove_caption_font_here(&mut self, id: &str, cx: &mut Context<Self>) {
+        if subtitle_fonts::remove(id).is_err() {
+            return;
+        }
+        self.caption_fonts = CaptionFonts::read();
+        let first = SubtitleStyleState::default().appearance.font_id;
+        self.change_captions(
+            |style| {
+                if style.appearance.font_id == id {
+                    style.appearance.font_id = first;
+                }
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
     pub(crate) fn style_captions(&mut self, change: Edit, cx: &mut Context<Self>) {
+        self.change_captions(|style| edit(style, change), cx);
+    }
+    fn change_captions(&mut self, change: impl FnOnce(&mut SubtitleStyleState), cx: &mut Context<Self>) {
         let ass = self.ass_on_screen();
         let Some(look) = self.captions.as_mut() else {
             return;
         };
-        edit(if ass { &mut look.ass } else { &mut look.plain }, change);
+        change(if ass { &mut look.ass } else { &mut look.plain });
         let look = look.clone();
         if let Some(commands) = &self.commands {
             commands.set_caption_look(look.clone());
@@ -184,7 +255,7 @@ impl Player {
         }
         // An ASS subtitle looks as its author made it until the user says otherwise.
         if !ass || style.appearance.customize_ass {
-            card = controls(card, style, cx);
+            card = controls(card, style, &self.caption_fonts, cx);
         }
         let reset = text("subtitle_reset_appearance", "Reset appearance");
         card = card
@@ -237,9 +308,49 @@ impl Player {
     }
 }
 
+/// A font of the user's own, and the button that takes it away.
+fn own_font(font: &subtitle_fonts::Font, chosen: &str, cx: &Context<Player>) -> Div {
+    let (id, gone) = (font.id.clone(), font.id.clone());
+    let remove = crate::locale_format::text(
+        cx,
+        "subtitle_font_remove",
+        "Remove %1$s",
+        &[crate::locale_format::Arg::Text(&font.name)],
+    );
+    let name = SharedString::from(font.name.clone());
+    let pick = panel_button_named(
+        format!("font-{id}"),
+        name.clone(),
+        name,
+        chosen == id,
+        cx,
+        move |v, cx| v.choose_caption_font(id.clone(), cx),
+    );
+    let away = format!("remove-{gone}");
+    let away = panel_button_named(away, remove.into(), "×".into(), false, cx, move |v, cx| {
+        v.remove_caption_font_here(&gone, cx)
+    });
+    div().flex().gap(px(2.)).child(pick).child(away.px(px(12.)))
+}
+
 /// Everything about how the text looks.
-fn controls(card: Div, style: &SubtitleStyleState, cx: &Context<Player>) -> Div {
+fn controls(card: Div, style: &SubtitleStyleState, fonts: &CaptionFonts, cx: &Context<Player>) -> Div {
     let text = |key, fallback: &'static str| crate::locale::tr(cx, key, fallback);
+    let own = fonts
+        .own
+        .iter()
+        .map(|font| own_font(font, &style.appearance.font_id, cx));
+    let import = text("subtitle_font_import", "Import font");
+    let import = panel_button("caption-font-import", import, import, false, cx, |v, cx| {
+        v.import_caption_font_here(cx)
+    });
+    let failed = fonts.failed.then(|| {
+        div()
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(rgb(0xff6b6b))
+            .child(text("subtitle_font_import_error", "Font could not be imported"))
+    });
     let fonts = [
         ("default", text("subtitle_font_default", "Default")),
         ("sans", text("subtitle_font_sans", "Sans serif")),
@@ -249,13 +360,21 @@ fn controls(card: Div, style: &SubtitleStyleState, cx: &Context<Player>) -> Div 
     let look = &style.appearance;
     let (text_alpha, back_alpha) = (percent(&style.text_color), percent(&style.background_color));
     card.child(
-        section(text("subtitle_font", "Font"), cx).child(div().flex().flex_wrap().gap(px(8.)).children(
-            fonts.map(|(id, name)| {
-                panel_button(id, name, name, look.font_id == id, cx, move |v, cx| {
-                    v.style_captions(Edit::Font(id), cx)
-                })
-            }),
-        )),
+        section(text("subtitle_font", "Font"), cx)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .children(fonts.map(|(id, name)| {
+                        panel_button(id, name, name, look.font_id == id, cx, move |v, cx| {
+                            v.style_captions(Edit::Font(id), cx)
+                        })
+                    }))
+                    .children(own)
+                    .child(import),
+            )
+            .children(failed),
     )
     .child(steps(
         "caption-size",
@@ -492,6 +611,16 @@ pub(crate) fn panel_button(
     id: &'static str,
     name: &'static str,
     text: &'static str,
+    on: bool,
+    cx: &Context<Player>,
+    action: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+) -> Stateful<Div> {
+    panel_button_named(id, name.into(), text.into(), on, cx, action)
+}
+fn panel_button_named(
+    id: impl Into<gpui::ElementId>,
+    name: SharedString,
+    text: SharedString,
     on: bool,
     cx: &Context<Player>,
     action: impl Fn(&mut Player, &mut Context<Player>) + 'static,
