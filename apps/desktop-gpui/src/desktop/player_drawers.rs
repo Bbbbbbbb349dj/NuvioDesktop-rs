@@ -1,18 +1,23 @@
 //! The Sources and Episodes panels at the right edge of the player (`sourceModal`,
 //! `episodesModal`). The current video plays on until another source was chosen.
-use super::next_episode::has_aired;
 use super::*;
-use crate::services::stream_search::State;
+use crate::{
+    hud::ink::{Ink, alpha},
+    services::stream_search::State,
+};
 use gpui::{
     AnimationExt as _, AnyElement, Div, FontWeight, ListAlignment, ListState, MouseButton, Role,
     SharedString, Stateful, Task, div, px, rgb, rgba,
 };
 use nuvio_core::meta::MetaVideo;
-use nuvio_core::release_date::now_epoch_ms;
 use std::{cell::Cell, collections::HashSet, rc::Rc};
 
-const SECONDARY: u32 = 0xffffffb8;
+/// What the release writes in `rgba(255, 255, 255, .64)`.
 const MUTED: u32 = 0xffffffa3;
+/// `SourceRowGap`.
+const SOURCE_GAP: f32 = 8.;
+/// `.track-list`, whose padding is not under the scrollbar.
+const BAR: f32 = 15.;
 
 /// A list that only lays out the rows on screen, with its scrollbar.
 struct Rows {
@@ -35,6 +40,13 @@ impl Rows {
     }
 }
 
+/// Where the chips of a panel are scrolled to.
+#[derive(Default)]
+struct Chips {
+    handle: gpui::ScrollHandle,
+    mover: drag_scroll::Mover,
+}
+
 pub(super) enum Drawer {
     Episodes(Episodes),
     Sources(Sources),
@@ -45,6 +57,7 @@ pub(super) struct Episodes {
     season: Option<i32>,
     watched: HashSet<String>,
     rows: Rows,
+    chips: Chips,
 }
 pub(super) struct Sources {
     video: String,
@@ -53,6 +66,7 @@ pub(super) struct Sources {
     state: Option<State>,
     failure: Option<String>,
     rows: Rows,
+    chips: Chips,
     _search: Option<Task<()>>,
 }
 impl Sources {
@@ -63,6 +77,13 @@ impl Sources {
             .filter(|group| self.filter.as_ref().is_none_or(|filter| *filter == group.id))
             .flat_map(|group| group.streams.iter())
             .collect()
+    }
+    /// The providers that have a chip: all of them, when there is more than one.
+    fn listed(&self) -> &[crate::services::stream_search::Group] {
+        match &self.state {
+            Some(state) if state.groups.len() > 1 => &state.groups,
+            _ => &[],
+        }
     }
     fn searching(&self) -> bool {
         self.failure.is_none() && self.state.as_ref().is_none_or(|state| !state.complete)
@@ -156,6 +177,7 @@ impl Player {
             season,
             watched,
             rows,
+            chips: Chips::default(),
         }));
     }
 
@@ -179,17 +201,11 @@ impl Player {
 
     /// The sources of an episode chosen in the panel, or that could not start by itself.
     pub(super) fn find_playback_sources(&mut self, video: String, cx: &mut Context<Self>) {
-        let aired = self.playback_route().is_some_and(|(meta, _, _)| {
-            meta.videos
-                .iter()
-                .find(|episode| episode.id == video)
-                .is_none_or(|episode| has_aired(episode, now_epoch_ms()))
-        });
         let Some((meta, current, _)) = self.playback_route() else {
             return;
         };
         let (meta, other) = (meta.clone(), current != video);
-        if aired && !(other && self.play_downloaded(&meta, &video, false, cx)) {
+        if !(other && self.play_downloaded(&meta, &video, false, cx)) {
             self.search_drawer_sources(video, true, false, cx);
         }
     }
@@ -269,8 +285,53 @@ impl Player {
             state: None,
             failure: None,
             rows: Rows::new(0),
+            chips: Chips::default(),
             _search: Some(task),
         }));
+        cx.notify();
+    }
+
+    /// The arrows go through the seasons, or through the providers with results, and round again.
+    pub(crate) fn step_drawer_chip(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let next = |at: Option<usize>, count: usize| {
+            let at = at.unwrap_or(0);
+            (at + if forward { 1 } else { count - 1 }) % count
+        };
+        let (index, seasons) = match self.drawer() {
+            Some(Drawer::Episodes(episodes)) => {
+                let Some((meta, _, _)) = self.playback_route() else {
+                    return;
+                };
+                let seasons = meta.seasons();
+                if seasons.len() < 2 {
+                    return;
+                }
+                let at = seasons.iter().position(|season| Some(*season) == episodes.season);
+                (next(at, seasons.len()), Some(seasons))
+            }
+            Some(Drawer::Sources(sources)) => {
+                let groups = sources.listed();
+                if groups.is_empty() {
+                    return;
+                }
+                let at = groups
+                    .iter()
+                    .position(|group| Some(&group.id) == sources.filter.as_ref());
+                let index = next(at.map(|at| at + 1), groups.len() + 1);
+                let id = index.checked_sub(1).map(|group| groups[group].id.clone());
+                self.filter_sources(id);
+                (index, None)
+            }
+            _ => return,
+        };
+        if let Some(seasons) = seasons {
+            self.show_season(seasons[index]);
+        }
+        if let Some(Drawer::Episodes(Episodes { chips, .. }) | Drawer::Sources(Sources { chips, .. })) =
+            &self.app().playback_navigation.panel
+        {
+            chips.handle.scroll_to_item(index);
+        }
         cx.notify();
     }
 
@@ -342,7 +403,18 @@ impl Player {
             return self.submission_panel(width, height, cx);
         }
         let (meta, current, _) = self.playback_route()?;
-        let panel_width = (width - 24.).clamp(0., 520.);
+        let ink = Ink::of(cx);
+        let (narrow, wide) = (ink.narrow, ink.wide);
+        let panel_width = match (narrow, wide) {
+            (true, _) => width,
+            (_, true) => (width * 0.36).clamp(560., 680.),
+            _ => (width - 24.).clamp(0., 520.),
+        };
+        let pad = match (narrow, wide) {
+            (true, _) => 20.,
+            (_, true) => 32.,
+            _ => 24.,
+        };
         let content = match drawer {
             Drawer::Episodes(episodes) => self.episodes_panel(episodes, meta, cx),
             Drawer::Sources(sources) => self.sources_panel(sources, meta, cx),
@@ -356,9 +428,17 @@ impl Player {
             .occlude()
             .flex()
             .flex_col()
-            .p(px(24.))
-            .rounded_l(px(16.))
-            .bg(rgb(0x16171d))
+            .px(px(pad))
+            .py(px(if height <= 680. { 18. } else { pad }))
+            .when(!narrow, |panel| panel.rounded_l(px(16.)))
+            .bg(rgb(ink.elevated))
+            .shadow(vec![gpui::BoxShadow {
+                color: gpui::hsla(0., 0., 0., 0.32),
+                offset: gpui::point(px(-18.), px(0.)),
+                blur_radius: px(54.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
             .text_color(rgb(0xffffff));
         // The panel of an episode's sources takes the place of the episodes without moving.
         let name = match drawer {
@@ -373,7 +453,8 @@ impl Player {
             panel
                 .with_animation(
                     name,
-                    gpui::Animation::new(Duration::from_millis(280)).with_easing(gpui::ease_out_quint()),
+                    gpui::Animation::new(Duration::from_millis(220))
+                        .with_easing(|at| motion::bezier(0.2, 0.8, 0.2, 1., at)),
                     move |panel, shown| panel.right(px(-panel_width * (1. - shown))),
                 )
                 .into_any_element()
@@ -383,6 +464,7 @@ impl Player {
                 .absolute()
                 .inset_0()
                 .overflow_hidden()
+                .occlude()
                 .bg(rgba(0x00000057))
                 .child(div().id("drawer-backdrop").absolute().inset_0().on_mouse_down(
                     MouseButton::Left,
@@ -396,6 +478,7 @@ impl Player {
     }
 
     fn episodes_panel(&self, episodes: &Episodes, meta: &Arc<MetaDetails>, cx: &Context<Self>) -> Div {
+        let ink = Ink::of(cx);
         let seasons = meta.seasons();
         let chips = seasons.iter().map(|season| {
             let season = *season;
@@ -403,7 +486,7 @@ impl Player {
                 ("playback-season", season as usize),
                 season_label(season, cx),
                 episodes.season == Some(season),
-                false,
+                (false, false),
                 cx,
                 move |v| v.show_season(season),
             )
@@ -423,7 +506,12 @@ impl Player {
                 cx,
             ))
             .when(!seasons.is_empty(), |panel| {
-                panel.child(chip_row("playback-season-filter").children(chips))
+                let row = chip_row("playback-season-filter", &episodes.chips, ink);
+                panel.child(
+                    row.gap(px(12.))
+                        .px(px(4.))
+                        .children(chips.map(|chip| chip.px(px(20.)))),
+                )
             })
             .child(body(
                 &episodes.rows,
@@ -437,6 +525,7 @@ impl Player {
                     .into()
                 }),
                 self.desktop.as_ref(),
+                ink,
             ))
     }
 
@@ -449,7 +538,7 @@ impl Player {
         let episode = *episodes_of(meta, episodes.season).get(index)?;
         let playing = episode.id == current;
         let watched = episodes.watched.contains(&episode.id);
-        let aired = has_aired(episode, now_epoch_ms());
+        let ink = Ink::of(cx);
         let hidden = !watched
             && !playing
             && a.data
@@ -468,16 +557,20 @@ impl Player {
                 }
                 .size_full()
             });
-        let accent = rgb(shell::colors(a).secondary.to_rgb_u32());
-        let on_accent = rgb(shell::colors(a).on_secondary.to_rgb_u32());
+        let (accent, on_accent) = (rgb(ink.accent), rgb(ink.on_accent));
+        let (across, down) = match (ink.narrow, ink.wide) {
+            (true, _) => (110., 76.),
+            (_, true) => (150., 104.),
+            _ => (130., 90.),
+        };
         let thumb = div()
             .relative()
             .flex_none()
-            .w(px(130.))
-            .h(px(90.))
+            .w(px(across))
+            .h(px(down))
             .overflow_hidden()
             .rounded(px(12.))
-            .bg(rgba(0xffffff14))
+            .bg(rgb(ink.card))
             .children(art)
             .children(player_overlays::episode_code(episode, cx).map(|code| {
                 div()
@@ -513,14 +606,11 @@ impl Player {
         } else {
             episode.title.clone().into()
         };
-        let released = if aired {
-            episode
-                .released
-                .as_deref()
-                .map(|raw| crate::locale_format::release_date(cx, raw))
-        } else {
-            Some(crate::locale::tr(cx, "player_next_episode_unaired", "Unaired").to_owned())
-        };
+        let released = episode
+            .released
+            .as_deref()
+            .filter(|raw| !raw.trim().is_empty())
+            .map(|raw| crate::locale_format::release_date(cx, raw));
         let copy = div()
             .min_w_0()
             .flex_1()
@@ -529,16 +619,17 @@ impl Player {
             .gap(px(4.))
             .child(
                 div()
-                    .text_size(px(14.))
-                    .line_height(px(17.5))
+                    .text_size(px(ink.size(16., 18.)))
+                    .line_height(px(ink.size(24., 26.)))
                     .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(ink.text))
                     .child(name.clone()),
             )
             .children(released.map(|date| {
                 div()
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .text_color(rgba(MUTED))
+                    .text_size(px(ink.size(12., 14.)))
+                    .line_height(px(ink.size(16., 19.)))
+                    .text_color(rgb(ink.muted))
                     .child(date)
             }))
             .children(
@@ -548,49 +639,54 @@ impl Player {
                     .filter(|text| !text.trim().is_empty())
                     .map(|text| {
                         div()
-                            .text_size(px(12.))
-                            .line_height(px(15.6))
-                            .text_color(rgba(MUTED))
+                            .text_size(px(ink.size(12., 14.)))
+                            .line_height(px(ink.size(15.6, 19.)))
+                            .text_color(rgb(ink.secondary))
                             .line_clamp(2)
+                            .text_ellipsis()
                             .child(text.clone())
                     }),
             );
         let id = episode.id.clone();
+        let focus = ink.focus;
         let row = div()
             .id(("playback-episode", index))
             .role(Role::Button)
             .aria_label(name)
-            .min_h(px(110.))
+            .min_h(px(match (ink.narrow, ink.wide) {
+                (true, _) => 96.,
+                (_, true) => 124.,
+                _ => 110.,
+            }))
             .flex()
             .items_start()
-            .gap(px(14.))
-            .p(px(if playing { 8. } else { 9. }))
+            .gap(px(ink.size(14., 18.)))
+            .p(px(10.))
             .rounded(px(16.))
-            .bg(rgba(0xffffff14))
+            .bg(rgb(ink.card))
             .map(|row| {
                 if playing {
-                    row.border_2().border_color(rgb(0x9ecaff))
+                    let row = row.border_2().border_color(rgb(ink.focus));
+                    row.font_weight(FontWeight::BOLD)
                 } else {
                     row.border_1().border_color(rgba(0))
                 }
             })
             .child(thumb)
             .child(copy)
-            .when(!aired, |row| row.opacity(0.5))
-            .when(aired, |row| {
-                row.tab_index(0)
-                    .cursor_pointer()
-                    .hover(|row| row.bg(rgba(0xffffff1f)))
-                    .focus_visible(|row| row.border_color(rgb(0xf5f5f5)))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        cx.stop_propagation();
-                        v.find_playback_sources(id.clone(), cx)
-                    }))
-            });
-        Some(div().pb(px(8.)).child(row).into_any_element())
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(|row| row.bg(rgba(0xffffff1f)))
+            .focus_visible(move |row| row.border_color(rgb(focus)))
+            .on_click(cx.listener(move |v, _, _, cx| {
+                cx.stop_propagation();
+                v.find_playback_sources(id.clone(), cx)
+            }));
+        Some(div().pb(px(12.)).child(row).into_any_element())
     }
 
     fn sources_panel(&self, sources: &Sources, meta: &Arc<MetaDetails>, cx: &Context<Self>) -> Div {
+        let ink = Ink::of(cx);
         let text = |key, fallback: &'static str| crate::locale::tr(cx, key, fallback);
         let (video, from_episodes) = (sources.video.clone(), sources.from_episodes);
         let reload = action(
@@ -619,19 +715,14 @@ impl Player {
             .truncate()
             .text_size(px(16.))
             .line_height(px(22.))
-            .text_color(rgba(SECONDARY))
+            .text_color(rgb(ink.secondary))
             .child(context);
-        let groups: Vec<_> = sources
-            .state
-            .iter()
-            .flat_map(|state| &state.groups)
-            .filter(|group| group.failed || !group.streams.is_empty())
-            .collect();
+        let groups = sources.listed();
         let mut chips = vec![chip(
             "playback-source-all",
             text("collections_tab_all", "All").to_owned(),
             sources.filter.is_none(),
-            false,
+            (false, false),
             cx,
             |v| v.filter_sources(None),
         )];
@@ -641,7 +732,7 @@ impl Player {
                 ("playback-source-filter", index),
                 group.name.clone(),
                 sources.filter.as_ref() == Some(&group.id),
-                group.failed,
+                (group.loading, group.failed),
                 cx,
                 move |v| v.filter_sources(Some(id.clone())),
             ));
@@ -682,7 +773,7 @@ impl Player {
                     .flex_none()
                     .items_center()
                     .gap(px(12.))
-                    .mt(px(16.))
+                    .mt(px(ink.size(16., 20.)))
                     .children(back)
                     .child(action(
                         "drawer-reload",
@@ -693,13 +784,14 @@ impl Player {
                     .child(context),
             )
         } else {
-            panel.child(div().flex().flex_none().mt(px(6.)).mb(px(4.)).child(context))
+            let above = px(ink.size(6., 20.));
+            panel.child(div().flex().flex_none().mt(above).mb(px(4.)).child(context))
         };
         panel
             .when(chips.len() > 1, |panel| {
-                panel.child(chip_row("playback-source-filters").children(chips))
+                panel.child(chip_row("playback-source-filters", &sources.chips, ink).children(chips))
             })
-            .child(body(&sources.rows, list, empty, self.desktop.as_ref()))
+            .child(body(&sources.rows, list, empty, self.desktop.as_ref(), ink))
     }
 
     fn source_row(&self, index: usize, cx: &Context<Self>) -> Option<AnyElement> {
@@ -716,8 +808,11 @@ impl Player {
                 .as_ref()
                 .is_some_and(|playing| streams::same_result(playing, row));
         let enabled = a.data.as_ref().is_some_and(|data| playable(data, row));
-        let accent = shell::colors(a).secondary.to_rgb_u32();
-        let label: SharedString = row.label().to_owned().into();
+        let ink = Ink::of(cx);
+        let accent = ink.accent;
+        // A web page runs the lines of a name together.
+        let label = row.label().split_whitespace().collect::<Vec<_>>().join(" ");
+        let label = SharedString::from(label);
         let tags = streams::badge_row(row, look, a, cx).map(|tags| tags.flex_wrap());
         let (above, below) = match look.placement {
             nuvio_core::badges::StreamBadgePlacement::Top => (tags, None),
@@ -730,8 +825,8 @@ impl Player {
             .child(
                 div()
                     .min_w_0()
-                    .text_size(px(14.))
-                    .line_height(px(17.5))
+                    .text_size(px(ink.size(14., 16.)))
+                    .line_height(px(ink.size(17.5, 22.)))
                     .font_weight(FontWeight::BOLD)
                     .child(label.clone()),
             )
@@ -743,7 +838,7 @@ impl Player {
                         .py(px(3.))
                         .rounded_full()
                         .bg(rgb(accent))
-                        .text_color(rgb(shell::colors(a).on_secondary.to_rgb_u32()))
+                        .text_color(rgb(ink.on_accent))
                         .text_size(px(10.))
                         .line_height(px(11.))
                         .font_weight(FontWeight::EXTRA_BOLD)
@@ -755,6 +850,7 @@ impl Player {
             .flex_1()
             .flex()
             .flex_col()
+            .gap(px(4.))
             .children(above.map(|tags| tags.mt(px(2.)).mb(px(6.))))
             .child(top)
             .children(
@@ -763,9 +859,8 @@ impl Player {
                     .filter(|text| !text.trim().is_empty())
                     .map(|text| {
                         div()
-                            .mt(px(4.))
-                            .text_size(px(12.))
-                            .line_height(px(17.4))
+                            .text_size(px(ink.size(12., 14.)))
+                            .line_height(px(ink.size(17.4, 19.)))
                             .text_color(rgba(MUTED))
                             .child(text.clone())
                     }),
@@ -786,7 +881,7 @@ impl Player {
             div()
                 .flex_none()
                 .self_center()
-                .ml(px(12.))
+                .ml(px(24.))
                 .max_w(px(72.))
                 .flex()
                 .flex_col()
@@ -799,37 +894,36 @@ impl Player {
                         .truncate()
                         .text_size(px(10.))
                         .line_height(px(12.))
-                        .text_color(rgba(MUTED))
+                        .text_color(rgb(ink.muted))
                         .child(row.addon_name.clone()),
                 )
         });
-        let tint = |alpha: u32| rgba(accent << 8 | alpha);
+        let (tint, focus) = (move |share| alpha(accent, share), ink.focus);
         let card = div()
             .id(("playback-source", index))
             .role(Role::Button)
             .aria_label(label)
             .flex()
-            .items_center()
-            .min_h(px(58.))
-            .px(px(14.))
-            .py(px(12.))
+            .items_start()
+            .min_h(px(ink.size(68., 78.)))
+            .p(px(ink.size(14., 17.)))
             .rounded(px(12.))
             .border_1()
             .map(|card| {
                 if playing {
-                    card.border_color(tint(0x85)).bg(tint(0x1f))
+                    card.border_color(tint(0.52)).bg(tint(0.12))
                 } else {
-                    card.border_color(rgba(0)).bg(rgba(0xffffff14))
+                    card.border_color(rgba(0)).bg(rgba(0xffffff0d))
                 }
             })
             .child(copy)
             .children(addon)
-            .when(!enabled, |card| card.opacity(0.5))
+            .when(!enabled, |card| card.opacity(0.45))
             .when(enabled, |card| {
                 card.tab_index(0)
                     .cursor_pointer()
-                    .hover(move |card| card.bg(if playing { tint(0x2e) } else { rgba(0xffffff1f) }))
-                    .focus_visible(|card| card.border_color(rgb(0xf5f5f5)))
+                    .hover(move |card| card.bg(if playing { tint(0.18) } else { rgba(0xffffff14) }))
+                    .focus_visible(move |card| card.border_color(rgb(focus)))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         cx.stop_propagation();
                         v.play_drawer_source(index, cx)
@@ -848,7 +942,15 @@ impl Player {
             .absolute()
             .inset_0(),
         );
-        Some(div().pb(px(8.)).child(card).into_any_element())
+        // The padding over the first one scrolls with the list.
+        let above = if index == 0 { 14. } else { 0. };
+        Some(
+            div()
+                .pt(px(above))
+                .pb(px(SOURCE_GAP))
+                .child(card)
+                .into_any_element(),
+        )
     }
 }
 
@@ -890,6 +992,7 @@ fn playable(data: &Data, row: &StreamItem) -> bool {
 
 /// The panel's title, with what it offers at the right.
 fn header(title: &'static str, extra: Option<Stateful<Div>>, cx: &Context<Player>) -> Div {
+    let ink = Ink::of(cx);
     div()
         .flex()
         .flex_none()
@@ -898,9 +1001,10 @@ fn header(title: &'static str, extra: Option<Stateful<Div>>, cx: &Context<Player
         .gap(px(12.))
         .child(
             div()
-                .text_size(px(24.))
-                .line_height(px(32.))
+                .text_size(px(ink.size(24., 28.)))
+                .line_height(px(ink.size(32., 36.)))
                 .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(ink.text))
                 .child(title),
         )
         .child(
@@ -932,27 +1036,35 @@ fn action(
     crate::hud::caption_style::panel_button(id, label, label, false, cx, run)
 }
 
-fn chip_row(id: &'static str) -> Stateful<Div> {
+fn chip_row(id: &'static str, chips: &Chips, ink: &Ink) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
         .flex_none()
-        .gap(px(8.))
-        .mt(px(8.))
+        .gap(px(16.))
+        .mt(px(ink.size(8., 20.)))
         .px(px(8.))
         .py(px(4.))
         .overflow_x_scroll()
         .restrict_scroll_to_axis()
+        .drag_by(&chips.handle, &chips.mover)
 }
 
 fn chip(
     id: impl Into<gpui::ElementId>,
     label: String,
     selected: bool,
-    failed: bool,
+    (loading, failed): (bool, bool),
     cx: &Context<Player>,
     choose: impl Fn(&mut Player) + 'static,
 ) -> Stateful<Div> {
+    let ink = Ink::of(cx);
+    let focus = ink.focus;
+    let color = match (selected, failed) {
+        (true, _) => 0x000000,
+        (_, true) => 0xff8f8f,
+        _ => ink.secondary,
+    };
     let chip = div()
         .id(id)
         .role(Role::Button)
@@ -966,10 +1078,15 @@ fn chip(
         .items_center()
         .rounded_full()
         .border_1()
-        .focus_visible(|chip| chip.border_color(rgb(0x9ecaff)))
+        .focus_visible(move |chip| chip.border_color(rgb(focus)))
         .text_size(px(14.))
         .line_height(px(17.))
         .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(color))
+        .when(loading, |chip| {
+            let still = cx.reduce_motion();
+            chip.child(turning(12., 2., color, still).mr(px(8.)))
+        })
         .child(label)
         .on_click(cx.listener(move |v, _, _, cx| {
             cx.stop_propagation();
@@ -977,31 +1094,59 @@ fn chip(
             v.interact(cx)
         }));
     if selected {
-        chip.border_color(rgba(0))
-            .bg(rgb(0xffffff))
-            .text_color(rgb(0x000000))
+        chip.border_color(rgba(0)).bg(rgb(0xffffff))
     } else if failed {
-        chip.border_color(rgba(0xff5c5cb3))
-            .bg(rgba(0xff5c5c0f))
-            .text_color(rgb(0xff8f8f))
+        chip.border_color(rgba(0xff5c5cb3)).bg(rgba(0xff5c5c0f))
     } else {
-        chip.border_color(rgba(0xffffff1f))
-            .bg(rgba(0xffffff14))
-            .text_color(rgba(SECONDARY))
-            .hover(|chip| chip.bg(rgba(0xffffff21)))
+        chip.border_color(rgb(ink.border))
+            .bg(rgb(ink.card))
+            .hover(|chip| chip.bg(rgba(0xffffff21)).text_color(rgba(0xffffffe6)))
     }
 }
 
+/// `.filter-chip-loading`: three quarters of a ring, once round in 0.8 s.
+fn turning(size: f32, stroke: f32, color: u32, still: bool) -> gpui::Canvas<()> {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            const TURN: i64 = 800;
+            let start = if still {
+                0.
+            } else {
+                window.request_animation_frame();
+                (services::now() % TURN) as f32 / TURN as f32
+            };
+            let radius = (size - stroke) / 2.;
+            let at = |turn: f32| {
+                let (y, x) = ((start + turn) * std::f32::consts::TAU).sin_cos();
+                bounds.center() + gpui::point(px(radius * x), px(radius * y))
+            };
+            let mut ring = gpui::PathBuilder::stroke(px(stroke));
+            ring.move_to(at(0.));
+            for part in [0.375, 0.75] {
+                ring.arc_to(gpui::point(px(radius), px(radius)), px(0.), false, true, at(part));
+            }
+            if let Ok(ring) = ring.build() {
+                window.paint_path(ring, rgb(color));
+            }
+        },
+    )
+    .flex_none()
+    .size(px(size))
+}
+
 /// The rows under the chips, or why there are none.
-fn body(rows: &Rows, list: gpui::List, empty: Option<SharedString>, a: Option<&Desktop>) -> Div {
-    let area = div().relative().flex_1().min_h_0().mt(px(16.));
+fn body(rows: &Rows, list: gpui::List, empty: Option<SharedString>, a: Option<&Desktop>, ink: &Ink) -> Div {
+    let area = div().relative().flex_1().min_h_0().mt(px(ink.size(16., 20.)));
     if let Some(text) = empty {
         return area.child(
             div()
-                .py(px(24.))
+                .pt(px(36.))
+                .px(px(12.))
+                .pb(px(44.))
                 .text_center()
                 .text_size(px(14.))
-                .line_height(px(20.))
+                .line_height(px(18.9))
                 .text_color(rgba(MUTED))
                 .child(text),
         );
@@ -1016,7 +1161,14 @@ fn body(rows: &Rows, list: gpui::List, empty: Option<SharedString>, a: Option<&D
             scrollbar::Tone::themed(a),
         )
     });
-    area.child(list.size_full().px(px(8.))).children(bar)
+    // A web page keeps room for its scrollbar beside the rows.
+    let scrolls = f32::from(rows.list.max_offset_for_scrollbar().y) > 0.;
+    let side = ink.size(8., 10.);
+    let list = list
+        .size_full()
+        .pl(px(side))
+        .pr(px(side + if scrolls { BAR } else { 0. }));
+    area.child(list).children(bar)
 }
 
 #[cfg(test)]

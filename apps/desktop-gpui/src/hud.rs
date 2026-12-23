@@ -17,7 +17,7 @@ use gpui::{
 };
 use nuvio_core::{AppTheme, theme};
 
-use crate::{Command, Panel, Player};
+use crate::{Command, Panel, Player, desktop::motion};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Metrics {
@@ -958,13 +958,15 @@ impl Render for Player {
         if self.desktop.is_some() && self.commands.is_none() && self.output.error.is_none() {
             return crate::desktop::render(self, window, cx);
         }
+        if is_main && let Some(desktop) = &mut self.desktop {
+            desktop.page_fade.forget();
+        }
         let viewport = window.viewport_size();
         let width: f32 = viewport.width.into();
         let height: f32 = viewport.height.into();
-        let wide = width >= 1_200.;
         let ink = match &self.desktop {
-            Some(desktop) => Ink::new(crate::desktop::palette_of(desktop), wide),
-            None => Ink::new(ink::plain(), wide),
+            Some(desktop) => Ink::new(crate::desktop::palette_of(desktop), width),
+            None => Ink::new(ink::plain(), width),
         };
         if cx.try_global::<Ink>() != Some(&ink) {
             cx.set_global(ink);
@@ -1025,7 +1027,22 @@ impl Render for Player {
             surface.place(host, size);
         }
         let picture = self.output.picture().is_some();
-        let visible = self.last_input.elapsed() < Duration::from_millis(3500)
+        // The controls stay for as long as the pointer rests on them, or the keyboard is on one.
+        let pointer = window.mouse_position();
+        let held = !self.output.playback.loading
+            && self.chrome.get().is_some_and(|chrome| chrome.goal() == 1.)
+            && if window.last_input_was_keyboard() {
+                !self.focus.is_focused(window) && self.focus.contains_focused(window, cx)
+            } else {
+                window.is_window_active()
+                    && window.is_window_hovered()
+                    && self
+                        .control_areas
+                        .iter()
+                        .any(|area| area.get().contains(&pointer))
+            };
+        let visible = self.last_input.elapsed() < crate::SHOWN
+            || held
             || self.panel.is_some()
             || self.playback_panel_open()
             || (self.output.playback.loading && !picture)
@@ -1092,7 +1109,7 @@ impl Render for Player {
             // The picture still moves the window; only the lock answers to a click.
             let label = crate::locale::tr(cx, "compose_player_unlock_controls", "Unlock player controls");
             return root.child(row().absolute().size_full().justify_center().when(
-                window.is_window_hovered() || self.last_input.elapsed() < Duration::from_millis(3500),
+                window.is_window_hovered() || self.last_input.elapsed() < crate::SHOWN,
                 |row| {
                     row.child(
                         button("unlock", label, cx, |v, _, _| v.pip_locked = false)
@@ -1116,18 +1133,14 @@ impl Render for Player {
                     .rounded(px(8.)),
             )
         });
-        let transport = visible && !self.playback_panel_open() && !self.still_watching_open();
-        let root = root
-            .when(self.pip.is_none(), |root| {
-                root.children(self.content_warnings(m.pad, m.bottom, cx))
-            })
-            .when(
-                self.output.playback.loading && self.panel.is_none() && !self.playback_panel_open(),
-                |root| {
-                    let note = self.rebuffering().map(crate::desktop::torrents::rebuffer_note);
-                    root.child(self.buffering(width, cx)).children(note)
-                },
-            );
+        let transport = visible && !self.still_watching_open();
+        let root = root.when(
+            self.output.playback.loading && self.panel.is_none() && !self.playback_panel_open(),
+            |root| {
+                let note = self.rebuffering().map(crate::desktop::torrents::rebuffer_note);
+                root.child(self.buffering(width, cx)).children(note)
+            },
+        );
         let party_pill = (self.pip.is_none()
             && self.panel.is_none()
             && !self.playback_panel_open()
@@ -1135,15 +1148,33 @@ impl Render for Player {
         .then(|| self.party_pill(width, transport, cx))
         .flatten();
         let below_pill = party_pill.is_some();
-        let root = root.when(transport, |root| {
-            root.child(gradient(true))
-                .child(gradient(false))
-                .when(self.panel.is_none(), |root| {
-                    root.child(self.header(m, window, cx))
+        let goal = if transport { 1. } else { 0. };
+        let length = Duration::from_millis(160);
+        let (shown, moving) = motion::glide(&self.chrome, goal, length, motion::ease, cx);
+        if moving {
+            window.request_animation_frame();
+        }
+        let headed = self.panel.is_none() && !self.playback_panel_open();
+        let footed = self.panel != Some(Panel::Info);
+        let root = root.when(shown > 0., |root| {
+            let area = |part: usize| {
+                let areas = self.control_areas.clone();
+                gpui::canvas(move |bounds, _, _| areas[part].set(bounds), |_, (), _, _| {})
+                    .absolute()
+                    .size_full()
+            };
+            root.child(gradient(true).opacity(shown))
+                .child(gradient(false).opacity(shown))
+                .when(headed, |root| {
+                    root.child(self.header(m, window, cx).opacity(shown).child(area(0)))
                 })
-                .when(self.panel != Some(Panel::Info), |root| {
-                    root.child(self.progress(m, width, height, cx))
+                .when(footed, |root| {
+                    root.child(self.progress(m, width, height, cx).opacity(shown).child(area(1)))
                 })
+        });
+        // Over the shades of the controls.
+        let root = root.when(self.pip.is_none(), |root| {
+            root.children(self.content_warnings(m.pad, m.bottom, cx))
         });
         let chapter_title = (visible
             && self.interface.chapter_title
@@ -1171,7 +1202,8 @@ impl Render for Player {
             && self.output.playback.paused
             && !self.output.playback.ended
             && !self.output.playback.loading
-            && self.last_input.elapsed() >= Duration::from_secs(5)
+            && self.last_press.elapsed() >= Duration::from_secs(5)
+            && !held
             && self.panel.is_none()
             && !self.playback_panel_open()
             && !self.still_watching_open();

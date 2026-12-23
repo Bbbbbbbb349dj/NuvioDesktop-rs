@@ -113,19 +113,19 @@ pub fn build_parental_warnings(guide: &ParentalGuideResult) -> Vec<ParentalWarni
     };
     let mut items: Vec<(&str, &str)> = Vec::new();
     if let Some(s) = guide.nudity.as_deref() {
-        items.push(("Sex & Nudity", s));
+        items.push(("Nudity", s));
     }
     if let Some(s) = guide.violence.as_deref() {
-        items.push(("Violence & Gore", s));
+        items.push(("Violence", s));
     }
     if let Some(s) = guide.profanity.as_deref() {
         items.push(("Profanity", s));
     }
     if let Some(s) = guide.alcohol.as_deref() {
-        items.push(("Alcohol & Drugs", s));
+        items.push(("Alcohol/Drugs", s));
     }
     if let Some(s) = guide.frightening.as_deref() {
-        items.push(("Frightening Scenes", s));
+        items.push(("Frightening", s));
     }
     items.sort_by_key(|(_, sev)| severity_rank(sev));
     items
@@ -200,7 +200,7 @@ mod tests {
             frightening: None,
         });
         assert_eq!(warnings.len(), 3);
-        assert_eq!(warnings[0].label, "Violence & Gore");
+        assert_eq!(warnings[0].label, "Violence");
         assert_eq!(warnings[0].severity, "Severe");
         assert_eq!(warnings[1].severity, "Moderate");
         assert_eq!(warnings[2].severity, "Mild");
@@ -233,7 +233,7 @@ mod tests {
             .unwrap();
         // SEXUAL_CONTENT has more NONE votes than MILD votes, so it is filtered out.
         assert_eq!(warnings.len(), 1);
-        assert_eq!(warnings[0].label, "Violence & Gore");
+        assert_eq!(warnings[0].label, "Violence");
         assert_eq!(warnings[0].severity, "Severe");
         server.await.unwrap();
     }

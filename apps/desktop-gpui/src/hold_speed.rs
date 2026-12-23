@@ -92,7 +92,7 @@ impl Player {
                     connection.set_speed_hold(Some(target));
                     v.hold_speed.active = true;
                     v.hold_speed.swallow_click = !keyboard;
-                    v.interact(cx);
+                    v.linger(cx);
                 }
             });
         }));

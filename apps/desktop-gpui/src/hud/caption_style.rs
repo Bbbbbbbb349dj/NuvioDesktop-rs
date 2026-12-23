@@ -640,7 +640,7 @@ fn panel_button_named(
         .items_center()
         .rounded(px(12.))
         .border_1()
-        .border_color(rgba(0xffffff1f))
+        .border_color(rgb(ink.border))
         .focus_visible(move |button| button.border_color(rgb(focus)))
         .text_size(px(14.))
         .line_height(px(17.))

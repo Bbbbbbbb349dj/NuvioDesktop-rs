@@ -54,6 +54,22 @@ fn shown(at: Duration, rows: usize) -> Option<(f32, f32, Vec<f32>)> {
     Some((part(Duration::ZERO, FADE) - part(fading, FADE), line, rows))
 }
 
+/// A warning in the interface's language. The guide comes with the English names.
+fn name(english: &str, cx: &gpui::App) -> String {
+    let key = match english {
+        "Nudity" => "parental_nudity",
+        "Violence" => "parental_violence",
+        "Profanity" => "parental_profanity",
+        "Alcohol/Drugs" => "parental_alcohol",
+        "Frightening" => "parental_frightening",
+        "Severe" => "parental_severity_severe",
+        "Moderate" => "parental_severity_moderate",
+        "Mild" => "parental_severity_mild",
+        _ => return english.to_owned(),
+    };
+    crate::locale::resource(cx, key, "").to_owned()
+}
+
 impl Player {
     /// Asks what the title is to be warned of.
     pub(super) fn find_warnings(&mut self, playing: &WatchProgressPlaybackSession, cx: &mut Context<Self>) {
@@ -142,9 +158,11 @@ impl Player {
                             .relative()
                             .top(px(2. * (1. - shown)))
                             .opacity(shown)
-                            .child(part(warning.label.clone(), 0xffffffd9).font_weight(FontWeight::SEMIBOLD))
-                            .child(part(" · ".into(), 0xffffff66))
-                            .child(part(warning.severity.clone(), 0xffffff80))
+                            .child(
+                                part(name(&warning.label, cx), 0xffffffd9).font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(part("·".into(), 0xffffff66))
+                            .child(part(name(&warning.severity, cx), 0xffffff80))
                     }),
                 ))
                 .children(motion::next_frame(true)),
@@ -197,6 +215,7 @@ fn language(code: &str) -> Option<String> {
 }
 
 /// `.stream-info-row`: a name over each value there is.
+/// The lines of this panel have the height of their letters: the web page asks for none.
 fn facts(items: Vec<(&'static str, Option<String>)>) -> Option<Div> {
     let items = items.into_iter().filter_map(|(label, value)| {
         let value = value.filter(|value| !value.trim().is_empty())?;
@@ -206,7 +225,7 @@ fn facts(items: Vec<(&'static str, Option<String>)>) -> Option<Div> {
                 .child(
                     div()
                         .text_size(px(12.))
-                        .line_height(px(16.))
+                        .line_height(px(14.))
                         .text_color(rgba(0xffffff80))
                         .child(label),
                 )
@@ -214,7 +233,7 @@ fn facts(items: Vec<(&'static str, Option<String>)>) -> Option<Div> {
                     div()
                         .truncate()
                         .text_size(px(16.))
-                        .line_height(px(21.))
+                        .line_height(px(18.7))
                         .child(value),
                 ),
         )
@@ -237,7 +256,7 @@ fn part(title: &str) -> Div {
         div()
             .mb(px(4.))
             .text_size(px(12.))
-            .line_height(px(16.))
+            .line_height(px(14.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgba(0xffffff80))
             .child(title.to_uppercase()),
@@ -248,7 +267,7 @@ fn quiet(text: String) -> Div {
     div()
         .truncate()
         .text_size(px(14.))
-        .line_height(px(19.))
+        .line_height(px(16.4))
         .text_color(rgba(0xffffffb3))
         .child(text)
 }
@@ -295,7 +314,7 @@ impl Player {
                                 div()
                                     .truncate()
                                     .text_size(px(16.))
-                                    .line_height(px(21.))
+                                    .line_height(px(18.7))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(name),
                             )

@@ -36,6 +36,9 @@ use gpui::{
 use player::{Command, Output};
 use std::time::{Duration, Instant};
 
+/// How long the player's controls stay after the last sign of the pointer.
+const SHOWN: Duration = Duration::from_millis(3_500);
+
 fn main() -> std::process::ExitCode {
     let launch = match launch::parse(std::env::args_os().skip(1)) {
         Ok(launch::Launch::Help) => {
@@ -323,6 +326,12 @@ struct Player {
     control_notice: Option<(&'static str, Instant)>,
     landing_notice: Option<&'static str>,
     last_input: Instant,
+    /// The same with the keys and turns of the wheel that show no controls.
+    last_press: Instant,
+    /// Where the header and the bottom controls are. They stay while the pointer rests there.
+    control_areas: std::rc::Rc<[std::cell::Cell<gpui::Bounds<gpui::Pixels>>; 2]>,
+    /// How much of the controls is seen.
+    chrome: std::cell::Cell<Option<desktop::motion::Glide>>,
     idle: Option<Task<()>>,
     scrub_ms: Option<i64>,
     volume_drag: Option<(f32, f32, f64)>,
@@ -458,6 +467,9 @@ impl Player {
             landing_notice: None,
             control_notice: None,
             last_input: Instant::now(),
+            last_press: Instant::now(),
+            control_areas: Default::default(),
+            chrome: Default::default(),
             idle: None,
             scrub_ms: None,
             volume_drag: None,
@@ -478,8 +490,18 @@ impl Player {
         }
     }
 
+    /// A key or the wheel did something. Controls that are there stay longer, and hidden ones do not
+    /// come for it (`noteChromeActivity`).
+    fn linger(&mut self, cx: &mut Context<Self>) {
+        let shown = self.last_input;
+        self.interact(cx);
+        if shown.elapsed() >= SHOWN {
+            self.last_input = shown;
+        }
+    }
     fn interact(&mut self, cx: &mut Context<Self>) {
         self.last_input = Instant::now();
+        self.last_press = self.last_input;
         cx.notify();
         if self.commands.is_none() {
             return;

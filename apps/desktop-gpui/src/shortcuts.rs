@@ -327,7 +327,7 @@ impl Player {
         let Some(up) = wheel_step(e.delta, seeking) else {
             return;
         };
-        self.interact(cx);
+        self.linger(cx);
         if seeking {
             self.fine_seek(up, 5_000, cx);
         } else {
@@ -390,7 +390,7 @@ impl Player {
         {
             return;
         }
-        self.interact(cx);
+        self.linger(cx);
         self.send(Command::Toggle);
     }
 
@@ -417,7 +417,12 @@ impl Player {
         if event.is_held && !repeats && faster.is_none() {
             return;
         }
-        self.interact(cx);
+        // Tab goes through the controls, so it needs them.
+        if key == "tab" {
+            self.interact(cx);
+        } else {
+            self.linger(cx);
+        }
         match key {
             "escape" if self.pip_locked => self.pip_locked = false,
             _ if self.pip_locked => {}
@@ -445,6 +450,7 @@ impl Player {
             "e" => self.show_playback_episodes(),
             "q" if self.sources_drawer_open() => self.clear_playback_panel(),
             "q" => self.show_playback_sources(cx),
+            "left" | "right" if self.playback_panel_open() => self.step_drawer_chip(key == "right", cx),
             // Tabs/Enter must reach GPUI's focusable drawer controls, not transport shortcuts.
             _ if self.playback_panel_open() => {}
             "up" | "down" if self.panel == Some(Panel::Audio) => self.send(Command::StepAudio(key == "down")),

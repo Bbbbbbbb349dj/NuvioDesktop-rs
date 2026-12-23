@@ -14,15 +14,18 @@ pub(crate) struct Ink {
     pub(crate) text: u32,
     pub(crate) secondary: u32,
     pub(crate) muted: u32,
+    pub(crate) border: u32,
     /// The accent's own colours, when it has more than one.
     pub(crate) gradient: Vec<u32>,
     /// `@media (min-width: 1200px)`.
     pub(crate) wide: bool,
+    /// `@media (max-width: 760px)`.
+    pub(crate) narrow: bool,
 }
 impl Global for Ink {}
 
 impl Ink {
-    pub(super) fn new(palette: &ThemePalette, wide: bool) -> Self {
+    pub(super) fn new(palette: &ThemePalette, width: f32) -> Self {
         Self {
             accent: palette.secondary.to_rgb_u32(),
             strong: palette.secondary_variant.to_rgb_u32(),
@@ -33,11 +36,13 @@ impl Ink {
             text: theme::TEXT_PRIMARY.to_rgb_u32(),
             secondary: theme::TEXT_SECONDARY.to_rgb_u32(),
             muted: theme::TEXT_MUTED.to_rgb_u32(),
+            border: theme::BORDER_DEFAULT.to_rgb_u32(),
             gradient: match palette.accent_gradient.as_slice() {
                 [_] | [] => Vec::new(),
                 stops => stops.iter().map(|stop| stop.to_rgb_u32()).collect(),
             },
-            wide,
+            wide: width >= 1_200.,
+            narrow: width <= 760.,
         }
     }
 
@@ -45,7 +50,7 @@ impl Ink {
     pub(crate) fn of(cx: &App) -> &Self {
         static PLAIN: std::sync::OnceLock<Ink> = std::sync::OnceLock::new();
         cx.try_global()
-            .unwrap_or_else(|| PLAIN.get_or_init(|| Self::new(plain(), false)))
+            .unwrap_or_else(|| PLAIN.get_or_init(|| Self::new(plain(), 1_000.)))
     }
 
     /// One of two sizes: in a usual window, and with room.
