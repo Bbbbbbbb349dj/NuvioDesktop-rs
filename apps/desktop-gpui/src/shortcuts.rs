@@ -74,7 +74,9 @@ fn speed_key(key: &str, layout: &str) -> Option<bool> {
         "Canadian",
     ]
     .iter()
-    .any(|id| layout.ends_with(id));
+    .any(|id| layout.ends_with(id))
+        // Linux gives the name: "English (US)".
+        || layout.starts_with("English");
     match key {
         "<" => Some(false),
         ">" => Some(true),
@@ -534,6 +536,8 @@ mod tests {
         assert_eq!(speed_step(1.1, true), None);
         assert_eq!(speed_key("<", "00000409"), Some(false));
         assert_eq!(speed_key(":", "00000409"), None);
+        assert_eq!(speed_key(";", "English (US)"), None);
+        assert_eq!(speed_key(";", "Dutch"), Some(false));
         assert_eq!(speed_key(":", "00000816"), Some(true));
         assert_eq!(speed_key(";", "com.apple.keylayout.Portuguese"), Some(false));
         assert_eq!(speed_key(",", "00000816"), None);

@@ -18,6 +18,7 @@ use std::{
 
 mod moving;
 mod scale;
+mod vector;
 
 /// How much stays of what is out of sight. What is on screen always does: a page with more pictures
 /// than this would otherwise load them again and again.
@@ -825,21 +826,51 @@ fn detail_swatch(image: &impl image::GenericImageView<Pixel = image::Rgba<u8>>) 
     let dominant = nuvio_core::palette::dominant_color_of(color, image.width(), image.height());
     dominant.map(|color| color & 0x00ff_ffff)
 }
+/// The picture as it is meant to be seen: a camera writes its pictures lying down, and says so.
+fn upright(file: &Arc<[u8]>) -> Option<image::DynamicImage> {
+    use image::ImageDecoder;
+    const MOST: u64 = 96 * 1024 * 1024;
+    let mut reader = image::ImageReader::new(Cursor::new(file.clone()))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(MOST);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().ok()?;
+    if decoder.total_bytes() > MOST {
+        return None;
+    }
+    let turned = decoder.orientation().ok();
+    let mut picture = image::DynamicImage::from_decoder(decoder).ok()?;
+    if let Some(turned) = turned {
+        picture.apply_orientation(turned);
+    }
+    Some(picture)
+}
 /// `edge` is what the picture is for, and `room` how large it may be.
 fn decode(bytes: Vec<u8>, edge: u32, room: u32, blur: bool) -> Option<Decoded> {
     if bytes.len() > 24 * 1024 * 1024 {
         return None;
     }
+    if vector::is_svg(&bytes) {
+        let image = vector::draw(&bytes, room_of(room))?;
+        let bytes = image.as_raw().len();
+        return Some(Decoded {
+            bytes,
+            larger: true,
+            moving: None,
+            image: drawable(if blur {
+                image::imageops::blur(&image, 18.)
+            } else {
+                image
+            }),
+            dominant_rgb: None,
+        });
+    }
     let file: Arc<[u8]> = bytes.into();
-    let mut reader = image::ImageReader::new(Cursor::new(file.clone()))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(96 * 1024 * 1024);
-    reader.limits(limits);
-    let original = reader.decode().ok()?;
+    let original = upright(&file)?;
     let from = (original.width(), original.height());
     let mut to = scale::fit(from, room_of(room));
     if edge == WIDE_EDGE && to.0 > from.0 {
@@ -907,6 +938,33 @@ mod tests {
         let line = |b: Bounds<Pixels>| (270. - f32::from(b.top())) / f32::from(b.size.height);
         let pushed = |b: Bounds<Pixels>| (310. - f32::from(b.top())) / f32::from(b.size.height);
         assert!((line(placed) - pushed(moved)).abs() < 1e-4);
+    }
+    #[test]
+    fn a_picture_of_a_camera_stands_upright() {
+        use image::{ExtendedColorType, ImageEncoder, codecs::jpeg::JpegEncoder};
+        // Twice as wide as high, with its left half red.
+        let lying = image::RgbImage::from_fn(64, 32, |x, _| {
+            image::Rgb(if x < 32 { [250, 0, 0] } else { [0, 0, 250] })
+        });
+        let written = |turned: u8| {
+            let mut file = Vec::new();
+            let mut encoder = JpegEncoder::new_with_quality(&mut file, 95);
+            let exif = [
+                b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0".as_slice(),
+                &[turned],
+                b"\0\0\0\0\0\0",
+            ];
+            encoder.set_exif_metadata(exif.concat()).unwrap();
+            encoder
+                .write_image(&lying, 64, 32, ExtendedColorType::Rgb8)
+                .unwrap();
+            upright(&file.into()).unwrap().into_rgb8()
+        };
+        assert_eq!(written(1).dimensions(), (64, 32));
+        // Turned to the right, what was on the left is on top.
+        let turned = written(6);
+        assert_eq!(turned.dimensions(), (32, 64));
+        assert!(turned.get_pixel(16, 8).0[0] > 200 && turned.get_pixel(16, 56).0[2] > 200);
     }
     #[test]
     fn what_is_on_screen_is_not_loaded_again_and_again() {

@@ -401,7 +401,7 @@ pub(in crate::desktop) fn shows_hero_slot(a: &Desktop) -> bool {
     a.data.is_some()
         && home.settings.hero_enabled
         && (!home.slides.is_empty()
-            || home.feed.loading
+            || home.is_loading()
             || !a.rails.is_empty()
             || a.home_collections.iter().any(|c| !c.folders.is_empty()))
 }
@@ -421,7 +421,7 @@ pub(in crate::desktop) fn hero(
     let clock = cx.background_executor().now();
     let slot = if !shows_hero_slot(a) {
         HeroSlot::NoSlot
-    } else if home.slides.is_empty() && home.feed.loading {
+    } else if home.slides.is_empty() && home.is_loading() {
         HeroSlot::MetadataPending
     } else {
         HeroSlot::Content
@@ -440,7 +440,8 @@ pub(in crate::desktop) fn hero(
         home.placeholder_since.set(Some(started));
         PlaceholderOptions {
             background: base_background(a),
-            section_padding: pad,
+            // The placeholder begins where the rows do, also in a very wide window.
+            section_padding: padding(width),
             bottom_padding: bottom,
             active,
             started,

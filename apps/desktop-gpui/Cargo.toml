@@ -51,6 +51,8 @@ uuid = {version = "1", features = ["v4"]}
 raw-window-handle = "0.6"
 smallvec = "1"
 unicode-segmentation = "1"
+# SVG pictures from outside (`desktop/art/vector.rs`); the version GPUI itself uses.
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 
 # `video_surface.rs`, and what `crates/nuvio-platform/src/sleep.rs` uses.
 [target.'cfg(windows)'.dependencies]

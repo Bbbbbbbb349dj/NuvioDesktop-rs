@@ -68,6 +68,10 @@ impl Home {
         self.detail_trailer = None;
         self.trailer_preview.cancel();
     }
+    /// Something of the page is still on its way.
+    pub(super) fn is_loading(&self) -> bool {
+        self.feed.loading || self.awaits_addons()
+    }
     /// The addons are the only sources, and none has said yet what it has.
     pub(super) fn awaits_addons(&self) -> bool {
         self.complete && !self.has_catalog_sources && self.installed == Installed::Reading

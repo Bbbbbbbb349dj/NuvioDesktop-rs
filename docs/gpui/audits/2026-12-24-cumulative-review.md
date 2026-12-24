@@ -3,6 +3,7 @@
 A review from outside read `71121ae4` and `389e487d` against the official 0.1.44-beta and left 425 numbered notes.
 Many are measurements, checks that passed, or faults of the original itself. The ones that a user meets, or that
 touch an account, were looked up in the code as it is now (`5d6f4b4f` and later). The numbers are those of the review.
+Its next edition, an hour later, adds the notes 426 to 459. It still reads `389e487d`.
 
 ## Fixed
 
@@ -22,6 +23,12 @@ touch an account, were looked up in the code as it is now (`5d6f4b4f` and later)
 | Text fields (39, 98, 409, 410) | A second press chooses the word and a third one everything, Ctrl+Z and Ctrl+Y work, Ctrl moves by words, and an emoji is one step |
 | Smaller ones | The hover preview in a narrow window (382), episodes that are numbered only in part (396), a broken answer of the supporters' wall (335), comments while they are read (393), one switch in the search of Settings (41) |
 | Load | The whole history was read twice a second (116). Home was read again for news that had nothing to do with it (312). The marks of saved titles, and the menu of a card, held up the window (129, 154) |
+| Next episode (436, 438) | An episode that is there in two cuts led to itself. Playing on while the player asks whether somebody is still watching closed it after a minute |
+| More pictures (451, 452, 453) | Logos and posters drawn as SVG were empty. Pictures of a camera lay on their side. One of more than 8192 pixels was empty |
+| Local videos (433) | Adding a subtitle took away the ones in files beside the video |
+| Links and keys (429, 450) | The link to Downloads could be on the way back twice. On Linux the key `;` of an English keyboard changed the speed |
+| Home while it waits (426, 435) | With nothing but addons that did not answer yet, the banner has its placeholder too, which begins where the rows do in a very wide window |
+| Downloads (432) | How far a title was watched is only looked up for the finished ones |
 | Page changes (102, 103) | The 700 ms fade between pages was an error of ours: only the results fade, for 160 ms |
 
 ## Kept as it is
@@ -32,6 +39,10 @@ touch an account, were looked up in the code as it is now (`5d6f4b4f` and later)
 - 152: Next Up is worked out from what is stored here until the account answers. The page shows the same.
 - 160: the original has code for subtitles next to a download, and does not call it on a computer.
 - 319: Search does start again when the connection returns (`network_returned`).
+- 442: an episode has aired when its own time has come. The original's player goes by the date alone.
+- 444 to 446: in a low window the original's sign-in and profiles have controls that cannot be reached. Here the
+  pages scroll.
+- 455: a small picture is made larger before it is drawn, for its sake: the graphics card's own way is coarser.
 - 45, 62, 128, 232: an answer that arrives right after a change of the profile. None was seen to happen.
 
 ## Open
@@ -44,11 +55,14 @@ touch an account, were looked up in the code as it is now (`5d6f4b4f` and later)
 - 187, 193, 203: the choice of the bar in a narrow window, and two distances on fine screens.
 - 185, 238: the timeline and the volume are not controls of their own for the keyboard and a screen reader.
 - 416: the caret does not blink.
+- 439: on Linux and macOS the media keys and the desktop's own player controls do not know this app.
+- 448: a profile does not get smaller while it is pressed.
+- 449: macOS has no menu of the app, so not Command+W and Command+M either.
 - 17, 174, 247, 394, 402: long lists of cast, catalogs, downloads, comments and addons are drawn as a whole.
 
 ## Checks
 
-430 tests of the app passed, and those of the shared crates that changed. In a hidden copy on Windows with made-up
+432 tests of the app passed, and those of the shared crates that changed. In a hidden copy on Windows with made-up
 addons: the shapes of the cards, the menu, a word chosen by a second press, the name in place of a logo, the next
 source after 5 s without its copy, the message when none is left, and the button held while paused. Linux was only
 type checked.

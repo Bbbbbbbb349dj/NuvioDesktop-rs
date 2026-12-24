@@ -4808,6 +4808,7 @@ dependencies = [
  "nuvio-sync",
  "nuvio-trackers",
  "raw-window-handle",
+ "resvg",
  "rusqlite",
  "serde",
  "serde_json",

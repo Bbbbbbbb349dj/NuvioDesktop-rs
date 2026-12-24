@@ -174,7 +174,11 @@ impl Downloads {
     pub(crate) fn seen(&self, items: &[DownloadItem]) -> HashMap<String, Seen> {
         let tracking = self.0.data.tracking();
         let (progress, watched) = (tracking.progress(), tracking.watched());
-        let seen = items.iter().map(|item| {
+        // Only a finished one says how far it was watched.
+        let items = items
+            .iter()
+            .filter(|item| item.status == DownloadStatus::Completed);
+        let seen = items.map(|item| {
             let entry = nuvio_trackers::progress::progress_for_video(
                 &progress,
                 &item.video_id,

@@ -31,6 +31,8 @@ pub(super) struct State {
     run: Option<Run>,
     /// When playback closes if nobody answers.
     question: Option<(Instant, Task<()>)>,
+    /// It was paused since it was asked, so playing is somebody going on with this episode.
+    rests: bool,
     /// What comes next while the series is shuffled.
     shuffled: Option<Option<String>>,
     drag: Option<Drag>,
@@ -345,6 +347,13 @@ impl Player {
         }
         state.ended = ended;
         if state.question.is_some() {
+            state.rests |= playback.paused;
+            if state.rests && playback.is_playing() {
+                state.question = None;
+                (state.dismissed, state.visible) = (true, false);
+                self.reset_binge_run();
+                cx.notify();
+            }
             return;
         }
         let show = near && !state.dismissed;
@@ -378,7 +387,8 @@ impl Player {
             let _ = this.update(cx, |v, cx| v.exit_still_watching(cx));
         });
         let limit = Duration::from_secs(u64::try_from(STILL_WATCHING_COUNTDOWN_SECONDS).unwrap_or_default());
-        self.app().playback_navigation.next.question = Some((Instant::now() + limit, task));
+        let next = &mut self.app().playback_navigation.next;
+        (next.question, next.rests) = (Some((Instant::now() + limit, task)), false);
         cx.notify();
     }
 

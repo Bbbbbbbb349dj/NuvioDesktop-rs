@@ -72,7 +72,8 @@ pub fn step_index(current: Option<usize>, len: usize, forward: bool) -> Option<u
 #[derive(Default)]
 struct TrackMemory {
     last_subtitle: Option<i32>,
-    external: Option<tempfile::NamedTempFile>,
+    /// The subtitle that was added here, and its track. The video can have files of its own beside it.
+    external: Option<(tempfile::NamedTempFile, String)>,
     capture: Option<Arc<SubtitleCueCapture>>,
 }
 
@@ -166,7 +167,7 @@ impl Command {
             }
             Self::SubtitleDelay(delay) => session.set_subtitle_delay_ms(delay.clamp(-DELAY, DELAY)),
             Self::CaptureSubtitleCue => {
-                if let Some(file) = &memory.external
+                if let Some((file, _)) = &memory.external
                     && session.flag_or("sub-visibility", true)
                     && session
                         .tracks("sub")
@@ -221,9 +222,12 @@ impl Command {
                 } else if let Some(selected) = session.tracks("sub").iter().find(|t| t.selected) {
                     memory.last_subtitle = selected.id.parse().ok();
                 }
-                if memory.external.is_some() {
-                    session.clear_external_subtitles(Some(id));
-                    memory.external = None;
+                if let Some((_, added)) = memory.external.take() {
+                    if subtitles.is_some() {
+                        session.clear_external_subtitles(Some(id));
+                    } else if added.parse() != Ok(id) {
+                        session.command(&["sub-remove", &added]);
+                    }
                 }
                 match subtitles {
                     // The title remembers it, and what was added goes.
@@ -242,15 +246,19 @@ impl Command {
                 {
                     let previous = session.tracks("sub");
                     session.command(&["sub-add", path, "select", &chosen.label]);
-                    let applied = session.tracks("sub").iter().any(|track| {
+                    let added = session.tracks("sub").into_iter().find(|track| {
                         track.external && track.selected && !previous.iter().any(|old| old.id == track.id)
                     });
-                    if applied {
+                    let applied = added.is_some();
+                    if let Some(added) = added {
+                        let before = memory.external.take().map(|(_, before)| before);
                         for track in previous.iter().filter(|track| track.external) {
-                            session.command(&["sub-remove", &track.id]);
+                            if subtitles.is_some() || before.as_ref() == Some(&track.id) {
+                                session.command(&["sub-remove", &track.id]);
+                            }
                         }
                         session.set_subtitle_visible(true);
-                        memory.external = Some(chosen.file);
+                        memory.external = Some((chosen.file, added.id));
                     }
                     output.send_modify(|out| out.caption_result = Some((chosen.result, applied)));
                 }

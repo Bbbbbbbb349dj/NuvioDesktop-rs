@@ -212,7 +212,12 @@ impl Player {
         let Some(open) = self.downloads(cx) else { return };
         let a = self.app();
         a.download_queue.unseen = false;
-        a.navigate(Page::LibraryExtras(Screen::Downloads(series)), true);
+        // A link to the page that is open leads nowhere else.
+        let open_already =
+            matches!(&a.page, Page::LibraryExtras(Screen::Downloads(shown)) if *shown == series);
+        if !open_already {
+            a.navigate(Page::LibraryExtras(Screen::Downloads(series)), true);
+        }
         open.tell();
         cx.notify();
     }
