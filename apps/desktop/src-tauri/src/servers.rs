@@ -105,11 +105,18 @@ pub(crate) fn repository_revision(api: &ApiState) -> u64 {
     runtime().lock().unwrap_or_else(|e| e.into_inner()).generation
 }
 
+/// Held from reading the list until it is written: every change writes the whole list.
+fn writing() -> std::sync::MutexGuard<'static, ()> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    WRITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn update_connection(
     api: &ApiState,
     connection_id: &str,
     transform: impl FnOnce(ServerConnection) -> ServerConnection,
 ) -> Result<(), String> {
+    let _writing = writing();
     let mut connections = load_connections(api);
     if let Some(index) = connections
         .iter()
@@ -870,6 +877,7 @@ pub(crate) fn commit_connection(
     mut connection: ServerConnection,
     token: &str,
 ) -> Result<ServerConnection, String> {
+    let _writing = writing();
     let mut list = load_connections(api);
     let existing = list
         .iter()
@@ -920,6 +928,7 @@ pub(crate) fn store_connection(
     token: &str,
 ) -> Result<(), String> {
     ensure_loaded(api);
+    let _writing = writing();
     write_credential(api, &connection.credential_ref, token)?;
     let mut connections = load_connections(api);
     connections.retain(|existing| existing.id != connection.id);
@@ -932,6 +941,7 @@ pub(crate) fn store_connection(
 /// `ServerRepository.remove`: removes the connection and credential, then signs out in the
 /// background with the same 5 s limit as upstream.
 pub(crate) fn remove_connection(api: &ApiState, connection_id: &str) -> Result<(), String> {
+    let _writing = writing();
     let mut connections = load_connections(api);
     let removed = connections
         .iter()
@@ -1048,6 +1058,7 @@ pub async fn servers_update(
     api: ActiveApi,
     patch: ServerUpdatePatch,
 ) -> Result<ServerConnectionView, String> {
+    let _writing = writing();
     let mut list = load_connections(&api);
     let target = list
         .iter_mut()
@@ -1089,6 +1100,7 @@ pub async fn servers_refresh_libraries(api: ActiveApi, id: String) -> Result<Ser
     })
     .await
     .map_err(|error| server_error_code(&error))?;
+    let _writing = writing();
     let mut list = load_connections(&api);
     let target = list
         .iter_mut()
@@ -1154,6 +1166,7 @@ pub(crate) fn server_sync_apply(
     keys: &HashSet<String>,
 ) -> bool {
     ensure_loaded(api);
+    let _writing = writing();
     {
         let guard = runtime().lock().unwrap_or_else(|e| e.into_inner());
         if guard.loaded_profile != Some(snapshot.profile_id) || guard.local_version != snapshot.version {

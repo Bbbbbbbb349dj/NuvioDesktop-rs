@@ -27,7 +27,7 @@ pub(super) struct Dropdown {
 }
 
 #[derive(Default)]
-pub(super) struct Menu(Option<Open>);
+pub(super) struct Menu(Option<Open>, Cell<f32>);
 struct Open {
     id: &'static str,
     options: Vec<(String, bool)>,
@@ -51,6 +51,10 @@ impl Menu {
     }
     pub(super) fn close(&mut self) {
         self.0 = None;
+    }
+    /// How tall the window is. A menu is as tall as its options, up to that.
+    pub(super) fn fits(&self, height: f32) {
+        self.1.set(height);
     }
 }
 
@@ -174,7 +178,7 @@ fn panel(open: &Open, a: &Desktop, cx: &Context<Player>) -> Stateful<Div> {
         .role(Role::Menu)
         .track_focus(&open.focus)
         .w(px(width.clamp(180., 360.)))
-        .max_h(px(400.))
+        .max_h(px((a.dropdown.1.get() - 16.).max(120.)))
         .py(px(8.))
         .rounded(px(12.))
         .bg(rgb(palette.background_card.to_rgb_u32()))

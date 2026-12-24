@@ -23,6 +23,10 @@ pub(in crate::desktop) struct Ui {
     /// The one whose page is open.
     open: Option<String>,
     refreshing: bool,
+    /// How many times the list was asked for or changed. A list that was read before is old.
+    asked: u64,
+    /// The last change that is being saved. The next one waits for it.
+    saving: Option<tokio::task::JoinHandle<()>>,
     /// The code of a sign-in that was copied.
     pub(super) copied: Option<String>,
     pub(super) sign_in: Option<sign_in::Open>,
@@ -70,16 +74,22 @@ impl Player {
     }
     /// Shows what is saved now. The page of a server that is gone closes.
     pub(in crate::desktop) fn read_servers(&mut self, cx: &mut Context<Self>) {
-        let Some(data) = self.app().data.clone() else {
+        let a = self.app();
+        let Some(data) = a.data.clone() else {
             return;
         };
         let profile = data.profile;
+        a.native_settings.servers.asked += 1;
+        let asked = a.native_settings.servers.asked;
         let read = rt().spawn(async move { data.media_servers().await });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(list)) = read.await else { return };
             let _ = this.update(cx, |v, cx| {
                 let Some(a) = v.desktop.as_mut() else { return };
-                if a.data.as_ref().is_none_or(|data| data.profile != profile) {
+                let current = a.data.as_ref().is_some_and(|data| data.profile == profile);
+                let ui = &a.native_settings.servers;
+                let saving = ui.saving.as_ref().is_some_and(|saving| !saving.is_finished());
+                if !current || ui.asked != asked || saving {
                     return;
                 }
                 a.native_settings.servers.list = Some(list);
@@ -134,8 +144,29 @@ impl Player {
             show(server);
         }
         let patch = patch(id);
-        let work = async move |data: Data| data.change_media_server(patch).await;
-        self.server_work(work, |_, _, _| {}, cx);
+        self.save_server(async move |data: Data| data.change_media_server(patch).await, cx);
+    }
+    /// Runs `work` after the changes that are being saved, so that the last one stays.
+    fn save_server<F>(&mut self, work: impl FnOnce(Data) -> F + Send + 'static, cx: &mut Context<Self>)
+    where
+        F: Future<Output = Done> + Send + 'static,
+    {
+        let ui = &mut self.app().native_settings.servers;
+        ui.asked += 1;
+        let before = ui.saving.take();
+        let (done, result) = tokio::sync::oneshot::channel();
+        let work = move |data: Data| async move {
+            if let Some(before) = before {
+                let _ = before.await;
+            }
+            let _ = done.send(work(data).await);
+        };
+        let Some(data) = self.app().data.clone() else {
+            return;
+        };
+        self.app().native_settings.servers.saving = Some(rt().spawn(work(data)));
+        let saved = async move |_: Data| result.await.unwrap_or_else(|error| Err(error.to_string()));
+        self.server_work(saved, |_, _, _| {}, cx);
     }
     fn choose_server_library(&mut self, library: String, selected: bool, cx: &mut Context<Self>) {
         let ui = &mut self.app().native_settings.servers;
@@ -148,7 +179,7 @@ impl Player {
             shown.selected = selected;
         }
         let work = async move |data: Data| data.set_media_server_library(&id, &library, selected).await;
-        self.server_work(work, |_, _, _| {}, cx);
+        self.save_server(work, cx);
     }
     fn refresh_server(&mut self, cx: &mut Context<Self>) {
         let ui = &mut self.app().native_settings.servers;

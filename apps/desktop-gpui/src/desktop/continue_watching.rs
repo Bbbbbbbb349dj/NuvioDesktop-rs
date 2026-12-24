@@ -8,7 +8,7 @@ use nuvio_trackers::{
     preferences::{self, ClickAction},
 };
 
-mod card;
+pub(super) mod card;
 mod text;
 pub(super) use text::air_date;
 
@@ -63,7 +63,7 @@ pub(super) fn shelf(a: &Desktop, width: f32, pad: f32, cx: &Context<Player>) -> 
         };
         let gap = card::Layout::new(width).gap;
         let offset = -f32::from(a.home.shelf_scroll.handle(kind.clone()).offset().x);
-        let widths = std::iter::repeat_n(card::size(a, width).0, items.len().min(64));
+        let widths = std::iter::repeat_n(card::size(a, width).0, items.len());
         let near = super::near::cards(offset, width, (pad, gap), widths);
         let mut list = div()
             .flex()
@@ -108,7 +108,7 @@ impl Player {
         if !matches!(a.page, Page::Section(Section::Home)) {
             return;
         }
-        let shown = data.has_card(&item);
+        let shown = a.home.continue_rows.has(&item);
         let cloud = text::is_cloud(&item);
         let upcoming = preferences::is_upcoming(&item, services::now());
         let mut rows = Vec::new();
@@ -208,8 +208,8 @@ impl Player {
         let Some(d) = self.app().data.clone() else { return };
         self.job(
             async move {
-                let meta = Arc::new(d.meta(&item.parent_meta_type, &item.parent_meta_id).await?);
-                let video = services::continue_watching::target(&meta, &item)?;
+                let (meta, video) = d.continue_title(&item).await?;
+                let meta = Arc::new(meta);
                 let resume = Resume {
                     profile: d.profile,
                     parent: meta.id.clone(),
@@ -223,11 +223,13 @@ impl Player {
             },
             cx,
             move |v, (meta, video, resume), cx| {
-                v.streams(meta, video, cx);
-                if by_hand {
-                    v.cancel_pending_auto_stream(cx);
-                }
+                // A kept link or a download starts as the list opens, from this place.
                 v.app().home.continue_resume = Some(resume);
+                if by_hand {
+                    v.streams_by_hand(meta, video, cx);
+                } else {
+                    v.streams(meta, video, cx);
+                }
             },
         );
     }

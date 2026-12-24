@@ -1,7 +1,7 @@
 //! Whether there is a connection (`networkStatus.svelte.ts`). A page that could not load says that
 //! it is missing, and loads by itself once it is back.
 use super::*;
-use crate::locale::resource;
+use crate::{locale::resource, services::addon_manifests::Installed};
 use nuvio_net::{HttpClient, NetConfig};
 
 /// `PUBLIC_PROBE_PRIMARY` and `PUBLIC_PROBE_FALLBACK`: that one of them answers is enough.
@@ -115,9 +115,20 @@ impl Player {
         cx.notify();
     }
 
+    /// Reads the manifests again when no addon gave one (`AddonRepository.refreshAll`).
+    pub(super) fn ask_addons_again(&mut self) {
+        if let Some(data) = &self.app().data
+            && data.installed_addons() == Ok(Installed::Unreachable)
+        {
+            rt().spawn(data.read_all_manifests());
+        }
+    }
+
     /// What could not be loaded is loaded now.
     fn network_returned(&mut self, cx: &mut Context<Self>) {
+        self.ask_addons_again();
         let a = self.app();
+        a.artwork.try_again();
         if let Some(sync) = &a.sync {
             sync.foreground();
         }

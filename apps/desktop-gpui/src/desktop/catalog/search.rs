@@ -2,7 +2,10 @@
 //! row as soon as it answers. Without a query the tab shows Discover.
 use super::*;
 use crate::locale::tr;
-use crate::services::media_servers::{SearchSection, home::found};
+use crate::services::{
+    addon_manifests::Installed,
+    media_servers::{SearchSection, home::found},
+};
 use futures::StreamExt;
 use gpui::{FontWeight, MouseButton, Role, Window, rgb};
 use std::cell::Cell;
@@ -199,8 +202,7 @@ impl Player {
         let (reader, asked) = (data.clone(), Some(query.clone()));
         let plan = rt().spawn(async move {
             let plan = reader.plan_search(&query)?;
-            let addons = !reader.catalogs()?.is_empty();
-            Result::Ok((plan, addons))
+            Result::Ok((plan, reader.installed_addons()?))
         });
         cx.spawn(async move |this, cx| {
             let plan = plan.await;
@@ -212,7 +214,7 @@ impl Player {
                 }
                 cx.notify();
                 // Until now the page waits: what is there answers another text.
-                let Ok(Ok((plan, addons))) = plan else {
+                let Ok(Ok((plan, installed))) = plan else {
                     search.clear();
                     search.asked = asked;
                     search.completion = Some(SearchCompletion::Failed);
@@ -226,11 +228,13 @@ impl Player {
                 search.clear();
                 search.asked = asked;
                 if plan.asks_nothing() {
-                    search.completion = Some(if addons {
-                        SearchCompletion::NoSearchCatalogs
-                    } else {
-                        SearchCompletion::NoAddons
-                    });
+                    search.completion = match installed {
+                        Installed::Ready => Some(SearchCompletion::NoSearchCatalogs),
+                        Installed::Nothing => Some(SearchCompletion::NoAddons),
+                        Installed::Unreachable => Some(SearchCompletion::Failed),
+                        // The search starts again with what they say.
+                        Installed::Reading => None,
+                    };
                     return;
                 }
                 search.key = Some(key);
@@ -395,7 +399,11 @@ fn outcome_card(outcome: SearchCompletion, a: &Desktop, cx: &Context<Player>) ->
     if outcome != SearchCompletion::Failed {
         return card;
     }
-    let again = |v: &mut Player, cx: &mut Context<Player>| v.start_search(true, cx);
+    let again = |v: &mut Player, cx: &mut Context<Player>| {
+        v.look_at_network(false, cx);
+        v.ask_addons_again();
+        v.start_search(true, cx);
+    };
     state_card::with_retry(card, "search-retry", a, cx, again)
 }
 

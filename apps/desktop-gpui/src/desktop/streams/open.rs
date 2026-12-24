@@ -3,6 +3,20 @@ use crate::desktop::*;
 
 impl Player {
     pub(in crate::desktop) fn streams(&mut self, m: Arc<MetaDetails>, video: String, cx: &mut Context<Self>) {
+        self.open_streams(m, video, false, cx);
+    }
+
+    /// The list with every source, whatever the profile chooses by itself (`manualSelection`).
+    pub(in crate::desktop) fn streams_by_hand(
+        &mut self,
+        m: Arc<MetaDetails>,
+        video: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_streams(m, video, true, cx);
+    }
+
+    fn open_streams(&mut self, m: Arc<MetaDetails>, video: String, by_hand: bool, cx: &mut Context<Self>) {
         let Some(d) = self.app().data.clone() else { return };
         let refresh = matches!(&self.app().page,Page::Streams{meta,video:playing,..} if meta.id==m.id && meta.kind==m.kind && playing==&video);
         self.clear_auto_stream();
@@ -25,7 +39,7 @@ impl Player {
         }
         a.stream_fetch = streams::status::FetchState::Loading;
         self.read_external_players(cx);
-        let auto = if refresh {
+        let auto = if refresh || by_hand {
             None
         } else {
             self.begin_auto_choice(&m, &video)
@@ -138,6 +152,7 @@ impl Player {
                     return;
                 }
             };
+            let mut chosen: Option<(u64, services::stream_policy::AutoPlay)> = None;
             let mut timer = auto
                 .as_ref()
                 .and_then(|(_, policy)| policy.timer())
@@ -166,6 +181,15 @@ impl Player {
                 });
                 if !matches!(shown, Ok(Ok(true))) {
                     return;
+                }
+                chosen = chosen.filter(|(ticket, _)| {
+                    let starting = this.update(cx, |v, _| v.is_starting(*ticket));
+                    starting.unwrap_or_default()
+                });
+                if let Some((_, policy)) = &chosen
+                    && let Choice::Play(rows) = policy.on_results(&state)
+                {
+                    let _ = this.update(cx, |v, _| v.add_matches(rows));
                 }
                 let mut choice = auto
                     .as_ref()
@@ -197,12 +221,14 @@ impl Player {
                     Choice::Play(rows) => rows,
                 };
                 timer = None;
-                if let Some((ticket, _)) = auto.take() {
+                if let Some((ticket, policy)) = auto.take() {
                     let _ = this.update(cx, |v, cx| {
                         if on_screen(v) {
                             v.finish_auto_choice(ticket, rows, cx);
                         }
                     });
+                    // What still arrives is there for when these do not play.
+                    chosen = Some((ticket, policy));
                 }
             };
             if !complete {
@@ -294,8 +320,8 @@ impl Player {
     ) {
         let (position, play_when_ready) = start;
         let asked = self.app().stream_page.asked.take();
-        // Another source for what already plays here stays here, and so does a download.
-        let may_leave = self.commands.is_none() && !services::downloads::is_local(&row);
+        // Another source for what already plays here stays here.
+        let may_leave = self.commands.is_none();
         let Some(d) = self.app().data.clone() else { return };
         if !d.can_play(&row) && d.engines.needs_consent(&row) {
             self.ask_p2p(
@@ -392,11 +418,7 @@ impl Player {
                         )
                         .await?;
                     let start = position.unwrap_or(resume.position_ms.unwrap_or_default());
-                    let request = if services::downloads::is_local(&row) {
-                        None
-                    } else {
-                        d.outside_request(&row, &prepared, &s).await
-                    };
+                    let request = d.outside_request(&row, &prepared, &s).await;
                     let (request, by_itself) = request.unzip();
                     let leaves = match asked {
                         Some(which) => which == services::external_player::Which::Outside,
@@ -620,14 +642,21 @@ impl Player {
         }
         if closing && let Some(a) = self.desktop.as_mut() {
             a.resume_normal_exit = None;
-            a.finishing.retain(|job| job.clone().now_or_never().is_none());
             if let Some(active) = a.active.take() {
-                drop(active.sink);
-                if let Some(tracking) = active.tracking {
-                    account_sync::before_exit(tracking.finish().map(|_| ()));
-                }
-                a.finishing.push(active.writer.map(|_| ()).boxed().shared());
+                a.let_go(active);
             }
         }
+    }
+}
+
+impl Desktop {
+    /// The next playback waits for what this one still writes.
+    pub(in crate::desktop) fn let_go(&mut self, active: ActivePlayback) {
+        self.finishing.retain(|job| job.clone().now_or_never().is_none());
+        drop(active.sink);
+        if let Some(tracking) = active.tracking {
+            account_sync::before_exit(tracking.finish().map(|_| ()));
+        }
+        self.finishing.push(active.writer.map(|_| ()).boxed().shared());
     }
 }

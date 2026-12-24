@@ -345,7 +345,8 @@ struct Player {
     restore_volume: f64,
     volume: player_volume::RememberedVolume,
     captions: Option<hud::caption_style::CaptionLook>,
-    captions_save: Option<Task<()>>,
+    /// Of the plain subtitles and of the ASS ones, which are saved apart.
+    captions_save: [Option<Task<()>>; 2],
     caption_fonts: hud::caption_style::CaptionFonts,
     captions_opacity: i32,
     shortcuts: shortcuts::Shortcuts,
@@ -485,7 +486,7 @@ impl Player {
             restore_volume: 1.0,
             volume: player_volume::RememberedVolume::new(None),
             captions: None,
-            captions_save: None,
+            captions_save: Default::default(),
             caption_fonts: Default::default(),
             captions_opacity: 100,
             shortcuts: Default::default(),
@@ -756,14 +757,19 @@ impl Player {
         ) {
             self.local_sync.cancel();
         }
-        if matches!(command, Command::SeekBy(_) | Command::SeekTo(_)) && !self.party_timeline_locked() {
-            self.note_seek(command);
+        if matches!(command, Command::SeekBy(_) | Command::SeekTo(_)) {
+            // The next small step goes from there.
+            self.shortcuts.seek = None;
+            if !self.party_timeline_locked() {
+                self.note_seek(command);
+            }
         }
         self.dispatch(command);
     }
     /// Goes on somewhere else without it being the user who seeks.
     fn jump(&mut self, target_ms: i64) {
         self.cancel_hold_speed();
+        self.shortcuts.seek = None;
         self.dispatch(Command::SeekTo(target_ms));
     }
     fn dispatch(&mut self, command: Command) {

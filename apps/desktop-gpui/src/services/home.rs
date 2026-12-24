@@ -28,6 +28,7 @@ pub(crate) struct Definition {
 }
 pub(crate) struct HomeSpec {
     pub has_catalog_sources: bool,
+    pub installed: super::addon_manifests::Installed,
     pub settings: HomeCatalogSettings,
     pub collections: Vec<Collection>,
     pub catalog_order: Vec<String>,
@@ -178,6 +179,7 @@ impl Data {
         }
         Ok(HomeSpec {
             has_catalog_sources,
+            installed: self.installed_addons()?,
             settings,
             collections,
             catalog_order,

@@ -136,14 +136,12 @@ impl Lists {
             .addon_list()?
             .into_iter()
             .filter(|addon| addon.enabled)
-            .filter_map(|addon| addon.manifest)
-            .filter(|manifest| {
-                manifest
-                    .resources
-                    .iter()
-                    .any(|resource| resource.name == "stream")
+            .filter(|addon| {
+                let resources = addon.manifest.iter().flat_map(|manifest| &manifest.resources);
+                resources.into_iter().any(|resource| resource.name == "stream")
             })
-            .map(|manifest| manifest.name)
+            // Its sources are listed under this name too.
+            .map(|addon| addon.display_title())
             .collect();
         // Built-in Usenet can be allowed like an addon.
         if data.usenet_streams() {

@@ -13,6 +13,7 @@ action_save
 action_saving
 addon_already_installed
 addon_installing
+addon_load_manifest_failed
 addon_title
 addons_empty_title
 addons_error_enter_url
@@ -2877,6 +2878,7 @@ debrid_stream_stale
 p2p_error_unknown
 player_error_failed_start_torrent
 player_error_source_invalid_content
+player_error_source_startup_timeout
 player_error_stream_blocked
 player_error_stream_expired
 player_error_stream_rate_limited

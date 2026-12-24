@@ -169,14 +169,13 @@ impl Player {
         }
         self.caption_fonts = CaptionFonts::read();
         let first = SubtitleStyleState::default().appearance.font_id;
-        self.change_captions(
-            |style| {
-                if style.appearance.font_id == id {
-                    style.appearance.font_id = first;
-                }
-            },
-            cx,
-        );
+        for ass in [false, true] {
+            let Some(look) = &self.captions else { break };
+            let style = if ass { &look.ass } else { &look.plain };
+            if style.appearance.font_id == id {
+                self.change_caption_style(ass, |style| style.appearance.font_id.clone_from(&first), cx);
+            }
+        }
         cx.notify();
     }
 
@@ -184,7 +183,14 @@ impl Player {
         self.change_captions(|style| edit(style, change), cx);
     }
     fn change_captions(&mut self, change: impl FnOnce(&mut SubtitleStyleState), cx: &mut Context<Self>) {
-        let ass = self.ass_on_screen();
+        self.change_caption_style(self.ass_on_screen(), change, cx);
+    }
+    fn change_caption_style(
+        &mut self,
+        ass: bool,
+        change: impl FnOnce(&mut SubtitleStyleState),
+        cx: &mut Context<Self>,
+    ) {
         let Some(look) = self.captions.as_mut() else {
             return;
         };
@@ -203,7 +209,7 @@ impl Player {
         };
         // Repeated clicks are one write. Replacing the task drops the one that did not start.
         let wait = cx.background_executor().timer(Duration::from_millis(250));
-        self.captions_save = Some(cx.background_spawn(async move {
+        self.captions_save[usize::from(ass)] = Some(cx.background_spawn(async move {
             wait.await;
             if data.save_caption_look(ass, &look).is_err() {
                 eprintln!("Could not save the subtitle style.");

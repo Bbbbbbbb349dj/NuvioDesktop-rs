@@ -49,6 +49,12 @@ impl Player {
             worker.abort();
         }
         details.known.retain(|key, _| wanted.0.contains(key));
+        if !wanted.1.shown() {
+            // They go with the switch, not with the next answer.
+            for meta in details.known.values_mut() {
+                meta.ratings.clear();
+            }
+        }
         let settings = wanted.1.clone();
         details.asked = Some(wanted);
         details.load = preview_epoch();
@@ -79,7 +85,10 @@ impl Player {
                         let Some(a) = v.desktop.as_mut().filter(|a| a.home.hero_details.load == token) else {
                             return false;
                         };
-                        a.home.hero_details.known.insert(key, meta);
+                        let known = &mut a.home.hero_details.known;
+                        let before = known.get(&key).and_then(|meta| meta.details.clone());
+                        let details = meta.details.or(before);
+                        known.insert(key, BannerMeta { details, ..meta });
                         cx.notify();
                         true
                     })

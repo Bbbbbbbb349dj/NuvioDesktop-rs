@@ -188,24 +188,31 @@ struct Seen {
     closed: bool,
 }
 
-/// The playback of one title, for the trackers.
+/// The playback of one title, for the trackers. Its work ends with it, also when a source that did
+/// not start is just let go.
 pub(crate) struct Watching {
-    seen: Arc<(Mutex<Seen>, Notify)>,
+    seen: Shared,
     work: JoinHandle<()>,
+}
+struct Shared(Arc<(Mutex<Seen>, Notify)>);
+impl Drop for Shared {
+    fn drop(&mut self) {
+        self.0.0.lock().unwrap_or_else(PoisonError::into_inner).closed = true;
+        self.0.1.notify_one();
+    }
 }
 impl Watching {
     pub(crate) fn observe(&self, look: &Look, shown: bool, closing: bool) {
-        let mut seen = self.seen.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (seen, wake) = &*self.seen.0;
+        let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
         seen.look.clone_from(look);
         seen.shown |= shown;
         if closing && !std::mem::replace(&mut seen.closed, true) {
-            self.seen.1.notify_one();
+            wake.notify_one();
         }
     }
     /// Ends once the trackers know that it stopped.
     pub(crate) fn finish(self) -> JoinHandle<()> {
-        self.seen.0.lock().unwrap_or_else(PoisonError::into_inner).closed = true;
-        self.seen.1.notify_one();
         self.work
     }
 }
@@ -215,7 +222,10 @@ impl Data {
     pub(crate) fn watch_playback(&self, session: &WatchProgressPlaybackSession) -> Watching {
         let seen = Arc::new((Mutex::new(Seen::default()), Notify::new()));
         let work = tokio::spawn(follow(self.clone(), session.clone(), seen.clone()));
-        Watching { seen, work }
+        Watching {
+            seen: Shared(seen),
+            work,
+        }
     }
 }
 

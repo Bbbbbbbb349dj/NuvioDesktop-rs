@@ -3,6 +3,7 @@ use super::{
     view::{button, col, row},
     *,
 };
+use crate::services::addon_manifests::Installed;
 use gpui::{Div, FontWeight, MouseButton, Role, div, linear_color_stop, linear_gradient, px, rgb, rgba};
 use nuvio_core::home_catalog::HomeCatalogSettings;
 use std::collections::HashSet;
@@ -54,6 +55,7 @@ pub(super) struct Home {
     pub(super) page_sound: bool,
     pub(super) complete: bool,
     has_catalog_sources: bool,
+    installed: Installed,
     setup_failed: bool,
 }
 impl Home {
@@ -65,6 +67,10 @@ impl Home {
     pub(super) fn cancel_trailers(&mut self) {
         self.detail_trailer = None;
         self.trailer_preview.cancel();
+    }
+    /// The addons are the only sources, and none has said yet what it has.
+    pub(super) fn awaits_addons(&self) -> bool {
+        self.complete && !self.has_catalog_sources && self.installed == Installed::Reading
     }
     fn fail_setup(&mut self) {
         self.setup_failed = true;
@@ -303,6 +309,7 @@ pub(super) fn skeleton_row(a: &Desktop, width: f32, pad: f32, cx: &Context<Playe
 pub(super) fn empty_card(a: &Desktop, pad: f32, cx: &Context<Player>) -> Option<Div> {
     let h = &a.home;
     if h.feed.loading
+        || h.awaits_addons()
         || (!h.complete && !h.setup_failed)
         || !a.rails.is_empty()
         || !h.slides.is_empty()
@@ -310,12 +317,21 @@ pub(super) fn empty_card(a: &Desktop, pad: f32, cx: &Context<Player>) -> Option<
     {
         return None;
     }
-    let failure = h.setup_failed || !h.feed.failed.is_empty();
+    let unreachable = !h.has_catalog_sources && h.installed == Installed::Unreachable;
+    let failure = h.setup_failed || unreachable || !h.feed.failed.is_empty();
     let no_sources = !h.has_catalog_sources && !failure;
-    if !no_sources && (!h.continue_rows.items.is_empty() || !h.continue_rows.upcoming.is_empty()) {
+    if !no_sources
+        && !unreachable
+        && (!h.continue_rows.items.is_empty() || !h.continue_rows.upcoming.is_empty())
+    {
         return None;
     }
-    let (title, message) = if failure {
+    let (title, message) = if unreachable {
+        (
+            crate::locale::tr(cx, "home_load_failed_title", "Could not load Home"),
+            crate::locale::tr(cx, "addon_load_manifest_failed", "Unable to load manifest"),
+        )
+    } else if failure {
         (
             crate::locale::tr(cx, "home_load_failed_title", "Could not load Home"),
             "Some Home catalogs could not be loaded.",
@@ -362,6 +378,7 @@ pub(super) fn empty_card(a: &Desktop, pad: f32, cx: &Context<Player>) -> Option<
             |v, cx| {
                 if !v.app().home.feed.loading {
                     v.look_at_network(false, cx);
+                    v.ask_addons_again();
                     v.refresh_home(true, cx);
                 }
             },
@@ -379,6 +396,7 @@ pub(super) fn empty_card(a: &Desktop, pad: f32, cx: &Context<Player>) -> Option<
                 && matches!(e.keystroke.key.as_str(), "enter" | "space")
                 && !v.app().home.feed.loading
             {
+                v.ask_addons_again();
                 v.refresh_home(true, cx);
                 cx.stop_propagation();
             }

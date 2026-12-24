@@ -124,6 +124,28 @@ impl Data {
         Some((request, preference.on))
     }
 
+    /// Opens a download in the other player, when what plays goes there by itself.
+    pub(crate) async fn download_outside(
+        &self,
+        file: &nuvio_core::PlayerInitConfig,
+        session: &WatchProgressPlaybackSession,
+    ) -> Option<Opened> {
+        let prepared = Prepared {
+            url: file.source_url.clone(),
+            file: None,
+            headers: Vec::new(),
+            torrent: None,
+            usenet: None,
+            server: None,
+            link: None,
+        };
+        let row = StreamItem::default();
+        let request = self.outside_request(&row, &prepared, session);
+        let (mut request, _) = request.await.filter(|(_, by_itself)| *by_itself)?;
+        request.resume_position_ms = file.initial_position_ms;
+        Some(self.go_outside(request).await)
+    }
+
     pub(crate) async fn go_outside(&self, request: ExternalPlaybackRequest) -> Opened {
         let profile = self.tracking();
         let opened = release::external_player_open(profile.app(), profile.api(), request).await;
@@ -132,14 +154,15 @@ impl Data {
 
     /// Goes on in the other player with what plays here (`open_in_external_player`).
     pub(crate) async fn go_on_outside(&self, mut request: ExternalPlaybackRequest) -> Opened {
+        // The subtitles that are here go along, and no others are looked for.
         let data = self.clone();
         let preference = tokio::task::spawn_blocking(move || data.external_preference()).await;
         if preference.is_ok_and(|preference| preference.is_ok_and(|preference| preference.subtitles)) {
             let subtitles = self.tracking().playing_subtitles();
             request.subtitles = (!subtitles.is_empty()).then_some(subtitles);
         }
-        request.force_external = true;
-        self.go_outside(request).await
+        let profile = self.tracking();
+        release::open_external_for_player(&profile.app(), &profile.api().shared(), request).await
     }
 }
 

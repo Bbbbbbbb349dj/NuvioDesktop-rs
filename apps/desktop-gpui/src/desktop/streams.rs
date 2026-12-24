@@ -254,30 +254,32 @@ pub(super) fn opening_scene(
     }
     let still = cx.reduce_motion();
     let (wide, tall) = ((width - 48.).min(320.), (height * 0.4).min(180.));
-    let logo = images.zip(m.logo.as_ref()).map(|(cache, url)| {
-        let logo = || {
-            a.artwork
-                .middle_logo(cache.clone(), url.clone(), 640)
-                .w(px(wide))
-                .h(px(tall))
-        };
-        let Some(progress) = progress else {
-            return div().child(logo());
-        };
-        // The logo fills from the left as the stream comes in.
-        let filled = div()
-            .absolute()
-            .left_0()
-            .top_0()
-            .h_full()
-            .w(px(wide * progress))
-            .overflow_hidden()
-            .child(logo());
-        div()
-            .relative()
-            .child(div().opacity(LOGO_WAITS).child(logo()))
-            .child(filled)
-    });
+    let logo = images
+        .zip(a.artwork.logo_url(m.logo.as_ref(), 640))
+        .map(|(cache, url)| {
+            let logo = || {
+                a.artwork
+                    .middle_logo(cache.clone(), url.clone(), 640)
+                    .w(px(wide))
+                    .h(px(tall))
+            };
+            let Some(progress) = progress else {
+                return div().child(logo());
+            };
+            // The logo fills from the left as the stream comes in.
+            let filled = div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .h_full()
+                .w(px(wide * progress))
+                .overflow_hidden()
+                .child(logo());
+            div()
+                .relative()
+                .child(div().opacity(LOGO_WAITS).child(logo()))
+                .child(filled)
+        });
     let named = logo.is_none();
     let art = div()
         .flex()
@@ -663,7 +665,11 @@ pub(super) fn screen(
     cx: &Context<Player>,
 ) -> Div {
     let appearance = a.native_settings.stream_appearance.unwrap_or_default();
-    let ep = m.videos.iter().find(|e| e.id == vid);
+    // One that is numbered only in part is shown as the title it belongs to.
+    let ep = m
+        .videos
+        .iter()
+        .find(|e| e.id == vid && e.season.is_some() && e.episode.is_some());
     let is_episode = m.kind != "movie" && ep.is_some();
     let (narrow, left, hero_height) = match status::layout(width, height, is_episode) {
         status::Layout::Compact { hero_height } => (true, 0., hero_height),
@@ -694,7 +700,7 @@ pub(super) fn screen(
             .data
             .as_ref()
             .and_then(|d| d.images.as_ref())
-            .zip(m.logo.as_ref())
+            .zip(a.artwork.logo_url(m.logo.as_ref(), 560))
         {
             identity = identity.child(
                 a.artwork
@@ -769,7 +775,7 @@ pub(super) fn screen(
                 .data
                 .as_ref()
                 .and_then(|d| d.images.as_ref())
-                .zip(m.logo.as_ref())
+                .zip(a.artwork.logo_url(m.logo.as_ref(), 560))
             {
                 movie.child(
                     a.artwork

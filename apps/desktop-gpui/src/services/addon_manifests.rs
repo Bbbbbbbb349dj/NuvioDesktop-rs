@@ -3,10 +3,30 @@ use super::{Data, Result, sync::Pulled, tracking::Event};
 use futures::{StreamExt, stream::FuturesUnordered};
 use nuvio_addons::AddonClient;
 use nuvio_storage::Database;
-use std::{future::Future, sync::Arc};
+use std::{
+    collections::HashSet,
+    future::Future,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 /// Why an addon that did not follow the user keeps its old manifest.
 const ASKS: &str = "This addon now asks to follow what you watch. Remove it and add it again to agree.";
+
+/// The addons whose manifest could not be read the last time.
+pub(super) type Failed = Arc<Mutex<HashSet<String>>>;
+
+/// What the addons that are on can be asked for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Installed {
+    /// None is on.
+    #[default]
+    Nothing,
+    /// No manifest is here yet (`hasPendingEnabledManifests`).
+    Reading,
+    /// No manifest is here, and one could not be read (`firstEnabledManifestError`).
+    Unreachable,
+    Ready,
+}
 
 /// Returns whether the stored manifest is another one now. An addon that is gone stays gone.
 async fn read(db: &Database, client: &AddonClient, owner: i32, address: &str, force: bool) -> Result<bool> {
@@ -46,10 +66,21 @@ impl Data {
     ) -> impl Future<Output = ()> + Send + 'static + use<> {
         let (db, client, owner) = (self.db.clone(), self.client.clone(), self.addon_profile);
         let screens = Arc::downgrade(&self.tracking);
+        let failed = self.unread.clone();
+        fn known(failed: &Failed) -> std::sync::MutexGuard<'_, HashSet<String>> {
+            failed.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+        known(&failed).retain(|address| !addresses.contains(address));
         async move {
             let ask = |address: &String| {
-                let (db, client, address) = (&db, &client, address.clone());
-                async move { read(db, client, owner, &address, false).await }
+                let (db, client, failed, address) = (&db, &client, &failed, address.clone());
+                async move {
+                    let done = read(db, client, owner, &address, false).await;
+                    if done.is_err() {
+                        known(failed).insert(address);
+                    }
+                    done
+                }
             };
             let mut asked: FuturesUnordered<_> = addresses.iter().map(ask).collect();
             while let Some(done) = asked.next().await {
@@ -61,10 +92,28 @@ impl Data {
                     })),
                     (Ok(false), _) => {}
                     // The reason can name the address, and that can hold a key.
-                    (Err(_), _) => log::warn!("the manifest of an addon could not be read"),
+                    (Err(_), Some(screens)) => {
+                        log::warn!("the manifest of an addon could not be read");
+                        screens.tell(Event::Unreachable);
+                    }
                 }
             }
         }
+    }
+
+    pub(crate) fn installed_addons(&self) -> Result<Installed> {
+        let mut addons = self.addon_list()?;
+        addons.retain(|addon| addon.enabled);
+        let failed = self.unread.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(if addons.is_empty() {
+            Installed::Nothing
+        } else if addons.iter().any(|addon| addon.manifest.is_some()) {
+            Installed::Ready
+        } else if addons.iter().all(|addon| failed.contains(&addon.manifest_url)) {
+            Installed::Unreachable
+        } else {
+            Installed::Reading
+        })
     }
 
     /// `AddonRepository.initialize`: what the addons in use can do now. Until each answers, its
@@ -75,5 +124,36 @@ impl Data {
             .filter(|addon| addon.enabled)
             .map(|addon| addon.manifest_url);
         self.read_manifests(addresses.collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nuvio_storage::StoredAddon;
+
+    #[tokio::test]
+    async fn an_addon_that_does_not_answer_is_not_the_same_as_none() {
+        let db = Arc::new(Database::open_in_memory().unwrap());
+        let data = Data::new(db, 1, 1).unwrap();
+        assert_eq!(data.installed_addons(), Ok(Installed::Nothing));
+        let address = "http://127.0.0.1:9/manifest.json";
+        let mut addon = StoredAddon {
+            manifest_url: address.into(),
+            user_set_name: None,
+            enabled: true,
+            manifest: None,
+        };
+        data.db.save_addons(1, std::slice::from_ref(&addon)).unwrap();
+        assert_eq!(data.installed_addons(), Ok(Installed::Reading));
+        data.read_all_manifests().await;
+        assert_eq!(data.installed_addons(), Ok(Installed::Unreachable));
+        // Asked again, it may answer.
+        let again = data.read_all_manifests();
+        assert_eq!(data.installed_addons(), Ok(Installed::Reading));
+        drop(again);
+        addon.enabled = false;
+        data.db.save_addons(1, &[addon]).unwrap();
+        assert_eq!(data.installed_addons(), Ok(Installed::Nothing));
     }
 }

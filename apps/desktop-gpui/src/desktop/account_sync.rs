@@ -2,13 +2,17 @@
 //! and what it brings appears on the page that is open. The other pages read their data again
 //! when they are opened.
 use super::*;
-use futures::future::join_all;
+use crate::services::addon_manifests::Installed;
+use futures::future::{Either, join_all, select};
 use nuvio_storage::Database;
 use services::{
     sync::{Pulled, Sync},
     tracking::Event,
 };
-use std::sync::{Mutex, PoisonError, Weak};
+use std::{
+    pin::pin,
+    sync::{Mutex, PoisonError, Weak},
+};
 
 /// How long the last changes may take to leave when a profile or the app is closed.
 const LAST_SEND: Duration = Duration::from_secs(3);
@@ -45,6 +49,14 @@ impl Desktop {
             before_exit(last);
         }
     }
+}
+
+/// What is about one moment: it is shown in the order it comes and never waits for the rest to settle.
+fn told_at_once(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Step(_) | Event::Speech | Event::Rewatch(_) | Event::Attempt | Event::Tuning | Event::Toast(_)
+    )
 }
 
 impl Player {
@@ -88,7 +100,10 @@ impl Player {
             return;
         };
         self.follow_torrents(cx);
-        let guest = self.cloud().is_none();
+        // The sync ends at once for somebody who goes on without an account.
+        let guest = self
+            .cloud()
+            .is_none_or(|accounts| !accounts.has_registered_session());
         let opening = Arc::downgrade(&data.db);
         let mut events = data.tracking_events();
         rt().spawn(async move {
@@ -103,59 +118,33 @@ impl Player {
         });
         cx.spawn(async move |this, cx| {
             while let Some(event) = events.recv().await {
-                if let Event::Step(step) = event {
-                    let _ = this.update(cx, |v, cx| {
-                        if let Some(a) = v.desktop.as_mut() {
-                            a.stream_page.step = step;
-                            cx.notify();
-                        }
-                    });
-                    continue;
-                }
-                if event == Event::Speech {
-                    let _ = this.update(cx, |v, cx| {
-                        v.show_speech_model();
-                        cx.notify();
-                    });
-                    continue;
-                }
-                if let Event::Rewatch(open) = event {
-                    let _ = this.update(cx, |v, cx| v.ask_rewatch(open, cx));
-                    continue;
-                }
-                if let Event::Attempt | Event::Tuning = event {
-                    let _ = this.update(cx, |v, cx| {
-                        if let Some(a) = v.desktop.as_mut() {
-                            let usenet = a.data.as_ref().map(|data| &data.engines.usenet);
-                            let said = usenet.and_then(|usenet| usenet.attempt());
-                            match said.filter(|_| event == Event::Attempt) {
-                                Some(said) if v.commands.is_some() => v.toast(said, None, cx),
-                                Some(said) => a.notify(said),
-                                None => {}
+                let mut news = Vec::new();
+                let mut settled = None;
+                let mut next = Some(event);
+                loop {
+                    match next.take() {
+                        Some(event) if told_at_once(&event) => {
+                            let told = this.update(cx, |v, cx| v.told(&opening, event, cx));
+                            if !told.unwrap_or(false) {
+                                return;
                             }
-                            cx.notify();
                         }
-                    });
-                    continue;
-                }
-                if let Event::Toast(key) = event {
-                    let _ = this.update(cx, |v, cx| {
-                        let text = crate::locale::resource(cx, key, "").to_owned();
-                        if let Some(a) = v.desktop.as_mut() {
-                            a.notify(text);
-                            cx.notify();
+                        Some(event) => {
+                            news.push(event);
+                            settled.get_or_insert_with(|| cx.background_executor().timer(SETTLE));
                         }
-                    });
-                    continue;
+                        None => {}
+                    }
+                    let Some(rest) = settled.as_mut() else { break };
+                    match select(pin!(events.recv()), rest).await {
+                        Either::Left((Some(event), _)) => next = Some(event),
+                        Either::Left((None, _)) | Either::Right(_) => break,
+                    }
                 }
-                cx.background_executor().timer(SETTLE).await;
-                let mut news = vec![event];
-                while let Ok(more) = events.try_recv() {
-                    news.push(more);
-                }
-                if !this
-                    .update(cx, |v, cx| v.tracked(&opening, &news, cx))
-                    .unwrap_or(false)
+                if !news.is_empty()
+                    && !this
+                        .update(cx, |v, cx| v.tracked(&opening, &news, cx))
+                        .unwrap_or(false)
                 {
                     return;
                 }
@@ -200,11 +189,51 @@ impl Player {
         }
     }
 
+    /// Shows what a service asks or says. Returns whether the profile it is about is still the open one.
+    fn told(&mut self, opening: &Weak<Database>, event: Event, cx: &mut Context<Self>) -> bool {
+        let playing = self.commands.is_some();
+        let Some(a) = self.desktop.as_mut() else {
+            return false;
+        };
+        let Some(data) = a
+            .data
+            .as_ref()
+            .filter(|data| Weak::ptr_eq(&Arc::downgrade(&data.db), opening))
+        else {
+            return false;
+        };
+        match event {
+            Event::Step(step) => a.stream_page.step = step,
+            Event::Speech => self.show_speech_model(),
+            Event::Rewatch(open) => self.ask_rewatch(open, cx),
+            Event::Attempt => {
+                let said = data.engines.usenet.attempt();
+                match said {
+                    Some(said) if playing => self.toast(said, None, cx),
+                    Some(said) => a.notify(said),
+                    None => {}
+                }
+            }
+            Event::Toast(key) => {
+                let text = crate::locale::resource(cx, key, "").to_owned();
+                a.notify(text);
+            }
+            _ => {}
+        }
+        cx.notify();
+        true
+    }
+
     fn tracked(&mut self, opening: &Weak<Database>, news: &[Event], cx: &mut Context<Self>) -> bool {
         let mut changed = Pulled::default();
         for event in news {
             match event {
                 Event::Changed(more) => changed = changed.and(*more),
+                Event::Unreachable => {
+                    let data = self.desktop.as_ref().and_then(|a| a.data.as_ref());
+                    changed.addons |=
+                        data.is_some_and(|data| data.installed_addons() == Ok(Installed::Unreachable));
+                }
                 Event::Accounts
                 | Event::Attempt
                 | Event::Plugins
@@ -221,9 +250,16 @@ impl Player {
             }
         }
         if changed.library
-            && let Some(data) = self.desktop.as_ref().and_then(|a| a.data.as_ref())
+            && let Some(data) = self.desktop.as_ref().and_then(|a| a.data.clone())
         {
-            data.show_saved_posters();
+            // A library can have thousands of titles.
+            let shown = rt().spawn_blocking(move || data.show_saved_posters());
+            cx.spawn(async move |this, cx| {
+                if shown.await.is_ok() {
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                }
+            })
+            .detach();
         }
         let open = self.synced(opening, changed, cx);
         if open {
@@ -284,6 +320,10 @@ impl Player {
         else {
             return false;
         };
+        if news == Pulled::default() {
+            cx.notify();
+            return true;
+        }
         if !news.settings {
             self.show_synced(news, cx);
             return true;

@@ -276,6 +276,7 @@ const ENTRIES: &[(Place, &str, &str, &str)] = &[
     (HomeLayout, "compose_settings_page_homescreen", "settings_content_discovery_homescreen_description", ""),
     (MetaScreen, "compose_settings_page_meta_screen", "settings_content_discovery_meta_screen_description", ""),
     (Catalogs, "compose_settings_page_catalogs", "settings_content_discovery_catalogs_description", "settings_content_discovery_section_home"),
+    (Catalogs, "settings_homescreen_follow_addons_order", "settings_homescreen_follow_addons_order_description", "settings_content_discovery_section_home"),
     (Collections, "collections_header", "settings_content_discovery_collections_description", "settings_appearance_section_home"),
     (Streams, "settings_stream_addon_logo_title", "settings_stream_addon_logo_description", "settings_stream_display_section"),
     (Streams, "settings_stream_size_badges_title", "settings_stream_size_badges_description", "settings_stream_badges_section"),

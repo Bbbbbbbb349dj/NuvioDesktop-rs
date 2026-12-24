@@ -15,6 +15,13 @@ impl Player {
         Arc::new(serde_json::from_value(fields.into()).unwrap_or_default())
     }
 
+    /// The first one there is, when the video has none of its own that could be turned on.
+    pub(crate) fn first_subtitle(&self) -> Option<SubtitleOption> {
+        let none = self.output.playback.subtitle_tracks.is_empty();
+        none.then(|| self.subtitle_panel().options.first().cloned())
+            .flatten()
+    }
+
     /// The tracks inside the video are chosen by their place, the add-ons' by their place in the list.
     pub(crate) fn choose_subtitle(&mut self, option: &SubtitleOption) {
         self.send(match (option.kind.as_str(), usize::try_from(option.index)) {

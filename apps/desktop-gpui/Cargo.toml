@@ -50,6 +50,7 @@ uuid = {version = "1", features = ["v4"]}
 # What the scaled window (`ui_scale.rs`) hands on; the versions GPUI itself uses.
 raw-window-handle = "0.6"
 smallvec = "1"
+unicode-segmentation = "1"
 
 # `video_surface.rs`, and what `crates/nuvio-platform/src/sleep.rs` uses.
 [target.'cfg(windows)'.dependencies]

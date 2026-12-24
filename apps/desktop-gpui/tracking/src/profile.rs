@@ -174,7 +174,7 @@ impl Profile {
             .state::<crate::cloud::CloudSync>()
             .library_answered(&self.app);
     }
-    pub(crate) fn has_read_history(&self) -> bool {
+    pub fn has_read_history(&self) -> bool {
         self.history_read.load(Ordering::Relaxed)
     }
     /// The account brought other titles, progress or marks.

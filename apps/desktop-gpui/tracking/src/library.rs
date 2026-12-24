@@ -84,16 +84,21 @@ fn tell_addons(app: &AppHandle, kind: &str, id: &str, saved: bool) {
     addon_events::dispatch_library(app, kind, id, action);
 }
 
-/// `toggleSaved` on the service that keeps the library.
+/// `toggleSaved` on the service that keeps the library, unless it is like that already: a second
+/// click before the first is through does not take it back.
 async fn toggle(
     app: &AppHandle,
     api: &Arc<ApiState>,
     provider: TrackingProviderId,
     item: &LibraryItem,
+    wanted: bool,
     confirmed: &[String],
 ) -> Result<Vec<MembershipResolution>, String> {
     let kept = confirmed.iter().any(|name| name == provider.storage_id());
     let before = kept_by(app, api, provider, &item.id, &item.kind);
+    if before == wanted {
+        return Ok(Vec::new());
+    }
     let rewrites = match provider {
         TrackingProviderId::Trakt => {
             let trakt = app.state::<TraktLibrary>();
@@ -204,7 +209,7 @@ impl Profile {
             if is_server_item_id(Some(&item.id)) {
                 return Err(LIBRARY_SERVER_TITLE_UNSUPPORTED.into());
             }
-            let rewrites = toggle(app, api, provider, &item, confirmed).await?;
+            let rewrites = toggle(app, api, provider, &item, true, confirmed).await?;
             return Ok(Saved { rewrites, status: None });
         }
         let mut status = None;
@@ -257,7 +262,9 @@ impl Profile {
             imdb_id: id.starts_with("tt").then(|| id.into()),
             ..LibraryItem::default()
         });
-        toggle(app, api, provider, &item, confirmed).await.map(drop)
+        toggle(app, api, provider, &item, false, confirmed)
+            .await
+            .map(drop)
     }
 
     /// Every list a title can be in: Nuvio's statuses, then those of the connected services.

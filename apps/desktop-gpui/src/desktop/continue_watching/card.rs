@@ -467,7 +467,7 @@ impl Face {
 }
 
 /// The width and height of a card on a page of this width.
-pub(super) fn size(a: &Desktop, page: f32) -> (f32, f32) {
+pub(in crate::desktop) fn size(a: &Desktop, page: f32) -> (f32, f32) {
     let rows = &a.home.continue_rows;
     let poster = poster_width(a);
     match rows.prefs.style {
@@ -603,7 +603,7 @@ pub(super) fn card(
     let source = key.clone();
     let picture = art.map(str::to_owned);
     let card = div()
-        .id(("continue-card", group * 64 + index))
+        .id(("continue-card", index * 2 + group))
         .role(Role::Button)
         .aria_label(format!("{} · {}", item.title, text::subtitle(item, cx)))
         .w_full()

@@ -144,6 +144,21 @@ struct Area {
     view: Rect,
 }
 
+/// Where a list is on screen, which tells it from the others.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct List(Rect);
+impl List {
+    /// How much of its content it shows.
+    pub(super) fn shows(&self, row: bool) -> f32 {
+        let List(view) = self;
+        if row {
+            view.right - view.left
+        } else {
+            view.bottom - view.top
+        }
+    }
+}
+
 struct Glide {
     pane: Pane,
     from: f32,
@@ -560,18 +575,17 @@ impl State {
 }
 
 impl Spatial {
-    /// How tall the list is that the wheel moves with the pointer there.
-    pub(super) fn height_under(&self, at: gpui::Point<gpui::Pixels>) -> Option<f32> {
+    /// The list that the wheel moves with the pointer there: a row, or what goes up and down.
+    pub(super) fn list_under(&self, at: gpui::Point<gpui::Pixels>, row: bool) -> Option<List> {
         let (x, y) = (f32::from(at.x), f32::from(at.y));
         let state = self.0.borrow();
         let (_, areas) = state.open();
         areas
             .iter()
-            .filter(|area| !area.pane.is_row())
-            .map(|area| area.view)
-            .filter(|view| (view.left..view.right).contains(&x) && (view.top..view.bottom).contains(&y))
-            .map(|view| view.bottom - view.top)
-            .min_by(f32::total_cmp)
+            .filter(|area| area.pane.is_row() == row)
+            .map(|area| List(area.view))
+            .filter(|List(view)| (view.left..view.right).contains(&x) && (view.top..view.bottom).contains(&y))
+            .min_by(|a, b| a.shows(row).total_cmp(&b.shows(row)))
     }
 
     /// A rounded frame just inside its parent while the target has the keyboard's focus

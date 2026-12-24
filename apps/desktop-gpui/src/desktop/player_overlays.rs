@@ -87,7 +87,7 @@ impl Player {
             .data
             .as_ref()
             .and_then(|data| data.images.as_ref())
-            .zip(playing.meta.logo.as_ref())
+            .zip(playing.app.artwork.logo_url(playing.meta.logo.as_ref(), 640))
             .map(|(cache, url)| {
                 let (wide, tall) = if floating {
                     ((width * 0.5).min(160.), 36.)

@@ -62,6 +62,8 @@ pub(super) struct Episodes {
 pub(super) struct Sources {
     video: String,
     pub(super) from_episodes: bool,
+    /// The episodes that it was opened from, as they were.
+    before: Option<Episodes>,
     filter: Option<String>,
     state: Option<State>,
     failure: Option<String>,
@@ -90,16 +92,12 @@ impl Sources {
     }
 }
 
-/// The episodes of a season, in order. The first one also has those without a season.
+/// The episodes of a season, in order.
 fn episodes_of(meta: &MetaDetails, season: Option<i32>) -> Vec<&MetaVideo> {
-    let Some(season) = season else {
-        return meta.videos.iter().collect();
-    };
-    let mut episodes = meta.episodes_of(season);
-    if meta.seasons().first() == Some(&season) {
-        episodes.extend(meta.videos.iter().filter(|video| video.season.is_none()));
+    match season {
+        Some(season) => meta.episodes_of(season),
+        None => meta.videos.iter().collect(),
     }
-    episodes
 }
 
 fn season_label(season: i32, cx: &gpui::App) -> String {
@@ -156,7 +154,7 @@ impl Player {
             .videos
             .iter()
             .find(|episode| episode.id == current)
-            .and_then(|episode| episode.season)
+            .and_then(MetaVideo::shown_season)
             .or_else(|| meta.seasons().first().copied());
         let watched = self
             .app()
@@ -270,6 +268,10 @@ impl Player {
                 let state = arranger.with_outcomes(&search.borrow_and_update());
                 let shown = update(cx, &|sources| {
                     sources.state = Some(state.clone());
+                    let there = |filter: &String| state.groups.iter().any(|group| group.id == *filter);
+                    if state.complete && !sources.filter.as_ref().is_none_or(there) {
+                        sources.filter = None;
+                    }
                     let count = sources.shown().len();
                     sources.rows.update(count);
                 });
@@ -278,10 +280,17 @@ impl Player {
                 }
             }
         });
+        // Reload keeps the chosen provider, and Back returns to the season that was open.
+        let (filter, before) = match self.app().playback_navigation.panel.take() {
+            Some(Drawer::Episodes(episodes)) => (None, Some(episodes)),
+            Some(Drawer::Sources(sources)) if sources.video == video => (sources.filter, sources.before),
+            _ => (None, None),
+        };
         self.open_drawer(Drawer::Sources(Sources {
             video,
             from_episodes,
-            filter: None,
+            before,
+            filter,
             state: None,
             failure: None,
             rows: Rows::new(0),
@@ -759,7 +768,15 @@ impl Player {
                 text("action_back", "Back"),
                 cx,
                 |v, cx| {
-                    v.show_playback_episodes();
+                    let panel = &mut v.app().playback_navigation.panel;
+                    let before = match panel {
+                        Some(Drawer::Sources(sources)) => sources.before.take(),
+                        _ => None,
+                    };
+                    match before {
+                        Some(before) => *panel = Some(Drawer::Episodes(before)),
+                        None => v.show_playback_episodes(),
+                    }
                     cx.notify()
                 },
             )
@@ -1175,7 +1192,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_season_lists_its_episodes_in_order_and_the_first_one_the_loose_ones() {
+    fn a_season_lists_its_episodes_in_order_and_specials_those_without_one() {
         let video = |id: &str, season, episode| MetaVideo {
             id: id.into(),
             season,
@@ -1186,7 +1203,8 @@ mod tests {
             videos: vec![
                 video("s2", Some(2), Some(1)),
                 video("s1e2", Some(1), Some(2)),
-                video("loose", None, None),
+                video("trailer", None, None),
+                video("special", None, Some(3)),
                 video("s1e1", Some(1), Some(1)),
             ],
             ..Default::default()
@@ -1197,8 +1215,10 @@ mod tests {
                 .map(|video| video.id.as_str())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids(Some(1)), ["s1e1", "s1e2", "loose"]);
+        assert_eq!(ids(Some(1)), ["s1e1", "s1e2"]);
         assert_eq!(ids(Some(2)), ["s2"]);
-        assert_eq!(ids(None).len(), 4);
+        assert_eq!(ids(Some(0)), ["special"]);
+        assert_eq!(meta.seasons(), [1, 2, 0]);
+        assert_eq!(ids(None).len(), 5);
     }
 }

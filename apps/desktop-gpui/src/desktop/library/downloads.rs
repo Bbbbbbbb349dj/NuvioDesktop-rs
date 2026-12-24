@@ -334,10 +334,16 @@ impl Player {
                 futures::future::join_all(writes).await;
                 let (path, session) = open.playback(&id)?;
                 let cfg = download_config(&path, &downloads::folder()?, d.resume(&session)?)?;
-                Ready::new(d, session, cfg)
+                if let Some(opened) = d.download_outside(&cfg, &session).await {
+                    return Ok(Err(opened));
+                }
+                Ready::new(d, session, cfg).map(Ok)
             },
             cx,
-            Self::play_ready,
+            |v, ready, cx| match ready {
+                Ok(ready) => v.play_ready(ready, cx),
+                Err(opened) => v.opened_outside(opened, None, cx),
+            },
         );
     }
 

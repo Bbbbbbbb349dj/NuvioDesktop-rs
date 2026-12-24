@@ -24,7 +24,7 @@ pub(crate) struct Shortcuts {
     toasts: usize,
     space: bool,
     tap: Option<Task<()>>,
-    seek: Option<SeekRun>,
+    pub(crate) seek: Option<SeekRun>,
     volume: Option<(f64, Instant)>,
     speed: Option<(f64, Instant)>,
 }
@@ -33,7 +33,7 @@ struct Toast {
     icon: Option<&'static str>,
     _hide: Task<()>,
 }
-struct SeekRun {
+pub(crate) struct SeekRun {
     forward: bool,
     total_ms: i64,
     target_ms: i64,
@@ -296,7 +296,11 @@ impl Player {
         let party = self.party_synced().then(|| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(PARTY_SEEK).await;
-                let _ = this.update(cx, |v, _| v.send(Command::SeekTo(target_ms)));
+                let _ = this.update(cx, |v, _| {
+                    let run = v.shortcuts.seek.take();
+                    v.send(Command::SeekTo(target_ms));
+                    v.shortcuts.seek = run;
+                });
             })
         });
         if party.is_none() {
@@ -474,7 +478,10 @@ impl Player {
             }
             "n" if mods.shift => self.play_next_episode(cx),
             "b" => self.send(Command::StepAudio(true)),
-            "v" => self.send(Command::ToggleSubtitleVisibility),
+            "v" => match self.first_subtitle() {
+                Some(first) => self.choose_subtitle(&first),
+                None => self.send(Command::ToggleSubtitleVisibility),
+            },
             "g" | "h" => self.send(Command::SubtitleDelayBy(if key == "g" { -100 } else { 100 })),
             "m" => self.mute(cx),
             "p" => self.toggle_pip(window, cx),

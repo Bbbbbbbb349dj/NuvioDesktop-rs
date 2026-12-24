@@ -1,5 +1,6 @@
 //! Viewport-driven artwork. Only visible rectangles request data; fetch and decode never run
-//! on the GPUI thread. A profile owns the resulting atlas entries; failures are cached too.
+//! on the GPUI thread. A profile owns the resulting atlas entries. A failure is kept too, and asked for
+//! again after a while.
 use super::{backdrop::Piece, exact, rt};
 use gpui::{
     App, Bounds, Canvas, DevicePixels, ObjectFit, Pixels, Point, RenderImage, Size, Window, canvas, point,
@@ -31,8 +32,13 @@ const WIDE: usize = 2;
 /// picture about 1,400 dp wide, which is `blurRadius = 56.dp` as Skia counts it.
 const GLASS_EDGE: u32 = 256;
 const GLASS_BLUR: f32 = 6.;
-/// How large a picture as wide as the window is at most.
+/// How large a picture as wide as the window is, in a window that is not wider than that. In a wider
+/// one it is as large as the window needs it, up to `WIDEST`, but not larger than it came.
 const WIDE_EDGE: u32 = 1920;
+const WIDEST: u32 = 3840;
+/// How large the picture of a card is where the usual ones are too small for it
+/// (`NuvioImageSize.Card`).
+const CARD_EDGE: u32 = 640;
 /// How many pictures are on their way at a time, which is mostly waiting for servers.
 const PENDING: usize = 16;
 /// How many are decoded at a time, which takes a processor core and the whole picture's memory.
@@ -74,6 +80,15 @@ struct Entry {
     dominant_rgb: Option<u32>,
     /// The file of a picture that moves.
     moving: Option<Arc<[u8]>>,
+    /// When one that failed is asked for again if it is still drawn, and how often it failed.
+    again: Option<(Instant, u32)>,
+    /// The room it was made for, when it came larger than that.
+    room: Option<u32>,
+}
+/// A server that was away may be back soon. An address without a picture is seldom asked again.
+fn after_failure(times: u32) -> (Instant, u32) {
+    let wait = Duration::from_secs(15) * 4_u32.pow(times.min(4));
+    (Instant::now() + wait, times + 1)
 }
 #[derive(Default)]
 struct State {
@@ -81,6 +96,10 @@ struct State {
     pending: HashSet<Key>,
     bytes: usize,
     frame: u64,
+    /// The window, and the longest sides of a poster and of a card of Continue Watching, in pixels of
+    /// the screen.
+    window: u32,
+    cards: [u32; 2],
     players: Vec<(Key, moving::Player)>,
     /// When the next frame of one of them is due.
     alarm: Option<Instant>,
@@ -171,10 +190,39 @@ impl State {
         gone.into_iter().filter_map(|old| old.image).collect()
     }
 }
+impl State {
+    /// The edge of the square that such a picture is made for now.
+    fn room(&self, edge: u32) -> u32 {
+        match edge {
+            WIDE_EDGE => match self.window {
+                0..=WIDE_EDGE => WIDE_EDGE,
+                1921..=2560 => 2560,
+                _ => WIDEST,
+            },
+            384 if self.cards[0] > edge => CARD_EDGE,
+            512 if self.cards[1] > edge => CARD_EDGE,
+            _ => edge,
+        }
+    }
+}
 impl Artwork {
-    /// A frame begins, which draws all that is on screen again.
-    pub(super) fn begin(&self) {
-        self.0.borrow_mut().frame += 1;
+    /// A frame begins, which draws all that is on screen again. `cards` are the longest sides of a
+    /// poster and of a card of Continue Watching.
+    pub(super) fn begin(&self, cards: [f32; 2], window: &Window) {
+        let scale = window.scale_factor();
+        let mut state = self.0.borrow_mut();
+        state.frame += 1;
+        state.window = (f32::from(window.viewport_size().width) * scale).round() as u32;
+        state.cards = cards.map(|side| (side * scale).round() as u32);
+    }
+    /// The connection is back: what failed is asked for as soon as it is drawn.
+    pub(super) fn try_again(&self) {
+        let now = Instant::now();
+        for entry in &mut self.0.borrow_mut().ready {
+            if let Some((again, _)) = &mut entry.again {
+                *again = now;
+            }
+        }
     }
     /// The same pictures, of which the ones that can move do.
     pub(super) fn playing(&self, plays: Plays) -> Self {
@@ -311,6 +359,10 @@ impl Artwork {
             .find(|e| !e.key.2 && e.key.1 == edge && e.key.0 == url)
             .map(|e| e.image.is_some())
     }
+    /// The address of a logo, unless it is known that it cannot be shown: the name stands there then.
+    pub(super) fn logo_url<'a>(&self, url: Option<&'a String>, edge: u32) -> Option<&'a String> {
+        url.filter(|url| !url.trim().is_empty() && self.variant_outcome(url, edge) != Some(false))
+    }
     /// Details uses an artwork swatch computed by the same guarded image
     /// decode that paints its backdrop. Reading it cannot start a second request.
     pub(super) fn detail_swatch(&self, url: &str) -> Option<u32> {
@@ -348,16 +400,26 @@ impl Artwork {
     }
     fn look_for(&self, key: Key, logo: bool, cache: &ImageCache, cx: &mut App) -> Option<Arc<RenderImage>> {
         let mut state = self.0.borrow_mut();
+        let mut still = None;
         if let Some(i) = state.ready.iter().position(|e| e.key == key) {
             let mut entry = state.ready.remove(i)?;
             entry.frame = state.frame;
             let image = entry.image.clone();
+            let again = entry.again.is_some_and(|(again, _)| again <= Instant::now());
+            // The window is wider than it was, or on a finer screen.
+            let small = !key.2 && entry.room.is_some_and(|room| room < state.room(key.1));
             state.ready.push_back(entry);
-            return image;
+            if !again && !small {
+                return image;
+            }
+            if small {
+                still = image;
+            }
         }
         if state.pending.len() >= PENDING && !logo || !state.pending.insert(key.clone()) {
-            return None;
+            return still;
         }
+        let room = if key.2 { key.1 } else { state.room(key.1) };
         let cache = cache.clone();
         let weak = Rc::downgrade(&self.0);
         let jobkey = key.clone();
@@ -365,7 +427,7 @@ impl Artwork {
             let file = cache.get(&jobkey.0).await.ok()?;
             let turns = if logo { &LOGOS } else { &DECODERS };
             let _turn = turns.acquire().await.ok()?;
-            tokio::task::spawn_blocking(move || decode(file.bytes, jobkey.1, jobkey.2))
+            tokio::task::spawn_blocking(move || decode(file.bytes, jobkey.1, room, jobkey.2))
                 .await
                 .ok()
                 .flatten()
@@ -378,6 +440,38 @@ impl Artwork {
                 if !s.pending.remove(&key) {
                     return;
                 }
+                let known = s.ready.iter().position(|entry| entry.key == key);
+                if decoded.is_none()
+                    && let Some(old) = known.and_then(|at| s.ready.get_mut(at))
+                    && old.image.is_some()
+                {
+                    // It stays as it was.
+                    old.room = None;
+                    return;
+                }
+                let before = known.and_then(|at| s.ready.remove(at));
+                s.bytes = s.bytes.saturating_sub(before.as_ref().map_or(0, |old| old.bytes));
+                let failures = before.as_ref().and_then(|old| old.again);
+                let failures = failures.map_or(0, |(_, times)| times);
+                if decoded.is_none() && failures > 0 {
+                    // Nothing on screen is different.
+                    let frame = s.frame;
+                    return s.ready.push_back(Entry {
+                        key,
+                        frame,
+                        image: None,
+                        bytes: 0,
+                        dominant_rgb: None,
+                        moving: None,
+                        again: Some(after_failure(failures)),
+                        room: None,
+                    });
+                }
+                if let Some(old) = before.and_then(|old| old.image) {
+                    cx.drop_image(old, None);
+                }
+                let larger = decoded.as_ref().is_some_and(|d| d.larger);
+                let again = decoded.is_none().then(|| after_failure(0));
                 let bytes = decoded.as_ref().map_or(0, |d| d.bytes);
                 let dominant_rgb = decoded.as_ref().and_then(|d| d.dominant_rgb);
                 let moving = decoded.as_ref().and_then(|d| d.moving.clone());
@@ -393,6 +487,8 @@ impl Artwork {
                     bytes,
                     dominant_rgb,
                     moving,
+                    again,
+                    room: larger.then_some(room),
                 });
                 cx.refresh_windows();
             });
@@ -714,6 +810,8 @@ fn drawable(mut picture: image::RgbaImage) -> Arc<RenderImage> {
 }
 struct Decoded {
     bytes: usize,
+    /// It came larger than it was made.
+    larger: bool,
     moving: Option<Arc<[u8]>>,
     image: Arc<RenderImage>,
     dominant_rgb: Option<u32>,
@@ -727,7 +825,8 @@ fn detail_swatch(image: &impl image::GenericImageView<Pixel = image::Rgba<u8>>) 
     let dominant = nuvio_core::palette::dominant_color_of(color, image.width(), image.height());
     dominant.map(|color| color & 0x00ff_ffff)
 }
-fn decode(bytes: Vec<u8>, edge: u32, blur: bool) -> Option<Decoded> {
+/// `edge` is what the picture is for, and `room` how large it may be.
+fn decode(bytes: Vec<u8>, edge: u32, room: u32, blur: bool) -> Option<Decoded> {
     if bytes.len() > 24 * 1024 * 1024 {
         return None;
     }
@@ -742,7 +841,13 @@ fn decode(bytes: Vec<u8>, edge: u32, blur: bool) -> Option<Decoded> {
     reader.limits(limits);
     let original = reader.decode().ok()?;
     let from = (original.width(), original.height());
-    let to = scale::fit(from, room_of(edge));
+    let mut to = scale::fit(from, room_of(room));
+    if edge == WIDE_EDGE && to.0 > from.0 {
+        // More pixels than it came with only help up to the usual size.
+        let usual = scale::fit(from, room_of(WIDE_EDGE));
+        to = if usual.0 > from.0 { usual } else { from };
+    }
+    let larger = !blur && from.0 > to.0;
     // The color is that of the picture as it came, unless it is larger than it is needed.
     let counts = edge == WIDE_EDGE && !blur;
     let own = (counts && to.0 >= from.0).then(|| detail_swatch(&original));
@@ -766,6 +871,7 @@ fn decode(bytes: Vec<u8>, edge: u32, blur: bool) -> Option<Decoded> {
     let bytes = image.as_raw().len() + moving.as_ref().map_or(0, |file| file.len());
     Some(Decoded {
         bytes,
+        larger,
         moving,
         image: drawable(image),
         dominant_rgb,
@@ -818,6 +924,8 @@ mod tests {
                 bytes: 1024,
                 dominant_rgb: None,
                 moving: None,
+                again: None,
+                room: None,
             });
         };
         for n in 0..MAX_ITEMS + 50 {
@@ -841,6 +949,8 @@ mod tests {
                 bytes: 16,
                 dominant_rgb: None,
                 moving: None,
+                again: None,
+                room: None,
             }
         };
         let mut state = State::default();
@@ -870,8 +980,8 @@ mod tests {
         });
         let mut bytes = Cursor::new(Vec::new());
         image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
-        let original = decode(bytes.get_ref().clone(), 64, false).unwrap();
-        let obscured = decode(bytes.into_inner(), 64, true).unwrap();
+        let original = decode(bytes.get_ref().clone(), 64, 64, false).unwrap();
+        let obscured = decode(bytes.into_inner(), 64, 64, true).unwrap();
         let index = (12 * 64 + 31) * 4;
         assert_eq!(original.image.as_bytes(0).unwrap()[index], 0);
         let obscured = obscured.image.as_bytes(0).unwrap();

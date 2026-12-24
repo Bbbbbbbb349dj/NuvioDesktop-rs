@@ -1,6 +1,7 @@
 use super::*;
-use crate::services::stream_policy::AutoPlay;
-use std::collections::VecDeque;
+use crate::services::{stream_policy::AutoPlay, usenet};
+use nuvio_core::stream_auto_play::next_episode::player_source_identity_key;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -10,6 +11,7 @@ pub(super) struct Run {
     attempt: u64,
     started: bool,
     rows: VecDeque<StreamItem>,
+    tried: Tried,
     meta: Arc<MetaDetails>,
     video: String,
     startup_seconds: u64,
@@ -25,6 +27,40 @@ pub(super) struct Run {
 impl Run {
     pub(super) fn opening(&self) -> bool {
         self.started
+    }
+}
+
+/// The sources that were opened. When one does not play, the same one under another name is no
+/// other source (`sourceFallbackTriedKeys`), nor is another file of its torrent.
+#[derive(Default)]
+struct Tried {
+    keys: HashSet<String>,
+    /// The addon and the torrent of the last one.
+    last: Option<(String, String)>,
+}
+impl Tried {
+    fn add(&mut self, row: &StreamItem) {
+        self.keys.extend(identity(row));
+        self.last = row
+            .p2p_info_hash()
+            .map(|hash| (row.addon_id.clone(), hash.to_owned()));
+    }
+    fn has(&self, row: &StreamItem) -> bool {
+        let torrent = self.last.as_ref().is_some_and(|(addon, hash)| {
+            *addon == row.addon_id
+                && row
+                    .p2p_info_hash()
+                    .is_some_and(|other| other.eq_ignore_ascii_case(hash))
+        });
+        torrent || identity(row).is_some_and(|key| self.keys.contains(&key))
+    }
+}
+
+fn identity(row: &StreamItem) -> Option<String> {
+    match &row.stream_type {
+        // A built-in release only says there which one it is.
+        Some(release) if usenet::Access::is_private_row(row) => Some(format!("nzb:{release}:")),
+        _ => player_source_identity_key(row),
     }
 }
 
@@ -57,6 +93,7 @@ impl Player {
             choosing: policy.is_some(),
             replaces: true,
             rows: kept.into_iter().collect(),
+            tried: Tried::default(),
             meta: meta.clone(),
             video: video.to_owned(),
             startup_seconds: policy.as_ref().map_or(15, AutoPlay::startup_seconds),
@@ -82,6 +119,7 @@ impl Player {
             choosing: false,
             replaces: false,
             rows: rows.into(),
+            tried: Tried::default(),
             meta: meta.clone(),
             video: video.to_owned(),
             startup_seconds,
@@ -168,6 +206,23 @@ impl Player {
         }
     }
 
+    pub(super) fn is_starting(&self, ticket: u64) -> bool {
+        let run = self.desktop.as_ref().and_then(|a| a.auto_stream.as_ref());
+        run.is_some_and(|run| run.ticket == ticket)
+    }
+
+    /// The matches as the search goes on, for when what was chosen does not play.
+    pub(super) fn add_matches(&mut self, rows: Vec<StreamItem>) {
+        let Some(a) = self.desktop.as_mut() else { return };
+        let (Some(data), Some(run)) = (&a.data, &mut a.auto_stream) else {
+            return;
+        };
+        run.rows = rows
+            .into_iter()
+            .filter(|row| !run.tried.has(row) && (data.can_play(row) || data.engines.needs_consent(row)))
+            .collect();
+    }
+
     pub(super) fn cancel_pending_auto_stream(&mut self, cx: &mut Context<Self>) {
         if self.app().auto_stream.take().is_some() {
             self.app().cancel();
@@ -200,7 +255,9 @@ impl Player {
             // A failed automatic startup must not write progress.
             let active = self.app().active.take();
             self.end_playback(cx);
-            drop(active);
+            if let Some(active) = active {
+                self.app().let_go(active);
+            }
         }
         if run.rows.is_empty() && run.choosing {
             run.started = false;
@@ -215,6 +272,9 @@ impl Player {
         };
         run.attempt += 1;
         run.started = true;
+        if !run.kept {
+            run.tried.add(&row);
+        }
         let (ticket, attempt) = (run.ticket, run.attempt);
         let limit = (run.fallbacks > 0 || run.kept).then_some(run.startup_seconds);
         let (meta, video) = (run.meta.clone(), run.video.clone());
@@ -232,16 +292,16 @@ impl Player {
                     .and_then(|a| a.auto_stream.as_ref())
                     .is_some_and(|run| run.ticket == ticket && run.attempt == attempt)
                 {
-                    v.fall_back_to_next_stream(cx);
+                    v.fall_back_to_next_stream(Some(seconds), cx);
                 }
             });
         })
         .detach();
     }
 
-    /// Playback failed or never started: another match, while the profile allows it. Otherwise the
-    /// player shows its own error.
-    fn fall_back_to_next_stream(&mut self, cx: &mut Context<Self>) {
+    /// Playback failed, or did not start within `late` seconds: another match, while the profile
+    /// allows it. Otherwise the player says why.
+    fn fall_back_to_next_stream(&mut self, late: Option<u64>, cx: &mut Context<Self>) {
         let Some(run) = self.app().auto_stream.as_mut() else {
             return;
         };
@@ -249,8 +309,17 @@ impl Player {
             self.attempt_auto_stream(None, cx);
             return;
         }
+        let tried = &run.tried;
+        run.rows.retain(|row| !tried.has(row));
         if run.fallbacks == 0 || run.rows.is_empty() {
+            // A source that is only slow goes on once no other may be tried.
+            let late = late.filter(|_| run.fallbacks > 0);
             self.clear_auto_stream();
+            if late.is_some() {
+                self.app().trouble.late = late;
+                self.forget_failed_link();
+                self.interact(cx);
+            }
             cx.notify();
             return;
         }
@@ -268,10 +337,40 @@ impl Player {
             return;
         }
         if self.output.error.is_some() {
-            self.fall_back_to_next_stream(cx);
+            self.fall_back_to_next_stream(None, cx);
         } else if self.output.picture().is_some() {
             self.clear_auto_stream();
             self.app().home.continue_resume = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_source_under_another_name_is_not_tried_again() {
+        let direct = |name: &str, url: &str| StreamItem {
+            name: Some(name.into()),
+            url: Some(url.into()),
+            ..StreamItem::default()
+        };
+        let mut tried = Tried::default();
+        tried.add(&direct("First", "http://127.0.0.1:9/a.mkv"));
+        assert!(tried.has(&direct("Renamed", "http://127.0.0.1:9/a.mkv")));
+        assert!(!tried.has(&direct("Other", "http://127.0.0.1:9/b.mkv")));
+        let torrent = |addon: &str, hash: &str, file| StreamItem {
+            addon_id: addon.into(),
+            info_hash: Some(hash.repeat(40)),
+            file_idx: Some(file),
+            ..StreamItem::default()
+        };
+        tried.add(&torrent("one", "a", 0));
+        // Another file of a torrent that does not play, but not another addon's word for it.
+        assert!(tried.has(&torrent("one", "A", 1)));
+        assert!(!tried.has(&torrent("two", "a", 1)));
+        assert!(tried.has(&torrent("two", "a", 0)));
+        assert!(tried.has(&direct("First", "http://127.0.0.1:9/a.mkv")));
     }
 }

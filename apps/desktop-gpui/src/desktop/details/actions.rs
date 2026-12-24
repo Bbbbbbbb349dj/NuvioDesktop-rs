@@ -114,11 +114,11 @@ fn play(m: &Arc<MetaDetails>, a: &Desktop, cx: &Context<Player>) -> Stateful<Div
     let Some(video) = a.details.target.clone() else {
         return button;
     };
-    let title = m.clone();
+    let (title, held) = (m.clone(), (m.clone(), video.clone()));
     let open = move |v: &mut Player, cx: &mut Context<Player>| {
         v.streams(title.clone(), video.clone(), cx);
     };
-    let (clicked, by_hand) = (open.clone(), open.clone());
+    let clicked = open.clone();
     let ring = palette.focus_ring.to_rgb_u32();
     let bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>> = Default::default();
     let button = button
@@ -132,10 +132,7 @@ fn play(m: &Arc<MetaDetails>, a: &Desktop, cx: &Context<Player>) -> Stateful<Div
         zoom_menu::opens(
             button,
             bounds,
-            move |v, _, cx| {
-                by_hand(v, cx);
-                v.cancel_pending_auto_stream(cx);
-            },
+            move |v, _, cx| v.streams_by_hand(held.0.clone(), held.1.clone(), cx),
             cx,
         )
     } else {

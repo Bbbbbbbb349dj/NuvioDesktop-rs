@@ -818,8 +818,7 @@ impl Player {
                 party: true,
             };
             v.app().home.continue_resume = Some(resume);
-            v.streams(meta, video, cx);
-            v.cancel_pending_auto_stream(cx);
+            v.streams_by_hand(meta, video, cx);
         });
     }
 }

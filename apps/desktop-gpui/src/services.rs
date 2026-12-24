@@ -1,7 +1,7 @@
 //! Native application adapter. Stores are the same SQLite databases as the Tauri client.
 //! No Tauri or renderer types; production never uses a test fixture or the Compose data folder.
 pub(crate) mod addon_config;
-mod addon_manifests;
+pub(crate) mod addon_manifests;
 pub(crate) mod backend;
 pub(crate) mod badge_packs;
 pub(crate) mod calendar;
@@ -321,6 +321,7 @@ pub struct Data {
     pub profile: i32,
     addon_profile: i32,
     plugin_profile: i32,
+    unread: addon_manifests::Failed,
     pub client: AddonClient,
     pub images: Option<nuvio_net::ImageCache>,
     poster_membership: Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
@@ -429,6 +430,7 @@ impl Data {
             profile,
             addon_profile,
             plugin_profile: profile,
+            unread: Default::default(),
             client: AddonClient::new(HttpClient::new(NetConfig::default()).map_err(err)?),
             debrid: debrid::Debrid::new().map_err(err)?,
             searches: Default::default(),
@@ -490,9 +492,17 @@ impl Data {
     pub fn catalogs(&self) -> Result<Vec<Catalog>> {
         Ok(self
             .addons()
-            .active_manifests()
+            .active_addons()
             .map_err(err)?
             .into_iter()
+            .filter_map(|addon| {
+                // The user may have given the addon a name.
+                let name = addon.display_title();
+                Some(AddonManifest {
+                    name,
+                    ..addon.manifest?
+                })
+            })
             .flat_map(|manifest| {
                 let manifest = Arc::new(manifest);
                 let entries = manifest.catalogs.clone().into_iter();

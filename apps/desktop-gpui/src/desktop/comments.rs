@@ -164,6 +164,11 @@ impl Player {
             sheet.revealed = false;
             sheet.focus.focus(window, cx);
             cx.notify();
+            // Reading on asks for more, as going along the row does.
+            if i + 3 >= c.rows.len() && c.more() {
+                let next = c.page + 1;
+                self.load_comments(next, cx);
+            }
         }
     }
 

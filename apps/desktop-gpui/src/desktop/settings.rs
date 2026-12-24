@@ -74,6 +74,8 @@ pub(super) struct Screen {
     values: Option<Values>,
     /// How many changes were made to them.
     changes: u64,
+    /// The same for the list of addons.
+    addon_changes: u64,
     /// The last change that is being saved. The next one waits for it.
     saving: Option<tokio::task::JoinHandle<()>>,
     /// A dialog waits for an answer from outside.

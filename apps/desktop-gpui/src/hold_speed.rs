@@ -1,5 +1,5 @@
 //! An ordinary primary-button long press on the actual video backdrop.
-use super::Player;
+use super::{Player, player::Command};
 use gpui::{Context, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Task, Window, px};
 use std::time::Duration;
 
@@ -12,6 +12,8 @@ pub(crate) struct HoldSpeed {
     keyboard: bool,
     timer: Option<Task<()>>,
     pub(crate) active: bool,
+    /// It only plays while it is held (`pausedBeforeSpeedBoosting`).
+    paused: bool,
     swallow_click: bool,
 }
 
@@ -24,11 +26,13 @@ impl HoldSpeed {
 
 impl Player {
     fn can_hold_speed(&self, window: &Window) -> bool {
+        let playback = &self.output.playback;
         self.interface.hold_speed_enabled
             && self.commands.is_some()
             && self.output.picture().is_some()
             && self.output.error.is_none()
-            && self.output.playback.is_playing()
+            && !playback.loading
+            && !playback.ended
             && self.main_window.window_id() == window.window_handle().window_id()
             && window.is_window_active()
             && self.pip.is_none()
@@ -91,6 +95,10 @@ impl Player {
                     && let Some(connection) = v.commands.as_ref()
                 {
                     connection.set_speed_hold(Some(target));
+                    v.hold_speed.paused = v.output.playback.paused;
+                    if v.hold_speed.paused {
+                        v.send(Command::SetPaused(false));
+                    }
                     v.hold_speed.active = true;
                     v.hold_speed.swallow_click = !keyboard;
                     v.linger(cx);
@@ -127,6 +135,9 @@ impl Player {
             && let Some(connection) = self.commands.as_ref()
         {
             connection.set_speed_hold(None);
+            if std::mem::take(&mut self.hold_speed.paused) {
+                self.dispatch(Command::SetPaused(true));
+            }
         }
     }
 

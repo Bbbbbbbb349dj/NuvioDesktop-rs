@@ -948,13 +948,14 @@ mod profiles {
         let server = MockServer::start().await;
         let accounts = accounts(&server);
         login(&server, &accounts, false).await;
+        let mut second = remote_profile(2, false, "b");
+        second["uses_primary_plugins"] = true.into();
         Mock::given(method("POST"))
             .and(path("/rest/v1/rpc/sync_pull_profiles"))
             .and(header("authorization", "Bearer test-access"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                remote_profile(2, false, "b"),
-                remote_profile(1, false, "a")
-            ])))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!([second, remote_profile(1, false, "a")])),
+            )
             .mount(&server)
             .await;
         let state = accounts.pull_profiles().await.unwrap();
@@ -989,6 +990,9 @@ mod profiles {
         let profiles = body["p_profiles"].as_array().unwrap();
         assert_eq!(profiles.len(), 2);
         assert_eq!(profiles[1]["name"], "Renamed");
+        // It still has the plugins of the primary profile, which the editor does not show.
+        assert_eq!(profiles[1]["uses_primary_plugins"], true);
+        assert_eq!(profiles[0]["uses_primary_plugins"], false);
         assert_eq!(profiles[1]["avatar_url"], "https://example.invalid/a.png");
         // A custom URL replaces the catalog avatar.
         assert!(profiles[1]["avatar_id"].is_null());

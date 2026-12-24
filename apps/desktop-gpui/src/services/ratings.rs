@@ -3,7 +3,7 @@
 use super::{Data, MetaDetails, MetaPreview};
 use nuvio_core::meta::{MetaExternalRating, MoreLikeThisSource};
 use nuvio_trackers::mdblist::ratings::{MdbListSettings, should_fetch_for_meta};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 /// What the profile's settings say about the ratings on Home's banner.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,7 +13,7 @@ pub(crate) struct BannerRatings {
     pub(crate) overall: bool,
 }
 impl BannerRatings {
-    fn shown(&self) -> bool {
+    pub(crate) fn shown(&self) -> bool {
         self.services.is_active() && self.services.show_on_hero
     }
 }
@@ -29,6 +29,12 @@ pub(crate) struct BannerMeta {
 pub(crate) struct TitleRatings {
     pub(crate) active: bool,
     pub(crate) ratings: Vec<MetaExternalRating>,
+}
+
+/// What the title says about itself does not wait longer than this for others.
+async fn soon(ratings: impl Future<Output = Vec<MetaExternalRating>>) -> Vec<MetaExternalRating> {
+    let ratings = tokio::time::timeout(Duration::from_secs(5), ratings).await;
+    ratings.unwrap_or_default()
 }
 
 impl Data {
@@ -83,7 +89,7 @@ impl Data {
         if wanted && should_fetch_for_meta(&item.id, &item.id, None, &settings.services) {
             let (details, ratings) = tokio::join!(
                 self.meta(&item.kind, &item.id),
-                tracking.ratings(&item.id, &item.kind, &item.id, None)
+                soon(tracking.ratings(&item.id, &item.kind, &item.id, None))
             );
             return BannerMeta {
                 details: details.ok().map(Arc::new),
@@ -94,7 +100,7 @@ impl Data {
         let ratings = match &details {
             Some(m) if wanted => {
                 let imdb = m.imdb_id.as_deref();
-                tracking.ratings(&m.id, &m.kind, &item.id, imdb).await
+                soon(tracking.ratings(&m.id, &m.kind, &item.id, imdb)).await
             }
             _ => Vec::new(),
         };

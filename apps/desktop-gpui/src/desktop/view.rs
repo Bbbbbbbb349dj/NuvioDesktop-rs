@@ -249,7 +249,13 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .page_fade
         .draw(&state.page, ground, window, cx.reduce_motion());
     let a: &Desktop = state;
-    a.artwork.begin();
+    a.dropdown.fits(height);
+    let grown = |side: f32| side * (1. + super::poster_card::GROWTH);
+    let look = super::poster_shelf::look(a);
+    let posters = look.width.max(look.height);
+    let watching = super::continue_watching::card::size(a, width);
+    a.artwork
+        .begin([posters, watching.0.max(watching.1)].map(grown), window);
     super::exact::begin();
     a.spatial.begin(a, window, cx);
     let mut root = div()
@@ -326,12 +332,13 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     {
                         p = p.child(super::continue_watching::shelf(a, content_width, pad, cx));
                     }
-                    let initial = a.home.feed.loading && a.home.shelves.is_empty();
+                    let loading = a.home.feed.loading || a.home.awaits_addons();
+                    let initial = loading && a.home.shelves.is_empty();
                     if is_home && let Some(empty) = super::home::empty_card(a, pad, cx) {
                         p = p.child(empty);
                     }
                     p = p.children(super::home::rows(a, content_width, pad, cx));
-                    if a.home.feed.loading {
+                    if loading {
                         for _ in 0..if initial { 3 } else { 1 } {
                             p = p.child(super::home::skeleton_row(a, content_width, pad, cx));
                         }

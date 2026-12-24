@@ -307,7 +307,7 @@ fn styled_input(
                 if fields.focus != Some(f) {
                     fields.focus_on(f)
                 }
-                fields.pointer(f, new, e.modifiers.shift);
+                fields.press(f, new, e.modifiers.shift, e.click_count);
                 if let Some(h) = v.app().input_handles.as_ref().and_then(|i| i.handle(f)) {
                     h.focus(w, cx)
                 } else {

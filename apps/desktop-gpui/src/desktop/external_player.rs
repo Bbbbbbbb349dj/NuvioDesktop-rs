@@ -61,10 +61,16 @@ impl Player {
             content_end_seconds: credits,
             ..request
         };
+        // Tells this playback from another one that starts meanwhile.
+        let here = a.active.as_ref().map(|active| active.sink.subscribe());
         let work = rt().spawn(async move { data.go_on_outside(request).await });
         cx.spawn(async move |this, cx| {
             let opened = work.await.unwrap_or(Opened::Failed);
             let _ = this.update(cx, |v, cx| {
+                let now = v.app().active.as_ref().map(|active| active.sink.subscribe());
+                if !now.zip(here).is_some_and(|(now, here)| now.same_channel(&here)) {
+                    return;
+                }
                 if opened == Opened::Opened {
                     // The engine serves the stream for as long as this is kept.
                     let active = v.app().active.as_mut();

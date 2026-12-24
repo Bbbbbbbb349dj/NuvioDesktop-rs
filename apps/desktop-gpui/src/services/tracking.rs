@@ -16,6 +16,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 pub(crate) enum Event {
     /// Rows a screen may show are different.
     Changed(Pulled),
+    /// An addon does not answer, which is news where none of them did yet.
+    Unreachable,
     /// A sign-in moved on, or a service finished reading.
     Accounts,
     /// The user's own ratings are different.

@@ -3,6 +3,8 @@ use super::*;
 use services::home::{Definition, HomeEvent, HomeSpec, Loaded, Request};
 use std::collections::HashMap;
 
+/// `HOME_CATALOG_INITIAL_FETCH_BATCH_SIZE`.
+const FIRST: usize = 4;
 /// How long the featured titles wait for all of their catalogs. After that they come from the
 /// ones that have answered, so that one slow source does not hold the page's first screen.
 const HERO_WAIT: Duration = Duration::from_secs(8);
@@ -54,6 +56,17 @@ impl Feed {
             .iter()
             .filter_map(|d| Some((d, &self.loaded.get(&d.id)?.shown)))
             .filter(|(_, rail)| !rail.items.is_empty())
+    }
+    /// The rows of the page. The first four come in their order, so that none that is read moves down
+    /// (`HomeRepository` waits for all four).
+    fn shelves(&self) -> impl Iterator<Item = &Arc<Rail>> {
+        let answered = |d: &&Definition| self.loaded.contains_key(&d.id) || self.failed.contains(&d.id);
+        let mut first = self.definitions.iter().filter(|d| d.shelf).take(FIRST);
+        let awaited = first.find(|d| self.loading && !answered(d)).map(|d| &d.id);
+        self.rows()
+            .take_while(move |(d, _)| Some(&d.id) != awaited)
+            .filter(|(d, _)| d.shelf)
+            .map(|(_, rail)| rail)
     }
     fn hero_settled(&self) -> bool {
         self.hero_waited
@@ -119,6 +132,7 @@ impl Player {
         let home = &mut a.home;
         home.setup_failed = false;
         home.has_catalog_sources = spec.has_catalog_sources;
+        home.installed = spec.installed;
         home.trailers = spec.trailers;
         home.hero_details.settings = Some(spec.banner);
         home.settings = spec.settings;
@@ -183,6 +197,7 @@ impl Player {
                 a.home.feed.worker = None;
                 if a.home.feed.loading {
                     a.home.fail_setup();
+                    v.publish_home_rows();
                     cx.notify();
                 }
             });
@@ -243,13 +258,7 @@ impl Player {
 
     fn publish_home_rows(&mut self) {
         let a = self.app();
-        a.rails = a
-            .home
-            .feed
-            .rows()
-            .filter(|(d, _)| d.shelf)
-            .map(|(_, rail)| rail.clone())
-            .collect();
+        a.rails = a.home.feed.shelves().cloned().collect();
         update_shelves(a);
     }
 

@@ -194,13 +194,14 @@ impl Player {
                 fraction: None,
                 party: false,
             };
-            self.streams(title, video, cx);
             self.app().home.continue_resume = Some(resume);
+            self.streams(title, video, cx);
             return;
         }
-        self.streams(title, video, cx);
         if start == Start::ByHand {
-            self.cancel_pending_auto_stream(cx);
+            self.streams_by_hand(title, video, cx);
+        } else {
+            self.streams(title, video, cx);
         }
     }
 }

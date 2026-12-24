@@ -596,8 +596,7 @@ impl Player {
                 "material:playArrow",
                 tr(cx, "play_manually", "Play manually"),
                 move |v, cx| {
-                    v.streams(title.clone(), video.clone(), cx);
-                    v.cancel_pending_auto_stream(cx);
+                    v.streams_by_hand(title.clone(), video.clone(), cx);
                 },
             ));
         }

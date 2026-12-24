@@ -7,7 +7,7 @@ use super::{
 use crate::desktop::dropdown::{Dropdown, chip};
 use crate::locale::tr;
 use crate::locale_format::{Arg, text};
-use crate::services::search::Source;
+use crate::services::{addon_manifests::Installed, search::Source};
 use gpui::{FontWeight, rgb};
 use std::rc::Rc;
 
@@ -108,19 +108,26 @@ impl Player {
             let hidden = data.native_home_settings()?.hide_unreleased_content;
             let mut listed = hidden.to_string();
             for source in &sources {
-                listed.push('|');
-                listed.push_str(&source.key);
-                listed.push_str(&source.catalog.manifest.transport_url);
+                // An addon can change its genres and its name.
+                let entry = &source.catalog.entry;
+                listed.push_str(&format!(
+                    "|{}{}{}{}{:?}{:?}",
+                    source.key,
+                    source.catalog.manifest.transport_url,
+                    source.provider,
+                    entry.name,
+                    entry.extra,
+                    entry.extra_required
+                ));
             }
-            Result::Ok((
-                sources,
-                listed,
-                data.discover_choice()?,
-                data.catalogs()?.is_empty(),
-            ))
+            let installed = data.installed_addons()?;
+            if sources.is_empty() {
+                listed.push_str(&format!("{installed:?}"));
+            }
+            Result::Ok((sources, listed, data.discover_choice()?, installed))
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok((sources, listed, saved, no_addons))) = read.await else {
+            let Ok(Ok((sources, listed, saved, installed))) = read.await else {
                 return;
             };
             let _ = this.update(cx, |v, cx| {
@@ -141,11 +148,12 @@ impl Player {
                     discover.selected = None;
                     discover.kind = None;
                     discover.genre = None;
-                    discover.nothing = Some(if no_addons {
-                        Nothing::NoAddons
-                    } else {
-                        Nothing::NoCatalogs
-                    });
+                    discover.nothing = match installed {
+                        Installed::Ready => Some(Nothing::NoCatalogs),
+                        Installed::Nothing => Some(Nothing::NoAddons),
+                        Installed::Unreachable => Some(Nothing::Failed),
+                        Installed::Reading => None,
+                    };
                     return;
                 };
                 let genre = discover.genre.clone();
@@ -246,10 +254,16 @@ impl Player {
                     }
                     return;
                 };
+                // Titles that are not out yet may be all of a page.
+                let grew = grew && !rail.items.is_empty();
                 discover.duplicates = if grew { 0 } else { discover.duplicates + 1 };
                 rail.more &= discover.duplicates < 3;
-                discover.nothing = rail.items.is_empty().then_some(Nothing::NoResults);
+                let next = rail.items.is_empty() && rail.more;
+                discover.nothing = (rail.items.is_empty() && !next).then_some(Nothing::NoResults);
                 discover.result = Some(Arc::new(rail));
+                if next {
+                    v.load_discover(true, cx);
+                }
             });
         })
         .detach();
@@ -298,7 +312,11 @@ fn nothing_card(nothing: Nothing, a: &Desktop, cx: &Context<Player>) -> Div {
     if nothing != Nothing::Failed {
         return card;
     }
-    let again = |v: &mut Player, cx: &mut Context<Player>| v.refresh_discover(true, cx);
+    let again = |v: &mut Player, cx: &mut Context<Player>| {
+        v.look_at_network(false, cx);
+        v.ask_addons_again();
+        v.refresh_discover(true, cx);
+    };
     state_card::with_retry(card, "discover-retry", a, cx, again)
 }
 

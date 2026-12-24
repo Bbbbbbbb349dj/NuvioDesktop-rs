@@ -479,7 +479,10 @@ impl Session {
             let _ = self.events.send(pulled);
         }
         let tracking = self.link.data.tracking();
-        if rows::history_read(&self.link, &self.progress, &self.watched).unwrap_or_default() {
+        // It stays read, and looking takes all of the history.
+        if !tracking.has_read_history()
+            && rows::history_read(&self.link, &self.progress, &self.watched).unwrap_or_default()
+        {
             tracking.history_read();
         }
         if pulled.library || pulled.progress || pulled.watched {

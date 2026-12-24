@@ -158,8 +158,10 @@ impl Data {
     }
     /// Which posters carry the mark of a saved title.
     pub(crate) fn show_saved_posters(&self) {
+        // The posters are drawn with the ones before until all of these are there.
+        let keys = self.tracking().saved_keys();
         if let Ok(mut membership) = self.poster_membership.write() {
-            *membership = self.tracking().saved_keys();
+            *membership = keys;
         }
     }
     pub(crate) fn poster_in_library(&self, kind: &str, id: &str) -> bool {

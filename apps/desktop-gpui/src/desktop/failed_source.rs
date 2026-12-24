@@ -24,11 +24,14 @@ pub(crate) struct Trouble {
     asked_again: Option<String>,
     /// Said in the place of the player's own words.
     said: Option<String>,
+    /// The source did not start within these seconds, and there is no other. A picture that comes
+    /// after all takes the words away.
+    pub(super) late: Option<u64>,
 }
 impl Trouble {
     /// The player goes on to something else, or is left.
     pub(crate) fn over(&mut self) {
-        (self.looking, self.said) = (None, None);
+        (self.looking, self.said, self.late) = (None, None, None);
     }
 }
 
@@ -158,7 +161,8 @@ impl Player {
 
     /// `removeFailedStreamFromCache`: a link that does not play is not opened again the next time.
     pub(crate) fn forget_failed_link(&mut self) {
-        if self.output.error.is_none() {
+        let late = self.desktop.as_ref().is_some_and(|a| a.trouble.late.is_some());
+        if self.output.error.is_none() && !late {
             return;
         }
         let Some((meta, video, _)) = self.playback_route() else {
@@ -188,6 +192,14 @@ impl Player {
             let why = message(cx, why);
             let why = if why.trim().is_empty() { unknown } else { &why };
             return Some(message(cx, &marker_with("player_error_torrent", &[why])));
+        }
+        if self.output.error.is_none()
+            && self.output.picture().is_none()
+            && let Some(seconds) = a.and_then(|a| a.trouble.late)
+        {
+            let seconds = seconds.to_string();
+            let why = marker_with("player_error_source_startup_timeout", &[&seconds]);
+            return Some(message(cx, &why));
         }
         let error = self.output.error?;
         let said = a.and_then(|a| a.trouble.said.clone());

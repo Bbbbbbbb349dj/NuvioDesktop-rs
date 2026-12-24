@@ -1,11 +1,11 @@
-//! One page fades into the next, as `NavDisplay` does in the release: the old one goes at the pace the
-//! new one comes, both over the colour of the window. The tabs change places at once.
+//! The list of streams fades in and out, as in the release: the page before it goes at the pace the list
+//! comes, both over the colour of the window. Any other page takes the place of the one before at once:
+//! `NavDisplay` has no transition of its own on a desktop.
 use super::{Page, library, motion::standard, people};
 use gpui::Window;
 use std::time::{Duration, Instant};
 
-/// Compose Navigation's own, and what the release gives the list of streams.
-const PAGES: Duration = Duration::from_millis(700);
+/// What the release gives the list of streams.
 const STREAMS: Duration = Duration::from_millis(160);
 
 /// What makes a page another one. What is on it may change without that.
@@ -52,7 +52,7 @@ impl Place {
             // The title has come: its page was already there.
             (Self::Title(..), Self::Title(_, true)) if self.same_title(next) => Some(STREAMS),
             (Self::Streams, _) | (_, Self::Streams) => Some(STREAMS),
-            _ => Some(PAGES),
+            _ => None,
         }
     }
 
@@ -135,11 +135,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_page_takes_its_time_and_a_tab_none() {
+    fn a_page_takes_the_place_of_another_at_once() {
         let title = |id: &str, there| Place::Title(id.to_owned(), there);
-        assert_eq!(Place::Tabs.length(&title("a", true)), Some(PAGES));
-        assert_eq!(title("a", true).length(&Place::Tabs), Some(PAGES));
-        assert_eq!(title("a", true).length(&title("b", true)), Some(PAGES));
+        assert_eq!(Place::Tabs.length(&title("a", true)), None);
+        assert_eq!(title("a", true).length(&Place::Tabs), None);
+        assert_eq!(title("a", true).length(&title("b", true)), None);
         assert_eq!(Place::Tabs.length(&Place::Tabs), None);
         assert_eq!(Place::Gate.length(&Place::Tabs), None);
     }

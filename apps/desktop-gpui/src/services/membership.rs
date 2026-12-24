@@ -84,7 +84,7 @@ async fn supporters_at(address: &str) -> std::result::Result<Vec<Supporter>, &'s
     const FAILED: &str = "community_error_supporters_request_failed";
     let http = HttpClient::new(NetConfig::default()).map_err(|_| FAILED)?;
     let wall = http.get_text(address, &[], true).await.map_err(|_| FAILED)?;
-    Ok(on_the_wall(&serde_json::from_str(&wall).unwrap_or_default()))
+    Ok(on_the_wall(&serde_json::from_str(&wall).map_err(|_| FAILED)?))
 }
 fn on_the_wall(wall: &Value) -> Vec<Supporter> {
     let members = wall.pointer("/top/members").and_then(Value::as_array);

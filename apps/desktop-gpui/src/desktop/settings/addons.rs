@@ -148,6 +148,8 @@ impl Player {
         let a = self.app();
         let Some(data) = a.data.clone() else { return };
         let profile = data.profile;
+        a.native_settings.addon_changes += 1;
+        let changes = a.native_settings.addon_changes;
         let done = a.after_saving(move || {
             let done = own(&data).and_then(|()| change(&data));
             (done, data.addon_list())
@@ -159,7 +161,10 @@ impl Player {
                 if a.data.as_ref().is_none_or(|data| data.profile != profile) {
                     return;
                 }
-                if let Ok(list) = list {
+                // The list as it is shown already has the changes made meanwhile.
+                if let Ok(list) = list
+                    && a.native_settings.addon_changes == changes
+                {
                     a.addons = list;
                 }
                 if let Some(why) = done.err().filter(|why| why != PRIMARY) {
@@ -175,6 +180,10 @@ impl Player {
     pub(in crate::desktop) fn toggle_addon(&mut self, row: ManagedAddon, cx: &mut Context<Self>) {
         let on = !row.enabled;
         let address = row.manifest_url.clone();
+        let mut shown = self.app().addons.iter_mut();
+        if let Some(shown) = shown.find(|shown| shown.manifest_url == address) {
+            shown.enabled = on;
+        }
         self.change_addons(
             move |data| {
                 let done = data.addons().set_enabled(&address, on);

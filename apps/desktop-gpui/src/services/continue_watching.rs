@@ -1,6 +1,6 @@
 //! Native Home rows derived from the active profile; cache never grants playback authorization.
 use super::{Data, Result, err};
-use nuvio_core::meta::MetaDetails;
+use nuvio_core::meta::{MetaDetails, MetaVideo};
 use nuvio_storage::profile_setting_key;
 use nuvio_trackers::{
     ContinueWatchingItem,
@@ -8,6 +8,7 @@ use nuvio_trackers::{
     progress::is_series_like,
     tracking::{self, TrackingProviderId, WatchProgressSource},
 };
+use std::time::Duration;
 
 #[derive(Default)]
 pub(crate) struct Rows {
@@ -18,6 +19,11 @@ pub(crate) struct Rows {
 }
 
 impl Rows {
+    /// Whether a card is still one of the rows, so that its menu can act on it.
+    pub(crate) fn has(&self, item: &ContinueWatchingItem) -> bool {
+        let mut rows = self.items.iter().chain(&self.upcoming);
+        rows.any(|row| same_item(row, item))
+    }
     /// When the next of the episodes shown airs, which changes its card.
     pub(crate) fn next_release(&self, now: i64) -> Option<i64> {
         self.items
@@ -138,14 +144,21 @@ impl Data {
         })
     }
 
-    /// Whether a card is still one of the rows, so that its menu can act on it.
-    pub(crate) fn has_card(&self, item: &ContinueWatchingItem) -> bool {
-        self.continue_watching(false).is_ok_and(|rows| {
-            rows.items
-                .iter()
-                .chain(&rows.upcoming)
-                .any(|row| same_item(row, item))
-        })
+    /// The title of a card and the video that goes on. A download needs no connection, so what the
+    /// card knows is enough for one (`launchPlaybackWithDownloadPreference`).
+    pub(crate) async fn continue_title(&self, item: &ContinueWatchingItem) -> Result<(MetaDetails, String)> {
+        let title = self.meta(&item.parent_meta_type, &item.parent_meta_id);
+        let known = as_known(item);
+        let found = if self.downloaded(&known, &item.video_id).is_some() {
+            let title = tokio::time::timeout(Duration::from_secs(3), title).await;
+            let title = title.ok().and_then(Result::ok);
+            let whole = title.and_then(|title| Some((target(&title, item).ok()?, title)));
+            whole.unwrap_or_else(|| (item.video_id.clone(), known))
+        } else {
+            let title = title.await?;
+            (target(&title, item)?, title)
+        };
+        Ok((found.1, found.0))
     }
 
     pub(crate) async fn mark_continue_watched(&self, item: &ContinueWatchingItem) -> Result<Rows> {
@@ -177,6 +190,31 @@ pub(crate) fn same_item(a: &ContinueWatchingItem, b: &ContinueWatchingItem) -> b
         && a.season_number == b.season_number
         && a.episode_number == b.episode_number
         && a.is_next_up == b.is_next_up
+}
+
+/// The title of a card as the card knows it.
+fn as_known(item: &ContinueWatchingItem) -> MetaDetails {
+    let episode = item.season_number.is_some() || item.episode_number.is_some();
+    MetaDetails {
+        id: item.parent_meta_id.clone(),
+        kind: item.parent_meta_type.clone(),
+        name: item.title.clone(),
+        poster: item.poster.clone(),
+        logo: item.logo.clone(),
+        background: item.background.clone(),
+        videos: episode
+            .then(|| MetaVideo {
+                id: item.video_id.clone(),
+                title: item.episode_title.clone().unwrap_or_default(),
+                season: item.season_number,
+                episode: item.episode_number,
+                thumbnail: item.episode_thumbnail.clone(),
+                ..MetaVideo::default()
+            })
+            .into_iter()
+            .collect(),
+        ..MetaDetails::default()
+    }
 }
 
 /// Prefer the stored ID, then match the exact season and episode when a current addon replaced
@@ -215,7 +253,6 @@ mod tests {
     use super::*;
     use crate::services::now;
     use futures::executor::block_on;
-    use nuvio_core::meta::MetaVideo;
     use nuvio_trackers::WatchedState;
     use nuvio_trackers::{WatchProgressEntry, WatchProgressState};
     use std::sync::Arc;
@@ -316,12 +353,13 @@ mod tests {
             .into_iter()
             .next()
             .unwrap();
-        assert!(local.has_card(&card));
+        let has = |data: &Data| data.continue_watching(false).unwrap().has(&card);
+        assert!(has(&local));
         assert_eq!(local.progress().unwrap().entries().len(), 2);
         block_on(local.remove_continue_item(&card)).unwrap();
         assert!(local.progress().unwrap().entries().is_empty());
         assert_eq!(other.progress().unwrap().entries().len(), 2);
-        assert!(!local.has_card(&card) && other.has_card(&card));
+        assert!(!has(&local) && has(&other));
     }
 
     #[test]
@@ -358,7 +396,8 @@ mod tests {
             .into_iter()
             .next()
             .unwrap();
-        assert!(local.has_card(&card));
+        let has = |data: &Data| data.continue_watching(false).unwrap().has(&card);
+        assert!(has(&local));
         assert_eq!(local.progress().unwrap().entries().len(), 2);
         block_on(local.mark_continue_watched(&card)).unwrap();
         let episode = card.episode_number.unwrap();

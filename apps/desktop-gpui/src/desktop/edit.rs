@@ -3,6 +3,60 @@
 use super::*;
 use gpui::{Bounds, ClipboardItem, EntityInputHandler, Pixels, Point, UTF16Selection};
 use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
+
+/// What undo goes back to: the text and what was chosen in it.
+type State = (String, Range<usize>);
+/// The changes of the field that has the focus.
+#[derive(Default)]
+pub(super) struct History {
+    before: Vec<State>,
+    after: Vec<State>,
+    /// Where the last letter was typed: the next one there belongs to the same change.
+    typed: Option<usize>,
+}
+impl History {
+    const MOST: usize = 100;
+    fn note(&mut self, state: State, goes_on: bool) {
+        self.after.clear();
+        if goes_on && !self.before.is_empty() {
+            return;
+        }
+        if self.before.len() == Self::MOST {
+            self.before.remove(0);
+        }
+        self.before.push(state);
+    }
+}
+
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+/// Whether a part of a text between two borders of words is one.
+fn is_word(part: &str) -> bool {
+    part.chars().any(char::is_alphanumeric)
+}
+/// Where the word before this place begins, or the one after it ends.
+fn beside_word(text: &str, at: usize, back: bool) -> usize {
+    let mut words = text.split_word_bound_indices().filter(|(_, part)| is_word(part));
+    if back {
+        words.rfind(|(from, _)| *from < at).map_or(0, |(from, _)| from)
+    } else {
+        let ends = words.map(|(from, part)| from + part.len());
+        ends.into_iter().find(|to| *to > at).unwrap_or(text.len())
+    }
+}
+/// How much of the text before the caret Backspace takes: a whole symbol, but an accent alone.
+fn last_part(text: &str) -> usize {
+    let whole = text.graphemes(true).next_back().unwrap_or_default();
+    let is_symbol = |letter: char| u32::from(letter) >= 0x2000;
+    if whole == "\r\n" || whole.chars().any(is_symbol) {
+        whole.len()
+    } else {
+        whole.chars().next_back().map_or(0, char::len_utf8)
+    }
+}
+
 fn offset(text: &str, index: usize) -> usize {
     let mut utf16 = 0;
     for (byte, ch) in text.char_indices() {
@@ -29,8 +83,47 @@ impl Fields {
         self.reversed = false;
         *self.layout.borrow_mut() = None;
         self.area.reset();
+        self.history = History::default();
         self.selection = n..n;
         self.marked = None
+    }
+    /// A second press in the same place chooses the word there, and a third one everything.
+    pub(super) fn press(&mut self, field: Field, index: usize, extend: bool, count: usize) {
+        self.pointer(field, index, extend);
+        if extend || count < 2 {
+            return;
+        }
+        let text = self.get(field);
+        let chosen = if count > 2 || Self::protected(field) {
+            0..text.len()
+        } else {
+            let at = offset(text, index);
+            let mut parts = text.split_word_bound_indices();
+            let part = parts.find(|(from, part)| (*from..from + part.len()).contains(&at));
+            let last = || text.split_word_bound_indices().next_back();
+            part.or_else(last)
+                .map_or(0..0, |(from, part)| from..from + part.len())
+        };
+        self.selection = units(&text[..chosen.start])..units(&text[..chosen.end]);
+        self.reversed = false;
+    }
+    /// Ctrl+Z, and Ctrl+Shift+Z or Ctrl+Y. A secret is not kept for it.
+    fn go_back(&mut self, field: Field, again: bool) {
+        let now = (self.get(field).to_owned(), self.selection.clone());
+        let (from, to) = if again {
+            (&mut self.history.after, &mut self.history.before)
+        } else {
+            (&mut self.history.before, &mut self.history.after)
+        };
+        let Some((text, selection)) = from.pop() else { return };
+        to.push(now);
+        self.history.typed = None;
+        let changed = matches!(field, Field::Email | Field::Password);
+        *self.get_mut(field) = text;
+        self.auth_edit_epoch.note_replacement(field, changed);
+        self.selection = selection;
+        self.reversed = false;
+        self.marked = None;
     }
     pub(super) fn protected(f: Field) -> bool {
         matches!(
@@ -89,6 +182,13 @@ impl Fields {
         }
         let auth_changed = matches!(field, Field::Email | Field::Password)
             && &current[bytes.clone()] != insert;
+        if !Self::protected(field) && self.marked.is_none() {
+            let state = (current.to_owned(), self.selection.clone());
+            let letter = insert.chars().count() == 1;
+            let goes_on = letter && bytes.is_empty() && self.history.typed == Some(bytes.start);
+            self.history.typed = letter.then_some(bytes.start + insert.len());
+            self.history.note(state, goes_on);
+        }
         self.get_mut(field).replace_range(bytes, insert);
         self.auth_edit_epoch.note_replacement(field, auth_changed);
         let start = units.start;
@@ -120,6 +220,20 @@ impl Fields {
                     self.selection = 0..end;
                     self.reversed = false;
                 }
+                "z" | "y" => self.go_back(field, shift || key == "y"),
+                "left" | "right" | "backspace" | "delete" if !Self::protected(field) => {
+                    let back = matches!(key, "left" | "backspace");
+                    let caret = if self.reversed { units.start } else { units.end };
+                    let to = beside_word(s, offset(s, caret), back);
+                    let to = s[..to].encode_utf16().count();
+                    if matches!(key, "left" | "right") {
+                        self.pointer(field, to, shift);
+                    } else if units.is_empty() {
+                        self.edit(field, Some(caret.min(to)..caret.max(to)), "", None);
+                    } else {
+                        self.edit(field, Some(units), "", None);
+                    }
+                }
                 "v" => {
                     if let Some(value) = cx.read_from_clipboard().and_then(|c| c.text()) {
                         if field == Field::SettingArea {
@@ -142,8 +256,12 @@ impl Fields {
             }
             return true;
         }
-        let before = s[..bytes.start].chars().next_back().map_or(0, char::len_utf16);
-        let after = s[bytes.end..].chars().next().map_or(0, char::len_utf16);
+        // One step is what is read as one letter.
+        let next = |text: &str| text.graphemes(true).next().map_or(0, self::units);
+        let previous = |text: &str| text.graphemes(true).next_back().map_or(0, self::units);
+        let before = &s[..bytes.start];
+        let before = self::units(&before[before.len() - last_part(before)..]);
+        let after = next(&s[bytes.end..]);
         match key {
             "enter" if field == Field::SettingArea => self.put(field, None, "\n", None),
             "up" | "down" if field == Field::SettingArea => {
@@ -180,8 +298,8 @@ impl Fields {
                     "end" => end,
                     "left" if !shift && !units.is_empty() => units.start,
                     "right" if !shift && !units.is_empty() => units.end,
-                    "left" => caret.saturating_sub(s[..raw].chars().next_back().map_or(0, char::len_utf16)),
-                    _ => caret + s[raw..].chars().next().map_or(0, char::len_utf16),
+                    "left" => caret.saturating_sub(previous(&s[..raw])),
+                    _ => caret + next(&s[raw..]),
                 };
                 self.pointer(field, target, shift);
             }
@@ -328,6 +446,24 @@ mod tests {
         f.edit(Field::Search, None, "\n", None);
         assert_eq!(f.search, "A日本Z");
         assert_eq!(normalized("🦉a", 1..2), (0..4, 0..2));
+        // A flag, a letter with an accent of its own, and words.
+        f.search = "e\u{301}🇳🇱 two words".into();
+        f.focus_on(Field::Search);
+        assert_eq!((last_part("e\u{301}"), last_part("a🇳🇱")), (2, 8));
+        assert_eq!(beside_word(&f.search, f.search.len(), true), 16);
+        assert_eq!(beside_word("two words", 0, false), 3);
+        f.press(Field::Search, 9, false, 2);
+        assert_eq!(f.selection, 7..10);
+        f.press(Field::Search, 9, false, 3);
+        assert_eq!(f.selection, 0..16);
+        for letter in ["a", "b"] {
+            f.edit(Field::Search, None, letter, None);
+        }
+        assert_eq!(f.search, "ab");
+        f.go_back(Field::Search, false);
+        assert_eq!((f.search.as_str(), f.selection.clone()), ("e\u{301}🇳🇱 two words", 0..16));
+        f.go_back(Field::Search, true);
+        assert_eq!(f.search, "ab");
         f.focus_on(Field::SettingArea);
         f.put(Field::SettingArea, None, "a\nb", None);
         assert_eq!((f.setting_value.as_str(), f.selection.clone()), ("a\nb", 3..3));

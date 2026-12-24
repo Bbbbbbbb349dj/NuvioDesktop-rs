@@ -1669,7 +1669,7 @@ pub(crate) async fn open_external_forced(
 /// In-player HUD `openInExternalPlayer` (`PlayerScreenRuntimeUi.kt:1653-1697`): the button is
 /// available whenever any supported installed player can open the stream, regardless of
 /// `desktop_external_player_enabled`.
-pub(crate) async fn open_external_for_player(
+pub async fn open_external_for_player(
     app: &AppHandle,
     api: &crate::api::ApiState,
     request: ExternalPlaybackRequest,

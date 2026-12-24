@@ -277,6 +277,7 @@ struct Fields {
     area: text_area::Scroll,
     selection: std::ops::Range<usize>,
     marked: Option<std::ops::Range<usize>>,
+    history: edit::History,
     focus: Option<Field>,
     email: String,
     password: String,

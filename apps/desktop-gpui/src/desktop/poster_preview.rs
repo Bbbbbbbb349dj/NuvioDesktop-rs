@@ -276,7 +276,8 @@ fn icon_action(control: Stateful<Div>, icon: &'static str, on: bool, a: &Desktop
 fn place(anchor: Bounds<Pixels>, width: f32, height: f32, w: f32, h: f32) -> (f32, f32) {
     let x = f32::from(anchor.left()) + (f32::from(anchor.size.width) - w) / 2.;
     (
-        x.clamp(16., (width - w - 16.).max(16.)),
+        // It takes all of a narrow window.
+        x.max(16.).min(width - w - 16.).max(0.).max((width - w).min(16.)),
         (f32::from(anchor.top()) - 24.).clamp(16., (height - h - 16.).max(16.)),
     )
 }
@@ -292,7 +293,7 @@ pub(super) fn overlay(
     }
     let (m, b) = h.selection.as_ref()?;
     let data = a.data.as_ref()?;
-    let w = (width - 32.).clamp(160., 420.);
+    let w = width.min(420.);
     let art_h = ((w - 2.) * 9. / 16.).min((height - 145.).max(80.));
     let desc = m.description.as_deref().filter(|s| !s.trim().is_empty());
     let genres = m
@@ -372,7 +373,7 @@ pub(super) fn overlay(
         &[(0., 0.), (0.57, 0.078), (1., 0.933)],
         0.,
     ));
-    if let Some((cache, url)) = data.images.as_ref().zip(m.logo.as_ref()) {
+    if let Some((cache, url)) = data.images.as_ref().zip(a.artwork.logo_url(m.logo.as_ref(), 360)) {
         art = art.child(
             a.artwork
                 .logo(cache.clone(), url.clone(), 360)

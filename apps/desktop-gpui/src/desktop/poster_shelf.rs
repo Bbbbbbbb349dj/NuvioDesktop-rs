@@ -9,7 +9,6 @@ use gpui::{Div, FontWeight, Role, ScrollHandle, Stateful, div, prelude::*, px, r
 
 /// `NuvioShelfSection(itemSpacing = 10.dp)`.
 pub(super) const GAP: f32 = 10.;
-const BEYOND: usize = 4;
 
 /// `desktopCatalogShelfPosterBaseWidthDp`, and `landscapePosterWidth` for wide artwork.
 pub(super) fn look(a: &Desktop) -> Look {
@@ -66,12 +65,22 @@ pub(super) fn leads_on(titles: usize, more: bool, room: Room<'_>, a: &Desktop) -
     more || titles > preview_limit(room.width, room.pad, look(a).width)
 }
 
-/// Which cards stand near the window, for a row scrolled by `offset`.
-fn window(offset: f32, width: f32, pad: f32, card: f32, count: usize) -> std::ops::Range<usize> {
-    let stride = card + GAP;
-    let first = (((offset - pad).max(0.) / stride) as usize).saturating_sub(BEYOND);
-    let shown = (width / stride).ceil() as usize + BEYOND * 2 + 1;
-    first.min(count)..(first + shown).min(count)
+/// The same with the shape that a title's own poster has, which wide artwork does not ask for
+/// (`posterShape.toNuvioPosterShape`).
+fn shaped(look: Look, m: &MetaPreview) -> Look {
+    use nuvio_core::meta::PosterShape;
+    match m.poster_shape {
+        _ if look.landscape => look,
+        PosterShape::Poster => look,
+        PosterShape::Square => Look {
+            height: look.width,
+            ..look
+        },
+        PosterShape::Landscape => Look {
+            landscape: false,
+            ..Look::shelf((look.width * 180. / 110.).round(), true)
+        },
+    }
 }
 
 /// The title of a row and, when it leads somewhere, the round arrow.
@@ -248,23 +257,21 @@ fn row(shelf: Shelf<'_>, head: Stateful<Div>, room: Room<'_>, a: &Desktop, cx: &
         items,
         list,
     } = shelf;
-    let count = items.len();
     let offset = -f32::from(room.scrolls.handle(key.clone()).offset().x);
-    let near = window(offset, room.width, room.pad, look.width, count);
-    let stride = look.width + GAP;
-    let lead = near.start as f32 * stride;
-    let trail = (count - near.end) as f32 * stride;
+    let widths = items.iter().map(|item| shaped(look, item).width);
+    let near = near::cards(offset, room.width, (room.pad, GAP), widths);
     let mut posters = div()
         .flex()
         .items_start()
         .gap(px(GAP))
-        .pl(px(room.pad + lead))
-        .pr(px(room.pad + trail));
-    for (i, item) in items[near.clone()].iter().enumerate() {
+        .pl(px(room.pad + near.before))
+        .pr(px(room.pad + near.after));
+    for i in near.cards {
+        let item = &items[i];
         posters = posters.child(poster_card::listed(
-            (gpui::SharedString::from(format!("shelf-{index}")), near.start + i),
+            (gpui::SharedString::from(format!("shelf-{index}")), i),
             item,
-            look,
+            shaped(look, item),
             list.clone(),
             a,
             cx,
@@ -296,11 +303,22 @@ fn row(shelf: Shelf<'_>, head: Stateful<Div>, room: Room<'_>, a: &Desktop, cx: &
 mod tests {
     use super::*;
     #[test]
-    fn a_row_draws_the_cards_near_the_window_only() {
-        assert_eq!(window(0., 1200., 28., 176., 64), 0..16);
-        assert_eq!(window(1_888., 1200., 28., 176., 64), 6..22);
-        assert_eq!(window(99_999., 1200., 28., 176., 64), 64..64);
-        assert_eq!(window(0., 1200., 28., 176., 3), 0..3);
+    fn a_title_has_a_card_of_the_shape_of_its_poster() {
+        use nuvio_core::meta::PosterShape;
+        let size = |look: Look, poster_shape| {
+            let m = MetaPreview {
+                poster_shape,
+                ..Default::default()
+            };
+            let look = shaped(look, &m);
+            (look.width, look.height, look.landscape)
+        };
+        let posters = Look::shelf(176., false);
+        assert_eq!(size(posters, PosterShape::Poster), (176., 261., false));
+        assert_eq!(size(posters, PosterShape::Square), (176., 176., false));
+        assert_eq!(size(posters, PosterShape::Landscape), (288., 163., false));
+        let wide = Look::shelf(288., true);
+        assert_eq!(size(wide, PosterShape::Square), (288., 163., true));
         assert_eq!(preview_limit(1200., 28., 176.), 18);
         assert_eq!(preview_limit(5000., 28., 176.), 27);
     }

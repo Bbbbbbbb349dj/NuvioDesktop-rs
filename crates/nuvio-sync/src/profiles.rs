@@ -970,7 +970,9 @@ impl Accounts {
                     name: name.clone(),
                     avatar_color_hex: color.clone(),
                     uses_primary_addons: draft.uses_primary_addons,
-                    uses_primary_plugins: false,
+                    // The editor does not ask for it. Upstream leaves it out, and so takes the
+                    // plugins of the primary profile away from every profile that is renamed.
+                    uses_primary_plugins: profile.uses_primary_plugins,
                     avatar_id: avatar_id.clone(),
                     avatar_url: avatar_url.clone(),
                     profile_background_id: draft.profile_background_id.clone(),

@@ -1,7 +1,7 @@
 //! Installed addon repository, ported from the stateful half of `AddonRepository.kt`.
 //!
-//! The list is small (dozens of addons), so every mutation loads the profile's list, applies the
-//! change and writes it back with [`Database::save_addons`], which preserves order.
+//! The list is small (dozens of addons), so every mutation goes over the profile's list in one step
+//! with [`Database::update_addons`], which preserves order and what is stored at the same time.
 
 use std::sync::Arc;
 
@@ -86,15 +86,19 @@ impl AddonRepository {
         manifest: AddonManifest,
         enabled: bool,
     ) -> Result<ManagedAddon, AddonError> {
-        let mut addons = self.load()?;
         let manifest_url = manifest.transport_url.clone();
-        if addons.iter().any(|addon| addon.manifest_url == manifest_url) {
-            return Err(AddonError::AlreadyInstalled);
-        }
         let mut addon = ManagedAddon::pending(manifest_url, enabled);
         addon.manifest = Some(manifest);
-        addons.push(addon.clone());
-        self.store(&addons)?;
+        self.change(|addons| {
+            if addons
+                .iter()
+                .any(|other| other.manifest_url == addon.manifest_url)
+            {
+                return Err(AddonError::AlreadyInstalled);
+            }
+            addons.push(stored_from_managed(&addon));
+            Ok(())
+        })?;
         Ok(addon)
     }
 
@@ -124,16 +128,12 @@ impl AddonRepository {
             return Err(AddonError::NotFound(manifest_url.to_string()));
         }
         let manifest = client.reload_manifest(manifest_url, force_refresh).await?;
-        // Read again: the list may have changed while the request ran.
-        let mut addons = self.load()?;
-        let index = addons
-            .iter()
-            .position(|addon| addon.manifest_url == manifest_url)
-            .ok_or_else(|| AddonError::NotFound(manifest_url.to_string()))?;
-        addons[index].manifest = Some(manifest);
-        addons[index].error_message = None;
-        self.store(&addons)?;
-        Ok(addons[index].clone())
+        // The list may have changed while the request ran.
+        self.change(|addons| {
+            let addon = find(addons, manifest_url)?;
+            addon.manifest = Some(manifest);
+            Ok(managed_from_stored(addon.clone()))
+        })
     }
 
     pub fn set_enabled(&self, manifest_url: &str, enabled: bool) -> Result<Vec<ManagedAddon>, AddonError> {
@@ -150,29 +150,27 @@ impl AddonRepository {
     }
 
     pub fn remove(&self, manifest_url: &str) -> Result<Vec<ManagedAddon>, AddonError> {
-        let mut addons = self.load()?;
-        let before = addons.len();
-        addons.retain(|addon| addon.manifest_url != manifest_url);
-        if addons.len() == before {
-            return Err(AddonError::NotFound(manifest_url.to_string()));
-        }
-        self.store(&addons)?;
-        Ok(addons)
+        self.change(|addons| {
+            find(addons, manifest_url)?;
+            addons.retain(|addon| addon.manifest_url != manifest_url);
+            Ok(managed(addons))
+        })
     }
 
     /// Reorders the list to follow `ordered_urls`; addons the caller forgot keep their relative
     /// order at the end, so a stale UI cannot lose an installation.
     pub fn reorder(&self, ordered_urls: &[String]) -> Result<Vec<ManagedAddon>, AddonError> {
-        let mut addons = self.load()?;
-        let mut reordered = Vec::with_capacity(addons.len());
-        for url in ordered_urls {
-            if let Some(index) = addons.iter().position(|addon| addon.manifest_url == *url) {
-                reordered.push(addons.remove(index));
+        self.change(|addons| {
+            let mut reordered = Vec::with_capacity(addons.len());
+            for url in ordered_urls {
+                if let Some(index) = addons.iter().position(|addon| addon.manifest_url == *url) {
+                    reordered.push(addons.remove(index));
+                }
             }
-        }
-        reordered.append(&mut addons);
-        self.store(&reordered)?;
-        Ok(reordered)
+            reordered.append(addons);
+            *addons = reordered;
+            Ok(managed(addons))
+        })
     }
 
     /// Replaces the stored list, used by the read-only importer of NuvioDesktop's `.properties`
@@ -184,16 +182,19 @@ impl AddonRepository {
     fn update(
         &self,
         manifest_url: &str,
-        change: impl FnOnce(&mut ManagedAddon),
+        change: impl FnOnce(&mut StoredAddon),
     ) -> Result<Vec<ManagedAddon>, AddonError> {
-        let mut addons = self.load()?;
-        let addon = addons
-            .iter_mut()
-            .find(|addon| addon.manifest_url == manifest_url)
-            .ok_or_else(|| AddonError::NotFound(manifest_url.to_string()))?;
-        change(addon);
-        self.store(&addons)?;
-        Ok(addons)
+        self.change(|addons| {
+            change(find(addons, manifest_url)?);
+            Ok(managed(addons))
+        })
+    }
+
+    fn change<T>(
+        &self,
+        change: impl FnOnce(&mut Vec<StoredAddon>) -> Result<T, AddonError>,
+    ) -> Result<T, AddonError> {
+        self.database.update_addons(self.profile_id, change)?
     }
 
     fn store(&self, addons: &[ManagedAddon]) -> Result<(), AddonError> {
@@ -201,6 +202,17 @@ impl AddonRepository {
         self.database.save_addons(self.profile_id, &stored)?;
         Ok(())
     }
+}
+
+fn find<'a>(addons: &'a mut [StoredAddon], manifest_url: &str) -> Result<&'a mut StoredAddon, AddonError> {
+    addons
+        .iter_mut()
+        .find(|addon| addon.manifest_url == manifest_url)
+        .ok_or_else(|| AddonError::NotFound(manifest_url.to_string()))
+}
+
+fn managed(addons: &[StoredAddon]) -> Vec<ManagedAddon> {
+    addons.iter().cloned().map(managed_from_stored).collect()
 }
 
 fn managed_from_stored(stored: StoredAddon) -> ManagedAddon {
