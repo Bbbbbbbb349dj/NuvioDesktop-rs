@@ -117,6 +117,21 @@ impl WindowModeState {
     }
 }
 
+/// LXV-05 (Linux only, a port deviation): fit a restored floating geometry into `area`, a
+/// monitor's work area in the same logical units. Upstream restores the saved size as is
+/// (`Main.kt:106-111`); a size saved before the Linux fix could be larger than the screen.
+/// The size shrinks to the area, then the position moves the window inside it.
+pub fn fit_to_work_area(geometry: WindowGeometry, area: WindowGeometry) -> WindowGeometry {
+    if !(area.width > 0.0 && area.height > 0.0) {
+        return geometry;
+    }
+    let width = geometry.width.min(area.width);
+    let height = geometry.height.min(area.height);
+    let x = geometry.x.clamp(area.x, area.x + area.width - width);
+    let y = geometry.y.clamp(area.y, area.y + area.height - height);
+    WindowGeometry { x, y, width, height }
+}
+
 /// Where the main window opens.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InitialPlacement {
@@ -184,6 +199,33 @@ mod tests {
         assert_eq!(physical_to_dips(1920, 1080, f64::NAN), (1920.0, 1080.0));
         assert_eq!(physical_to_dips(1920, 1080, -2.0), (1920.0, 1080.0));
         assert_eq!(physical_to_dips(2880, 1500, 1.5), (1920.0, 1000.0));
+    }
+
+    #[test]
+    fn restored_geometry_fits_the_work_area() {
+        let area = geometry(0.0, 32.0, 1920.0, 1168.0);
+        // LXV-05: the size saved on a 1920 x 1200 monitor after the Wayland runs.
+        assert_eq!(
+            fit_to_work_area(geometry(0.0, 0.0, 1728.0, 1448.0), area),
+            geometry(0.0, 32.0, 1728.0, 1168.0)
+        );
+        // A window that fits keeps its geometry.
+        let fits = geometry(40.0, 72.0, 1280.0, 820.0);
+        assert_eq!(fit_to_work_area(fits, area), fits);
+        // A window hanging off the right and bottom edges moves back inside.
+        assert_eq!(
+            fit_to_work_area(geometry(1500.0, 900.0, 1280.0, 820.0), area),
+            geometry(640.0, 380.0, 1280.0, 820.0)
+        );
+        // Second monitor to the left, at negative coordinates.
+        let left = geometry(-1280.0, 0.0, 1280.0, 1024.0);
+        assert_eq!(
+            fit_to_work_area(geometry(-1300.0, 10.0, 1400.0, 900.0), left),
+            geometry(-1280.0, 10.0, 1280.0, 900.0)
+        );
+        // An empty work area (the query failed) changes nothing.
+        let empty = geometry(0.0, 0.0, 0.0, 0.0);
+        assert_eq!(fit_to_work_area(fits, empty), fits);
     }
 
     #[test]

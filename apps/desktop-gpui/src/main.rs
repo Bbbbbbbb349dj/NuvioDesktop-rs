@@ -4,26 +4,46 @@
     windows_subsystem = "windows"
 )]
 mod assets;
+mod close_to_tray;
 mod desktop;
+mod floating;
 mod hold_speed;
 mod hud;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod hud_capture;
+mod instance;
+mod keep_awake;
 mod launch;
 mod locale;
 mod locale_format;
 mod main_window_state;
+#[cfg(target_os = "linux")]
+mod menu_entry;
 mod player;
+mod player_volume;
+mod pointer;
 mod presentation;
 mod render_metrics;
 mod services;
+#[cfg(target_os = "linux")]
+mod shared_video;
+mod shortcuts;
+mod title_bar;
+mod ui_scale;
+mod video_surface;
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, ExternalPaths, FocusHandle, KeyDownEvent, PathPromptOptions, Task,
-    Window, WindowBounds, WindowKind, WindowOptions, prelude::*, px, size,
+    AnyWindowHandle, App, Bounds, Context, ExternalPaths, FocusHandle, PathPromptOptions, Task, Window,
+    WindowBounds, WindowKind, WindowOptions, prelude::*, px, size,
 };
 use player::{Command, Output};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+const TITLE: &str = "Nuvio • GPUI";
+/// What a Linux desktop knows the window by, and the name of its entry in the menu.
+const APP_ID: &str = "io.github.kernexshadow.NuvioGPUI";
+/// How long the player's controls stay after the last sign of the pointer.
+const SHOWN: Duration = Duration::from_millis(3_500);
 
 fn main() -> std::process::ExitCode {
     let launch = match launch::parse(std::env::args_os().skip(1)) {
@@ -55,13 +75,30 @@ fn main() -> std::process::ExitCode {
         }
     }
 
+    let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+    if let launch::Launch::App(link) = &launch
+        && let Ok(root) = services::app_data_root()
+    {
+        let link = link.as_ref().and_then(|_| std::env::args().next_back());
+        let sender = sender.clone();
+        let woken = move |link: Option<String>| {
+            let _ = sender.send(link.and_then(|link| launch::app_link(&link)));
+        };
+        if !instance::claim(&root, link.as_deref(), Box::new(woken)) {
+            return std::process::ExitCode::SUCCESS;
+        }
+        // The release's own log, with its folder and what it leaves out.
+        nuvio_gpui_tracking::logging::init();
+        #[cfg(target_os = "linux")]
+        menu_entry::install(APP_ID);
+    }
+
     let failed = std::sync::Arc::new(StartupStatus::default());
     let opening_failed = failed.clone();
-    let app = gpui_platform::application().with_assets(assets::Assets);
-    let (sender, mut events) = tokio::sync::watch::channel(None);
+    let app = ui_scale::application().with_assets(assets::Assets);
     app.on_open_urls(move |urls| {
         if let Some(link) = urls.iter().rev().take(32).find_map(|u| launch::app_link(u)) {
-            sender.send_replace(Some(link));
+            let _ = sender.send(Some(link));
         }
     });
     app.run(move |cx: &mut App| {
@@ -72,29 +109,42 @@ fn main() -> std::process::ExitCode {
         } else {
             None
         };
+        let tray = matches!(launch, launch::Launch::App(_));
+        cx.on_app_quit(|_| {
+            instance::release();
+            async {}
+        })
+        .detach();
         let opening = open_main_window(cx, launch, services::Host::open, placement);
+        if tray {
+            close_to_tray::start(cx);
+        }
         cx.spawn(async move |cx| {
             let Some(window) = finish_main_opening(opening.await, &opening_failed, cx) else {
                 return;
             };
-            while events.changed().await.is_ok() {
-                let Some(link) = events.borrow_and_update().clone() else {
-                    continue;
-                };
-                if window
-                    .update(cx, |v, w, cx| {
-                        w.activate_window();
+            while let Some(link) = events.recv().await {
+                let host = window.update(cx, |v, w, cx| {
+                    w.activate_window();
+                    if let Some(link) = link {
                         v.receive_app_link(link, cx)
-                    })
-                    .is_err()
-                {
-                    break;
+                    }
+                    video_surface::host(w)
+                });
+                let Ok(_host) = host else { break };
+                // It may be hidden, which GPUI knows nothing of.
+                #[cfg(windows)]
+                if let Some(host) = _host {
+                    instance::show(host);
                 }
             }
         })
         .detach();
         cx.activate(true);
     });
+    #[cfg(target_os = "linux")]
+    player::settle();
+    desktop::settle_accounts();
     failed.exit_code()
 }
 
@@ -208,12 +258,14 @@ where
             window_bounds: Some(bounds),
             window_min_size: Some(min_size),
             display_id,
-            app_id: Some("io.github.kernexshadow.NuvioGPUI".into()),
+            app_id: Some(APP_ID.into()),
             ..Default::default()
         },
         move |window, cx| {
-            window.set_window_title("Nuvio • GPUI");
-            cx.new(|cx| {
+            window.set_window_title(TITLE);
+            #[cfg(target_os = "linux")]
+            title_bar::main_window(window);
+            let player = cx.new(|cx| {
                 let mut player = Player::new(window, cx);
                 if let Some(saved) = saved {
                     saved.install(window, cx);
@@ -221,13 +273,24 @@ where
                 match launch {
                     launch::Launch::App(link) => {
                         player.pending_link = link;
+                        player.volume = player_volume::RememberedVolume::new(services::app_data_root().ok());
                         player.start_host(open_host, cx);
                     }
                     launch::Launch::Media(media) => player.open(&media, cx),
                     launch::Launch::Help => unreachable!(),
                 }
                 player
-            })
+            });
+            // Between the app and the player the window changes scale before the next frame.
+            window
+                .observe(&player, cx, |player, window, cx| {
+                    let shown = player.read(cx).shows_app();
+                    ui_scale::follow(window, shown, cx);
+                })
+                .detach();
+            let shown = player.read(cx).shows_app();
+            ui_scale::follow(window, shown, cx);
+            player
         },
     );
     async move { opening.await.map_err(|error| format!("{error:#}")) }
@@ -240,6 +303,38 @@ enum Panel {
     Speed,
     Info,
     Chapters,
+    Party,
+}
+
+// Mount before the controls. Window capture also covers occluding menus and prevents
+// their outside-click handlers from dismissing a second layer or stealing focus.
+fn navigation_buttons(
+    on_press: impl Fn(&gpui::NavigationDirection, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, cx| {
+                if phase.capture()
+                    && let gpui::MouseButton::Navigate(direction) = event.button
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    if !window.has_active_prompt() {
+                        on_press(&direction, window, cx);
+                    }
+                }
+            });
+            window.on_mouse_event(|event: &gpui::MouseUpEvent, phase, window, cx| {
+                if phase.capture() && matches!(event.button, gpui::MouseButton::Navigate(_)) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 struct Player {
@@ -247,37 +342,74 @@ struct Player {
     desktop: Option<desktop::Desktop>,
     focus: FocusHandle,
     commands: Option<player::Connection>,
+    /// What libmpv draws into where it has a window of its own, under this one or the floating one.
+    surface: Option<std::sync::Arc<video_surface::VideoSurface>>,
+    /// The main window, for `surface`.
+    surface_host: Option<isize>,
+    /// Whether the main and the floating window let `surface` through.
+    glass: [bool; 2],
     updates: Option<Task<()>>,
     output: Output,
     title: String,
     panel: Option<Panel>,
     main_window: AnyWindowHandle,
+    minimised: bool,
     pip: Option<AnyWindowHandle>,
     opening_pip: bool,
     closing_pip: bool,
     pip_open_task: Option<Task<()>>,
     pip_request: u64,
-    pip_bounds: Option<Bounds<gpui::Pixels>>,
+    pip_frame: Option<floating::Frame>,
+    /// Where the button went down on the floating picture, until it moves the window.
+    pip_press: Option<gpui::Point<gpui::Pixels>>,
     fullscreen_before_player: Option<bool>,
     picker_open: bool,
     control_notice: Option<(&'static str, Instant)>,
     landing_notice: Option<&'static str>,
     last_input: Instant,
+    /// The same with the keys and turns of the wheel that show no controls.
+    last_press: Instant,
+    /// Where the header and the bottom controls are. They stay while the pointer rests there.
+    control_areas: std::rc::Rc<[std::cell::Cell<gpui::Bounds<gpui::Pixels>>; 2]>,
+    /// The seek bar, and the texts above it.
+    seek_area: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    text_areas: std::rc::Rc<std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
+    /// How much of the controls is seen.
+    chrome: std::cell::Cell<Option<desktop::motion::Glide>>,
+    idle: Option<Task<()>>,
     scrub_ms: Option<i64>,
     volume_drag: Option<(f32, f32, f64)>,
     remaining: bool,
     pip_locked: bool,
-    subtitle_language: Option<String>,
+    subtitles_opened: hud::Opened,
     local_sync: desktop::caption_sync::LocalSync,
-    cloud_file_lease: Option<nuvio_engines::servers::relay::Lease>,
     restore_volume: f64,
+    volume: player_volume::RememberedVolume,
+    captions: Option<hud::caption_style::CaptionLook>,
+    /// Of the plain subtitles and of the ASS ones, which are saved apart.
+    captions_save: [Option<Task<()>>; 2],
+    caption_fonts: hud::caption_style::CaptionFonts,
+    captions_opacity: i32,
+    shortcuts: shortcuts::Shortcuts,
     resize_mode: nuvio_core::ResizeMode,
     hold_speed: hold_speed::HoldSpeed,
-    playback_dock: desktop::PlaybackDock,
     interface: services::settings::PlaybackInterface,
 }
 
 impl Player {
+    /// The app is on screen, not the player, its error, or the place a floating video left.
+    fn shows_app(&self) -> bool {
+        self.desktop.is_some() && self.commands.is_none() && self.output.error.is_none()
+    }
+
+    /// Stores what is playing and tells the services outside, which closing the app waits for.
+    fn leave(&mut self) {
+        self.record_snapshot(true);
+        self.reset_party();
+        self.commands = None;
+        self.finish_app();
+    }
+
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -293,37 +425,41 @@ impl Player {
         })
         .detach();
         cx.on_app_quit(|view, _| {
-            if let Some(desktop) = view.desktop.as_mut() {
-                desktop.library_events.reset();
-            }
-            view.record_snapshot(true);
-            view.reset_party();
-            view.commands = None;
+            view.leave();
             let updates = view.updates.take();
-            let writers = view.finish_writes();
-            let discord = view.finish_discord_presence();
             async move {
-                if let Some(discord) = discord {
-                    let _ = discord.await;
-                }
                 if let Some(task) = updates {
                     task.await;
-                }
-                for writer in writers {
-                    writer.await;
                 }
             }
         })
         .detach();
+        // Closing the window releases the view before the app quits.
+        cx.on_release(|view, _| view.leave()).detach();
         cx.observe_window_activation(window, |v, window, cx| {
-            if !window.is_window_active() {
-                v.cancel_hold_speed();
+            if window.is_window_active() {
+                v.window_returned();
+                v.look_at_network_soon(cx);
+                v.refresh_party();
+            } else {
+                v.release_space();
                 v.end_home_preview(cx);
+                nuvio_gpui_tracking::usenet_in_front(false);
             }
             cx.notify();
         })
         .detach();
+        let weak = cx.weak_entity();
+        window
+            .observe_window_visibility(move |shown, _, cx| {
+                let _ = weak.update(cx, |v, _| {
+                    v.minimised = !shown.is_visible();
+                    v.record_snapshot(false);
+                });
+            })
+            .detach();
         let main = window.window_handle();
+        let surface_host = video_surface::host(window);
         let weak = cx.weak_entity();
         cx.on_window_closed(move |cx, id| {
             if id == main.window_id() {
@@ -332,6 +468,8 @@ impl Player {
                 let _ = weak.update(cx, |this, cx| {
                     if this.pip.is_some_and(|pip| pip.window_id() == id) {
                         this.pip = None;
+                        this.pip_frame = None;
+                        this.pip_press = None;
                         this.closing_pip = false;
                         this.pip_locked = false;
                         this.interact(cx);
@@ -353,40 +491,77 @@ impl Player {
             desktop: None,
             focus,
             commands: None,
+            surface: None,
+            surface_host,
+            glass: [false; 2],
             updates: None,
             output: Output::default(),
             title: String::new(),
             panel: None,
             main_window: main,
+            minimised: false,
             pip: None,
             opening_pip: false,
             closing_pip: false,
             pip_open_task: None,
             pip_request: 0,
-            pip_bounds: None,
+            pip_frame: None,
+            pip_press: None,
             fullscreen_before_player: None,
             picker_open: false,
             landing_notice: None,
             control_notice: None,
             last_input: Instant::now(),
+            last_press: Instant::now(),
+            control_areas: Default::default(),
+            seek_area: Default::default(),
+            text_areas: Default::default(),
+            chrome: Default::default(),
+            idle: None,
             scrub_ms: None,
             volume_drag: None,
             remaining: false,
             pip_locked: false,
-            subtitle_language: None,
+            subtitles_opened: Default::default(),
             local_sync: Default::default(),
-            cloud_file_lease: None,
             restore_volume: 1.0,
+            volume: player_volume::RememberedVolume::new(None),
+            captions: None,
+            captions_save: Default::default(),
+            caption_fonts: Default::default(),
+            captions_opacity: 100,
+            shortcuts: Default::default(),
             resize_mode: nuvio_core::ResizeMode::Fit,
             hold_speed: Default::default(),
-            playback_dock: desktop::PlaybackDock::new(cx),
             interface: Default::default(),
         }
     }
 
+    /// A key or the wheel did something. Controls that are there stay longer, and hidden ones do not
+    /// come for it (`noteChromeActivity`).
+    fn linger(&mut self, cx: &mut Context<Self>) {
+        let shown = self.last_input;
+        self.interact(cx);
+        if shown.elapsed() >= SHOWN {
+            self.last_input = shown;
+        }
+    }
     fn interact(&mut self, cx: &mut Context<Self>) {
         self.last_input = Instant::now();
+        self.last_press = self.last_input;
         cx.notify();
+        if self.commands.is_none() {
+            return;
+        }
+        // While paused nothing else draws again: the controls hide, then the pause screen shows.
+        self.idle = Some(cx.spawn(async move |this, cx| {
+            for wait in [3_510, 1_500] {
+                cx.background_executor().timer(Duration::from_millis(wait)).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        }));
     }
 
     fn replace(&mut self, next: Output, cx: &mut Context<Self>) {
@@ -396,39 +571,51 @@ impl Player {
             cx.drop_image(old, None);
         }
         self.output = next;
-        if self.output.error.is_some() || !self.output.playback.is_playing() || self.party_room_active() {
+        let playback = &self.output.playback;
+        keep_awake::set(
+            self.commands.is_some() && self.output.error.is_none() && !playback.paused && !playback.ended,
+        );
+        if self.output.error.is_some() || !self.output.playback.is_playing() || self.party_synced() {
             self.cancel_hold_speed();
         }
         self.local_sync_readback(self.output.caption_result);
-        if self.output.error.is_some() {
-            self.cloud_file_lease = None;
-        }
         if self.output.error.is_some() && (self.pip.is_some() || self.opening_pip) {
             self.close_pip(cx);
         }
         self.record_snapshot(false);
-        self.observe_auto_stream(cx);
+        if !self.observe_failure(cx) {
+            self.observe_auto_stream(cx);
+            self.forget_failed_link();
+        }
         self.party_snapshot();
         self.update_auto_next(cx);
-        self.discover_playback_subtitles(cx);
+        self.match_player_badges(cx);
         cx.notify();
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
+        self.end_playback(cx);
+        self.close_pip(cx);
+    }
+
+    fn end_playback(&mut self, cx: &mut Context<Self>) {
         self.cancel_hold_speed();
         self.hold_speed = Default::default();
+        self.shortcuts = Default::default();
         self.interface = Default::default();
         self.normal_player_departure();
         self.record_snapshot(true);
         self.clear_auto_stream();
-        self.clear_party_media();
+        if let Some(a) = self.desktop.as_mut() {
+            a.trouble.over();
+        }
+        self.clear_party_media(cx);
         self.reset_auto_next();
-        self.reset_playback_subtitles();
         self.local_sync.cancel();
         self.local_sync.media = None;
         self.clear_playback_panel();
         self.commands = None;
-        self.cloud_file_lease = None;
+        self.release_surface(cx);
         self.landing_notice = None;
         self.control_notice = None;
         self.updates = None;
@@ -437,10 +624,38 @@ impl Player {
         self.volume_drag = None;
         self.remaining = false;
         self.pip_locked = false;
-        self.subtitle_language = None;
+        self.subtitles_opened = Default::default();
         self.resize_mode = nuvio_core::ResizeMode::Fit;
         self.replace(Output::default(), cx);
-        self.close_pip(cx);
+    }
+
+    /// The last picture stays under the window until the window covers it with something else.
+    fn release_surface(&mut self, cx: &mut Context<Self>) {
+        if let Some(surface) = self.surface.take() {
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                drop(surface);
+            })
+            .detach();
+        }
+    }
+
+    /// Takes the picture out of the floating window, which is about to go with all it holds.
+    fn bring_surface_home(&self) {
+        if let (Some(surface), Some(main)) = (&self.surface, self.surface_host) {
+            surface.place(main, [1; 2]);
+        }
+    }
+
+    /// Lets the picture under this window through while the player shows it there.
+    fn set_glass(&mut self, window: &Window, main: bool, glass: bool) {
+        if std::mem::replace(&mut self.glass[usize::from(!main)], glass) != glass {
+            window.set_background_appearance(if glass {
+                gpui::WindowBackgroundAppearance::Transparent
+            } else {
+                gpui::WindowBackgroundAppearance::Opaque
+            });
+        }
     }
 
     fn open(&mut self, input: &str, cx: &mut Context<Self>) {
@@ -474,7 +689,9 @@ impl Player {
         resize_mode: nuvio_core::ResizeMode,
         cx: &mut Context<Self>,
     ) {
+        let look = tracks.caption_look();
         self.open_config_internal(cfg, title, Some(tracks), cx);
+        self.captions = look;
         if self.commands.is_some() {
             self.resize_mode = resize_mode.supported_on_desktop();
         }
@@ -488,15 +705,18 @@ impl Player {
         cx: &mut Context<Self>,
     ) {
         self.end_home_preview(cx);
-        self.stop(cx);
+        // The next video goes on in the floating window.
+        self.end_playback(cx);
         self.title = title;
         let sync_media = desktop::caption_sync::eligible(&cfg);
-        let started = match tracks {
-            Some(tracks) => player::open_config_with_tracks(cfg, Some(tracks)),
-            None => player::open_config(cfg),
-        };
-        match started {
+        let surface = video_surface::VideoSurface::open(self.surface_host).map(std::sync::Arc::new);
+        match player::open_config_with_tracks(cfg, tracks, surface.clone()) {
             Ok((commands, mut updates)) => {
+                self.surface = surface;
+                let volume = self.volume.level();
+                if volume != 1. {
+                    let _ = commands.try_send(Command::Volume(volume));
+                }
                 self.commands = Some(commands);
                 self.local_sync.media = sync_media;
                 self.interact(cx);
@@ -509,7 +729,10 @@ impl Player {
                     }
                 }));
             }
-            Err(error) => self.output.error = Some(error),
+            Err(error) => {
+                self.output.error = Some(error);
+                self.close_pip(cx);
+            }
         }
     }
 
@@ -545,7 +768,7 @@ impl Player {
     }
 
     fn drop_files(&mut self, paths: &ExternalPaths, _: &mut Window, cx: &mut Context<Self>) {
-        if self.party_dock_open() {
+        if self.panel == Some(Panel::Party) {
             return;
         }
         if let Some(path) = paths.paths().first() {
@@ -557,7 +780,6 @@ impl Player {
         if matches!(
             command,
             Command::Speed(_)
-                | Command::StepSpeed(_)
                 | Command::Toggle
                 | Command::SetPaused(true)
                 | Command::SeekBy(_)
@@ -568,6 +790,7 @@ impl Player {
         if matches!(
             command,
             Command::Subtitle(_)
+                | Command::AddonSubtitle(_)
                 | Command::SubtitleDelayBy(_)
                 | Command::ResetSubtitleDelay
                 | Command::ApplySubtitleCue(_, _)
@@ -575,9 +798,27 @@ impl Player {
         ) {
             self.local_sync.cancel();
         }
-        if self.party_dispatch(command) {
-            return;
+        if matches!(command, Command::SeekBy(_) | Command::SeekTo(_)) {
+            // The next small step goes from there.
+            self.shortcuts.seek = None;
+            if !self.party_timeline_locked() {
+                self.note_seek(command);
+            }
         }
+        self.dispatch(command);
+    }
+    /// Goes on somewhere else without it being the user who seeks.
+    fn jump(&mut self, target_ms: i64) {
+        self.cancel_hold_speed();
+        self.shortcuts.seek = None;
+        self.dispatch(Command::SeekTo(target_ms));
+    }
+    fn dispatch(&mut self, command: Command) {
+        if !self.party_dispatch(command) {
+            self.play(command);
+        }
+    }
+    fn play(&mut self, command: Command) {
         if let Some(commands) = &self.commands
             && let Err(reason) = commands.try_send(command)
         {
@@ -585,20 +826,14 @@ impl Player {
         }
     }
 
-    fn mute(&mut self) {
-        let volume = self.output.playback.volume_level;
-        if volume > 0. {
-            self.restore_volume = volume;
-            self.send(Command::Volume(0.));
-        } else {
-            self.send(Command::Volume(self.restore_volume));
-        }
-    }
-
     fn toggle_panel(&mut self, panel: Panel) {
         self.cancel_hold_speed();
+        self.clear_playback_panel();
         self.panel = (self.panel != Some(panel)).then_some(panel);
-        self.subtitle_language = None;
+        if self.panel == Some(Panel::Subtitles) {
+            self.caption_fonts = hud::caption_style::CaptionFonts::read();
+        }
+        self.subtitles_opened = hud::Opened::of(&self.subtitle_panel());
     }
 
     fn embedded_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -628,13 +863,28 @@ impl Player {
         });
     }
 
-    fn remember_pip_bounds(&mut self, window: &Window) {
-        if self
-            .pip
-            .is_some_and(|handle| handle.window_id() == window.window_handle().window_id())
-        {
-            self.pip_bounds = Some(window.window_bounds().get_bounds());
+    /// The floating window waits for the next video, and goes when none is coming.
+    fn leave_floating(&mut self, cx: &mut Context<Self>) {
+        let opening = self
+            .desktop
+            .as_ref()
+            .is_some_and(desktop::Desktop::opens_something);
+        if self.pip.is_some() && self.commands.is_none() && self.output.error.is_none() && !opening {
+            self.close_pip(cx);
         }
+    }
+
+    fn is_floating(&self) -> bool {
+        self.pip.is_some()
+    }
+
+    /// The video's width over its height (`videoAspectRatio`).
+    fn picture_ratio(&self) -> f32 {
+        self.output
+            .picture()
+            .map(|[width, height]| width as f32 / height.max(1) as f32)
+            .filter(|ratio| ratio.is_finite() && *ratio > 0.)
+            .unwrap_or(floating::DEFAULT_RATIO)
     }
 
     fn close_pip(&mut self, cx: &mut Context<Self>) {
@@ -650,7 +900,7 @@ impl Player {
             let weak = cx.weak_entity();
             cx.defer(move |cx| {
                 let _ = pip.update(cx, |_, window, cx| {
-                    let _ = weak.update(cx, |v, _| v.remember_pip_bounds(window));
+                    let _ = weak.update(cx, |v, _| v.bring_surface_home());
                     window.remove_window();
                 });
             });
@@ -660,7 +910,6 @@ impl Player {
     // Both windows refer to the same entity and only one paints the video.
     // Opening and closing PiP never reloads a file or starts a second decoder.
     fn toggle_pip(&mut self, parent: &mut Window, cx: &mut Context<Self>) {
-        self.reset_playback_dock();
         self.cancel_hold_speed();
         if self.pip.is_some() {
             self.close_pip(cx);
@@ -673,40 +922,36 @@ impl Player {
         self.pip_request = self.pip_request.wrapping_add(1);
         let request = self.pip_request;
         let entity = cx.entity();
-        let display = self
-            .pip_bounds
-            .and_then(|bounds| {
-                cx.displays()
-                    .into_iter()
-                    .find(|display| display.bounds().contains(&bounds.center()))
-            })
-            .or_else(|| parent.display(cx));
+        let display = parent.display(cx);
         let display_id = display.as_ref().map(|d| d.id());
-        let aspect = self
-            .output
-            .frame
-            .as_ref()
-            .map(|frame| {
-                let extent = frame.size(0);
-                extent.width.0 as f32 / extent.height.0.max(1) as f32
-            })
-            .filter(|ratio| ratio.is_finite() && *ratio > 0.)
-            .unwrap_or(16. / 9.);
-        let preferred = size(px(480.), px((480. / aspect).clamp(180., 720.)));
+        let ratio = self.picture_ratio();
         let bounds = display.map_or_else(
-            || Bounds::centered(display_id, preferred, cx),
-            |d| pip_placement(d.visible_bounds(), self.pip_bounds, preferred),
+            || Bounds::centered(display_id, size(px(480.), px(270.)), cx),
+            |d| floating::place(d.visible_bounds(), ratio),
+        );
+        let (main_host, active) = (self.surface_host, parent.is_window_active());
+        let title = locale::tr(
+            cx,
+            "compose_player_pip_window_title",
+            "Nuvio • Picture-in-Picture",
         );
         let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(320.), px(180.))),
+                window_min_size: Some(size(
+                    px(floating::PIP_MIN_WIDTH as f32),
+                    px(floating::PIP_MIN_HEIGHT as f32),
+                )),
                 kind: WindowKind::Floating,
                 display_id,
                 titlebar: Some(gpui::TitlebarOptions {
-                    title: Some("Nuvio • Floating video (not always on top)".into()),
+                    title: Some(title.into()),
+                    appears_transparent: true,
                     ..Default::default()
                 }),
+                window_decorations: Some(gpui::WindowDecorations::Client),
+                // On Windows its frame comes first (`floating.rs`).
+                show: !cfg!(windows),
                 ..Default::default()
             },
             move |window, cx| {
@@ -717,6 +962,7 @@ impl Player {
                     }
                     view.opening_pip = false;
                     view.pip = Some(window.window_handle());
+                    view.glass[1] = false;
                     view.closing_pip = false;
                     view.panel = None;
                     view.scrub_ms = None;
@@ -725,8 +971,8 @@ impl Player {
                     view.interact(cx);
                 });
                 let weak = entity.downgrade();
-                window.on_window_should_close(cx, move |window, cx| {
-                    let _ = weak.update(cx, |view, _| view.remember_pip_bounds(window));
+                window.on_window_should_close(cx, move |_, cx| {
+                    let _ = weak.update(cx, |view, _| view.bring_surface_home());
                     true
                 });
                 entity
@@ -734,10 +980,19 @@ impl Player {
         );
         self.pip_open_task = Some(cx.spawn(async move |this, cx| {
             let result = opening.await;
+            let host = result
+                .as_ref()
+                .ok()
+                .and_then(|pip| pip.update(cx, |_, window, _| video_surface::host(window)).ok()?);
+            let wanted = this.update(cx, |view, _| view.pip_request == request);
+            let frame = (result.is_ok() && wanted.unwrap_or(false))
+                .then(|| floating::Frame::new(host, main_host, active, ratio));
             let _ = this.update(cx, |view, cx| {
                 if view.pip_request == request {
                     view.opening_pip = false;
                     view.pip_open_task = None;
+                    view.pip_frame = frame;
+                    cx.notify();
                     if result.is_err() {
                         view.control_notice =
                             Some(("Floating video is unavailable on this desktop.", Instant::now()));
@@ -747,87 +1002,4 @@ impl Player {
             });
         }));
     }
-
-    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.party_dock_key(event, window, cx) {
-            return;
-        }
-        let key = event.keystroke.key.as_str();
-        let mods = &event.keystroke.modifiers;
-        let mac_fullscreen =
-            cfg!(target_os = "macos") && key == "f" && mods.control && mods.platform && !mods.alt;
-        if mods.control || mods.platform || mods.alt {
-            if mac_fullscreen && !event.is_held && !self.pip_locked {
-                self.embedded_fullscreen(window, cx);
-            }
-            return;
-        }
-        if event.is_held && !matches!(key, "left" | "right" | "up" | "down" | "g" | "h") {
-            return;
-        }
-        self.interact(cx);
-        match key {
-            "escape" if self.pip_locked => self.pip_locked = false,
-            _ if self.pip_locked => {}
-            "escape" if self.still_watching_open() => self.exit_still_watching(cx),
-            // Let Tab and Enter reach the two guard actions, not the player shortcuts.
-            _ if self.still_watching_open() => {}
-            "escape" if self.cancel_active_auto_next() => {}
-            "escape" if self.playback_panel_open() => self.clear_playback_panel(),
-            // Tabs/Enter must reach GPUI's focusable drawer controls, not transport shortcuts.
-            _ if self.playback_panel_open() => {}
-            "escape" if self.panel.is_some() => self.panel = None,
-            "escape" if self.pip.is_some() || self.opening_pip => self.close_pip(cx),
-            "escape" if window.is_fullscreen() => self.embedded_fullscreen(window, cx),
-            "escape" if self.commands.is_some() || self.output.error.is_some() => self.dismiss_player(cx),
-            "escape" => window.remove_window(),
-            "o" if self.desktop.is_none() => self.pick(cx),
-            "f11" | "f" => self.embedded_fullscreen(window, cx),
-            _ if self.commands.is_none() || self.output.error.is_some() => {}
-            "`" => self.toggle_panel(Panel::Speed),
-            "up" | "down" if self.panel == Some(Panel::Audio) => self.send(Command::StepAudio(key == "down")),
-            "up" | "down" if self.panel == Some(Panel::Speed) => self.send(Command::StepSpeed(key == "down")),
-            // Modal arrow presses must not change playback position or volume.
-            "up" | "down" | "left" | "right" if self.panel.is_some() => {}
-            "b" => self.send(Command::StepAudio(true)),
-            "v" => self.send(Command::ToggleSubtitleVisibility),
-            "g" | "h" => self.send(Command::SubtitleDelayBy(if key == "g" { -100 } else { 100 })),
-            "space" => self.send(Command::Toggle),
-            "left" => self.send(Command::SeekBy(-10_000)),
-            "right" => self.send(Command::SeekBy(10_000)),
-            "up" => self.send(Command::AdjustVolume(10.)),
-            "down" => self.send(Command::AdjustVolume(-10.)),
-            "m" => self.mute(),
-            "s" => self.toggle_panel(Panel::Subtitles),
-            "a" => self.toggle_panel(Panel::Audio),
-            "c" if self.has_playback_chapters() => self.toggle_panel(Panel::Chapters),
-            "p" => self.toggle_pip(window, cx),
-            "i" => self.toggle_panel(Panel::Info),
-            _ => {}
-        }
-    }
-}
-
-fn pip_placement(
-    display: Bounds<gpui::Pixels>,
-    remembered: Option<Bounds<gpui::Pixels>>,
-    preferred: gpui::Size<gpui::Pixels>,
-) -> Bounds<gpui::Pixels> {
-    let desired = remembered.map_or(preferred, |bounds| bounds.size);
-    let extent = size(
-        desired.width.max(px(320.)).min(display.size.width),
-        desired.height.max(px(180.)).min(display.size.height),
-    );
-    let right = display.origin.x + display.size.width - extent.width;
-    let bottom = display.origin.y + display.size.height - extent.height;
-    let origin = remembered.map_or(gpui::point(right - px(24.), bottom - px(24.)), |bounds| {
-        bounds.origin
-    });
-    Bounds::new(
-        gpui::point(
-            origin.x.clamp(display.origin.x, right),
-            origin.y.clamp(display.origin.y, bottom),
-        ),
-        extent,
-    )
 }

@@ -529,7 +529,7 @@ impl<E: MdbListHttpEngine> MdbListSyncRepository<E> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod test_support {
     use super::super::auth::MdbListUser;
     use super::super::auth::test_support::Harness;
     use super::super::http::test_support::TestEngine;
@@ -539,8 +539,8 @@ mod tests {
     use std::collections::HashMap;
 
     #[derive(Default)]
-    struct TestStorage {
-        profiles: Mutex<HashMap<i32, String>>,
+    pub struct TestStorage {
+        pub profiles: Mutex<HashMap<i32, String>>,
     }
 
     impl MdbListSyncStorage for TestStorage {
@@ -559,15 +559,15 @@ mod tests {
         }
     }
 
-    struct SyncHarness {
-        http: Harness,
-        storage: Arc<TestStorage>,
-        remote: TestRemote,
-        repository: MdbListSyncRepository<TestEngine>,
+    pub struct SyncHarness {
+        pub http: Harness,
+        pub storage: Arc<TestStorage>,
+        pub remote: TestRemote,
+        pub repository: MdbListSyncRepository<TestEngine>,
     }
 
     impl SyncHarness {
-        fn new() -> Self {
+        pub fn new() -> Self {
             let http = Harness::new();
             http.clock
                 .now
@@ -605,11 +605,11 @@ mod tests {
             }
         }
 
-        fn seed(&self, snapshot: &MdbListSyncSnapshot) {
+        pub fn seed(&self, snapshot: &MdbListSyncSnapshot) {
             lock(&self.storage.profiles).insert(1, serde_json::to_string(snapshot).unwrap());
         }
 
-        fn snapshot(&self) -> MdbListSyncSnapshot {
+        pub fn snapshot(&self) -> MdbListSyncSnapshot {
             MdbListSyncSnapshot {
                 watched: vec![movie(1)],
                 activities: Some(self.remote.activities.lock().unwrap().clone()),
@@ -620,12 +620,19 @@ mod tests {
             }
         }
 
-        async fn refresh(&self, intent: TrackingRefreshIntent) -> Result<(), MdbListError> {
+        pub async fn refresh(&self, intent: TrackingRefreshIntent) -> Result<(), MdbListError> {
             self.repository
                 .refresh_with(intent, self.http.store.scope(), &self.remote)
                 .await
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::sync::test_support::*;
+    use super::test_support::*;
+    use super::*;
 
     #[tokio::test]
     async fn persisted_snapshot_publishes_without_network() {

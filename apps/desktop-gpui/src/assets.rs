@@ -10,6 +10,8 @@ impl AssetSource for Assets {
             "episode-playlist-check" => {
                 Some(include_bytes!("../assets/series/playlist-add-check-circle.svg"))
             }
+            // `TORBOX_CLOUD_LIBRARY_POSTER_DATA_URL`.
+            "cloud-torbox" => Some(include_bytes!("../assets/cloud/torbox.svg")),
             "cw-icon-details" => Some(include_bytes!("../assets/continue/details.svg")),
             "cw-icon-manual" => Some(include_bytes!("../assets/continue/manual.svg")),
             "cw-icon-restart" => Some(include_bytes!("../assets/continue/restart.svg")),
@@ -28,6 +30,9 @@ impl AssetSource for Assets {
             "calendar-right" => Some(include_bytes!("../assets/calendar/right.svg")),
             "collection-fullscreen" => Some(include_bytes!("../assets/collections/fullscreen.svg")),
             "nav-home" => Some(include_bytes!("../assets/nav/home.svg")),
+            "window-minimise" => Some(include_bytes!("../assets/window/minimise.svg")),
+            "window-maximise" => Some(include_bytes!("../assets/window/maximise.svg")),
+            "window-restore" => Some(include_bytes!("../assets/window/restore.svg")),
             "nav-close" => Some(include_bytes!("../assets/nav/close.svg")),
             "nav-search" => Some(include_bytes!("../assets/nav/search.svg")),
             "nav-library" => Some(include_bytes!("../assets/nav/library.svg")),
@@ -52,6 +57,11 @@ impl AssetSource for Assets {
             "settings-back" => Some(include_bytes!("../assets/settings/back.svg")),
             "hero-source-down" => Some(include_bytes!("../assets/settings/hero-source-down.svg")),
             "hero-source-up" => Some(include_bytes!("../assets/settings/hero-source-up.svg")),
+            "stream-copy" => Some(include_bytes!("../assets/streams/copy.svg")),
+            "stream-open" => Some(include_bytes!("../assets/streams/open.svg")),
+            "details-more" => Some(include_bytes!("../assets/series/more.svg")),
+            "nav-grid-view" => Some(include_bytes!("../assets/nav/grid-view.svg")),
+            "nav-file" => Some(include_bytes!("../assets/nav/file.svg")),
             "nav-refresh" => Some(include_bytes!("../assets/nav/refresh.svg")),
             _ => None,
         };
@@ -60,6 +70,19 @@ impl AssetSource for Assets {
         }
         if path == "brand-mark.png" {
             return Ok(Some(Cow::Borrowed(include_bytes!("../assets/brand-mark.png"))));
+        }
+        if let Some(logo) = path.strip_prefix("tracking/") {
+            return Ok(tracking_logo(logo).map(Cow::Borrowed));
+        }
+        if let Some(logo) = path.strip_prefix("server-") {
+            return Ok(server_logo(logo).map(Cow::Borrowed));
+        }
+        if let Some(logo) = path.strip_prefix("rating-") {
+            return Ok(rating_logo(logo).map(Cow::Borrowed));
+        }
+        // `material:<name>` is the release's own Material icon of that name.
+        if let Some(name) = path.strip_prefix("material:") {
+            return Ok(material_icon(name).map(|svg| Cow::Owned(svg.into_bytes())));
         }
         // GPUI renders one standalone SVG per player control.
         let symbols = include_str!("../assets/player.svg");
@@ -120,6 +143,65 @@ fn choose_ui_font(names: &[String]) -> &'static str {
         .unwrap_or(".SystemUIFont")
 }
 
+/// `Icon.svelte`'s drawing of an icon in `icons.ts`, which is generated from the Material sources.
+fn material_icon(name: &str) -> Option<String> {
+    let (rule, path) = include_str!("../assets/material-paths.tsv")
+        .lines()
+        .find_map(|line| {
+            let mut fields = line.splitn(3, '\t');
+            let key = fields.next()?;
+            let rule = fields.next()?;
+            let path = fields.next()?;
+            (key == name).then_some((rule, path))
+        })?;
+    Some(format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"white\" fill-rule=\"{rule}\" d=\"{path}\"/></svg>"
+    ))
+}
+
+/// The brands of the tracking services.
+fn tracking_logo(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "trakt.svg" => include_bytes!("../assets/services/trakt_tv_favicon.svg"),
+        "trakt-word.svg" => include_bytes!("../assets/services/trakt_logo_wordmark.svg"),
+        "simkl.svg" => include_bytes!("../assets/services/simkl_logo_glyph.svg"),
+        "simkl-word.svg" => include_bytes!("../assets/services/simkl_logo_wordmark.svg"),
+        "mdblist.svg" => include_bytes!("../assets/services/mdblist_logo.svg"),
+        _ => return None,
+    })
+}
+
+/// The logos of the media servers.
+fn server_logo(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "jellyfin.png" => include_bytes!("../assets/services/jellyfin_logo.png"),
+        "emby.svg" => include_bytes!("../assets/services/emby_logo.svg"),
+        "plex.svg" => include_bytes!("../assets/services/plex_logo.svg"),
+        "silo.svg" => include_bytes!("../assets/services/silo_logo.svg"),
+        _ => return None,
+    })
+}
+
+/// The logos of the services that rate titles.
+fn rating_logo(name: &str) -> Option<&'static [u8]> {
+    // The release's own, for four pixels to a dp (`drawable-xxxhdpi`).
+    Some(match name {
+        "imdb.png" => include_bytes!("../assets/ratings/imdb.png"),
+        "tmdb.png" => include_bytes!("../assets/ratings/tmdb.png"),
+        "trakt.png" => include_bytes!("../assets/ratings/trakt.png"),
+        "letterboxd.png" => include_bytes!("../assets/ratings/letterboxd.png"),
+        "metacritic.png" => include_bytes!("../assets/ratings/metacritic.png"),
+        "mal.png" => include_bytes!("../assets/ratings/mal.png"),
+        "tomatoes-fresh.png" => include_bytes!("../assets/ratings/tomatoes-fresh.png"),
+        "tomatoes-certified.png" => include_bytes!("../assets/ratings/tomatoes-certified.png"),
+        "tomatoes-rotten.png" => include_bytes!("../assets/ratings/tomatoes-rotten.png"),
+        "audience-hot.png" => include_bytes!("../assets/ratings/audience-hot.png"),
+        "audience-verified.png" => include_bytes!("../assets/ratings/audience-verified.png"),
+        "audience-stale.png" => include_bytes!("../assets/ratings/audience-stale.png"),
+        _ => return None,
+    })
+}
+
 pub fn load_fonts(cx: &App) {
     UI_FONT.get_or_init(|| choose_ui_font(&cx.text_system().all_font_names()));
 }
@@ -130,7 +212,15 @@ pub fn ui_font_family() -> &'static str {
 
 #[cfg(test)]
 mod font_policy_tests {
-    use super::choose_ui_font;
+    use super::{choose_ui_font, material_icon};
+
+    #[test]
+    fn a_material_icon_is_found_by_its_whole_name() {
+        let check = material_icon("check").unwrap();
+        assert!(check.contains(" d=\"M") && !check.contains('\n'));
+        assert_ne!(check, material_icon("roundedCheck").unwrap());
+        assert!(material_icon("chec").is_none());
+    }
 
     #[test]
     fn selects_only_the_installed_reference_face_or_the_system_ui_family() {

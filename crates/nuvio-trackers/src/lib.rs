@@ -14,20 +14,31 @@
 //!   (`ContinueWatchingPreferencesRepository`, `splitUpcomingItems`).
 //! - [`primary_action`]: the details screen's series play action (`decideSeriesPrimaryAction`,
 //!   `MetaDetails.seriesPrimaryAction`).
+//! - [`rewatch`]: a series the user is watching again, in Continue Watching
+//!   (`RewatchRunPosition`, `ContinueWatchingRewatchMarks`).
+//! - [`library_status`]: the Nuvio library statuses that follow watch activity
+//!   (`LibraryStatusRules`).
 //! - [`watched`]: the watched history, its keys and stored payload and the local half of
 //!   `WatchedRepository` (`WatchedModels`, `StoredWatchedPayload`).
+//! - [`trakt_sync`]: the Trakt snapshot, its reads and its writes (`TraktSync*`).
+//! - [`completion`]: where a playback counts as finished, for the trackers and the local row.
+//! - [`player_scrobbles`]: when the player reports a playback to the trackers.
 //!
 //! Network and storage access stay in the shell; this crate is pure logic.
 
 pub mod calendar;
+pub mod completion;
 pub mod continue_watching;
 pub mod identity;
+pub mod library_status;
 pub mod mdblist;
 pub mod next_up;
+pub mod player_scrobbles;
 pub mod preferences;
 pub mod primary_action;
 pub mod progress;
 pub mod related;
+pub mod rewatch;
 pub mod series;
 pub mod shuffle;
 pub mod simkl;
@@ -40,6 +51,7 @@ pub mod trakt_ids;
 pub mod trakt_library;
 pub mod trakt_progress;
 pub mod trakt_public_list;
+pub mod trakt_sync;
 pub mod trakt_watched;
 pub mod watched;
 

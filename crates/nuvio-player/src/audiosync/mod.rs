@@ -8,6 +8,8 @@ pub mod fft;
 pub mod models;
 pub mod planner;
 pub mod pool;
+#[cfg(test)]
+mod reliability_tests;
 mod sdh;
 pub mod sherpa;
 pub mod silero;
@@ -21,7 +23,7 @@ pub mod tracker;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-pub use aligner::{Estimate, PreparedSpeech, SubtitleAudioAligner};
+pub use aligner::{Estimate, JointMatch, JointStarts, PreparedSpeech, SubtitleAudioAligner};
 pub use analyzer::{ChunkListener, SpeechAnalyzer};
 pub use fft::{Fft, fft_for, fft_size_for};
 pub use models::{

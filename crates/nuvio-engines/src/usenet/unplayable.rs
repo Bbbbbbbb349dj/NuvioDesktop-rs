@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use nuvio_core::streams::StreamItem;
+use nuvio_net::log_releases::release_label;
 use serde::{Deserialize, Serialize};
 
 use super::newznab::protocol::{episode_template, pack_seasons};
@@ -130,7 +131,7 @@ impl UnplayableReleases {
     }
 
     /// `record`: remembers a release whose open or playback failed with an engine `kind` in
-    /// [`KINDS`]; others are ignored.
+    /// [`KINDS`]; others are ignored. `true` when it was remembered.
     pub fn record(
         &self,
         nzb_url: Option<&str>,
@@ -139,18 +140,12 @@ impl UnplayableReleases {
         servers: &[String],
         kind: Option<&str>,
         posted: Option<i64>,
-    ) {
+    ) -> bool {
         let Some(kind) = kind.filter(|kind| KINDS.contains(kind)) else {
-            return;
+            return false;
         };
         let mut loaded = self.lock();
-        if self.put(&mut loaded, nzb_url, title, size, servers, kind, posted) {
-            let first_line = title.and_then(|title| title.lines().next()).unwrap_or_default();
-            log::info!(
-                "remembered kind={kind} release=\"{first_line}\" size={}",
-                size.unwrap_or(0)
-            );
-        }
+        self.put(&mut loaded, nzb_url, title, size, servers, kind, posted)
     }
 
     /// `recordPlayed`: a release that showed its first frame. A later failure replaces this, and so
@@ -358,7 +353,7 @@ impl UnplayableReleases {
     }
 
     pub fn record_stream(&self, stream: &StreamItem, kind: Option<&str>) {
-        self.record(
+        let remembered = self.record(
             stream.nzb_url.as_deref(),
             stream.title.as_deref(),
             stream.behavior_hints.video_size,
@@ -366,6 +361,13 @@ impl UnplayableReleases {
             kind,
             stream.published_at,
         );
+        if remembered {
+            log::info!(
+                "remembered kind={} {}",
+                kind.unwrap_or_default(),
+                release_label(stream)
+            );
+        }
     }
 
     pub fn contains_stream(&self, stream: &StreamItem) -> bool {

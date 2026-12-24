@@ -76,7 +76,7 @@ def main():
         env["NUVIO_TEST_CLIP"] = str(clip)
         env["NUVIO_TEST_UHD"] = str(uhd)
         result = subprocess.run(
-            ["cargo", "test", "--locked", "player::tests::real_", "--", "--ignored",
+            ["cargo", "test", "--locked", "--bin", "nuvio-gpui", "player::tests::real_", "--", "--ignored",
              "--nocapture", "--test-threads=1"],
             env=env, timeout=720, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             encoding="utf-8", errors="replace",

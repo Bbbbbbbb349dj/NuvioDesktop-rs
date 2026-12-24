@@ -15,9 +15,14 @@
 //!   `SimklPlaybackMerge`).
 //! - [`sync_repository`]: the stored snapshot of the current profile and its refresh policy
 //!   (`SimklSyncRepository`, `SimklRefreshPolicy`, `SimklSyncStorage`).
+//! - [`rewatch`]: when a write asks for a rewatch and the question before a playback
+//!   (`SimklRewatchMode`, `SimklRewatchConsentRepository`).
+//! - [`rewatch_runs`]: the runs of the account's rewatch sessions (`SimklRewatchRuns`).
 //! - [`mutations`]: the history, list and scrobble writes, their receipts and how they change
 //!   the snapshot (`SimklMutationRepository`, `SimklMutationReceipt`,
 //!   `SimklMutationReconciliation`, `SimklScrobbleResult`, `SimklScrobbleReconciliation`).
+//! - [`tracker`]: the marks, rewatch writes and scrobbles of the connected account
+//!   (`SimklMutationRepository`).
 
 pub mod api;
 pub mod auth;
@@ -26,8 +31,11 @@ pub mod models;
 pub mod mutations;
 pub mod projections;
 pub mod ratings;
+pub mod rewatch;
+pub mod rewatch_runs;
 pub mod sync;
 pub mod sync_repository;
+pub mod tracker;
 
 pub use api::{
     SimklApiClient, SimklApiError, SimklApiRequest, SimklApiResponse, SimklConfig, SimklCredentialSource,

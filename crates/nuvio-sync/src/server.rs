@@ -216,6 +216,31 @@ impl Accounts {
         self.watch_party_supported.then_some((&self.base, &self.api_key))
     }
 
+    /// [`Self::switch`] while something may still hold these accounts: they stay signed out, and
+    /// the new ones take their place.
+    pub async fn switched(
+        &self,
+        server: &Server,
+        preferences: &Database,
+        custom: bool,
+    ) -> Result<Self, AuthError> {
+        if self.state.lock().await.saved.active() {
+            return Err(AuthError::ActiveSession);
+        }
+        let mut next = Self::new(server.url(), &server.publishable_key, self.database.same_handle())?;
+        let value = serde_json::to_string(&custom.then_some(server)).map_err(|_| AuthError::Storage)?;
+        preferences
+            .set_setting("custom_server", &value)
+            .map_err(|_| AuthError::Storage)?;
+        if !custom {
+            next.client.fallback.clone_from(&server.fallback);
+        }
+        next.watch_party_supported = server.supports_watch_party();
+        next.configure_device_link(server.supports_link(), custom);
+        next._lock.clone_from(&self._lock);
+        Ok(next)
+    }
+
     pub fn switch(&mut self, server: &Server, preferences: &Database, custom: bool) -> Result<(), AuthError> {
         if self.state.get_mut().saved.active() {
             return Err(AuthError::ActiveSession);

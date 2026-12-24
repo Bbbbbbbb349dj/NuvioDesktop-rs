@@ -20,6 +20,67 @@ pub fn is_server_item_id(id: Option<&str>) -> bool {
     id.is_some_and(|id| id.starts_with(SERVER_ITEM_PREFIX))
 }
 
+/// `TrackingListStatus` (upstream PR #3021 also keeps it on every Nuvio library item). Stored as
+/// the Kotlin constant; the sync and list keys use [`TrackingListStatus::wire_value`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TrackingListStatus {
+    Watching,
+    PlanToWatch,
+    OnHold,
+    Completed,
+    Dropped,
+}
+
+impl TrackingListStatus {
+    pub const ALL: [TrackingListStatus; 5] = [
+        Self::Watching,
+        Self::PlanToWatch,
+        Self::OnHold,
+        Self::Completed,
+        Self::Dropped,
+    ];
+
+    pub fn wire_value(self) -> &'static str {
+        match self {
+            Self::Watching => "watching",
+            Self::PlanToWatch => "plantowatch",
+            Self::OnHold => "hold",
+            Self::Completed => "completed",
+            Self::Dropped => "dropped",
+        }
+    }
+
+    /// `fromWireValue`: case-insensitive.
+    pub fn from_wire_value(value: Option<&str>) -> Option<TrackingListStatus> {
+        let value = value?;
+        Self::ALL
+            .into_iter()
+            .find(|status| status.wire_value().eq_ignore_ascii_case(value))
+    }
+}
+
+/// `LibraryStatusChange`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryStatusChange {
+    pub content_id: String,
+    pub content_type: String,
+    pub status: TrackingListStatus,
+    pub status_updated_at: i64,
+}
+
+/// A status another version wrote that this one does not know reads as none.
+fn status_lenient<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<TrackingListStatus>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+}
+
+fn is_zero(value: &i64) -> bool {
+    *value == 0
+}
+
 /// A saved title. Field names match NuvioDesktop's `LibraryItem` JSON so its `library_<id>`
 /// payload can be imported as is.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -65,11 +126,62 @@ pub struct LibraryItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tracking_source_url: Option<String>,
     pub saved_at_epoch_ms: i64,
+    /// The Nuvio library status; `None` on items saved before statuses and on provider items.
+    #[serde(deserialize_with = "status_lenient", skip_serializing_if = "Option::is_none")]
+    pub status: Option<TrackingListStatus>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub status_updated_at: i64,
 }
 
 impl LibraryItem {
     pub fn key(&self) -> String {
         format!("{}:{}", self.kind, self.id)
+    }
+
+    /// `effectiveStatus`: an item without a status is planned.
+    pub fn effective_status(&self) -> TrackingListStatus {
+        self.status.unwrap_or(TrackingListStatus::PlanToWatch)
+    }
+
+    /// `LibraryLocalState.upsert` / `toggle` (`withLocalStatus`): a write without a status keeps
+    /// the saved item's; a new item (or a status without a time) is dated when it was saved.
+    pub fn with_local_status(mut self, existing: Option<&LibraryItem>) -> Self {
+        match existing {
+            Some(existing) if self.status.is_none() => {
+                self.status = existing.status;
+                self.status_updated_at = existing.status_updated_at;
+            }
+            _ if self.status.is_none() || self.status_updated_at == 0 => {
+                self.status = Some(self.effective_status());
+                self.status_updated_at = self.saved_at_epoch_ms;
+            }
+            _ => {}
+        }
+        self
+    }
+
+    /// `withPreservedLocalStatus`: a server item without a status keeps the local one.
+    pub fn with_preserved_local_status(mut self, local: Option<&LibraryItem>) -> Self {
+        if self.status.is_none()
+            && let Some(local) = local
+            && local.status.is_some()
+        {
+            self.status = local.status;
+            self.status_updated_at = local.status_updated_at;
+        }
+        self
+    }
+
+    /// `withNewerStatusFrom`: a status set later elsewhere wins over the local one.
+    pub fn with_newer_status_from(mut self, remote: Option<&LibraryItem>) -> Self {
+        if let Some(remote) = remote
+            && remote.status.is_some()
+            && remote.status_updated_at > self.status_updated_at
+        {
+            self.status = remote.status;
+            self.status_updated_at = remote.status_updated_at;
+        }
+        self
     }
 
     pub fn from_preview(item: &MetaPreview, saved_at_epoch_ms: i64) -> Self {
@@ -144,5 +256,75 @@ mod tests {
         assert_eq!(item.poster_shape, PosterShape::Landscape);
         assert_eq!(item.saved_at_epoch_ms, 1_700_000_000_000);
         assert_eq!(item.to_preview().genres, vec!["Drama"]);
+        assert_eq!(item.status, None);
+        assert_eq!(item.effective_status(), TrackingListStatus::PlanToWatch);
+    }
+
+    #[test]
+    fn statuses_are_stored_by_their_kotlin_names() {
+        let item: LibraryItem =
+            serde_json::from_str(r#"{"id":"tt1","type":"series","status":"ON_HOLD","statusUpdatedAt":7}"#)
+                .unwrap();
+        assert_eq!(item.status, Some(TrackingListStatus::OnHold));
+        assert_eq!(item.status_updated_at, 7);
+        let json = serde_json::to_value(&item).unwrap();
+        assert_eq!(json["status"], "ON_HOLD");
+        assert_eq!(json["statusUpdatedAt"], 7);
+        let unknown: LibraryItem =
+            serde_json::from_str(r#"{"id":"tt1","type":"movie","status":"LATER"}"#).unwrap();
+        assert_eq!(unknown.status, None);
+        assert_eq!(
+            TrackingListStatus::from_wire_value(Some("HOLD")),
+            Some(TrackingListStatus::OnHold)
+        );
+    }
+
+    #[test]
+    fn local_writes_keep_or_date_the_status() {
+        let saved = LibraryItem {
+            id: "tt1".into(),
+            saved_at_epoch_ms: 100,
+            ..LibraryItem::default()
+        };
+        let new = saved.clone().with_local_status(None);
+        assert_eq!(
+            (new.status, new.status_updated_at),
+            (Some(TrackingListStatus::PlanToWatch), 100)
+        );
+        let existing = LibraryItem {
+            status: Some(TrackingListStatus::Dropped),
+            status_updated_at: 50,
+            ..saved.clone()
+        };
+        let resaved = saved.clone().with_local_status(Some(&existing));
+        assert_eq!(
+            (resaved.status, resaved.status_updated_at),
+            (Some(TrackingListStatus::Dropped), 50)
+        );
+        let chosen = LibraryItem {
+            status: Some(TrackingListStatus::Watching),
+            ..saved.clone()
+        };
+        assert_eq!(chosen.with_local_status(Some(&existing)).status_updated_at, 100);
+        // The server's status wins only when it is newer; a server without one keeps the local.
+        let server = saved.clone().with_preserved_local_status(Some(&existing));
+        assert_eq!(server.status, Some(TrackingListStatus::Dropped));
+        let older = LibraryItem {
+            status: Some(TrackingListStatus::Completed),
+            status_updated_at: 40,
+            ..saved.clone()
+        };
+        assert_eq!(
+            existing.clone().with_newer_status_from(Some(&older)).status,
+            Some(TrackingListStatus::Dropped)
+        );
+        let newer = LibraryItem {
+            status_updated_at: 60,
+            ..older
+        };
+        assert_eq!(
+            existing.with_newer_status_from(Some(&newer)).status,
+            Some(TrackingListStatus::Completed)
+        );
     }
 }

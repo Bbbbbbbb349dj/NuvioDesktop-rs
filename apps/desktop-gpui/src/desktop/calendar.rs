@@ -1,1111 +1,1155 @@
+//! The episodes of the followed series by day (`CalendarScreen`): a month with one day beside it,
+//! or the days one after the other. The dates are read in the background once the page is open and
+//! whenever other series are followed.
 use super::{
-    view::{button, col, heading, muted, row},
+    home_scroll::{HomeScroll, ShelfKey},
+    library::saved::{icon, icon_button},
     *,
 };
-use crate::services::calendar::CalendarData;
-use gpui::{ClickEvent, Div, ElementId, FontWeight, Role, SharedString, Stateful, div, img, px, rgb};
-use nuvio_trackers::calendar::{self as core, CalendarDay, CalendarMonth, CalendarViewMode};
+use crate::{
+    locale::tr,
+    locale_format::{Arg, Skeleton, date_text, first_weekday, plural, text},
+    services::{calendar::CalendarData, sync::Pulled, tracking::Event},
+};
+use gpui::{
+    Div, FontWeight, Role, SharedString, Stateful, UniformListScrollHandle, Window, div, linear_color_stop,
+    linear_gradient, prelude::*, px, rgb, rgba, uniform_list,
+};
+use nuvio_trackers::calendar::{
+    self as core, CalendarEntry, CalendarMonth, CalendarUiState, CalendarViewMode as Mode,
+};
+
+/// A library or a history that changes brings more than one change.
+const SETTLED: Duration = Duration::from_millis(500);
+const PAD: f32 = 16.;
+const GAP: f32 = 4.;
+/// The day beside the month, and the room between them.
+const DAY_PANE: f32 = 320.;
+const PANE_GAP: f32 = 20.;
+/// The date before the cards of an agenda.
+const DATE: f32 = 64.;
+const THUMBNAIL: f32 = 104.;
+const PREMIERE: u32 = 0x7c3aed;
+const NEW_SEASON: u32 = 0xb45309;
 
 #[derive(Default)]
 pub(super) struct Screen {
     data: Option<CalendarData>,
+    /// Which series the dates were read for last.
+    followed: Option<String>,
     month: Option<CalendarMonth>,
     day: Option<i64>,
-    agenda_limit: usize,
-    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-    fixture_sunday: bool,
+    agenda: UniformListScrollHandle,
+    /// The agenda was scrolled to the day it begins with.
+    placed: bool,
+    shelves: HomeScroll,
+    day_scroll: gpui::ScrollHandle,
+    checks: u64,
+    premieres: Premieres,
 }
+/// The saved series that Home looks after, whose first episode may be near.
+#[derive(Default)]
+struct Premieres {
+    checks: u64,
+    asked: Vec<String>,
+}
+
+fn here(page: &Page) -> bool {
+    matches!(page, Page::Calendar)
+}
+
 impl Player {
     pub(super) fn open_calendar(&mut self, cx: &mut Context<Self>) {
-        self.open_calendar_screen(false, cx)
-    }
-    pub(super) fn open_notifications(&mut self, cx: &mut Context<Self>) {
-        self.open_calendar_screen(true, cx)
-    }
-    fn open_calendar_screen(&mut self, alerts: bool, cx: &mut Context<Self>) {
         let a = self.app();
-        let Some(d) = a.data.clone() else { return };
-        a.calendar = Screen::default();
-        a.navigate(Page::Calendar(alerts), true);
-        self.job(async move { d.native_calendar() }, cx, |v, data, _| {
-            v.show_calendar(data)
-        })
-    }
-    fn show_calendar(&mut self, data: CalendarData) {
-        let a = &mut self.app().calendar;
-        a.month = Some(
-            a.month
-                .unwrap_or_else(|| CalendarMonth::of(data.state.today))
-                .clamp(data.state.first_month, data.state.last_month),
-        );
-        a.data = Some(data)
-    }
-    fn refresh_calendar(&mut self, cx: &mut Context<Self>) {
-        if self.app().loading {
+        if a.data.is_none() {
             return;
         }
-        let Some(d) = self.app().data.clone() else {
-            return;
+        a.calendar = Screen {
+            premieres: std::mem::take(&mut a.calendar.premieres),
+            ..Screen::default()
         };
-        self.job(
-            async move { d.refresh_native_calendar().await },
-            cx,
-            |v, data, _| v.show_calendar(data),
-        )
+        a.navigate(Page::Calendar, true);
+        self.read_calendar(cx);
+        cx.notify();
     }
-    fn set_calendar_mode(&mut self, mode: CalendarViewMode, cx: &mut Context<Self>) {
-        if self.app().loading {
-            return;
-        }
-        let Some(d) = self.app().data.clone() else {
-            return;
-        };
-        self.job(async move { d.set_calendar_mode(mode) }, cx, move |v, _, _| {
-            if let Some(data) = v.app().calendar.data.as_mut() {
-                data.mode = mode;
-            }
-        })
+
+    /// Shows the known dates, and asks for new ones when they are about other series than before.
+    pub(super) fn read_calendar(&mut self, cx: &mut Context<Self>) {
+        self.read_for_page(here, Data::native_calendar, Self::show_calendar, cx);
     }
-    fn set_in_app_alerts(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.app().loading {
-            return;
+
+    fn show_calendar(&mut self, data: CalendarData, cx: &mut Context<Self>) {
+        let a = self.app();
+        let screen = &mut a.calendar;
+        let known = screen.followed.as_ref() == Some(&data.followed);
+        screen.followed = Some(data.followed.clone());
+        screen
+            .month
+            .get_or_insert_with(|| CalendarMonth::of(data.state.today));
+        screen.data = Some(data);
+        if !known && let Some(data) = a.data.clone() {
+            rt().spawn(async move { data.tracking().refresh_schedule(None) });
         }
-        let Some(d) = self.app().data.clone() else {
-            return;
-        };
-        self.job(
-            async move { d.set_in_app_alerts(enabled) },
-            cx,
-            |v, enabled, _| {
-                if let Some(data) = v.app().calendar.data.as_mut() {
-                    data.in_app_alerts = enabled;
+        cx.notify();
+    }
+
+    /// Other titles may be followed now.
+    pub(super) fn check_calendar(&mut self, cx: &mut Context<Self>) {
+        self.app().calendar.checks += 1;
+        let check = self.app().calendar.checks;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLED).await;
+            let _ = this.update(cx, |v, cx| {
+                let last = v
+                    .desktop
+                    .as_ref()
+                    .is_some_and(|a| here(&a.page) && a.calendar.checks == check);
+                if last {
+                    v.read_calendar(cx);
                 }
-            },
-        )
+            });
+        })
+        .detach();
     }
-}
 
-fn days<'a>(
-    rows: impl Iterator<Item = &'a CalendarDay>,
-    data: &CalendarData,
-    a: &Desktop,
-    cx: &Context<Player>,
-    limit: usize,
-) -> Div {
-    let mut list = col();
-    for day in rows.take(limit) {
-        let mut block = col()
-            .p_3()
-            .rounded(px(18.))
-            .bg(rgb(super::shell::colors(a).background_elevated.to_rgb_u32()))
-            .child(
-                div()
-                    .text_size(px(17.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(core::iso_date_from_epoch_day(day.epoch_day)),
-            );
-        for (i, e) in day.entries.iter().enumerate() {
-            let key = format!("cal-{}-{i}", day.epoch_day);
-            let name = e.name.clone();
-            let title = e.episode.title.as_deref().unwrap_or_default();
-            let watched = data.state.watched_keys.contains(&e.key);
-            let status = if watched {
-                " · Watched"
-            } else if e.released_at > nuvio_core::release_date::now_epoch_ms() {
-                " · Upcoming"
-            } else {
-                " · Released"
-            };
-            let kind = e.content_type.clone();
-            let id = e.content_id.clone();
-            block = block.child(button(
-                key,
-                format!(
-                    "{name} · S{} E{} {title}{status}",
-                    e.episode.season, e.episode.episode
-                ),
-                cx,
-                move |v, cx| v.open_details(kind.clone(), id.clone(), cx),
-            ));
+    pub(super) fn calendar_news(&mut self, news: &[Event], changed: Pulled, cx: &mut Context<Self>) {
+        let mut done = news.iter().filter_map(|event| match event {
+            Event::Calendar(done) => Some(*done),
+            _ => None,
+        });
+        let Some(first) = done.next() else { return };
+        let done = first || done.any(|done| done);
+        match self.app().page {
+            Page::Calendar => self.read_calendar(cx),
+            // Next Up lists the premieres among them.
+            Page::Section(Section::Home) if done && !changed.progress => self.refresh_home(false, cx),
+            _ => {}
         }
-        list = list.child(block);
     }
-    list
-}
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
-const WEEK: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const WEEK_LONG: [&str; 7] = [
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-];
 
-fn day_number(day: i64) -> String {
-    core::iso_date_from_epoch_day(day)[8..]
-        .trim_start_matches('0')
-        .to_owned()
-}
-
-fn starts_sunday(a: &Desktop) -> bool {
-    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-    if a.calendar.fixture_sunday {
-        return true;
+    /// `checkPremieres`: Home keeps the dates of the saved series that have not begun.
+    pub(super) fn check_premieres(&mut self, wait: Duration, cx: &mut Context<Self>) {
+        let premieres = &mut self.app().calendar.premieres;
+        premieres.checks += 1;
+        let check = premieres.checks;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let data = this.update(cx, |v, _| {
+                let a = v.desktop.as_ref()?;
+                let last = a.calendar.premieres.checks == check;
+                let home = matches!(a.page, Page::Section(Section::Home));
+                a.data.clone().filter(|_| last && home)
+            });
+            let Ok(Some(data)) = data else { return };
+            let asked = data.clone();
+            let due = rt().spawn(async move { asked.tracking().due_premieres() });
+            let Ok(due) = due.await else { return };
+            let _ = this.update(cx, |v, _| {
+                let Some(a) = v.desktop.as_mut() else { return };
+                let premieres = &mut a.calendar.premieres;
+                if premieres.checks != check || premieres.asked == due {
+                    return;
+                }
+                premieres.asked = due.clone();
+                if !due.is_empty() {
+                    rt().spawn(async move { data.tracking().refresh_schedule(Some(due)) });
+                }
+            });
+        })
+        .detach();
     }
-    let _ = a;
-    sys_locale::get_locale().is_some_and(|locale| {
-        let locale = locale.replace('_', "-").to_ascii_uppercase();
-        locale
-            .split('-')
-            .any(|region| matches!(region, "US" | "CA" | "JP" | "PH" | "TW" | "MX"))
+
+    fn set_calendar_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        let a = self.app();
+        a.calendar.placed = false;
+        if let Some(data) = &mut a.calendar.data {
+            data.mode = mode;
+        }
+        if let Some(data) = a.data.clone() {
+            rt().spawn(async move { data.tracking().set_calendar_mode(mode) });
+        }
+        cx.notify();
+    }
+
+
+    fn select_calendar_day(&mut self, day: i64, cx: &mut Context<Self>) {
+        let screen = &mut self.app().calendar;
+        screen.day = Some(day);
+        screen.month = Some(CalendarMonth::of(day));
+        screen.day_scroll.set_offset(Default::default());
+        cx.notify();
+    }
+
+    fn open_calendar_entry(&mut self, entry: &CalendarEntry, cx: &mut Context<Self>) {
+        self.open_details(entry.content_type.clone(), entry.content_id.clone(), cx)
+    }
+}
+
+fn words(size: f32, line: f32) -> Div {
+    div().lines(size * 1.08, line * 1.08)
+}
+/// labelMedium.
+fn small() -> Div {
+    words(12., 15.).font_weight(FontWeight::SEMIBOLD)
+}
+
+/// What the page shows, and which day and month are chosen.
+struct View<'a, 'c> {
+    state: &'a CalendarUiState,
+    month: CalendarMonth,
+    day: i64,
+    a: &'a Desktop,
+    cx: &'a Context<'c, Player>,
+}
+
+/// `CalendarEntry.artworkUrl`, and whether it would tell what happens in an episode that was not
+/// watched yet.
+fn artwork<'a>(entry: &'a CalendarEntry, state: &CalendarUiState) -> (Option<&'a str>, bool) {
+    let (own, wide, poster) = (
+        entry.episode.thumbnail.as_deref(),
+        entry.background.as_deref(),
+        entry.poster.as_deref(),
+    );
+    let url = if state.use_episode_thumbnails {
+        own.or(wide).or(poster)
+    } else {
+        wide.or(poster).or(own)
+    };
+    let hides = state.blur_unwatched_episodes && !state.watched_keys.contains(&entry.key);
+    (
+        url,
+        hides && url.is_some() && url == own && own != wide && own != poster,
+    )
+}
+
+fn picture(a: &Desktop, art: (Option<&str>, bool), radius: f32) -> Option<gpui::Canvas<()>> {
+    let (url, blurred) = art;
+    let cache = a.data.as_ref()?.images.clone()?;
+    let url = url?.to_owned();
+    Some(if blurred {
+        a.artwork.spoiler_panel(cache, url, 384, radius)
+    } else {
+        a.artwork.panel(cache, url, 384, radius)
     })
 }
 
-fn select(v: &mut Player, day: i64, cx: &mut Context<Player>) {
-    let c = &mut v.app().calendar;
-    c.day = Some(day);
-    c.month = Some(CalendarMonth::of(day));
-    cx.notify();
-}
-
-fn bare_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
+/// `EpisodeStatus`: the label, its ground and its colour.
+fn status(
+    entry: &CalendarEntry,
+    says_aired: bool,
+    ground: u32,
     cx: &Context<Player>,
-    action: impl Fn(&mut Player, &mut Context<Player>) + 'static,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .tab_index(0)
-        .cursor_pointer()
-        .focus_visible(|s| s.border_2().border_color(rgb(0xf5f5f5)))
-        .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| action(v, cx)))
-}
-
-fn calendar_icon(
-    id: &'static str,
-    label: &'static str,
-    icon: &'static str,
-    cx: &Context<Player>,
-    action: impl Fn(&mut Player, &mut Context<Player>) + 'static,
-) -> Stateful<Div> {
-    bare_button(id, label, cx, action)
-        .flex_none()
-        .size(px(48.))
-        .rounded(px(24.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .hover(|s| s.bg(rgb(0x282828)))
-        .when(matches!(icon, "nav-back" | "nav-refresh"), |el| {
-            el.child(
-                gpui::svg()
-                    .path(icon)
-                    .size(px(24.))
-                    .text_color(rgb(if icon == "nav-back" { 0xf5f7f8 } else { 0x9ca0a6 })),
-            )
-        })
-        .when(!matches!(icon, "nav-back" | "nav-refresh"), |el| {
-            el.child(img(icon).size(px(24.)))
-        })
-}
-
-fn month_grid(m: CalendarMonth, data: &CalendarData, a: &Desktop, cx: &Context<Player>) -> Div {
-    let first = if starts_sunday(a) { 7 } else { 1 };
-    let cells = core::build_month_grid(m, first, data.state.today, &data.state.days_by_date);
-    let mut grid = col().gap(px(4.)).size_full().min_w_0();
-    let mut title = row().gap(px(4.)).h(px(15.)).flex_none();
-    for offset in 0..7 {
-        let label = WEEK[((first - 1 + offset) % 7) as usize];
-        title = title.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_center()
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(0x9ca0a6))
-                .child(label),
-        );
-    }
-    grid = grid.child(title);
-    let colors = super::shell::colors(a);
-    for week in cells.chunks(7).filter(|week| week.iter().any(|c| c.in_month)) {
-        let mut line = row().gap(px(4.)).flex_1().min_h_0().items_stretch();
-        for cell in week {
-            let day = cell.epoch_day;
-            let info = data.state.days_by_date.get(&day);
-            let selected = a.calendar.day.unwrap_or(data.state.today) == day;
-            let count = info.map_or(0, |row| row.entries.len());
-            let day_ink = if cell.is_today {
-                0x151515
-            } else if cell.in_month {
-                0xf5f5f5
-            } else {
-                0x9ca0a6
-            };
-            let number = div()
-                .absolute()
-                .left(px(if cell.is_today { 4. } else { 6. }))
-                .top(px(4.))
-                .text_size(px(13.))
-                .line_height(px(15.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(day_ink))
-                .when(cell.is_today, |v| {
-                    v.rounded(px(9.))
-                        .px(px(5.))
-                        .bg(rgb(colors.secondary.to_rgb_u32()))
-                })
-                .child(cell.day_of_month.to_string());
-            line = line.child(
-                bare_button(
-                    ("calendar-day", day as usize),
-                    format!("{}: {count} releases", core::iso_date_from_epoch_day(day)),
-                    cx,
-                    move |v, cx| select(v, day, cx),
-                )
-                .flex_1()
-                .min_w_0()
-                .relative()
-                .overflow_hidden()
-                .rounded(px(10.))
-                .when(cell.in_month, |v| v.bg(rgb(colors.background_card.to_rgb_u32())))
-                .when(selected, |v| {
-                    v.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(px(10.))
-                            .border_2()
-                            .border_color(rgb(colors.secondary.to_rgb_u32())),
-                    )
-                })
-                .child(number)
-                .when(count > 1, |v| {
-                    v.child(
-                        div()
-                            .absolute()
-                            .bottom(px(3.))
-                            .right(px(4.))
-                            .text_size(px(13.))
-                            .child(format!("+{}", count - 1)),
-                    )
-                }),
-            );
-        }
-        grid = grid.child(line);
-    }
-    grid
-}
-
-fn month_nav(m: CalendarMonth, data: &CalendarData, a: &Desktop, compact: bool, cx: &Context<Player>) -> Div {
-    let today = data.state.today;
-    let mut nav = row().gap(px(4.)).h(px(48.)).flex_1().min_w_0().child(
-        div()
-            .flex_1()
-            .relative()
-            .left(px(-1.))
-            .top(px(1.))
-            .text_size(px(19.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(format!("{} {}", MONTHS[(m.month - 1) as usize], m.year)),
-    );
-    if a.calendar.day.unwrap_or(today) != today {
-        nav = nav.child(button("calendar-today", "Today", cx, move |v, cx| {
-            select(v, today, cx)
-        }));
-    }
-    if compact {
-        nav = nav.child(calendar_icon(
-            "calendar-refresh",
-            "Refresh schedules",
-            "nav-refresh",
-            cx,
-            Player::refresh_calendar,
-        ));
-    }
-    for (enabled, id, label, icon, delta) in [
-        (
-            m > data.state.first_month,
-            "calendar-previous",
-            "Previous month",
-            "calendar-left",
-            -1,
-        ),
-        (
-            m < data.state.last_month,
-            "calendar-next",
-            "Next month",
-            "calendar-right",
-            1,
-        ),
-    ] {
-        if enabled {
-            nav = nav.child(calendar_icon(id, label, icon, cx, move |v, cx| {
-                let target = m.plus(delta);
-                select(
-                    v,
-                    if target == CalendarMonth::of(today) {
-                        today
-                    } else {
-                        target.first_day()
-                    },
-                    cx,
-                );
-            }));
+) -> Option<(String, Option<u32>, u32)> {
+    let aired = entry.released_at <= services::now();
+    let soon = || {
+        super::continue_watching::air_date(&entry.episode.released, false, cx)
+            .unwrap_or_else(|| tr(cx, "calendar_upcoming", "Upcoming").into())
+    };
+    let first = entry.episode.episode == 1;
+    if first && entry.episode.season == 1 {
+        let premiere = tr(cx, "calendar_premiere", "Premiere");
+        Some((premiere.into(), Some(PREMIERE), 0xffffff))
+    } else if first {
+        let label = if aired {
+            tr(cx, "cw_new_season", "New Season").into()
         } else {
-            nav = nav.child(
+            soon()
+        };
+        Some((label, Some(NEW_SEASON), 0xffffff))
+    } else if !aired {
+        Some((soon(), Some(ground), dialog::TEXT))
+    } else {
+        says_aired.then(|| (tr(cx, "calendar_aired", "Aired").into(), None, dialog::MUTED))
+    }
+}
+
+impl View<'_, '_> {
+    fn ground(&self) -> u32 {
+        shell::colors(self.a).background_card.to_rgb_u32()
+    }
+    fn accent(&self) -> u32 {
+        shell::colors(self.a).secondary.to_rgb_u32()
+    }
+    fn date(&self, day: i64, skeleton: Skeleton) -> String {
+        date_text(self.cx, day, skeleton)
+    }
+
+    fn button(
+        &self,
+        id: String,
+        label: impl Into<SharedString>,
+        run: impl Fn(&mut Player, &mut Context<Player>) + Clone + 'static,
+    ) -> Stateful<Div> {
+        let clicked = run.clone();
+        let button = div()
+            .id(SharedString::from(id.clone()))
+            .role(Role::Button)
+            .aria_label(label)
+            .cursor_pointer()
+            .on_click(self.cx.listener(move |v, _, _, cx| clicked(v, cx)));
+        spatial::target(button, id, self.a, self.cx, run)
+    }
+    fn entry_button(&self, entry: &CalendarEntry) -> Stateful<Div> {
+        let open = Arc::new(entry.clone());
+        let label = format!("{} · {}", entry.name, self.code(entry));
+        let id = format!("calendar-entry-{}", entry.key);
+        self.button(id, label, move |v, cx| v.open_calendar_entry(&open, cx))
+    }
+
+    fn code(&self, entry: &CalendarEntry) -> String {
+        let numbers = [entry.episode.season, entry.episode.episode].map(Arg::Number);
+        text(self.cx, "compose_player_episode_code", "S%1$dE%2$d", &numbers)
+    }
+
+    fn badge(&self, entry: &CalendarEntry, says_aired: bool) -> Option<Div> {
+        let (label, ground, ink) = status(entry, says_aired, self.ground(), self.cx)?;
+        let badge = small()
+            .max_w_full()
+            .truncate()
+            .around(2.)
+            .rounded(px(6.))
+            .text_color(rgb(ink))
+            .child(label);
+        Some(match ground {
+            Some(ground) => badge.px(px(6.)).bg(rgb(ground)),
+            None => badge,
+        })
+    }
+
+    /// `CalendarEpisodeRow`.
+    fn row(&self, entry: &CalendarEntry) -> Stateful<Div> {
+        let title = entry.episode.title.as_deref().map(str::trim);
+        let line = match title.filter(|title| !title.is_empty()) {
+            Some(title) => format!("{} · {title}", self.code(entry)),
+            None => self.code(entry),
+        };
+        let art = picture(self.a, artwork(entry, self.state), 10.);
+        let art = div()
+            .relative()
+            .flex_none()
+            .w(px(THUMBNAIL))
+            .h(px(THUMBNAIL * 9. / 16.))
+            .rounded(px(10.))
+            .bg(rgb(self.ground()))
+            .children(art.map(|art| art.size_full()));
+        let copy = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(3.))
+            .child(
+                words(16., 20.)
+                    .max_w_full()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(dialog::TEXT))
+                    .child(entry.name.clone()),
+            )
+            .child(
+                words(14., 20.)
+                    .max_w_full()
+                    .line_clamp(2)
+                    .text_color(rgb(dialog::TEXT_SECONDARY))
+                    .child(line),
+            )
+            .children(self.badge(entry, true));
+        self.entry_button(entry)
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .py(px(4.))
+            .rounded(px(12.))
+            .hover(|row| row.bg(rgba(0xf5f7f80f)))
+            .child(art)
+            .child(copy)
+    }
+
+    /// `CalendarEpisodeCard`.
+    fn card(&self, entry: &CalendarEntry, width: f32, height: f32) -> Div {
+        let a = self.a;
+        let key = format!("calendar-card-{}", entry.key);
+        let radius = a.data.as_ref().map_or(12, |d| d.poster.corner_radius_dp);
+        let radius = radius.clamp(0, 32) as f32;
+        let (grown, growing) = a.hovers.share(&key, self.cx);
+        let more = |edge: f32| px(-edge * poster_card::GROWTH * grown / 2.);
+        let back = shell::colors(a).background.to_rgb_u32();
+        let title = entry.episode.title.as_deref().map(str::trim);
+        let title = title.filter(|title| !title.is_empty()).map(|title| {
+            words(12., 16.)
+                .truncate()
+                .text_color(rgb(dialog::TEXT_SECONDARY))
+                .child(title.to_owned())
+        });
+        let copy = div()
+            .absolute()
+            .left(px(10.))
+            .right(px(10.))
+            .bottom(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .text_color(rgb(dialog::TEXT))
+            .child(small().child(self.code(entry)))
+            .child(
+                words(14., 20.)
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(entry.name.clone()),
+            )
+            .children(title);
+        let depth = a
+            .data
+            .as_ref()
+            .is_some_and(|d| d.card_depth.episode_cards_enabled);
+        let art = picture(a, artwork(entry, self.state), radius);
+        let tile = self
+            .entry_button(entry)
+            .absolute()
+            .left(more(width))
+            .right(more(width))
+            .top(more(height))
+            .bottom(more(height))
+            .rounded(px(radius))
+            .bg(rgb(self.ground()))
+            .children(art.map(|art| art.absolute().inset_0().size_full()))
+            .child(shade::down(back, &[(0.45, 0.), (0.78, 0.7), (1., 0.95)], radius))
+            .children(poster_card::depth(a, radius, depth))
+            .child(copy)
+            .children(
+                self.badge(entry, false)
+                    .map(|badge| badge.absolute().top(px(7.)).right(px(7.))),
+            );
+        div()
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h(px(height))
+            .children(motion::next_frame(growing))
+            .child(
                 div()
-                    .size(px(48.))
+                    .id(SharedString::from(format!("{key}-frame")))
+                    .absolute()
+                    .inset_0()
+                    .on_hover(self.cx.listener(move |v, over: &bool, _, cx| {
+                        v.app().hovers.enter(&key, *over);
+                        cx.notify();
+                    }))
+                    .child(tile),
+            )
+    }
+
+    /// `DateBadge`.
+    fn date_badge(&self, day: i64) -> Div {
+        let today = day == self.state.today;
+        let ink = |plain: u32| rgb(if today { self.accent() } else { plain });
+        let weekday = if today {
+            tr(self.cx, "calendar_today", "Today").to_owned()
+        } else {
+            self.date(day, Skeleton::Weekday)
+        };
+        let number = core::iso_date_from_epoch_day(day);
+        let number = number.rsplit('-').next().unwrap_or_default();
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .when(day < self.state.today, |badge| badge.opacity(0.55))
+            .child(
+                small()
+                    .max_w_full()
+                    .truncate()
+                    .text_color(ink(dialog::MUTED))
+                    .child(weekday.to_uppercase()),
+            )
+            .child(
+                words(26., 30.)
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ink(dialog::TEXT))
+                    .child(number.trim_start_matches('0').to_owned()),
+            )
+            .child(
+                small()
+                    .max_w_full()
+                    .truncate()
+                    .text_color(rgb(dialog::MUTED))
+                    .child(self.date(day, Skeleton::Month).to_uppercase()),
+            )
+    }
+
+    /// `NuvioChip`.
+    fn chip(&self, id: &str, label: String, day: i64) -> Div {
+        let chip = self
+            .button(id.into(), label.clone(), move |v, cx| {
+                v.select_calendar_day(day, cx)
+            })
+            .px(px(11.))
+            .py(px(7.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(0x3a4040))
+            .hover(|chip| chip.bg(rgba(0xf5f7f814)))
+            .one_line(15.12, 19.44)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(dialog::MUTED))
+            .child(label);
+        div().flex_none().h(px(48.)).flex().items_center().child(chip)
+    }
+
+    /// `MonthNavigation`.
+    fn navigation(&self) -> Div {
+        let (state, month, cx) = (self.state, self.month, self.cx);
+        let today = state.today;
+        let step = |by: i32, enabled: bool| {
+            let (id, label, path) = if by < 0 {
+                let label = tr(cx, "calendar_previous_month", "Previous month");
+                ("calendar-previous", label, "material:chevronLeft")
+            } else {
+                let label = tr(cx, "calendar_next_month", "Next month");
+                ("calendar-next", label, "material:chevronRight")
+            };
+            if !enabled {
+                return div()
                     .flex_none()
-                    .opacity(0.35)
+                    .size(px(48.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(img(icon).size(px(24.))),
-            );
-        }
-    }
-    nav
-}
-
-fn air_label(day: i64, today: i64) -> &'static str {
-    match day - today {
-        0 => "Airs today",
-        1 => "Airs tomorrow",
-        -1 => "Aired yesterday",
-        n if n > 1 => "Upcoming",
-        _ => "Released",
-    }
-}
-
-fn episode_entry(
-    e: &core::CalendarEntry,
-    day: i64,
-    today: i64,
-    large: bool,
-    a: &Desktop,
-    cx: &Context<Player>,
-) -> Stateful<Div> {
-    let kind = e.content_type.clone();
-    let id = e.content_id.clone();
-    let air = air_label(day, today);
-    let code = format!("S{} E{}", e.episode.season, e.episode.episode);
-    let title = e.episode.title.clone().unwrap_or_default();
-    let tint = super::shell::colors(a).background_card.to_rgb_u32();
-    let card = bare_button(
-        format!("calendar-entry-{}", e.key),
-        format!("{} · {code} · {title}", e.name),
-        cx,
-        move |v, cx| v.open_details(kind.clone(), id.clone(), cx),
-    );
-    if large {
-        card.w(px(247.))
-            .h(px(140.))
-            .flex_none()
-            .relative()
-            .rounded(px(12.))
-            .overflow_hidden()
-            .bg(gpui::linear_gradient(
-                180.,
-                gpui::linear_color_stop(rgb(tint), 0.46),
-                gpui::linear_color_stop(rgb(0x101010), 1.),
-            ))
-            .child(
-                div()
-                    .absolute()
-                    .top(px(7.))
-                    .right(px(12.))
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(air),
-            )
-            .child(
-                col()
-                    .absolute()
-                    .bottom(px(7.))
-                    .left(px(10.))
-                    .right(px(10.))
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(code),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(17.))
-                            .font_weight(FontWeight::BOLD)
-                            .truncate()
-                            .child(e.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(rgb(0x9ca0a6))
-                            .truncate()
-                            .child(title),
-                    ),
-            )
-    } else {
-        card.flex()
-            .flex_row()
+                    .opacity(0.4)
+                    .child(icon(path, dialog::MUTED))
+                    .into_any_element();
+            }
+            let to = month.plus(by);
+            let day = if to == CalendarMonth::of(today) {
+                today
+            } else {
+                to.first_day()
+            };
+            let run = move |v: &mut Player, cx: &mut Context<Player>| v.select_calendar_day(day, cx);
+            icon_button(id, label, icon(path, dialog::TEXT), self.a, cx, run).into_any_element()
+        };
+        let title = self.date(month.first_day(), Skeleton::MonthOfYear);
+        let away = self.day != today;
+        let now = away.then(|| {
+            let label = tr(cx, "calendar_today", "Today").to_owned();
+            self.chip("calendar-today", label, today)
+        });
+        div()
+            .flex()
             .items_center()
-            .gap(px(12.))
+            .gap(px(GAP))
+            .w_full()
             .min_w_0()
-            .flex_none()
             .child(
-                div()
-                    .w(px(104.))
-                    .h(px(59.))
-                    .flex_none()
-                    .rounded(px(12.))
-                    .bg(rgb(tint)),
-            )
-            .child(
-                col()
-                    .gap(px(2.))
+                words(18., 24.)
+                    .flex_1()
                     .min_w_0()
-                    .items_start()
-                    .child(
-                        div()
-                            .line_height(px(19.))
-                            .text_size(px(17.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(e.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .line_height(px(17.))
-                            .text_size(px(14.))
-                            .text_color(rgb(0xb9bec5))
-                            .truncate()
-                            .child(if title.is_empty() {
-                                code
-                            } else {
-                                format!("{code} · {title}")
-                            }),
-                    )
-                    .child(
-                        div()
-                            .h(px(20.))
-                            .px(px(6.))
-                            .rounded(px(7.))
-                            .bg(rgb(tint))
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(air),
-                    ),
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(dialog::TEXT))
+                    .child(title),
             )
+            .children(now)
+            .child(step(-1, month > state.first_month))
+            .child(step(1, month < state.last_month))
     }
-}
 
-fn agenda_screen(data: &CalendarData, a: &Desktop, wide: bool, limit: usize, cx: &Context<Player>) -> Div {
-    let mut list = col().gap(px(20.)).pt(px(if wide { 0. } else { 14. }));
-    for day in data
-        .state
-        .days
-        .iter()
-        .take(limit.max(data.state.focus_day_index + 1))
-    {
-        let epoch = day.epoch_day;
-        let badge = col()
-            .gap_0()
-            .items_center()
-            .justify_center()
-            .w(px(if wide { 64. } else { 52. }))
-            .flex_none()
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .line_height(px(17.))
-                    .text_color(rgb(0x9ca0a6))
-                    .child(WEEK[(core::iso_day_of_week(epoch) - 1) as usize].to_ascii_uppercase()),
-            )
-            .child(
-                div()
-                    .text_size(px(28.))
-                    .line_height(px(30.))
-                    .font_weight(FontWeight::BOLD)
-                    .child(day_number(epoch)),
-            )
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .line_height(px(17.))
-                    .text_color(rgb(0x9ca0a6))
-                    .child(MONTHS[(CalendarMonth::of(epoch).month - 1) as usize][..3].to_ascii_uppercase()),
-            );
-        let mut episodes = if wide {
-            row().gap(px(12.))
-        } else {
-            col().gap(px(12.))
+    /// `MonthGrid`, in the room it gets. A cell is `tall` where the page scrolls.
+    fn grid(&self, wide: bool, tall: Option<f32>) -> Div {
+        let first = first_weekday(self.cx);
+        let cells = core::build_month_grid(self.month, first, self.state.today, &self.state.days_by_date);
+        let weekdays = (0..7).map(|offset| {
+            // Day 4 of the epoch was a Monday.
+            let day = 3 + i64::from((first - 1 + offset) % 7 + 1);
+            small()
+                .flex_1()
+                .min_w_0()
+                .text_center()
+                .whitespace_nowrap()
+                .text_color(rgb(dialog::MUTED))
+                .child(self.date(day, Skeleton::Weekday))
+        });
+        let weeks = cells
+            .chunks(7)
+            .filter(|week| week.iter().any(|cell| cell.in_month));
+        let weeks = weeks.map(|week| {
+            let line = div().flex().gap(px(GAP)).min_h_0();
+            let line = match tall {
+                Some(tall) => line.flex_none().h(px(tall)),
+                None => line.flex_1(),
+            };
+            line.children(week.iter().map(|cell| self.cell(cell, wide)))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(GAP))
+            .child(div().flex().flex_none().gap(px(GAP)).children(weekdays))
+            .children(weeks)
+    }
+
+    fn cell(&self, cell: &core::CalendarMonthCell, wide: bool) -> Stateful<Div> {
+        const RADIUS: f32 = 10.;
+        let day = cell.epoch_day;
+        let month = CalendarMonth::of(day);
+        let known = month >= self.state.first_month && month <= self.state.last_month;
+        let choose = move |v: &mut Player, cx: &mut Context<Player>| {
+            if known {
+                v.select_calendar_day(day, cx)
+            }
         };
-        for entry in &day.entries {
-            episodes = episodes.child(episode_entry(entry, epoch, data.state.today, wide, a, cx));
-        }
-        let count = row().gap(px(12.)).child(badge).child(
+        let (background, poster) = (cell.background.as_deref(), cell.poster.as_deref());
+        let art = if wide {
+            background.or(poster)
+        } else {
+            poster.or(background)
+        };
+        let art = picture(self.a, (art, false), RADIUS);
+        let shade = art.is_some().then(|| {
             div()
-                .id(("calendar-agenda-day", epoch as usize))
-                .min_w_0()
-                .flex_1()
-                .when(wide, |d| d.overflow_x_scroll())
-                .child(episodes),
-        );
-        list = list.child(count);
-    }
-    list
-}
-
-fn day_panel(data: &CalendarData, a: &Desktop, wide: bool, cx: &Context<Player>) -> Div {
-    let today = data.state.today;
-    let day = a.calendar.day.unwrap_or(today);
-    let title = format!(
-        "{}, {} {}",
-        WEEK_LONG[(core::iso_day_of_week(day) - 1) as usize],
-        MONTHS[(CalendarMonth::of(day).month - 1) as usize],
-        day_number(day)
-    );
-    let selected = data.state.days_by_date.get(&day);
-    let status = match selected.map(|d| d.entries.len()) {
-        Some(1) => "1 episode".to_owned(),
-        Some(n) => format!("{n} episodes"),
-        None => "Nothing airing".to_owned(),
-    };
-    let hint = if day == today {
-        format!("Today · {status}")
-    } else if day == today + 1 {
-        format!("Tomorrow · {status}")
-    } else {
-        status
-    };
-    let mut body = col()
-        .gap(px(0.))
-        .min_h_0()
-        .min_w_0()
-        .h_full()
-        .when(wide, |e| {
-            e.w(px(320.))
-                .flex_none()
-                .rounded(px(16.))
-                .bg(rgb(super::shell::colors(a).background_elevated.to_rgb_u32()))
-                .p(px(16.))
-        })
-        .when(!wide, |e| e.flex_1())
-        .child(
-            div()
-                .text_size(px(17.25))
-                .line_height(px(20.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title),
-        )
-        .child(
-            div()
-                .text_size(px(13.))
-                .line_height(px(16.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(hint),
-        );
-    if let Some(day) = selected {
-        body = body.child(
-            div()
-                .id("calendar-day-items")
-                .overflow_y_scroll()
-                .min_h_0()
-                .mt(px(29.))
-                .child(
-                    col().gap(px(12.)).children(
-                        day.entries
-                            .iter()
-                            .map(|e| episode_entry(e, day.epoch_day, today, false, a, cx)),
-                    ),
-                ),
-        );
-    } else if let Some(next) = data
-        .state
-        .days
-        .iter()
-        .find(|row| row.epoch_day > day)
-        .map(|row| row.epoch_day)
-    {
-        let text = format!(
-            "Next: {}, {} {}",
-            WEEK[(core::iso_day_of_week(next) - 1) as usize],
-            &MONTHS[(CalendarMonth::of(next).month - 1) as usize][..3],
-            day_number(next)
-        );
-        body = body.child(
-            div().mt(px(26.)).flex().items_start().child(
-                bare_button("calendar-next-release", text.clone(), cx, move |v, cx| {
-                    select(v, next, cx)
-                })
-                .h(px(34.))
-                .px(px(11.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(rgb(0x3c4041))
-                .flex()
-                .items_center()
-                .text_size(px(15.))
-                .text_color(rgb(0x9ca0a6))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(text),
-            ),
-        );
-    }
-    body
-}
-
-pub(super) fn render(alerts: bool, a: &Desktop, width: f32, height: f32, cx: &Context<Player>) -> Div {
-    if !alerts {
-        return calendar_screen(a, width, height, cx);
-    }
-    let mut p = col().child(heading("Notifications")).child(button(
-        "calendar-refresh",
-        "Refresh schedules",
-        cx,
-        Player::refresh_calendar,
-    ));
-    let Some(data) = a.calendar.data.as_ref() else {
-        return p;
-    };
-    if data.failures > 0 {
-        p = p.child(muted(format!(
-            "Could not refresh {} shows. Available cached schedules remain visible.",
-            data.failures
-        )));
-    }
-    let enabled = data.in_app_alerts;
-    p=p.child(button("in-app-alerts",if enabled{"Release alerts in this app: On"}else{"Release alerts in this app: Off"},cx,
-              move|v,cx|v.set_in_app_alerts(!enabled,cx)))
-            .child(muted("Release alerts are shown here only. Device notification delivery is not available in the native client."));
-    if data.saved_device_alerts {
-        p = p.child(muted("Your saved device-alert preference has not been changed."));
-    }
-    if !enabled {
-        return p.child(muted("In-app release alerts are off."));
-    }
-    let selected = data
-        .state
-        .days
-        .iter()
-        .filter(|d| d.epoch_day >= data.state.today - 1 && d.epoch_day <= data.state.today + 7);
-    if selected.clone().next().is_none() {
-        return p.child(muted("No releases in the next 7 days from your followed shows."));
-    }
-    p.child(days(selected, data, a, cx, 9))
-}
-
-fn calendar_screen(a: &Desktop, width: f32, height: f32, cx: &Context<Player>) -> Div {
-    let data = a.calendar.data.as_ref();
-    let mode = data.map_or(CalendarViewMode::Month, |d| d.mode);
-    let wide = width > height && width.min(height) >= 600.;
-    let compact = width > height && !wide;
-    let month = data.map(|d| {
-        a.calendar
-            .month
-            .unwrap_or_else(|| CalendarMonth::of(d.state.today))
-    });
-    let populated = data.is_some_and(|d| !d.state.days_by_date.is_empty());
-    let mut header = row().gap(px(4.)).h(px(56.)).flex_none().child(calendar_icon(
-        "calendar-back",
-        "Back",
-        "nav-back",
-        cx,
-        Player::back_screen,
-    ));
-    if compact && mode == CalendarViewMode::Month && populated {
-        header = header.child(month_nav(month.unwrap(), data.unwrap(), a, true, cx));
-    } else {
-        header = header.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .when(!compact, |el| el.relative().left(px(4.)).top(px(-1.)))
-                .text_size(px(if compact { 19.25 } else { 39.25 }))
-                .line_height(px(46.))
+                .absolute()
+                .left_0()
+                .right_0()
+                .top_0()
+                .h(gpui::relative(0.55))
+                .rounded_t(px(RADIUS))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(rgba(0x000000a6), 0.),
+                    linear_color_stop(rgba(0), 1.),
+                ))
+        });
+        let art = art.map(|art| {
+            let art = art.absolute().inset_0().size_full();
+            let faint = if cell.in_month { 1. } else { 0.35 };
+            div().absolute().inset_0().opacity(faint).child(art)
+        });
+        let palette = shell::colors(self.a);
+        let number = small().absolute().top(px(4.)).left(px(4.));
+        let number = if cell.is_today {
+            number
+                .px(px(5.))
+                .rounded_full()
+                .bg(rgb(self.accent()))
+                .text_color(rgb(palette.on_secondary.to_rgb_u32()))
                 .font_weight(FontWeight::BOLD)
-                .child("Calendar"),
-        );
-    }
-    // GPUI performs explicit refresh only; keep it reachable beside original actions.
-    if !(compact && mode == CalendarViewMode::Month && populated) {
-        header = header.child(calendar_icon(
-            "calendar-refresh",
-            "Refresh schedules",
-            "nav-refresh",
-            cx,
-            Player::refresh_calendar,
-        ));
-    }
-    let (label, icon, target) = if mode == CalendarViewMode::Month {
-        ("Agenda", "calendar-agenda-icon", CalendarViewMode::Agenda)
-    } else {
-        ("Month", "calendar-month-icon", CalendarViewMode::Month)
-    };
-    header = header.child(calendar_icon("calendar-mode", label, icon, cx, move |v, cx| {
-        v.set_calendar_mode(target, cx)
-    }));
-    let panel = col()
-        .size_full()
-        .min_h_0()
-        .gap(px(if compact { 4. } else { 12. }))
-        .px(px(16.))
-        .pt(px(6.))
-        .pb(px(18.))
-        .child(header);
-    let Some(data) = data else { return panel };
-    let mut panel = panel;
-    if data.failures > 0 {
-        panel = panel.child(muted(format!(
-            "Could not refresh {} shows. Available cached schedules remain visible.",
-            data.failures
-        )));
-    }
-    if !populated {
-        let message = if !data.checked && data.targets > 0 {
-            "Refresh schedules to retrieve dates from the enabled addons."
         } else {
-            "Save a series to your library or watch an episode to see its schedule."
+            let ink = if cell.in_month {
+                dialog::TEXT
+            } else {
+                dialog::MUTED
+            };
+            number.px(px(2.)).text_color(rgb(ink))
         };
-        return panel.child(
-            col()
-                .gap(px(4.))
-                .rounded(px(16.))
-                .bg(rgb(super::shell::colors(a).background_elevated.to_rgb_u32()))
-                .p(px(20.))
-                .min_h(px(86.))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .line_height(px(20.))
-                        .child("No upcoming episodes"),
-                )
-                .child(muted(message).line_height(px(18.))),
-        );
-    }
-    if mode == CalendarViewMode::Agenda {
-        let limit = a.calendar.agenda_limit.max(14);
-        return panel.child(
+        let more = (cell.overflow > 0).then(|| {
+            small()
+                .around(0.)
+                .absolute()
+                .right(px(3.))
+                .bottom(px(3.))
+                .px(px(4.))
+                .rounded(px(6.))
+                .bg(rgba(0x000000a6))
+                .text_color(rgb(0xffffff))
+                .child(format!("+{}", cell.overflow))
+        });
+        let chosen = (day == self.day).then(|| {
             div()
-                .id("calendar-agenda-scroll")
-                .overflow_y_scroll()
-                .flex_1()
-                .min_h_0()
-                .child(agenda_screen(data, a, wide, limit, cx))
-                .when(data.state.days.len() > limit, |el| {
-                    el.child(button("calendar-more-days", "More dates", cx, move |v, cx| {
-                        v.app().calendar.agenda_limit = limit.saturating_add(14);
-                        cx.notify();
-                    }))
-                }),
-        );
-    }
-    let m = month.unwrap();
-    let month_col = col()
-        .gap(px(20.))
+                .absolute()
+                .inset_0()
+                .rounded(px(RADIUS))
+                .border_2()
+                .border_color(rgb(self.accent()))
+        });
+        self.button(
+            format!("calendar-day-{day}"),
+            self.date(day, Skeleton::Day),
+            choose,
+        )
+        .relative()
         .flex_1()
         .min_w_0()
-        .min_h_0()
-        .h_full()
-        .when(!compact, |el| {
-            el.child(
-                row()
-                    .h(px(48.))
-                    .flex_none()
-                    .child(month_nav(m, data, a, false, cx)),
+        .rounded(px(RADIUS))
+        .when(cell.in_month, |tile| tile.bg(rgb(self.ground())))
+        .children(art)
+        .children(shade)
+        .child(number.child(cell.day_of_month.to_string()))
+        .children(more)
+        .children(chosen)
+    }
+
+    /// `CalendarMonthContent`: the chosen day and what airs on it, or when something does.
+    fn day(&self) -> Div {
+        let (state, cx) = (self.state, self.cx);
+        let entries = state.days_by_date.get(&self.day).map(|day| &day.entries);
+        let entries = entries.filter(|entries| !entries.is_empty());
+        let count = match entries {
+            Some(entries) => plural(
+                cx,
+                ["calendar_episode_count.one", "calendar_episode_count.other"],
+                ["%1$d episode", "%1$d episodes"],
+                entries.len() as i32,
+            ),
+            None if state.is_refreshing => tr(cx, "calendar_updating", "Updating…").into(),
+            None => tr(cx, "calendar_day_empty", "Nothing airing").into(),
+        };
+        let relative = match self.day - state.today {
+            0 => Some(tr(cx, "calendar_today", "Today")),
+            1 => Some(tr(cx, "calendar_tomorrow", "Tomorrow")),
+            -1 => Some(tr(cx, "calendar_yesterday", "Yesterday")),
+            _ => None,
+        };
+        let count = match relative {
+            Some(relative) => format!("{relative} · {count}"),
+            None => count,
+        };
+        let ink = if self.day == state.today {
+            self.accent()
+        } else {
+            dialog::MUTED
+        };
+        let head = div()
+            .flex()
+            .flex_col()
+            .pb(px(8.))
+            .child(
+                words(16., 20.)
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(dialog::TEXT))
+                    .child(self.date(self.day, Skeleton::Day)),
             )
-        })
-        .child(div().flex_1().min_h_0().child(month_grid(m, data, a, cx)));
-    if width > height {
-        panel.child(
-            row()
-                .gap(px(if wide { 20. } else { 16. }))
-                .items_stretch()
-                .flex_1()
-                .min_h_0()
-                .child(month_col)
-                .child(day_panel(data, a, wide, cx)),
+            .child(small().truncate().text_color(rgb(ink)).child(count));
+        let next = core::next_calendar_day_with_episodes(&state.days_by_date, self.day);
+        let next = next.filter(|_| entries.is_none()).map(|next| {
+            let date = self.date(next, Skeleton::ShortDay);
+            let label = text(cx, "calendar_next_airing", "Next: %1$s", &[Arg::Text(&date)]);
+            div().flex().child(self.chip("calendar-next-day", label, next))
+        });
+        let rows = entries
+            .into_iter()
+            .flatten()
+            .map(|entry| div().py(px(4.)).child(self.row(entry)));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(head)
+            .children(rows)
+            .children(next)
+    }
+
+    /// The chosen day in a pane that scrolls by itself.
+    fn day_list(&self) -> Div {
+        let scroll = &self.a.calendar.day_scroll;
+        let list = div()
+            .id("calendar-day")
+            .size_full()
+            .overflow_y_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(scroll);
+        div()
+            .relative()
+            .size_full()
+            .child(list.child(self.day()))
+            .child(scrollbar::vertical(
+                "calendar-day-bar",
+                scroll,
+                scrollbar::Tone::themed(self.a),
+            ))
+    }
+
+    /// `calendarAgendaContent`: the days with their episodes in this many columns.
+    fn days(&self, columns: usize) -> Div {
+        let days = self.state.days.iter().map(|day| {
+            let lines = day.entries.chunks(columns).map(|line| {
+                let cells = line
+                    .iter()
+                    .map(|entry| div().flex_1().min_w_0().child(self.row(entry)));
+                let empty = (line.len()..columns).map(|_| div().flex_1());
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(16.))
+                    .children(cells)
+                    .children(empty)
+            });
+            div()
+                .flex()
+                .gap(px(12.))
+                .py(px(10.))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(52.))
+                        .pt(px(4.))
+                        .child(self.date_badge(day.epoch_day)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .children(lines),
+                )
+        });
+        div().flex().flex_col().gap(px(12.)).children(days)
+    }
+
+    /// `ViewModeButton`.
+    fn mode_button(&self, mode: Mode) -> Stateful<Div> {
+        let (label, path, to) = if mode == Mode::Month {
+            let label = tr(self.cx, "calendar_view_agenda", "Agenda");
+            (label, "material:viewAgenda", Mode::Agenda)
+        } else {
+            let label = tr(self.cx, "calendar_view_month", "Month");
+            (label, "material:calendarMonth", Mode::Month)
+        };
+        let run = move |v: &mut Player, cx: &mut Context<Player>| v.set_calendar_mode(to, cx);
+        icon_button(
+            "calendar-mode",
+            label,
+            icon(path, dialog::MUTED),
+            self.a,
+            self.cx,
+            run,
         )
-    } else {
-        panel
-            .child(month_col.min_h(px(240.)))
-            .child(day_panel(data, a, false, cx))
     }
 }
 
-#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-mod fixture {
-    use super::*;
-    use gpui::{HeadlessAppContext, WindowHandle, point, size};
-    fn action<R>(
-        app: &mut HeadlessAppContext,
-        w: WindowHandle<Player>,
-        call: impl FnOnce(&mut Player, &mut Context<Player>) -> R,
-    ) -> R {
-        app.update_window(w.into(), |root, _, cx| {
-            root.downcast::<Player>().ok().unwrap().update(cx, call)
-        })
-        .unwrap()
+fn back(a: &Desktop, cx: &Context<Player>) -> Stateful<Div> {
+    let label = tr(cx, "action_back", "Back");
+    let arrow = icon("nav-back", dialog::TEXT);
+    icon_button("calendar-back", label, arrow, a, cx, Player::back_screen)
+}
+
+/// The header of the page. Its buttons on the right are there once the dates are known.
+fn header(view: Option<(&View<'_, '_>, Mode)>, a: &Desktop, window: &Window, cx: &Context<Player>) -> Div {
+    let (label, path) = if window.is_fullscreen() {
+        let label = tr(cx, "action_exit_fullscreen", "Exit fullscreen");
+        (label, "icon-fullscreen-exit")
+    } else {
+        (tr(cx, "action_fullscreen", "Fullscreen"), "icon-fullscreen")
+    };
+    let fullscreen = icon_button(
+        "calendar-fullscreen",
+        label,
+        icon(path, dialog::TEXT),
+        a,
+        cx,
+        |v, cx| {
+            let window = v.main_window;
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, _| window.toggle_fullscreen());
+            });
+        },
+    );
+    div()
+        .flex_none()
+        .flex()
+        .items_end()
+        .justify_between()
+        .px(px(PAD))
+        .pb(px(4.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(back(a, cx))
+                .child(
+                    words(38., 42.)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(dialog::TEXT))
+                        .child(tr(cx, "calendar_title", "Calendar")),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(2.))
+                .child(fullscreen)
+                .children(view.map(|(view, mode)| view.mode_button(mode))),
+        )
+}
+
+pub(super) fn render(
+    a: &Desktop,
+    (width, height): (f32, f32),
+    window: &Window,
+    cx: &Context<Player>,
+) -> Div {
+    let data = a.calendar.data.as_ref();
+    let view = data.map(|data| {
+        let today = data.state.today;
+        let month = a.calendar.month.unwrap_or_else(|| CalendarMonth::of(today));
+        View {
+            state: &data.state,
+            month: month.clamp(data.state.first_month, data.state.last_month),
+            day: a.calendar.day.unwrap_or(today),
+            a,
+            cx,
+        }
+    });
+    let page = div().size_full().flex().flex_col().pt(px(10.));
+    let mode = data.map_or(Mode::Month, |data| data.mode);
+    let filled = view.as_ref().filter(|view| !view.state.days_by_date.is_empty());
+    let landscape = width > height;
+    let wide = width.min(height) >= 600. && (landscape || mode == Mode::Agenda);
+    let compact = landscape && !wide;
+    let head = match &view {
+        Some(view) if compact => {
+            let title = || {
+                words(18., 24.)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(dialog::TEXT))
+                    .child(tr(cx, "calendar_title", "Calendar"))
+            };
+            let month = filled.filter(|_| mode == Mode::Month);
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(GAP))
+                .px(px(PAD))
+                .child(back(a, cx))
+                .child(month.map_or_else(title, View::navigation))
+                .child(view.mode_button(mode))
+        }
+        _ => header(view.as_ref().map(|view| (view, mode)), a, window, cx),
+    };
+    let page = page.child(head);
+    let loading = view.as_ref().is_none_or(|view| view.state.is_loading());
+    if loading {
+        let turning = toast::indicator("calendar-loading", 32., Duration::ZERO, a);
+        return page.child(
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(turning),
+        );
     }
-    fn wait(app: &mut HeadlessAppContext, w: WindowHandle<Player>, expect: impl Fn(&mut Desktop) -> bool) {
-        let start = Instant::now();
-        loop {
-            app.run_until_parked();
-            if action(app, w, |v, _| expect(v.app())) {
-                return;
-            }
-            assert!(
-                start.elapsed() < Duration::from_secs(12),
-                "Native Calendar operation timed out"
+    let Some(view) = filled else {
+        let message = "New episodes of series in your library and the shows you are watching appear here";
+        let title = tr(cx, "calendar_empty_title", "No upcoming episodes");
+        let message = tr(cx, "calendar_empty_subtitle", message);
+        let card = state_card::card(title, message, a);
+        return page.child(div().px(px(PAD)).pt(px(12.)).child(card));
+    };
+    match mode {
+        Mode::Agenda if wide => page.child(agenda(view, width, cx)),
+        Mode::Agenda => {
+            let columns = if compact { 2 } else { 1 };
+            page.child(scrolls(view.days(columns), a))
+        }
+        Mode::Month if landscape => {
+            let gap = if wide { PANE_GAP } else { 16. };
+            let pane = |grid: Div| {
+                let month = div().flex_1().min_w_0().h_full().flex().flex_col();
+                month
+                    .when(wide, |month| {
+                        month.child(view.navigation().flex_none().pb(px(20.)))
+                    })
+                    .child(grid)
+            };
+            // What the header, the weekdays and the month's name leave for the days.
+            let left = if wide { DAY_PANE } else { (width - gap) / 2. };
+            let cell = (width - PAD * 2. - gap - left - GAP * 6.) / 7.;
+            let weeks = core::build_month_grid(
+                view.month,
+                first_weekday(cx),
+                view.state.today,
+                &view.state.days_by_date,
             );
-            std::thread::sleep(Duration::from_millis(8));
+            let weeks = weeks.chunks(7).filter(|week| week.iter().any(|day| day.in_month));
+            let rows = weeks.count().max(1) as f32;
+            let used = if wide { 180. } else { 100. };
+            let tall = (height - used - GAP * (rows - 1.)) / rows;
+            let day = if wide {
+                div()
+                    .flex_none()
+                    .w(px(DAY_PANE))
+                    .h_full()
+                    .p(px(16.))
+                    .rounded(px(16.))
+                    .bg(rgb(shell::colors(a).background_elevated.to_rgb_u32()))
+            } else {
+                div().flex_1().min_w_0().h_full()
+            };
+            page.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .gap(px(gap))
+                    .px(px(PAD))
+                    .pt(px(if wide { 12. } else { 8. }))
+                    .pb(px(18.))
+                    .child(pane(view.grid(cell > tall, None)))
+                    .child(day.child(view.day_list())),
+            )
+        }
+        Mode::Month => {
+            let cell = (width - PAD * 2. - GAP * 6.) / 7.;
+            let month = div()
+                .flex()
+                .flex_col()
+                .gap(px(20.))
+                .child(view.navigation())
+                .child(view.grid(false, Some(cell / 0.72)))
+                .child(view.day());
+            page.child(scrolls(month, a))
         }
     }
+}
+
+/// The part under the header, on a page that scrolls as a whole.
+fn scrolls(content: Div, a: &Desktop) -> Div {
+    let scroll = &a.calendar.day_scroll;
+    let list = div()
+        .id("calendar-page")
+        .size_full()
+        .overflow_y_scroll()
+        .restrict_scroll_to_axis()
+        .track_scroll(scroll)
+        .child(content.px(px(PAD)).pt(px(8.)).pb(px(18.)));
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .child(list)
+        .child(scrollbar::vertical(
+            "calendar-bar",
+            scroll,
+            scrollbar::Tone::themed(a),
+        ))
+}
+
+/// `AgendaRows`: a row of cards for each day, of which only those near the window are drawn.
+fn agenda(view: &View<'_, '_>, width: f32, cx: &Context<Player>) -> Div {
+    let a = view.a;
+    let poster = a.data.as_ref().map_or(126, |d| d.poster.width_dp).clamp(64, 320);
+    let wide = (poster as f32 * 180. / 110. * 1.2).round();
+    let tall = (wide / 1.77).round();
+    let (pitch, scroll) = (tall + 40., a.calendar.agenda.clone());
+    let focus = view.state.focus_day_index;
+    let weak = cx.weak_entity();
+    if !a.calendar.placed {
+        scroll.scroll_to_item_strict(focus, gpui::ScrollStrategy::Top);
+        let weak = weak.clone();
+        cx.spawn(async move |_, cx| {
+            let _ = weak.update(cx, |v, _| v.app().calendar.placed = true);
+        })
+        .detach();
+    }
+    let list = uniform_list("calendar-agenda", view.state.days.len(), move |rows, _, app| {
+        weak.update(app, |v, cx| {
+            let cx = &*cx;
+            let Some(a) = v.desktop.as_ref() else {
+                return vec![];
+            };
+            let Some(data) = &a.calendar.data else {
+                return vec![];
+            };
+            let view = View {
+                state: &data.state,
+                month: data.state.first_month,
+                day: data.state.today,
+                a,
+                cx,
+            };
+            rows.filter_map(|n| data.state.days.get(n))
+                .map(|day| {
+                    let cards = day.entries.iter().map(|entry| view.card(entry, wide, tall));
+                    let cards = div().flex().gap(px(12.)).px(px(12.)).h(px(tall)).children(cards);
+                    let shelf = a.calendar.shelves.shelf(
+                        SharedString::from(format!("agenda-{}", day.epoch_day)),
+                        ShelfKey::Collection(format!("agenda-{}", day.epoch_day)),
+                        cards,
+                        &a.calendar.agenda.0.borrow().base_handle,
+                        12.,
+                        view.ground(),
+                        cx.listener(|_, _, _, cx| cx.notify()),
+                    );
+                    div()
+                        .h(px(pitch))
+                        .w(px(width))
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_none()
+                                .ml(px(PAD))
+                                .w(px(DATE))
+                                .child(view.date_badge(day.epoch_day)),
+                        )
+                        .child(div().flex_1().min_w_0().child(shelf))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+    })
+    .track_scroll(&scroll)
+    .size_full();
+    let bar = scrollbar::vertical("calendar-agenda-bar", &scroll, scrollbar::Tone::themed(a));
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        // 12 px, of which each row brings 10: half of the gap is above it.
+        .pt(px(2.))
+        .child(list)
+        .child(bar)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     #[test]
-    #[ignore = "run tools/verify-desktop.sh with Vulkan/real fonts"]
-    fn real_desktop_calendar_and_notifications() {
-        let scratch =
-            std::path::PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
-        let root = scratch.join("calendar-fixture");
-        std::fs::create_dir_all(&root).unwrap();
-        let data = rt()
-            .block_on(Host::configured(&root, "", "").unwrap().select(1, ""))
-            .unwrap();
-        crate::services::calendar::fixture::seed(&data).unwrap();
-        let mut app = HeadlessAppContext::with_platform(
-            gpui_platform::current_platform(true).text_system(),
-            Arc::new(crate::assets::Assets),
-            gpui_platform::current_headless_renderer,
-        );
-        app.update(|cx| crate::assets::load_fonts(cx));
-        let win = app
-            .open_window(size(px(1024.), px(760.)), |w, cx| {
-                cx.new(|cx| {
-                    let mut v = Player::new(w, cx);
-                    v.start_host(move || Host::configured(&root, "", ""), cx);
-                    v
-                })
-            })
-            .unwrap();
-        app.simulate_window_scale_factor_change(win.into(), 1.0);
-        app.update_window(win.into(), |_, w, cx| {
-            w.simulate_mouse_move(point(px(990.), px(738.)), cx)
-        })
-        .unwrap();
-        wait(&mut app, win, |a| !a.loading && a.data.is_some());
-        // Keep Home startup strictly offline. Install a loopback metadata provider afterward.
-        let provider = crate::services::calendar::fixture::provider(&data);
-        action(&mut app, win, |v, cx| {
-            v.section(Section::Library, cx);
-            v.open_calendar(cx);
-        });
-        wait(&mut app, win, |a| {
-            a.calendar
-                .data
-                .as_ref()
-                .is_some_and(|p| p.targets == 1 && !p.checked)
-        });
-        action(&mut app, win, |v, cx| v.refresh_calendar(cx));
-        wait(&mut app, win, |a| {
-            a.calendar.data.as_ref().is_some_and(|p| !p.state.days.is_empty())
-        });
-        provider.join().unwrap();
-        app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
-            .unwrap();
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(scratch.join("calendar-native-month.png"))
-            .unwrap();
-        action(&mut app, win, |v, cx| {
-            v.set_calendar_mode(CalendarViewMode::Agenda, cx)
-        });
-        wait(&mut app, win, |a| {
-            a.calendar
-                .data
-                .as_ref()
-                .is_some_and(|p| p.mode == CalendarViewMode::Agenda)
-        });
-        app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
-            .unwrap();
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(scratch.join("calendar-native-agenda.png"))
-            .unwrap();
-        action(&mut app, win, |v, cx| v.open_notifications(cx));
-        wait(&mut app, win, |a| {
-            matches!(a.page, Page::Calendar(true)) && a.calendar.data.is_some() && !a.loading
-        });
-        action(&mut app, win, |v, cx| v.set_in_app_alerts(true, cx));
-        wait(&mut app, win, |a| {
-            a.calendar.data.as_ref().is_some_and(|p| p.in_app_alerts)
-        });
-        app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
-            .unwrap();
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(scratch.join("notifications-native.png"))
-            .unwrap();
-        let saved = data.native_calendar().unwrap();
-        assert!(saved.in_app_alerts && !saved.saved_device_alerts);
-    }
-    #[test]
-    #[ignore = "requires isolated Linux GPUI offscreen setup"]
-    fn real_desktop_calendar_reference_states() {
-        let scratch =
-            std::path::PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("isolated path"));
-        assert_eq!(
-            std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from),
-            Some(scratch.join("config"))
-        );
-        assert_eq!(
-            std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from),
-            Some(scratch.join("cache"))
-        );
-        let mut app = HeadlessAppContext::with_platform(
-            gpui_platform::current_platform(true).text_system(),
-            Arc::new(crate::assets::Assets),
-            gpui_platform::current_headless_renderer,
-        );
-        app.update(|cx| crate::assets::load_fonts(cx));
-        let click = |app: &mut HeadlessAppContext, win: WindowHandle<Player>, x: f32, y: f32| {
-            app.update_window(win.into(), |_, w, cx| {
-                let position = point(px(x), px(y));
-                w.simulate_mouse_move(position, cx);
-                w.draw(cx).clear(cx);
-                w.dispatch_event(
-                    gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                        button: gpui::MouseButton::Left,
-                        position,
-                        modifiers: Default::default(),
-                        click_count: 1,
-                        first_mouse: false,
-                    }),
-                    cx,
-                );
-                w.dispatch_event(
-                    gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                        button: gpui::MouseButton::Left,
-                        position,
-                        modifiers: Default::default(),
-                        click_count: 1,
-                    }),
-                    cx,
-                );
-                w.simulate_mouse_move(point(px(1010.), px(545.)), cx);
-            })
-            .unwrap();
+    fn only_an_episodes_own_picture_is_blurred_until_it_was_watched() {
+        let mut entry = CalendarEntry {
+            key: "a".into(),
+            background: Some("wide".into()),
+            ..Default::default()
         };
-        let capture = |app: &mut HeadlessAppContext, win: WindowHandle<Player>, name: &str, height| {
-            app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
-                .unwrap();
-            let shot = app.capture_screenshot(win.into()).unwrap();
-            assert_eq!(shot.dimensions(), (1024, height));
-            assert_eq!(shot.get_pixel(6, 6).0[..3], [13, 13, 13]);
-            shot.save(scratch.join(format!("native-{name}.png"))).unwrap();
-        };
-        for (height, is_compact) in [(760, false), (576, true)] {
-            let root = scratch.join(format!("calendar-reference-{height}"));
-            std::fs::create_dir_all(&root).unwrap();
-            let data = rt()
-                .block_on(Host::configured(&root, "", "").unwrap().select(1, ""))
-                .unwrap();
-            crate::services::calendar::fixture::seed(&data).unwrap();
-            let win = app
-                .open_window(size(px(1024.), px(height as f32)), move |w, cx| {
-                    cx.new(|cx| {
-                        let mut player = Player::new(w, cx);
-                        player.start_host(move || Host::configured(&root, "", ""), cx);
-                        player
-                    })
-                })
-                .unwrap();
-            app.simulate_window_scale_factor_change(win.into(), 1.);
-            wait(&mut app, win, |a| !a.loading && a.data.is_some());
-            action(&mut app, win, |v, cx| {
-                v.section(Section::Library, cx);
-                v.open_calendar(cx);
-            });
-            wait(&mut app, win, |a| {
-                matches!(a.page, Page::Calendar(false)) && !a.loading && a.calendar.data.is_some()
-            });
-            action(&mut app, win, |v, cx| {
-                let fixture = crate::services::calendar::fixture::reference(&data, false).unwrap();
-                assert_eq!(fixture.state.days.len(), 1);
-                v.app().calendar = Screen::default();
-                v.app().calendar.fixture_sunday = true;
-                v.show_calendar(fixture);
-                cx.notify();
-            });
-            capture(
-                &mut app,
-                win,
-                if is_compact {
-                    "calendar-compact-month"
-                } else {
-                    "calendar-month"
-                },
-                height,
-            );
-            if !is_compact {
-                click(&mut app, win, 148., 550.);
-                wait(&mut app, win, |a| {
-                    a.calendar.day == a.calendar.data.as_ref().map(|d| d.state.today + 1)
-                });
-                capture(&mut app, win, "calendar-month-selected", height);
-            }
-            click(&mut app, win, 984., 34.);
-            wait(&mut app, win, |a| {
-                a.calendar
-                    .data
-                    .as_ref()
-                    .is_some_and(|d| d.mode == CalendarViewMode::Agenda)
-            });
-            capture(
-                &mut app,
-                win,
-                if is_compact {
-                    "calendar-compact-agenda"
-                } else {
-                    "calendar-agenda"
-                },
-                height,
-            );
-            if !is_compact {
-                action(&mut app, win, |v, cx| {
-                    let mut fixture = crate::services::calendar::fixture::reference(&data, true).unwrap();
-                    fixture.mode = CalendarViewMode::Month;
-                    v.show_calendar(fixture);
-                    cx.notify();
-                });
-                capture(&mut app, win, "calendar-empty", height);
-            }
-            click(&mut app, win, 40., 34.);
-            wait(&mut app, win, |a| {
-                matches!(a.page, Page::Section(Section::Library))
-            });
-        }
+        entry.episode.thumbnail = Some("own".into());
+        let mut state = core::build_calendar_ui_state(
+            &[],
+            0,
+            false,
+            true,
+            &core::CalendarArtwork {
+                blur_unwatched_episodes: true,
+                use_episode_thumbnails: true,
+            },
+            |_| false,
+        );
+        assert_eq!(artwork(&entry, &state), (Some("own"), true));
+        state.watched_keys.insert("a".into());
+        assert_eq!(artwork(&entry, &state), (Some("own"), false));
+        state.watched_keys.clear();
+        state.use_episode_thumbnails = false;
+        assert_eq!(artwork(&entry, &state), (Some("wide"), false));
+        entry.background = None;
+        assert_eq!(artwork(&entry, &state), (Some("own"), true));
     }
 }

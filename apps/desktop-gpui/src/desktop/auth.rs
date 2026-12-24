@@ -14,6 +14,7 @@ pub(super) struct Ui {
     serial: u64,
     link: Link,
     worker: Option<tokio::task::AbortHandle>,
+    pub(super) server: Option<auth_server::Choice>,
 }
 #[derive(Default)]
 enum Link {
@@ -30,6 +31,9 @@ enum Link {
     },
 }
 impl Ui {
+    pub(super) fn is_completing(&self) -> bool {
+        matches!(self.link, Link::Completing)
+    }
     pub(super) fn cancel_link(&mut self) {
         use std::sync::atomic::{AtomicU64, Ordering};
         // A fresh Desktop after logout must not reuse a pending auth task's identifier.
@@ -123,6 +127,15 @@ impl Player {
     }
 }
 
+/// `submit_failure`: what the account service says, or a general text.
+pub(super) fn refused(error: Option<nuvio_sync::AuthError>, signup: bool) -> String {
+    match error {
+        Some(nuvio_sync::AuthError::RejectedDetail(_, why)) if !why.trim().is_empty() => why,
+        _ if signup => nuvio_core::ui_text::marker("auth_sign_up_failed"),
+        _ => nuvio_core::ui_text::marker("auth_sign_in_failed"),
+    }
+}
+
 fn link_control(a: &Desktop, scale: f32, height: f32, cx: &Context<Player>) -> Div {
     let cancel = |v: &mut Player, cx: &mut Context<Player>| {
         v.app().auth_ui.cancel_link();
@@ -151,7 +164,7 @@ fn link_control(a: &Desktop, scale: f32, height: f32, cx: &Context<Player>) -> D
             .child(gap(8.))
             .child(control(
                 "device-link-cancel",
-                "Cancel",
+                crate::locale::tr(cx, "action_cancel", "Cancel"),
                 (height, scale),
                 false,
                 true,
@@ -216,7 +229,7 @@ fn link_control(a: &Desktop, scale: f32, height: f32, cx: &Context<Player>) -> D
                     }) {
                         crate::locale::tr(cx, "compose_auth_link_open", "Open nuvio.tv/link")
                     } else {
-                        "Open verification link"
+                        crate::locale::tr(cx, "settings_debrid_device_auth_open", "Open link")
                     },
                     (height, scale),
                     true,
@@ -240,7 +253,7 @@ fn link_control(a: &Desktop, scale: f32, height: f32, cx: &Context<Player>) -> D
                         div()
                             .id("device-link-cancel")
                             .role(Role::Button)
-                            .tab_index(0)
+                            .reach(cx)
                             .aria_label(crate::locale::tr(cx, "compose_auth_link_cancel", "Cancel"))
                             .cursor_pointer()
                             .px(px(12. * scale))
@@ -273,8 +286,7 @@ fn gap(height: f32) -> Div {
 }
 fn line(text: impl Into<gpui::SharedString>, size: f32, height: f32, weight: FontWeight, tint: u32) -> Div {
     div()
-        .text_size(px(size * 1.08))
-        .line_height(px(height * 1.08))
+        .lines(size * 1.08, height * 1.08)
         .font_weight(weight)
         .text_color(rgb(tint))
         .child(text.into())
@@ -314,7 +326,7 @@ fn control(
                 })
             })
         })
-        .focus(|s| s.border_1().border_color(rgb(0xbab3cd)))
+        .focus_visible(|s| s.border_1().border_color(rgb(0xbab3cd)))
         .when(!enabled, |s| s.opacity(0.55))
         .child(line(
             label,
@@ -365,22 +377,22 @@ fn auth_field(
     if password {
         let revealed = d.auth_ui.revealed;
         let label = if revealed {
-            "Hide password"
+            crate::locale::tr(cx, "settings_hide_secret", "Hide")
         } else {
-            "Show password"
+            crate::locale::tr(cx, "settings_show_secret", "Show")
         };
         field = field.child(
             box_row()
                 .id("auth-visibility")
                 .aria_label(label)
                 .role(Role::Button)
-                .tab_index(0)
+                .reach(cx)
                 .size(px(30.))
                 .flex_none()
                 .cursor_pointer()
                 .justify_center()
                 .rounded_full()
-                .focus(|s| s.bg(rgba(0xffffff20)))
+                .focus_visible(|s| s.bg(rgba(0xffffff20)))
                 .child(
                     svg()
                         .path(if revealed {
@@ -400,6 +412,40 @@ fn auth_field(
     }
     field
 }
+// The original mobile layout has 30 logical pixels of horizontal padding
+// before applying its 342-pixel centered content cap. In particular a 360 px
+// window has a 300 px form, not a 342 px form.
+fn mobile_content_width(width: f32) -> f32 {
+    (width - 60.).clamp(0., 342.)
+}
+
+#[cfg(test)]
+mod responsive_layout_tests {
+    use super::mobile_content_width;
+
+    #[test]
+    fn mobile_content_retains_reference_margins_and_width_cap() {
+        for (window, expected) in [
+            (899., 342.),
+            (700., 342.),
+            (402., 342.),
+            (390., 330.),
+            (360., 300.),
+            (320., 260.),
+        ] {
+            assert_eq!(mobile_content_width(window), expected);
+        }
+    }
+}
+
+/// Where the account service is, when it is not the official one.
+fn own_server(a: &Desktop) -> Option<String> {
+    match &a.host {
+        Some(Host::Cloud(_, servers)) => servers.custom(),
+        _ => None,
+    }
+}
+
 pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>) -> Div {
     let large = width >= 900.;
     let scale = if large {
@@ -440,7 +486,17 @@ pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>)
     let mut form = box_column()
         .w_full()
         .child(super::auth_semantics::heading(heading, title))
-        .child(gap(if large { 8. * scale } else { 6. }))
+        .children(own_server(a).map(|address| {
+            line(
+                address,
+                14. * dialog::SCALE,
+                20. * dialog::SCALE,
+                FontWeight::NORMAL,
+                TEXT,
+            )
+            .down(8.)
+        }))
+        .child(gap(if large { 8. } else { 6. }))
         .child(line(
             subtitle,
             15. * scale,
@@ -470,7 +526,7 @@ pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>)
         ));
     if let Some(notice) = &a.notice {
         form = form.child(gap(12.)).child(line(
-            notice.clone(),
+            crate::locale_format::message(cx, notice),
             13. * scale,
             18. * scale,
             FontWeight::NORMAL,
@@ -493,8 +549,8 @@ pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>)
                     div()
                         .id("auth-terms")
                         .role(Role::Button)
-                        .aria_label("Read Nuvio Terms")
-                        .tab_index(0)
+                        .aria_label(crate::locale::tr(cx, "compose_auth_terms_link", "Terms"))
+                        .reach(cx)
                         .cursor_pointer()
                         .child(line(
                             crate::locale::tr(cx, "compose_auth_terms_link", "Terms"),
@@ -592,11 +648,18 @@ pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>)
             box_row()
                 .gap(px(16.))
                 .child(div().flex_1().h(px(1.)).bg(rgba(0xffffff1a)))
-                .child(line("or", 12. * scale, 17. * scale, FontWeight::NORMAL, MUTED))
+                .child(line(
+                    crate::locale::tr(cx, "compose_auth_or_separator", "or").trim(),
+                    12. * scale,
+                    17. * scale,
+                    FontWeight::NORMAL,
+                    MUTED,
+                ))
                 .child(div().flex_1().h(px(1.)).bg(rgba(0xffffff1a))),
         )
         .child(gap(if large { 26. * scale } else { 24. }));
-    if !signup && matches!(&a.host,Some(Host::Cloud(accounts)) if accounts.supports_configured_device_link())
+    if !signup
+        && matches!(&a.host,Some(Host::Cloud(accounts, _)) if accounts.supports_configured_device_link())
     {
         form = form
             .child(link_control(a, scale, if large { 56. * scale } else { 54. }, cx))
@@ -696,7 +759,7 @@ pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>)
                                 .justify_center()
                                 .pl(px(form_pad - 1.))
                                 .pr(px(form_pad))
-                                .pt(px(if signup { 8. * scale } else { 4. * scale }))
+                                .pt(px(if signup { 8. * scale } else { 1. }))
                                 .child(form.when(signup, |form| form.relative().top(px(-2. * scale)))),
                         ),
                 ),
@@ -714,18 +777,31 @@ pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>)
                         .min_h_full()
                         .items_center()
                         .pt(px(48.))
-                        .pb(px(24.))
-                        .child(mark(135., 38.))
-                        .child(gap(12.))
-                        .child(line(
-                            crate::locale::tr(cx, "compose_auth_tagline", "Watch your library, anywhere"),
-                            14.,
-                            20.,
-                            FontWeight::NORMAL,
-                            SECONDARY,
-                        ))
-                        .child(gap(63.))
-                        .child(div().w(px(342.)).max_w_full().child(form)),
+                        .pb(px(40.))
+                        .child(
+                            box_column()
+                                .w(px(mobile_content_width(width)))
+                                .max_w_full()
+                                .items_center()
+                                .child(mark(135., 38.))
+                                .child(gap(12.))
+                                .child(
+                                    line(
+                                        crate::locale::tr(
+                                            cx,
+                                            "compose_auth_tagline",
+                                            "Watch your library, anywhere",
+                                        ),
+                                        14.,
+                                        20.,
+                                        FontWeight::NORMAL,
+                                        SECONDARY,
+                                    )
+                                    .text_center(),
+                                )
+                                .child(gap(63.))
+                                .child(form),
+                        ),
                 ),
         )
     }
@@ -962,10 +1038,8 @@ mod device_link_fixture {
             let scratch = tempfile::tempdir().unwrap();
             app.update_window(win.into(), |root, _, cx| {
                 root.downcast::<Player>().ok().unwrap().update(cx, |player, cx| {
-                    let mut accounts =
-                        nuvio_sync::Accounts::open(scratch.path(), &base, "isolated-fixture-key").unwrap();
-                    accounts.configure_device_link(true, false);
-                    player.app().host = Some(Host::Cloud(Arc::new(accounts)));
+                    let host = Host::configured(scratch.path(), &base, "isolated-fixture-key").unwrap();
+                    player.app().host = Some(host);
                     player.start_auth_link(cx);
                 })
             })

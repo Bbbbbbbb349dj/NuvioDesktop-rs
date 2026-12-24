@@ -1,7 +1,8 @@
-//! An opt-in bridge to the existing native gamepad pollers. Workers only enqueue native
-//! commands for this main window; they do not simulate OS keyboard events or grab devices.
+//! The bridge to the native gamepad pollers. Workers only enqueue native commands for this main
+//! window; they do not simulate OS keyboard events or grab devices.
 use super::{
-    spatial::{ControllerInput, Direction},
+    controller_sounds::{self, Sound},
+    spatial::{Direction, Pad},
     *,
 };
 use nuvio_controller::{
@@ -84,15 +85,28 @@ fn direction(axis: Axis) -> Direction {
         Axis::Right => Direction::Right,
     }
 }
-fn shell_input(event: &ControllerEvent) -> Option<ControllerInput> {
+/// `handleControllerEvent`.
+fn shell_input(event: &ControllerEvent) -> Option<Pad> {
     Some(match event {
-        ControllerEvent::Navigate { direction: axis, .. } => ControllerInput::Navigate(direction(*axis)),
-        ControllerEvent::ButtonPressed {
-            button: XboxButton::A,
-        } => ControllerInput::Accept,
-        ControllerEvent::ButtonPressed {
-            button: XboxButton::B,
-        } => ControllerInput::Back,
+        ControllerEvent::Navigate { direction: axis, .. } => Pad::Move(direction(*axis)),
+        ControllerEvent::AnalogScroll { dx, dy } if *dx != 0. || *dy != 0. => Pad::Scroll(*dx, *dy),
+        ControllerEvent::ButtonPressed { button } => match button {
+            XboxButton::A => Pad::Accept,
+            XboxButton::B => Pad::Back,
+            XboxButton::X => Pad::Menu,
+            XboxButton::Y => Pad::Search,
+            XboxButton::LB => Pad::Tab { forward: false },
+            XboxButton::RB => Pad::Tab { forward: true },
+            XboxButton::LT => Pad::Page { up: true },
+            XboxButton::RT => Pad::Page { up: false },
+            XboxButton::View => Pad::Rail,
+            XboxButton::Menu => Pad::Navigation,
+            XboxButton::DPadUp => Pad::Move(Direction::Up),
+            XboxButton::DPadDown => Pad::Move(Direction::Down),
+            XboxButton::DPadLeft => Pad::Move(Direction::Left),
+            XboxButton::DPadRight => Pad::Move(Direction::Right),
+            XboxButton::LS | XboxButton::RS => return None,
+        },
         _ => return None,
     })
 }
@@ -100,7 +114,7 @@ fn shell_input(event: &ControllerEvent) -> Option<ControllerInput> {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum PlayerAction {
     Key(&'static str, bool),
-    Volume(f64),
+    Volume(bool),
     Episodes,
     Sources,
 }
@@ -109,17 +123,17 @@ fn player_action(event: &ControllerEvent) -> Option<PlayerAction> {
     Some(match event {
         ControllerEvent::Navigate {
             direction: Axis::Up, ..
-        } => Volume(5.),
+        } => Volume(true),
         ControllerEvent::Navigate {
             direction: Axis::Down,
             ..
-        } => Volume(-5.),
+        } => Volume(false),
         ControllerEvent::Navigate {
             direction: axis,
             is_repeat,
         } => Key(direction(*axis).key(), *is_repeat),
         ControllerEvent::ButtonPressed { button } => match button {
-            XboxButton::A => Key("space", false),
+            XboxButton::A => Key("k", false),
             XboxButton::B => Key("escape", false),
             XboxButton::X => Key("a", false),
             XboxButton::Y => Key("s", false),
@@ -158,28 +172,35 @@ pub(super) fn sync(v: &mut Player, window: &mut Window, cx: &mut Context<Player>
     let observe = foreground.clone();
     let activation =
         cx.observe_window_activation(window, move |_, w, _| observe.change(w.is_window_active()));
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<(Ticket, ControllerEvent)>(24);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Option<(Ticket, ControllerEvent)>>(24);
     let push = foreground.clone();
     let polling = foreground.clone();
     let worker = nuvio_controller::start_controller_input(
-        move |message, epoch| {
-            if let ControllerMessage::Event(
-                event @ (ControllerEvent::Navigate { .. } | ControllerEvent::ButtonPressed { .. }),
-            ) = message
-                && let Some(n) = epoch.filter(|n| Some(*n) == push.ticket())
-            {
-                let _ = tx.try_send((Ticket(push.clone(), n, Instant::now()), event));
+        move |message, epoch| match message {
+            ControllerMessage::Event(ControllerEvent::ButtonReleased { .. }) => {}
+            ControllerMessage::Event(event) => {
+                if let Some(n) = epoch.filter(|n| Some(*n) == push.ticket()) {
+                    let _ = tx.try_send(Some((Ticket(push.clone(), n, Instant::now()), event)));
+                }
             }
+            // The last one was taken away.
+            ControllerMessage::Connected(0) => drop(tx.try_send(None)),
+            ControllerMessage::Connected(_) => {}
         },
         move || polling.ticket(),
         true,
     );
     let pump = cx.spawn_in(window, async move |view, ctx| {
-        while let Some((ticket, event)) = rx.recv().await {
-            if view
-                .update_in(ctx, |v, w, cx| handle(v, event, ticket, w, cx))
-                .is_err()
-            {
+        while let Some(message) = rx.recv().await {
+            let told = view.update_in(ctx, |v, w, cx| match message {
+                Some((ticket, event)) => handle(v, event, ticket, w, cx),
+                None => {
+                    if v.app().spatial.rest() {
+                        cx.notify();
+                    }
+                }
+            });
+            if told.is_err() {
                 break;
             }
         }
@@ -207,13 +228,19 @@ fn handle(
     }
     if v.commands.is_none() {
         if let Some(input) = shell_input(&event) {
-            v.controller_input_gated(input, Some(ticket), window, cx);
+            v.pad(input, Some(ticket), window, cx);
         }
         return;
     }
     let Some(action) = player_action(&event) else {
         return;
     };
+    if matches!(
+        action,
+        PlayerAction::Volume(_) | PlayerAction::Key("left" | "right", _)
+    ) {
+        controller_sounds::play(Sound::Navigate, cx);
+    }
     match action {
         PlayerAction::Key(key, held) => v.key(
             &KeyDownEvent {
@@ -229,9 +256,9 @@ fn handle(
             || v.still_watching_open()
             || v.playback_panel_open()
             || v.panel.is_some() => {}
-        PlayerAction::Volume(delta) => v.send(crate::Command::AdjustVolume(delta)),
+        PlayerAction::Volume(up) => v.step_volume(up, cx),
         PlayerAction::Episodes => v.show_playback_episodes(),
-        PlayerAction::Sources => v.show_playback_sources(),
+        PlayerAction::Sources => v.show_playback_sources(cx),
     }
     cx.notify();
 }
@@ -243,32 +270,32 @@ pub(super) fn inject_shell_event(
     w: &mut Window,
     cx: &mut Context<Player>,
 ) -> bool {
-    shell_input(&event).is_some_and(|input| v.controller_input(input, w, cx))
+    shell_input(&event).is_some_and(|input| v.pad(input, None, w, cx))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn hardware_opt_in_is_default_off_and_profile_scoped() {
+    fn the_gamepad_works_until_a_profile_turns_it_off() {
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
         let a = services::library::test_profile_data(db.clone(), 1).unwrap();
         let other = services::library::test_profile_data(db.clone(), 2).unwrap();
-        assert!(!a.controller_enabled && !other.controller_enabled);
-        assert!(a.set_controller_enabled(true).unwrap());
+        assert!(a.controller_enabled && other.controller_enabled);
+        assert!(!a.set_controller_enabled(false).unwrap());
         assert!(
-            services::library::test_profile_data(db.clone(), 1)
+            !services::library::test_profile_data(db.clone(), 1)
                 .unwrap()
                 .controller_enabled
         );
         assert!(
-            !services::library::test_profile_data(db.clone(), 2)
+            services::library::test_profile_data(db.clone(), 2)
                 .unwrap()
                 .controller_enabled
         );
-        a.set_controller_enabled(false).unwrap();
+        a.set_controller_enabled(true).unwrap();
         assert!(
-            !services::library::test_profile_data(db, 1)
+            services::library::test_profile_data(db, 1)
                 .unwrap()
                 .controller_enabled
         );
@@ -292,8 +319,8 @@ mod tests {
         let a = ControllerEvent::ButtonPressed {
             button: XboxButton::A,
         };
-        assert!(matches!(shell_input(&a), Some(ControllerInput::Accept)));
-        assert_eq!(player_action(&a), Some(PlayerAction::Key("space", false)));
+        assert_eq!(shell_input(&a), Some(Pad::Accept));
+        assert_eq!(player_action(&a), Some(PlayerAction::Key("k", false)));
         let released = ControllerEvent::ButtonReleased {
             button: XboxButton::A,
         };
@@ -303,10 +330,10 @@ mod tests {
             direction: Axis::Up,
             is_repeat: true,
         };
-        assert!(matches!(
-            shell_input(&up),
-            Some(ControllerInput::Navigate(Direction::Up))
-        ));
-        assert_eq!(player_action(&up), Some(PlayerAction::Volume(5.)));
+        assert_eq!(shell_input(&up), Some(Pad::Move(Direction::Up)));
+        let still = ControllerEvent::AnalogScroll { dx: 0., dy: 0. };
+        assert_eq!(shell_input(&still), None);
+        assert_eq!(player_action(&still), None);
+        assert_eq!(player_action(&up), Some(PlayerAction::Volume(true)));
     }
 }

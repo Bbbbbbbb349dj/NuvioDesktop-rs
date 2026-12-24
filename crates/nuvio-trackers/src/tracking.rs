@@ -1,6 +1,7 @@
 //! Provider-neutral tracking domain (`TrackingProvider.kt`, `TrackingSources.kt`,
 //! `TrackingSettings.kt`, `TrackingReads.kt`) at `upstream/Dev` @ `3bc13a527`.
 
+use crate::completion::{WATCHED_THRESHOLD_DEFAULT_PERCENT, coerce_watched_threshold_percent};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_CONTINUE_WATCHING_DAYS_CAP: i32 = 60;
@@ -69,15 +70,6 @@ impl WatchProgressSource {
     pub fn owns_completed_history_projection(self) -> bool {
         matches!(self, Self::Trakt | Self::MdbList)
     }
-
-    /// The active progress provider's `providesCompleteMetadata` (`TrackingReads.kt:136`): only
-    /// Trakt (`TraktTrackingProgressProvider.kt:20`) projects display-ready metadata; Simkl and
-    /// MDBList keep the default `false` and their sparse rows are resolved into the
-    /// [`ProviderMetadataOverlay`](crate::continue_watching::ProviderMetadataOverlay). Nuvio Sync
-    /// has no provider (`activeProgressProvider()?.providesCompleteMetadata != true`).
-    pub fn provides_complete_metadata(self) -> bool {
-        matches!(self, Self::Trakt)
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +115,23 @@ pub enum SimklAnimeIdPreference {
     Tvdb,
 }
 
+/// `SimklRewatchMode`: how rewatches are recorded on Simkl.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SimklRewatchMode {
+    #[default]
+    Off,
+    SemiAutomatic,
+    Automatic,
+}
+
+impl SimklRewatchMode {
+    /// `fromStorage`: the enum name in any case, else Off.
+    fn from_storage(value: Option<&str>) -> Self {
+        from_name(value.map(|name| name.trim().to_uppercase()).as_deref(), Self::Off)
+    }
+}
+
 /// `TraktSettingsStorage` (`ProfileScopedKey.of("trakt_settings")`).
 pub const TRAKT_SETTINGS_STORAGE_KEY: &str = "trakt_settings";
 /// `TraktSettingsStorage.pendingWatchProgressSourceKey`.
@@ -137,6 +146,12 @@ pub struct TrackingSettings {
     pub library_source_mode: LibrarySourceMode,
     pub more_like_this_source: MoreLikeThisSource,
     pub simkl_anime_id_preference: SimklAnimeIdPreference,
+    pub simkl_rewatch_mode: SimklRewatchMode,
+    /// Where a Simkl playback counts as finished, in percent.
+    pub simkl_watched_threshold_percent: i32,
+    /// Where an MDBList playback counts as finished, in percent.
+    #[serde(rename = "mdbListWatchedThresholdPercent")]
+    pub mdblist_watched_threshold_percent: i32,
     pub rating_source: Option<TrackingProviderId>,
 }
 
@@ -150,6 +165,9 @@ impl Default for TrackingSettings {
             library_source_mode: LibrarySourceMode::Trakt,
             more_like_this_source: MoreLikeThisSource::Trakt,
             simkl_anime_id_preference: SimklAnimeIdPreference::Imdb,
+            simkl_rewatch_mode: SimklRewatchMode::Off,
+            simkl_watched_threshold_percent: WATCHED_THRESHOLD_DEFAULT_PERCENT,
+            mdblist_watched_threshold_percent: WATCHED_THRESHOLD_DEFAULT_PERCENT,
             rating_source: None,
         }
     }
@@ -190,6 +208,12 @@ struct StoredTraktSettings {
     #[serde(default)]
     simkl_anime_id_preference: Option<String>,
     #[serde(default)]
+    simkl_rewatch_mode: Option<String>,
+    #[serde(default)]
+    simkl_watched_threshold_percent: Option<i32>,
+    #[serde(default, rename = "mdbListWatchedThresholdPercent")]
+    mdblist_watched_threshold_percent: Option<i32>,
+    #[serde(default)]
     rating_source: Option<String>,
 }
 
@@ -208,6 +232,9 @@ impl TrackingSettings {
             return Self::default();
         };
         let defaults = Self::default();
+        let threshold = |stored: Option<i32>| {
+            coerce_watched_threshold_percent(stored.unwrap_or(WATCHED_THRESHOLD_DEFAULT_PERCENT))
+        };
         Self {
             watch_progress_source: from_name(
                 stored.watch_progress_source.as_deref(),
@@ -228,6 +255,9 @@ impl TrackingSettings {
                 stored.simkl_anime_id_preference.as_deref(),
                 defaults.simkl_anime_id_preference,
             ),
+            simkl_rewatch_mode: SimklRewatchMode::from_storage(stored.simkl_rewatch_mode.as_deref()),
+            simkl_watched_threshold_percent: threshold(stored.simkl_watched_threshold_percent),
+            mdblist_watched_threshold_percent: threshold(stored.mdblist_watched_threshold_percent),
             // `TrackingProviderId.fromStorage`: storage id or name, any case.
             rating_source: stored.rating_source.as_deref().and_then(|value| {
                 TrackingProviderId::from_storage(value).or_else(|| {
@@ -253,6 +283,9 @@ impl TrackingSettings {
             library_source_mode: enum_name(self.library_source_mode),
             more_like_this_source: enum_name(self.more_like_this_source),
             simkl_anime_id_preference: enum_name(self.simkl_anime_id_preference),
+            simkl_rewatch_mode: enum_name(self.simkl_rewatch_mode),
+            simkl_watched_threshold_percent: Some(self.simkl_watched_threshold_percent),
+            mdblist_watched_threshold_percent: Some(self.mdblist_watched_threshold_percent),
             rating_source: self
                 .rating_source
                 .map(|provider| provider.storage_id().to_owned()),
@@ -263,7 +296,7 @@ impl TrackingSettings {
 
 /// A partial update from the settings screen (`setWatchProgressSource`,
 /// `setContinueWatchingDaysCap`, `setLibrarySourceMode`, `setMoreLikeThisSource`,
-/// `setSimklAnimeIdPreference`, `setRatingSource`).
+/// `setSimklAnimeIdPreference`, `setMdbListWatchedThresholdPercent`, `setRatingSource`).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TrackingSettingsPatch {
@@ -272,6 +305,10 @@ pub struct TrackingSettingsPatch {
     pub library_source_mode: Option<LibrarySourceMode>,
     pub more_like_this_source: Option<MoreLikeThisSource>,
     pub simkl_anime_id_preference: Option<SimklAnimeIdPreference>,
+    pub simkl_rewatch_mode: Option<SimklRewatchMode>,
+    pub simkl_watched_threshold_percent: Option<i32>,
+    #[serde(rename = "mdbListWatchedThresholdPercent")]
+    pub mdblist_watched_threshold_percent: Option<i32>,
     /// `Some(None)` clears the rating source.
     #[serde(deserialize_with = "deserialize_some")]
     pub rating_source: Option<Option<TrackingProviderId>>,
@@ -302,6 +339,15 @@ impl TrackingSettingsPatch {
         }
         if let Some(preference) = self.simkl_anime_id_preference {
             next.simkl_anime_id_preference = preference;
+        }
+        if let Some(mode) = self.simkl_rewatch_mode {
+            next.simkl_rewatch_mode = mode;
+        }
+        if let Some(percent) = self.simkl_watched_threshold_percent {
+            next.simkl_watched_threshold_percent = coerce_watched_threshold_percent(percent);
+        }
+        if let Some(percent) = self.mdblist_watched_threshold_percent {
+            next.mdblist_watched_threshold_percent = coerce_watched_threshold_percent(percent);
         }
         if let Some(source) = self.rating_source {
             next.rating_source = source;
@@ -370,14 +416,6 @@ mod tests {
     }
 
     #[test]
-    fn only_trakt_provides_complete_metadata() {
-        assert!(WatchProgressSource::Trakt.provides_complete_metadata());
-        assert!(!WatchProgressSource::MdbList.provides_complete_metadata());
-        assert!(!WatchProgressSource::Simkl.provides_complete_metadata());
-        assert!(!WatchProgressSource::NuvioSync.provides_complete_metadata());
-    }
-
-    #[test]
     fn effective_sources_fall_back_when_provider_is_not_authenticated() {
         assert_eq!(
             effective_watch_progress_source(WatchProgressSource::Trakt, |_| false),
@@ -404,17 +442,20 @@ mod tests {
     #[test]
     fn trakt_settings_payload_uses_upstream_names_and_normalization() {
         let settings = TrackingSettings::decode(Some(
-            r#"{"watchProgressSource":"MDBLIST","continueWatchingDaysCap":999,"librarySourceMode":"bogus","moreLikeThisSource":"TMDB","simklAnimeIdPreference":"KITSU","ratingSource":"Simkl"}"#,
+            r#"{"watchProgressSource":"MDBLIST","continueWatchingDaysCap":999,"librarySourceMode":"bogus","moreLikeThisSource":"TMDB","simklAnimeIdPreference":"KITSU","simklRewatchMode":"semi_automatic","simklWatchedThresholdPercent":96,"mdbListWatchedThresholdPercent":12,"ratingSource":"Simkl"}"#,
         ));
         assert_eq!(settings.watch_progress_source, WatchProgressSource::MdbList);
         assert_eq!(settings.continue_watching_days_cap, 365);
         assert_eq!(settings.library_source_mode, LibrarySourceMode::Trakt);
         assert_eq!(settings.more_like_this_source, MoreLikeThisSource::Tmdb);
         assert_eq!(settings.simkl_anime_id_preference, SimklAnimeIdPreference::Kitsu);
+        assert_eq!(settings.simkl_rewatch_mode, SimklRewatchMode::SemiAutomatic);
+        assert_eq!(settings.simkl_watched_threshold_percent, 96);
+        assert_eq!(settings.mdblist_watched_threshold_percent, 80);
         assert_eq!(settings.rating_source, Some(TrackingProviderId::Simkl));
         assert_eq!(
             settings.encode(),
-            r#"{"watchProgressSource":"MDBLIST","continueWatchingDaysCap":365,"librarySourceMode":"TRAKT","moreLikeThisSource":"TMDB","simklAnimeIdPreference":"KITSU","ratingSource":"simkl"}"#
+            r#"{"watchProgressSource":"MDBLIST","continueWatchingDaysCap":365,"librarySourceMode":"TRAKT","moreLikeThisSource":"TMDB","simklAnimeIdPreference":"KITSU","simklRewatchMode":"SEMI_AUTOMATIC","simklWatchedThresholdPercent":96,"mdbListWatchedThresholdPercent":80,"ratingSource":"simkl"}"#
         );
         assert_eq!(
             TrackingSettings::decode(Some("{bad")),
@@ -434,6 +475,9 @@ mod tests {
         let next = patch.apply(&base);
         assert_eq!(next.continue_watching_days_cap, 14);
         assert_eq!(next.rating_source, Some(TrackingProviderId::Trakt));
+        let threshold: TrackingSettingsPatch =
+            serde_json::from_str(r#"{"mdbListWatchedThresholdPercent":140}"#).unwrap();
+        assert_eq!(threshold.apply(&base).mdblist_watched_threshold_percent, 100);
         let clear: TrackingSettingsPatch = serde_json::from_str(r#"{"ratingSource":null}"#).unwrap();
         assert_eq!(clear.apply(&base).rating_source, None);
     }

@@ -1,5 +1,6 @@
 mod backend;
 mod cloud;
+mod copies;
 pub mod membership;
 pub mod provider_credentials;
 pub mod settings_blob;
@@ -96,10 +97,15 @@ pub struct Accounts {
     /// Set when an active session ends (sign-out, account deletion, lost session), until the app
     /// runs its part of `LocalAccountDataCleaner.wipe` (`take_ended_session`).
     session_ended: std::sync::atomic::AtomicBool,
+    /// Whether `State::saved` is a registered (remote) session, readable without the session lock
+    /// that a token refresh holds across the network (`has_registered_session`).
+    registered_session: std::sync::atomic::AtomicBool,
     /// The refresh token of a stored session that was ended at startup because this server
     /// cannot restore it (`lifecycle::Loaded::Stale`), dropped by the first `refresh_if_due`.
     stale_credential: std::sync::Mutex<Option<Arc<dyn Vault>>>,
-    _lock: Option<std::fs::File>,
+    /// Where what the account had at first is kept, in a build for a test.
+    copies: Option<std::path::PathBuf>,
+    _lock: Option<Arc<std::fs::File>>,
 }
 
 /// Synthetic session for offscreen app verification only. The caller cannot supply a
@@ -131,12 +137,35 @@ impl Accounts {
             email: None,
             is_anonymous: false,
         };
-        accounts.state.get_mut().current = Some((user.clone(), "synthetic-progress-token".into()));
+        let state = accounts.state.get_mut();
+        state.current = Some((user.clone(), "synthetic-progress-token".into()));
+        state.saved = SavedSession::Remote {
+            endpoint: format!("http://127.0.0.1:{port}"),
+            id: user.id.clone(),
+            email: None,
+        };
         Ok((accounts, user))
     }
 }
 
+tokio::task_local! {
+    /// The account the requests of [`Accounts::as_user`] belong to.
+    static REQUEST_USER: String;
+}
+
 impl Accounts {
+    /// Runs account requests that only `user` may send. When another account is signed in by the
+    /// time one of them leaves, it fails with [`AuthError::Expired`] and nothing is sent, so work
+    /// that started before a sign-out never reaches the next account.
+    pub async fn as_user<T>(&self, user: &User, work: impl Future<Output = T>) -> T {
+        REQUEST_USER.scope(user.id.clone(), work).await
+    }
+
+    /// Keeps the first answers of the account in this folder (`copies.rs`).
+    pub fn keep_copies_in(&mut self, folder: std::path::PathBuf) {
+        self.copies = Some(folder);
+    }
+
     pub fn open(root: &std::path::Path, endpoint: &str, api_key: &str) -> Result<Self, AuthError> {
         Self::open_configured(root, endpoint, api_key, None)
     }
@@ -171,7 +200,7 @@ impl Accounts {
         }
         .map_err(|_| AuthError::Storage)?;
         let mut accounts = Self::new(endpoint, api_key, database)?;
-        accounts._lock = Some(lock);
+        accounts._lock = Some(Arc::new(lock));
         Ok(accounts)
     }
 
@@ -191,6 +220,7 @@ impl Accounts {
             lifecycle::Loaded::Usable(saved) => (saved, None),
             lifecycle::Loaded::Stale { endpoint } => (SavedSession::Lost, Some(endpoint)),
         };
+        let registered = saved.remote();
         let accounts = Self {
             client: Backend::new()?,
             vault: Arc::new(Keyring(base.clone())),
@@ -205,11 +235,13 @@ impl Accounts {
             database,
             profiles: Mutex::default(),
             session_ended: std::sync::atomic::AtomicBool::new(false),
+            registered_session: std::sync::atomic::AtomicBool::new(registered),
             stale_credential: std::sync::Mutex::new(
                 stale
                     .as_ref()
                     .map(|endpoint| Arc::new(Keyring(endpoint.clone())) as Arc<dyn Vault>),
             ),
+            copies: None,
             _lock: None,
         };
         if stale.is_some() {

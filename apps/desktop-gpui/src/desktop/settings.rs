@@ -1,54 +1,91 @@
 //! Native Settings routes. Actions are limited to preferences consumed by this client and
 //! account operations backed by the existing isolated Rust repositories.
 use super::{
-    view::{button, col, heading, muted, row},
+    view::{col, muted, row},
     *,
 };
 use crate::services::{
     Catalog,
-    settings::{
-        self as service, HomeSetting, PlaybackPreferences, PlaybackSetting, StreamAppearance,
-        StreamAppearanceChange, StreamBadgePlacement,
-    },
-    stream_policy::{self, Change as SourceChange, Mode as SourceMode, Scope as SourceScope},
+    setting_values::Values,
+    settings::{self as service, HomeSetting, StreamAppearance, StreamBadgePlacement},
+    stream_policy::{Mode as SourceMode, Scope as SourceScope},
 };
 use gpui::{Div, ElementId, FocusHandle, FontWeight, Role, SharedString, Stateful, div, px, rgb};
 use nuvio_core::{DecoderPriority, home_catalog::HomeCatalogSettings};
-use nuvio_player::next_episode::{self, NextEpisodeThresholdMode};
+use nuvio_player::next_episode::NextEpisodeThresholdMode;
 use nuvio_sync::User;
 use std::cell::OnceCell;
 
+pub(super) mod addons;
 #[path = "attributions.rs"]
 mod attributions;
+mod badges;
+mod captions;
+#[path = "poster_style.rs"]
+pub(super) mod cards;
 mod catalogs;
+pub(super) mod controls;
+mod debrid;
+#[path = "home_layout.rs"]
+mod home_layout;
 mod labels;
-#[path = "membership.rs"]
-mod membership;
+mod look;
+mod menus;
 #[path = "meta_layout.rs"]
 mod meta_layout;
+mod metadata;
+mod older;
+mod outside;
+mod own_posters;
+mod pieces;
+mod playback;
+pub(super) mod plugins;
 #[path = "release_check.rs"]
 mod release_check;
-
-#[path = "plugin_inventory.rs"]
-mod plugin_inventory;
+mod saved;
+mod search;
+pub(super) mod servers;
+mod sign_in;
+pub(super) mod supporters;
+mod system;
+pub(super) mod trackers;
+pub(super) mod usenet;
+mod watching;
 
 #[derive(Default)]
 pub(super) struct Screen {
     category: Category,
     category_focus: OnceCell<[FocusHandle; CATEGORIES.len()]>,
     content_focus: OnceCell<FocusHandle>,
-    installed_plugins: Option<crate::services::plugin_inventory::Inventory>,
-    plugin_confirmation: Option<plugin_inventory::Confirmation>,
-    pub(super) plugin_preview: plugin_inventory::preview::Ui,
-    playback: Option<PlaybackPreferences>,
-    stream_policy: Option<stream_policy::Settings>,
+    pub(super) plugins: plugins::Ui,
+    pub(super) addons: addons::Ui,
     pub(super) stream_appearance: Option<StreamAppearance>,
-    storage: Option<service::Diagnostics>,
+    watching_cleared: bool,
+    older: older::Ui,
+    /// The address of the user's posters as the page read it.
+    own_posters: String,
     discord_allowed: Option<bool>,
-    tracking: Option<service::TrackingStatus>,
-    offline_tracking: Option<crate::services::tracking_cache::OfflineTracking>,
-    playback_activity: Option<crate::services::tracking_playback::Status>,
-    confirm_activity_send: bool,
+    pub(super) trackers: trackers::Ui,
+    pub(super) controls: controls::Ui,
+    debrid: debrid::Ui,
+    metadata: metadata::Ui,
+    pub(super) servers: servers::Ui,
+    pub(super) usenet: usenet::Ui,
+    values: Option<Values>,
+    /// How many changes were made to them.
+    changes: u64,
+    /// The same for the list of addons.
+    addon_changes: u64,
+    /// The last change that is being saved. The next one waits for it.
+    saving: Option<tokio::task::JoinHandle<()>>,
+    /// A dialog waits for an answer from outside.
+    asking: bool,
+    text_error: String,
+    lists: playback::Lists,
+    look: look::Ui,
+    cards: cards::Ui,
+    /// Whether series can be shuffled, for the page that says so.
+    shuffles: Option<bool>,
     home: Option<HomeSettingsView>,
     catalogs: Option<crate::services::catalog_settings::Snapshot>,
     catalog_writer: Option<catalogs::WriteLane>,
@@ -59,18 +96,7 @@ pub(super) struct Screen {
     pub(super) home_display_editor: Option<String>,
     continue_prefs: Option<nuvio_trackers::preferences::ContinueWatchingPreferences>,
     account: Option<(User, bool)>,
-    pub(super) membership: crate::services::membership::Summary,
-    confirm_progress_download: bool,
-    confirm_playback_download: bool,
-    addons: Vec<ManagedAddon>,
-    languages: Option<LanguageField>,
-    playback_picker: Option<PlaybackPicker>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PlaybackPicker {
-    Decoder,
-    HoldSpeed,
+    pub(super) supporters: supporters::Ui,
 }
 
 impl Screen {
@@ -82,8 +108,15 @@ impl Screen {
         self.content_focus
             .get_or_init(|| cx.focus_handle().tab_stop(false))
     }
-    pub(super) fn discard_plugin_confirmation(&mut self) -> bool {
-        self.plugin_confirmation.take().is_some()
+    /// What is wrong with the text of the open dialog.
+    pub(super) fn error(&self) -> &str {
+        &self.text_error
+    }
+    pub(super) fn set_error(&mut self, why: String) {
+        self.text_error = why;
+    }
+    pub(super) fn clear_error(&mut self) {
+        self.text_error.clear();
     }
     pub(super) fn account_user(&self) -> Option<&User> {
         self.account.as_ref().map(|(user, _)| user)
@@ -127,7 +160,6 @@ impl Category {
 fn category_for(name: &str) -> Category {
     match name {
         "Account" | "Profiles" => Category::You,
-        plugin_inventory::preview::ROUTE => Category::Services,
         "Appearance"
         | "Detail Page"
         | "Streams"
@@ -135,17 +167,11 @@ fn category_for(name: &str) -> Category {
         | "Hover preview"
         | "Layout"
         | "Home Layout"
-        | "Continue Watching"
-        | "Custom color"
-        | "App language" => Category::Look,
-        "Integrations" | "Tracking" | "Plugins" | "TMDB" | "Metadata" | "Usenet" | "Usenet sorting"
-        | "Usenet statistics" | "Usenet diagnostics" | "Debrid" => Category::Services,
-        "About"
-        | "Advanced"
-        | "Notifications"
-        | "Gamepad"
-        | "Licenses & attributions"
-        | "Supporters & contributors" => Category::System,
+        | "Continue Watching" => Category::Look,
+        "Integrations" | "Tracking" | metadata::TMDB | metadata::RATINGS | usenet::ALL | debrid::ROUTE => {
+            Category::Services
+        }
+        "About" | "Advanced" | "Gamepad" | "Licenses & attributions" | supporters::ROUTE => Category::System,
         _ => Category::Watch,
     }
 }
@@ -165,6 +191,11 @@ fn select_category(category: Category, v: &mut Player, cx: &mut Context<Player>)
         a.fields.focus = None;
         cx.notify();
     }
+}
+pub(super) fn addons_back(v: &mut Player, cx: &mut Context<Player>) {
+    // Section navigation clears the generic history stack. Return to the
+    // real Media settings category, rather than back_screen's Home fallback.
+    select_category(Category::Watch, v, cx);
 }
 /// Blend the release's white/default 7.5% indicator and 15% inner tint with the active theme.
 fn tint(surface: u32, accent: u32, alpha: f32) -> u32 {
@@ -190,37 +221,13 @@ fn category_keys(
         select_category(CATEGORIES[index].0, v, cx);
         return;
     }
-    let a = v.app();
-    let toward_content = if crate::locale::is_rtl(cx) {
-        "left"
-    } else {
-        "right"
-    };
+    // The arrows lead along the column and to the page beside it (`spatial.rs`).
     let index = match event.keystroke.key.as_str() {
-        "up" => index.saturating_sub(1),
-        "down" => (index + 1).min(CATEGORIES.len() - 1),
         "home" => 0,
         "end" => CATEGORIES.len() - 1,
-        key if key == toward_content => {
-            if matches!(a.page, Page::Section(Section::Settings))
-                && let Some(field) = a
-                    .input_handles
-                    .as_ref()
-                    .and_then(|i| i.handle(Field::SettingsSearch))
-            {
-                a.fields.focus_on(Field::SettingsSearch);
-                field.focus(w, cx);
-            } else {
-                a.native_settings.content_focus(cx).focus(w, cx);
-                w.focus_next(cx);
-            }
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
         _ => return,
     };
-    a.native_settings.category_focus(cx)[index].focus(w, cx);
+    v.app().native_settings.category_focus(cx)[index].focus(w, cx);
     cx.stop_propagation();
     cx.notify();
 }
@@ -237,7 +244,12 @@ fn category_button(index: usize, a: &Desktop, selected: bool, cx: &Context<Playe
         .role(Role::Tab)
         .aria_selected(selected)
         .aria_label(caption)
-        .track_focus(&a.native_settings.category_focus(cx)[index])
+        .reach_as(
+            format!("settings-category:{index}"),
+            &a.native_settings.category_focus(cx)[index],
+            spatial::Place::Column,
+            cx,
+        )
         .cursor_pointer()
         .flex()
         .when(crate::locale::is_rtl(cx), |s| {
@@ -248,19 +260,23 @@ fn category_button(index: usize, a: &Desktop, selected: bool, cx: &Context<Playe
         .gap_3()
         .mx_3()
         .my(px(2.))
-        .px_4()
-        .py_3()
+        // With the border, 16 and 12.
+        .px(px(15.))
+        .py(px(11.))
+        .border_1()
+        .border_color(gpui::transparent_black())
         .rounded(px(10.))
         .font_weight(if selected {
             FontWeight::SEMIBOLD
         } else {
             FontWeight::MEDIUM
         })
-        .text_size(px(15.))
+        .text_size(px(15. * dialog::SCALE))
+        .line_height(px(22. * dialog::SCALE))
         .text_color(rgb(if selected { 0xf5f7f8 } else { 0x969ca3 }))
         .when(selected, |s| s.bg(rgb(indicator)))
         .hover(|s| s.bg(rgb(0x303030)))
-        .focus(|s| s.border_1().border_color(rgb(0xf5f5f5)))
+        .focus_visible(|s| s.border_color(rgb(0xf5f5f5)))
         .child(
             div()
                 .size(px(32.))
@@ -294,7 +310,13 @@ fn category_button(index: usize, a: &Desktop, selected: bool, cx: &Context<Playe
     button
 }
 /// Adapt release SettingsScreen.kt's TabletSettingsScreen geometry to the native shell.
-pub(super) fn layout(content: Div, a: &Desktop, available_width: f32, cx: &Context<Player>) -> Div {
+pub(super) fn layout(
+    content: Div,
+    a: &Desktop,
+    available_width: f32,
+    sidebar: bool,
+    cx: &Context<Player>,
+) -> Div {
     let rtl = crate::locale::is_rtl(cx);
     let wide = available_width >= 960.;
     let selected = match &a.page {
@@ -302,18 +324,26 @@ pub(super) fn layout(content: Div, a: &Desktop, available_width: f32, cx: &Conte
         Page::Section(Section::Addons) => Category::Watch,
         _ => a.native_settings.category,
     };
-    let top = if a.appearance.layout == nuvio_core::settings::DesktopNavigationLayout::TopBar {
-        60.
-    } else {
+    // `topOffset`: below the top bar, and as far down without one.
+    let top = if wide {
         112.
+    } else if sidebar {
+        12.
+    } else {
+        super::topbar::CHROME + 12.
     };
     let inset = if wide { 40. } else { 16. };
-    let external_header = matches!(&a.page,Page::Setting(name) if !handles(name))
-        || matches!(a.page, Page::Section(Section::Addons));
+    let external_header = matches!(&a.page,Page::Setting(name) if !handles(name));
     let scroll_id = match &a.page {
         Page::Setting(name) => format!("settings-scroll-{name}"),
         Page::Section(Section::Addons) => "settings-scroll-addons".into(),
         _ => format!("settings-scroll-{}", selected.label()),
+    };
+    // Catalogs scrolls its own pane while a row is dragged.
+    let scroll = if matches!(&a.page, Page::Setting(name) if catalogs::on(name)) {
+        a.native_settings.catalog_scroll.clone()
+    } else {
+        a.panes.handle(&scroll_id)
     };
     let pane = col()
         .id(scroll_id)
@@ -323,9 +353,10 @@ pub(super) fn layout(content: Div, a: &Desktop, available_width: f32, cx: &Conte
         .h_full()
         .gap(px(18.))
         .px(px(inset))
-        .pt(px(if wide { top } else { 12. }))
+        .pt(px(top))
         .pb(px(40.))
         .overflow_y_scroll()
+        .track_scroll(&scroll)
         .when(wide, |pane| {
             pane.tab_group()
                 .tab_stop(false)
@@ -334,12 +365,29 @@ pub(super) fn layout(content: Div, a: &Desktop, available_width: f32, cx: &Conte
         .when(external_header && !a.back.is_empty(), |r| {
             r.child(back_button(cx))
         })
+        .when(matches!(a.page, Page::Section(Section::Addons)), |r| {
+            r.child(screen_heading(
+                crate::locale::tr(cx, "addons_overview_addons", "Addons"),
+                a,
+                cx,
+            ))
+        })
         .child(content);
-    let pane = if matches!(&a.page, Page::Setting(name) if name == catalogs::ROUTE) {
+    let pane = if matches!(&a.page, Page::Setting(name) if catalogs::on(name)) {
         catalogs::drag_scroll_pane(pane, a, cx)
     } else {
         pane
     };
+    let bar = super::scrollbar::vertical("settings-scrollbar", &scroll, super::scrollbar::Tone::themed(a));
+    let pane = div()
+        .relative()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .h_full()
+        .child(pane)
+        .child(bar.top(if wide { top } else { top - 4. }));
     if !wide {
         return div().size_full().min_h_0().flex().child(pane);
     }
@@ -363,13 +411,13 @@ pub(super) fn layout(content: Div, a: &Desktop, available_width: f32, cx: &Conte
         .gap_0()
         .bg(surface)
         .overflow_y_scroll()
+        .steer(gpui::Axis::Vertical, cx)
         .pt(px(top))
         .child(
             div()
                 .px(px(24.))
-                .pb(px(20.))
-                .text_size(px(39.))
-                .line_height(px(48.))
+                .lines(38. * dialog::SCALE, 42. * dialog::SCALE)
+                .under(20.)
                 .font_weight(FontWeight::BOLD)
                 .when(rtl, |s| s.text_align(gpui::TextAlign::Right))
                 .child(labels::page(cx, "Settings")),
@@ -391,7 +439,7 @@ fn back_button(cx: &Context<Player>) -> Stateful<Div> {
         .id("settings-back")
         .role(Role::Button)
         .aria_label(caption)
-        .tab_index(0)
+        .reach(cx)
         .size(px(36.))
         .flex_none()
         .flex()
@@ -411,10 +459,10 @@ fn back_button(cx: &Context<Player>) -> Stateful<Div> {
                 .size(px(20.))
                 .text_color(rgb(0xf5f7f8)),
         )
-        .on_click(cx.listener(|v, _, _, cx| v.back_screen(cx)))
+        .on_click(cx.listener(|v, _, _, cx| settings_header_back(v, cx)))
         .on_key_down(cx.listener(|v, event: &KeyDownEvent, _, cx| {
             if activate_key(event) {
-                v.back_screen(cx);
+                settings_header_back(v, cx);
                 cx.stop_propagation();
             }
         }));
@@ -430,24 +478,26 @@ fn back_button(cx: &Context<Player>) -> Stateful<Div> {
     control
 }
 
+fn settings_header_back(v: &mut Player, cx: &mut Context<Player>) {
+    if matches!(v.app().page, Page::Section(Section::Addons)) {
+        addons_back(v, cx);
+    } else {
+        v.back_screen(cx);
+    }
+}
+
 fn screen_heading(name: &str, a: &Desktop, cx: &Context<Player>) -> Div {
     let mut title = row().when(crate::locale::is_rtl(cx), |s| {
         s.flex_row_reverse().text_align(gpui::TextAlign::Right)
     });
-    if !a.back.is_empty() {
+    if !a.back.is_empty() || matches!(a.page, Page::Section(Section::Addons)) {
         title = title.child(back_button(cx))
     }
-    title.child(
-        div()
-            .text_size(px(27.))
-            .line_height(px(33.))
+    title.gap(px(12.)).child(
+        dialog::words(26., 30.)
             .font_weight(FontWeight::SEMIBOLD)
             .child(name.to_owned()),
     )
-}
-
-pub(super) fn plugin_catalog_preview_route() -> &'static str {
-    plugin_inventory::preview::ROUTE
 }
 
 pub(super) fn handles(page: &str) -> bool {
@@ -455,19 +505,21 @@ pub(super) fn handles(page: &str) -> bool {
         page,
         "Account"
             | "Home Layout"
+            | "Poster customization"
+            | "Hover preview"
             | catalogs::ROUTE
             | "Detail Page"
-            | "Gamepad"
             | "Continue Watching"
             | "Layout"
             | "Streams"
-            | "Custom color"
+            | "Appearance"
             | "P2P streaming"
-            | "Usenet"
-            | "Usenet sorting"
-            | "Usenet statistics"
-            | "Usenet diagnostics"
-            | "Media servers"
+            | usenet::ALL
+            | usenet::SORTING
+            | usenet::STATS
+            | usenet::DIAGNOSTICS
+            | servers::ALL
+            | servers::ONE
             | "Tracking"
             | "Playback"
             | "Stream selection"
@@ -480,84 +532,61 @@ pub(super) fn handles(page: &str) -> bool {
             | "Skip segments"
             | "Content discovery"
             | "Integrations"
-            | "Plugins"
-            | plugin_inventory::preview::ROUTE
+            | debrid::ROUTE
+            | metadata::TMDB
+            | metadata::RATINGS
+            | plugins::ROUTE
             | "Advanced"
             | "About"
             | "Licenses & attributions"
-            | "Supporters & contributors"
+            | supporters::ROUTE
     )
 }
 
-type HomeSettingsView = (HomeCatalogSettings, Vec<Catalog>, bool, Vec<String>);
+type HomeSettingsView = (HomeCatalogSettings, Vec<Catalog>, Vec<String>);
 fn load_home(data: &Data) -> Result<HomeSettingsView> {
     let settings = data.native_home_settings()?;
     let mut catalogs: Vec<_> = data
-        .catalogs()?
+        .home_sources()?
         .into_iter()
-        .filter(|c| !c.entry.has_required_extra())
+        .filter(|c| c.entry.shows_on_home())
         .collect();
     let hero = data.native_home_hero_sources(&catalogs)?;
     service::order_catalogs(&settings, &mut catalogs);
-    Ok((settings, catalogs, data.home_trailer_links()?, hero))
+    Ok((settings, catalogs, hero))
+}
+
+/// Who is signed in, and whether the last profile opens by itself.
+async fn remembered_profile(accounts: &Accounts) -> Result<(User, bool)> {
+    let user = accounts.current_user().await.ok_or("Sign in again.")?;
+    let profiles = accounts
+        .profile_state()
+        .await
+        .map_err(|_| "Could not load your profile preferences.")?;
+    Ok((user, profiles.remember_last_profile_enabled))
 }
 
 pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> bool {
-    if page == "Notifications" {
-        view.open_notifications(cx);
-        return true;
-    }
     if !handles(page) {
         return false;
     }
     let a = view.app();
     let Some(data) = a.data.clone() else { return true };
     let host = a.host.clone();
-    a.native_settings.languages = None;
-    a.native_settings.playback_picker = None;
-    a.native_settings.confirm_progress_download = false;
-    a.native_settings.confirm_playback_download = false;
-    a.native_settings.confirm_activity_send = false;
     a.native_settings.category = category_for(page);
     a.navigate(Page::Setting(page.into()), true);
     match page {
-        "Plugins" => {
-            a.native_settings.installed_plugins = None;
-            view.job(async move { data.installed_plugins() }, cx, |v, state, _| {
-                v.app().native_settings.installed_plugins = Some(state);
-            });
-        }
-        "Stream selection" => {
-            a.native_settings.stream_policy = None;
-            view.job(async move { data.stream_policy() }, cx, |v, policy, _| {
-                v.app().native_settings.stream_policy = Some(policy);
-            });
-        }
-        "Playback" | "Player" | "Player interface" | "Video" | "Audio" | "Subtitles" | "Up Next"
-        | "Skip segments" => {
-            a.native_settings.playback = None;
-            view.job(async move { data.native_playback_settings() }, cx, |v, p, _| {
-                v.app().native_settings.playback = Some(p)
-            });
-        }
-        "Streams" => {
-            a.native_settings.stream_appearance = None;
-            view.job(async move { data.stream_appearance() }, cx, |v, prefs, _| {
-                v.app().native_settings.stream_appearance = Some(prefs);
-            });
-        }
-        "Custom color" => {
-            *a.fields.get_mut(Field::ThemeColor) =
-                nuvio_core::theme::format_hex_color(data.theme.custom_color());
-            a.fields.focus_on(Field::ThemeColor);
-            cx.notify();
-        }
+        plugins::ROUTE => plugins::load(view, cx),
+        "Content discovery" => playback::load(view, cx),
+        page if playback::is(page) => playback::load(view, cx),
+        "Streams" => badges::load(view, cx),
         catalogs::ROUTE => catalogs::load(view, cx),
         "Home Layout" => {
             a.native_settings.home = None;
             a.native_settings.hero_sources_expanded = false;
-            view.job(async move { load_home(&data) }, cx, |v, p, _| {
-                v.app().native_settings.home = Some(p)
+            view.job(async move { load_home(&data) }, cx, |v, p, cx| {
+                v.app().native_settings.home = Some(p);
+                catalogs::load(v, cx);
             });
         }
         "Continue Watching" => {
@@ -566,64 +595,45 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
                 v.app().native_settings.continue_prefs = Some(p)
             });
         }
-        page @ ("Integrations" | "Tracking") => {
-            a.native_settings.addons.clear();
-            a.native_settings.tracking = None;
-            a.native_settings.offline_tracking = None;
-            a.native_settings.playback_activity = None;
-            let offline = page == "Tracking";
-            view.job(
-                async move {
-                    Ok((
-                        data.addon_list()?,
-                        data.saved_tracking_status()?,
-                        if offline {
-                            Some(data.offline_tracking()?)
-                        } else {
-                            None
-                        },
-                        if offline {
-                            Some(data.playback_activity_status()?)
-                        } else {
-                            None
-                        },
-                    ))
-                },
-                cx,
-                |v, (p, status, offline, activity), _| {
-                    let setting = &mut v.app().native_settings;
-                    setting.addons = p;
-                    setting.tracking = Some(status);
-                    setting.offline_tracking = offline;
-                    setting.playback_activity = activity;
-                },
-            );
+        "Tracking" => view.load_trackers(cx),
+        supporters::ROUTE => supporters::load(view, cx),
+        debrid::ROUTE => view.load_debrid(cx),
+        servers::ALL | servers::ONE => view.load_servers(cx),
+        page if usenet::is(page) => usenet::load(view, page, cx),
+        metadata::TMDB => metadata::load(view, metadata::TMDB, cx),
+        metadata::RATINGS => metadata::load(view, metadata::RATINGS, cx),
+        "Poster customization" => own_posters::opened(a),
+        "Detail Page" => {
+            view.job(async move { Ok(data.offers_shuffle()) }, cx, |v, offers, _| {
+                v.app().native_settings.shuffles = Some(offers)
+            });
         }
         "Advanced" => {
-            a.native_settings.storage = None;
+            a.native_settings.watching_cleared = false;
+            a.native_settings.older.opened();
             a.native_settings.discord_allowed = None;
             view.job(
-                async move { Ok((data.native_diagnostics().ok(), super::discord::allowed(&data)?)) },
+                async move {
+                    // Without an account no profile is remembered, and the rest is still there.
+                    let account = match host {
+                        Some(Host::Cloud(accounts, _)) => remembered_profile(&accounts).await.ok(),
+                        _ => None,
+                    };
+                    Ok((account, super::discord::allowed(&data)?))
+                },
                 cx,
-                |v, (stats, allowed), _| {
-                    let preferences = &mut v.app().native_settings;
-                    preferences.storage = stats;
-                    preferences.discord_allowed = Some(allowed);
+                |v, (account, allowed), _| {
+                    let ui = &mut v.app().native_settings;
+                    ui.account = account;
+                    ui.discord_allowed = Some(allowed);
                 },
             );
         }
         "Account" => {
             a.native_settings.account = None;
-            if let Some(Host::Cloud(accounts)) = host {
+            if let Some(Host::Cloud(accounts, _)) = host {
                 view.job(
-                    async move {
-                        let user = accounts.current_user().await.ok_or("Sign in again.")?;
-                        let profiles = accounts
-                            .profile_state()
-                            .await
-                            .map_err(|_| "Could not load your profile preferences.")?;
-                        Ok((user, profiles.remember_last_profile_enabled))
-                    },
+                    async move { remembered_profile(&accounts).await },
                     cx,
                     |v, p, _| v.app().native_settings.account = Some(p),
                 )
@@ -636,72 +646,42 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
     true
 }
 
+/// Reads the open page again after the account changed what it shows. A page that is being edited
+/// stays as it is.
+pub(super) fn reread(view: &mut Player, page: &str, cx: &mut Context<Player>) {
+    let a = view.app();
+    if a.native_settings.home_display_editor.is_some() {
+        return;
+    }
+    let shown = page.to_owned();
+    let here = move |page: &Page| matches!(page, Page::Setting(open) if *open == shown);
+    match page {
+        "Content discovery" => playback::load(view, cx),
+        page if playback::is(page) => playback::load(view, cx),
+        "Streams" => badges::load(view, cx),
+        debrid::ROUTE => view.read_debrid(cx),
+        page if usenet::is(page) => view.read_usenet(cx),
+        metadata::TMDB => metadata::read(view, metadata::TMDB, cx),
+        metadata::RATINGS => metadata::read(view, metadata::RATINGS, cx),
+        "Poster customization" => own_posters::reread(a),
+        "Continue Watching" => view.read_for_page(
+            here,
+            Data::continue_preferences,
+            |v, p, _| v.app().native_settings.continue_prefs = Some(p),
+            cx,
+        ),
+        "Home Layout" => view.read_for_page(
+            here,
+            load_home,
+            |v, p, _| v.app().native_settings.home = Some(p),
+            cx,
+        ),
+        catalogs::ROUTE if !a.loading => catalogs::load(view, cx),
+        _ => {}
+    }
+}
+
 impl Player {
-    fn change_stream_policy(&mut self, change: SourceChange, cx: &mut Context<Self>) {
-        if self.app().loading {
-            return;
-        }
-        let Some(data) = self.app().data.clone() else {
-            return;
-        };
-        self.job(
-            async move { data.set_stream_policy(change) },
-            cx,
-            |v, policy, _| {
-                v.app().native_settings.stream_policy = Some(policy);
-            },
-        );
-    }
-
-    fn change_stream_appearance(&mut self, change: StreamAppearanceChange, cx: &mut Context<Self>) {
-        if self.app().loading {
-            return;
-        }
-        let Some(data) = self.app().data.clone() else {
-            return;
-        };
-        self.job(
-            async move { data.set_stream_appearance(change) },
-            cx,
-            |v, prefs, _| {
-                v.app().native_settings.stream_appearance = Some(prefs);
-            },
-        );
-    }
-
-    fn playback_setting(&mut self, change: PlaybackSetting, cx: &mut Context<Self>) {
-        if self.app().loading {
-            return;
-        }
-        let Some(d) = self.app().data.clone() else { return };
-        self.job(async move { d.set_native_playback(change) }, cx, |v, p, _| {
-            v.app().native_settings.playback = Some(p);
-            v.app().native_settings.languages = None;
-            v.app().native_settings.playback_picker = None;
-        })
-    }
-
-    fn home_trailers(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.app().loading {
-            return;
-        }
-        let Some(d) = self.app().data.clone() else { return };
-        self.job(
-            async move { d.set_home_trailer_links(enabled) },
-            cx,
-            |v, enabled, cx| {
-                let app = v.app();
-                if let Some((_, _, trailers, _)) = &mut app.native_settings.home {
-                    *trailers = enabled;
-                }
-                app.home.trailers = enabled;
-                if !enabled {
-                    v.end_home_preview(cx);
-                }
-            },
-        )
-    }
-
     // Enter submits the current committed draft. Catalog title changes also persist
     // directly as the person types; no additional Save action is required.
     pub(super) fn save_home_display_name(&mut self, cx: &mut Context<Self>) {
@@ -781,147 +761,8 @@ impl Player {
             },
         );
     }
-
-    fn trim_settings_artwork(&mut self, cx: &mut Context<Self>) {
-        if self.app().loading {
-            return;
-        }
-        let Some(data) = self.app().data.clone() else {
-            return;
-        };
-        self.job(async move { data.trim_artwork_cache() }, cx, |v, stats, cx| {
-            let a = v.app();
-            a.artwork.clear(cx);
-            a.native_settings.storage = Some(stats);
-            a.notice = Some("Artwork cache trimmed to its normal storage budget.".into());
-        });
-    }
-
-    fn change_playback_activity(&mut self, enabled: Option<bool>, cx: &mut Context<Self>) {
-        if self.app().loading {
-            return;
-        }
-        let Some(data) = self.app().data.clone() else {
-            return;
-        };
-        self.app().native_settings.confirm_activity_send = false;
-        self.job(
-            async move {
-                if let Some(on) = enabled {
-                    data.set_playback_activity(on)
-                } else {
-                    data.clear_playback_activity()
-                }
-            },
-            cx,
-            |v, status, _| {
-                v.app().native_settings.playback_activity = Some(status);
-            },
-        );
-    }
-
-    fn send_playback_activity(&mut self, cx: &mut Context<Self>) {
-        if self.app().loading || !self.app().native_settings.confirm_activity_send {
-            return;
-        }
-        let Some(data) = self.app().data.clone() else {
-            return;
-        };
-        self.app().native_settings.confirm_activity_send = false;
-        self.job(
-            async move {
-                let result = data.send_trakt_activity().await;
-                let status = data.playback_activity_status()?;
-                Ok((result, status))
-            },
-            cx,
-            |v, (result, status), _| {
-                let a = v.app();
-                a.native_settings.playback_activity = Some(status);
-                a.notice = Some(match result {
-                    Ok(sent) => format!("Sent {sent} movie activity item(s) to Trakt."),
-                    Err(message) => message,
-                });
-            },
-        );
-    }
-
-    fn download_playback_preferences(&mut self, user: User, cx: &mut Context<Self>) {
-        if self.app().loading || !self.app().native_settings.confirm_playback_download {
-            return;
-        }
-        let (Some(data), Some(account)) = (self.app().data.clone(), self.cloud()) else {
-            return;
-        };
-        self.app().native_settings.confirm_playback_download = false;
-        self.job(
-            async move { data.download_playback_preferences(&account, &user).await },
-            cx,
-            |v, result, _| {
-                let a = v.app();
-                a.native_settings.playback = None;
-                a.notice = Some(match result {
-                    None => "There are no saved cloud preferences for this profile.".into(),
-                    Some(0) => "No supported playback preferences changed.".into(),
-                    Some(1) => "Updated 1 playback preference for this profile.".into(),
-                    Some(count) => format!("Updated {count} playback preferences for this profile."),
-                });
-            },
-        );
-    }
-
-    fn download_watch_progress(&mut self, user: User, cx: &mut Context<Self>) {
-        if self.app().loading || !self.app().native_settings.confirm_progress_download {
-            return;
-        }
-        let (Some(data), Some(account)) = (self.app().data.clone(), self.cloud()) else {
-            return;
-        };
-        self.app().native_settings.confirm_progress_download = false;
-        self.job(
-            async move { data.download_watch_progress(&account, &user).await },
-            cx,
-            |v, count, _| {
-                v.app().notice = Some(match count {
-                    0 => "No new supported playback progress was found.".into(),
-                    1 => "Added 1 playback progress entry to this profile.".into(),
-                    n => format!("Added {n} playback progress entries to this profile."),
-                });
-            },
-        );
-    }
-
-    fn sync_library(&mut self, user: User, cx: &mut Context<Self>) {
-        if self.app().loading {
-            return;
-        }
-        let (Some(d), Some(account)) = (self.app().data.clone(), self.cloud()) else {
-            return;
-        };
-        self.job(
-            async move {
-                d.sync_library_now(&account, &user).await?;
-                d.library()
-            },
-            cx,
-            |v, items, _| {
-                v.app().lib = items;
-                v.app().notice = Some("Library synchronized.".into());
-            },
-        )
-    }
 }
 
-fn section(name: &str) -> Div {
-    col().gap_1().child(
-        div()
-            .mt_2()
-            .mb_1()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(0xbdbdbd))
-            .child(name.to_owned()),
-    )
-}
 pub(super) fn activate_key(event: &KeyDownEvent) -> bool {
     let mods = event.keystroke.modifiers;
     !event.is_held
@@ -955,7 +796,7 @@ pub(super) fn settings_row(
         .role(Role::Button)
         .aria_label(title.clone())
         .aria_description(description.clone())
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .flex()
         .flex_none()
@@ -965,12 +806,15 @@ pub(super) fn settings_row(
         .gap_4()
         .w_full()
         .min_h(px(64.))
-        .px_4()
-        .py_2()
+        // With the border, 16 and 8.
+        .px(px(15.))
+        .py(px(7.))
+        .border_1()
+        .border_color(gpui::transparent_black())
         .rounded(px(10.))
         .bg(rgb(shell::palette().background_card.to_rgb_u32()))
         .hover(|s| s.bg(rgb(0x303030)))
-        .focus(|s| s.border_1().border_color(rgb(0xf5f5f5)))
+        .focus_visible(|s| s.border_color(rgb(0xf5f5f5)))
         .child(
             col()
                 .gap_1()
@@ -1002,519 +846,9 @@ pub(super) fn settings_row(
     );
     button
 }
-fn link(
-    id: impl Into<ElementId>,
-    page: &'static str,
-    desc: &'static str,
-    cx: &Context<Player>,
-) -> Stateful<Div> {
-    settings_row(
-        id,
-        labels::page(cx, page),
-        labels::description(cx, page, desc),
-        "›",
-        cx,
-        move |v, cx| v.open_setting(page, cx),
-    )
-}
-fn toggle(
-    id: &'static str,
-    title: &'static str,
-    desc: &'static str,
-    on: bool,
-    cx: &Context<Player>,
-    change: impl Fn(bool, &mut Player, &mut Context<Player>) + 'static,
-) -> Stateful<Div> {
-    settings_row(
-        id,
-        title,
-        desc,
-        if on {
-            crate::locale::tr(cx, "compose_action_on", "On")
-        } else {
-            crate::locale::tr(cx, "compose_action_off", "Off")
-        },
-        cx,
-        move |v, cx| change(!on, v, cx),
-    )
-    .role(Role::Switch)
-    .aria_toggled(if on {
-        gpui::Toggled::True
-    } else {
-        gpui::Toggled::False
-    })
-}
-struct CaptionStyleStep {
-    id: &'static str,
-    title: &'static str,
-    value: i32,
-    bounds: std::ops::RangeInclusive<i32>,
-    step: i32,
-    change: fn(i32) -> PlaybackSetting,
-}
-
-impl CaptionStyleStep {
-    fn render(self, cx: &Context<Player>) -> impl IntoElement {
-        let value = self.value;
-        let change = self.change;
-        let lower = (value - self.step).max(*self.bounds.start());
-        let upper = (value + self.step).min(*self.bounds.end());
-        let mut controls = row().gap_2().items_center();
-        if lower != value {
-            controls = controls.child(button((self.id, 0usize), "−", cx, move |v, cx| {
-                v.playback_setting(change(lower), cx)
-            }));
-        }
-        controls = controls.child(div().child(value.to_string()));
-        if upper != value {
-            controls = controls.child(button((self.id, 1usize), "+", cx, move |v, cx| {
-                v.playback_setting(change(upper), cx)
-            }));
-        }
-        row()
-            .px_4()
-            .py_2()
-            .justify_between()
-            .gap_3()
-            .child(self.title)
-            .child(controls)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Target {
-    Page(&'static str),
-    Addons,
-    Collections,
-    WatchParty,
-}
-impl Target {
-    fn open(self, v: &mut Player, cx: &mut Context<Player>) {
-        match self {
-            Self::Page(p) => v.open_setting(p, cx),
-            Self::Addons => v.section(Section::Addons, cx),
-            Self::Collections => v.open_collections(cx),
-            Self::WatchParty => v.open_party(None, cx),
-        }
-    }
-}
-#[derive(Clone, Copy)]
-struct SettingsHit {
-    label: &'static str,
-    desc: &'static str,
-    target: Target,
-    account_only: bool,
-}
-impl SettingsHit {
-    const fn page(name: &'static str, desc: &'static str) -> Self {
-        Self {
-            label: name,
-            desc,
-            target: Target::Page(name),
-            account_only: false,
-        }
-    }
-}
-const SEARCH_INDEX: &[SettingsHit] = &[
-    SettingsHit::page("Gamepad", "Optional foreground-only physical controller input"),
-    SettingsHit::page("Account", "Sign out, remember your profile, or sync your library"),
-    SettingsHit::page("Hover preview", "Poster preview and opening delay"),
-    SettingsHit::page(
-        "Poster customization",
-        "Poster width, landscape, labels and corner radius",
-    ),
-    SettingsHit::page("Appearance", "AMOLED, navigation layout and navigation style"),
-    SettingsHit::page("Home Layout", "Hero artwork, previews and layout"),
-    SettingsHit::page(catalogs::ROUTE, "Home catalogs, collection order, visibility and names"),
-    SettingsHit::page(
-        "Continue Watching",
-        "Card style, thumbnails, spoilers, and what opens on click",
-    ),
-    SettingsHit::page("Custom color", "Custom accent color for the current profile"),
-    SettingsHit::page(
-        "Detail Page",
-        "Background, ratings, episode spoilers and sections",
-    ),
-    SettingsHit::page("Streams", "File-size badges, addon logos and badge position"),
-    SettingsHit::page("Layout", "Home settings and navigation"),
-    SettingsHit::page("P2P streaming", "Optional torrent playback; it connects to peers"),
-    SettingsHit::page("Usenet", "Newznab indexers and private NNTP providers"),
-    SettingsHit::page(
-        "Media servers",
-        "Browse private Jellyfin, Emby and saved Plex libraries",
-    ),
-    SettingsHit::page(
-        "Tracking",
-        "Read-only saved connections for Trakt, Simkl and MDBList",
-    ),
-    SettingsHit::page(
-        "Content discovery",
-        "Manage catalogs, collections, search and addons",
-    ),
-    SettingsHit::page("Search history", "Remember or clear recent searches"),
-    SettingsHit::page(
-        "Playback",
-        "Decoder priority, audio, subtitles and episode controls",
-    ),
-    SettingsHit::page("Player interface", "Loading, pause, chapters and hold to speed"),
-    SettingsHit::page("Video", "Decoder priority and video decoding"),
-    SettingsHit::page("Stream selection", "Manual or automatic source choice and retry"),
-    SettingsHit::page("Audio", "Preferred and secondary audio languages"),
-    SettingsHit::page("Subtitles", "Preferred subtitle language"),
-    SettingsHit::page("Skip segments", "Skip intro and chapters"),
-    SettingsHit::page("Up Next", "Next episode timing, percentage and minutes"),
-    SettingsHit::page("Plugins", "Installed repositories and saved fallback permissions"),
-    SettingsHit::page("Integrations", "Addon management and saved tracking connections"),
-    SettingsHit::page(
-        "Notifications",
-        "In-app episode release alerts and upcoming dates",
-    ),
-    SettingsHit::page("Advanced", "Artwork cache, diagnostics, usage and data"),
-    SettingsHit::page(
-        "Licenses & attributions",
-        "Open source notices, data partners and the full application license",
-    ),
-    SettingsHit::page("About", "Information, version and platform"),
-    SettingsHit {
-        label: "Profiles",
-        desc: "Switch or manage profiles",
-        target: Target::Page("Profiles"),
-        account_only: true,
-    },
-    SettingsHit {
-        label: "Addons",
-        desc: "Install, enable or disable content and stream providers",
-        target: Target::Addons,
-        account_only: false,
-    },
-    SettingsHit {
-        label: "Collections",
-        desc: "Browse saved groups of catalogs",
-        target: Target::Collections,
-        account_only: false,
-    },
-    SettingsHit {
-        label: "Watch party",
-        desc: "Host or join a synchronized watch party",
-        target: Target::WatchParty,
-        account_only: true,
-    },
-];
-fn matching_with(
-    query: &str,
-    cloud: bool,
-    presentation: impl Fn(SettingsHit) -> (&'static str, &'static str),
-) -> Vec<SettingsHit> {
-    let query = query.trim().to_lowercase();
-    if query.is_empty() {
-        return vec![];
-    }
-    let tokens: Vec<_> = query.split_whitespace().collect();
-    let mut ranked: Vec<_> = SEARCH_INDEX
-        .iter()
-        .copied()
-        .filter(|hit| cloud || !hit.account_only)
-        .filter_map(|hit| {
-            let (translated, summary) = presentation(hit);
-            let name = translated.to_lowercase();
-            let canonical = hit.label.to_lowercase();
-            let summary = summary.to_lowercase();
-            let english = hit.desc.to_lowercase();
-            tokens
-                .iter()
-                .all(|word| {
-                    name.contains(word)
-                        || canonical.contains(word)
-                        || summary.contains(word)
-                        || english.contains(word)
-                })
-                .then(|| {
-                    let priority = if name == query {
-                        0
-                    } else if canonical == query {
-                        1
-                    } else if name.starts_with(&query) {
-                        2
-                    } else if canonical.starts_with(&query) {
-                        3
-                    } else if tokens
-                        .iter()
-                        .all(|word| name.contains(word) || canonical.contains(word))
-                    {
-                        4
-                    } else {
-                        5
-                    };
-                    (priority, hit)
-                })
-        })
-        .collect();
-    ranked.sort_by_key(|(priority, _)| *priority);
-    ranked.into_iter().map(|(_, hit)| hit).collect()
-}
-fn matching(query: &str, cloud: bool, cx: &gpui::App) -> Vec<SettingsHit> {
-    matching_with(query, cloud, |hit| {
-        (
-            labels::page(cx, hit.label),
-            labels::description(cx, hit.label, hit.desc),
-        )
-    })
-}
-pub(super) fn submit_search(v: &mut Player, cx: &mut Context<Player>) {
-    let a = v.app();
-    if matches!(a.page, Page::Section(Section::Settings))
-        && let Some(hit) = matching(
-            a.fields.get(Field::SettingsSearch),
-            matches!(a.host, Some(Host::Cloud(_))),
-            cx,
-        )
-        .first()
-    {
-        hit.target.open(v, cx);
-    }
-}
-
-fn root_group(a: &Desktop) -> Div {
-    col()
-        .gap_0()
-        .rounded(px(24.))
-        .overflow_hidden()
-        .bg(rgb(shell::colors(a).background_elevated.to_rgb_u32()))
-}
-fn root_divider(wide: bool) -> Div {
-    div()
-        .h(px(1.))
-        .ml(px(if wide { 78. } else { 66. }))
-        .bg(rgb(0x1f2222))
-}
-
-fn root_row(
-    title: &'static str,
-    desc: &'static str,
-    icon: &'static str,
-    target: Target,
-    wide: bool,
-    cx: &Context<Player>,
-) -> Stateful<Div> {
-    let label = labels::page(cx, title);
-    let desc = labels::description(cx, title, desc);
-    let item = row()
-        .id(title)
-        .role(Role::Button)
-        .aria_label(label)
-        .aria_description(desc)
-        .tab_index(0)
-        .cursor_pointer()
-        .flex_none()
-        .min_h(px(if wide { 74. } else { 68. }))
-        .px(px(if wide { 20. } else { 16. }))
-        .gap(px(if wide { 16. } else { 14. }))
-        .py_2()
-        .w_full()
-        .hover(|r| r.bg(rgb(0x282828)))
-        .focus(|r| r.border_1().border_color(rgb(0xf5f5f5)))
-        .child(
-            div()
-                .size(px(if wide { 42. } else { 36. }))
-                .flex_none()
-                .rounded(px(12.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgb(0x343434))
-                .child(gpui::svg().path(icon).size(px(24.)).text_color(rgb(0xf5f5f5))),
-        )
-        .child(
-            col()
-                .gap_0()
-                .child(div().text_size(px(16.)).line_height(px(21.)).child(label))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .text_color(rgb(0x989d9f))
-                        .child(desc),
-                ),
-        )
-        .on_click(cx.listener(move |v, _, _, cx| target.open(v, cx)))
-        .on_key_down(cx.listener(move |v, event: &KeyDownEvent, _, cx| {
-            if activate_key(event) {
-                cx.stop_propagation();
-                target.open(v, cx);
-            }
-        }));
-    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-    let item = item.relative().child(
-        gpui::canvas(
-            |_, _, _| (),
-            move |bounds, _, _, _| fixture::capture(&label.into(), bounds),
-        )
-        .absolute()
-        .inset_0(),
-    );
-    item
-}
-fn root_group_rows(category: Category, cloud: bool, wide: bool, a: &Desktop, cx: &Context<Player>) -> Div {
-    let g = root_group(a);
-    match category {
-        Category::You => {
-            let mut rows = g.child(root_row(
-                "Account",
-                "Account and sync status",
-                "settings-person",
-                Target::Page("Account"),
-                wide,
-                cx,
-            ));
-            if cloud {
-                rows = rows
-                    .child(root_divider(wide))
-                    .child(root_row(
-                        "Switch Profile",
-                        "Change to a different profile.",
-                        "settings-person",
-                        Target::Page("Profiles"),
-                        wide,
-                        cx,
-                    ))
-                    .child(root_divider(wide))
-                    .child(root_row(
-                        "Watch party",
-                        "Join friends with a party code",
-                        "settings-link",
-                        Target::WatchParty,
-                        wide,
-                        cx,
-                    ));
-            }
-            rows
-        }
-        Category::Look => g
-            .child(root_row(
-                "Appearance",
-                "Appearance and navigation style",
-                "settings-palette",
-                Target::Page("Appearance"),
-                wide,
-                cx,
-            ))
-            .child(root_divider(wide))
-            .child(root_row(
-                "Layout",
-                "Home layout and navigation",
-                "settings-layout",
-                Target::Page("Layout"),
-                wide,
-                cx,
-            )),
-        Category::Watch => g
-            .child(root_row(
-                "Content & Discovery",
-                "Manage addons and discovery sources.",
-                "settings-discover",
-                Target::Page("Content discovery"),
-                wide,
-                cx,
-            ))
-            .child(root_divider(wide))
-            .child(root_row(
-                "Playback",
-                "Decoding, audio, subtitles and episode controls",
-                "settings-play",
-                Target::Page("Playback"),
-                wide,
-                cx,
-            )),
-        Category::Services => g
-            .child(root_row(
-                "Integrations",
-                "Manage installed integrations and content providers",
-                "settings-link",
-                Target::Page("Integrations"),
-                wide,
-                cx,
-            ))
-            .child(root_divider(wide))
-            .child(root_row(
-                "Tracking",
-                "View saved tracking connections",
-                "settings-link",
-                Target::Page("Tracking"),
-                wide,
-                cx,
-            )),
-        Category::System => g
-            .child(root_row(
-                "Notifications",
-                "Episode releases for this profile",
-                "settings-settings",
-                Target::Page("Notifications"),
-                wide,
-                cx,
-            ))
-            .child(root_divider(wide))
-            .child(root_row(
-                "Advanced",
-                "Artwork cache and local data usage",
-                "settings-settings",
-                Target::Page("Advanced"),
-                wide,
-                cx,
-            ))
-            .child(root_divider(wide))
-            .child(root_row(
-                "About",
-                "Version and platform",
-                "settings-person",
-                Target::Page("About"),
-                wide,
-                cx,
-            )),
-    }
-}
-
 pub(super) fn root(a: &Desktop, available_width: f32, cx: &Context<Player>) -> Div {
     let wide = available_width >= 960.;
-    let cloud = matches!(a.host, Some(Host::Cloud(_)));
-    let field = Field::SettingsSearch;
-    let query = a.fields.get(field);
-    let search = super::view::input(
-        field,
-        "settings-search",
-        crate::locale::tr(cx, "settings_search_placeholder", "Search settings..."),
-        a,
-        cx,
-    )
-    .flex_1()
-    .max_w_full()
-    .py(px(15.))
-    .rounded(px(16.))
-    .pl(px(51.))
-    .bg(rgb(shell::colors(a).background_card.to_rgb_u32()))
-    .border_color(rgb(if a.fields.focus == Some(field) {
-        0xf5f5f5
-    } else {
-        0x282828
-    }))
-    .relative()
-    .child(
-        gpui::svg()
-            .path("nav-search")
-            .absolute()
-            .left(px(14.))
-            .top(px(17.))
-            .size(px(22.))
-            .text_color(rgb(0x989d9f)),
-    );
-    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-    let search = search.relative().child(
-        gpui::canvas(
-            |_, _, _| (),
-            |bounds, _, _, _| fixture::capture(&"Search settings".into(), bounds),
-        )
-        .absolute()
-        .inset_0(),
-    );
+    let query = a.fields.get(Field::SettingsSearch);
     let title = if wide && query.trim().is_empty() {
         a.native_settings.category.caption(cx)
     } else {
@@ -1527,122 +861,28 @@ pub(super) fn root(a: &Desktop, available_width: f32, cx: &Context<Player>) -> D
             .when(crate::locale::is_rtl(cx), |s| {
                 s.text_align(gpui::TextAlign::Right)
             })
-            .text_size(px(40.))
-            .line_height(px(44.))
+            .lines(38. * dialog::SCALE, 42. * dialog::SCALE)
             .font_weight(FontWeight::BOLD)
             .child(title)
     };
     let mut body = col()
         .gap(px(if wide { 18. } else { 12. }))
-        .child(row().child(search).when(!query.is_empty(), |r| {
-            r.child(button(
-                "settings-search-clear",
-                crate::locale::tr(cx, "action_clear", "Clear"),
-                cx,
-                move |v, cx| {
-                    v.app().fields.get_mut(field).clear();
-                    v.app().fields.focus_on(field);
-                    cx.notify()
-                },
-            ))
-        }));
+        .child(search::field(a, cx));
     if !query.trim().is_empty() {
-        let mut results = section(crate::locale::tr(
-            cx,
-            "settings_search_results_section",
-            "Search results",
-        ));
-        let matches = matching(query, cloud, cx);
-        if matches.is_empty() {
-            results = results.child(muted(crate::locale::tr(
-                cx,
-                "settings_search_empty",
-                "No matching settings.",
-            )))
-        }
-        for (i, hit) in matches.into_iter().enumerate() {
-            results = results.child(settings_row(
-                ("setting-hit", i),
-                labels::page(cx, hit.label),
-                labels::description(cx, hit.label, hit.desc),
-                "›",
-                cx,
-                move |v, cx| hit.target.open(v, cx),
-            ));
-        }
-        body = body.child(results);
+        body = body.child(search::results(query, a, cx));
     } else if wide {
-        body = body.child(root_group_rows(a.native_settings.category, cloud, wide, a, cx));
+        body = body
+            .child(menus::category(a.native_settings.category, a, cx))
+            .child(menus::footer(a, cx));
     } else {
         for (category, _, _) in CATEGORIES {
-            body = body.child(root_group_rows(category, cloud, wide, a, cx));
+            body = body.child(menus::category(category, a, cx));
         }
+        body = body.child(menus::footer(a, cx));
     }
     col().w_full().gap(px(18.)).child(head).child(body)
 }
 
-pub(super) fn theme_picker(a: &Desktop, cx: &Context<Player>) -> Div {
-    use nuvio_core::theme::{AppTheme, CustomThemeColors, palette_for};
-    let mut group = section("Theme");
-    let Some(data) = a.data.as_ref() else { return group };
-    let config = &data.theme;
-    let mut chips = row().flex_wrap();
-    for (i, option) in config.options.iter().copied().enumerate() {
-        let t = palette_for(option, &CustomThemeColors::solid(config.custom_color()));
-        let current = option == config.selected;
-        let first = t
-            .accent_gradient
-            .first()
-            .copied()
-            .unwrap_or(t.secondary)
-            .to_rgb_u32();
-        let last = t
-            .accent_gradient
-            .last()
-            .copied()
-            .unwrap_or(t.secondary)
-            .to_rgb_u32();
-        let icon = if current { "✓" } else { " " };
-        let chip = button(("theme-color", i), icon, cx, move |v, cx| {
-            if option == AppTheme::Custom {
-                v.open_setting("Custom color", cx)
-            } else {
-                v.apply_native_theme(option, cx)
-            }
-        })
-        .aria_label(format!("{} theme", option.label()))
-        .w(px(52.))
-        .h(px(48.))
-        .p_0()
-        .bg(gpui::linear_gradient(
-            45.,
-            gpui::linear_color_stop(rgb(first), 0.),
-            gpui::linear_color_stop(rgb(last), 1.),
-        ))
-        .text_color(rgb(t.on_secondary.to_rgb_u32()))
-        .when(current, |c| {
-            c.border_2().border_color(rgb(t.focus_ring.to_rgb_u32()))
-        });
-        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-        let chip = chip.relative().child(
-            gpui::canvas(
-                |_, _, _| (),
-                move |bounds, _, _, _| fixture::capture(&format!("{} theme", option.label()).into(), bounds),
-            )
-            .absolute()
-            .inset_0(),
-        );
-        chips = chips.child(
-            col()
-                .gap_1()
-                .items_center()
-                .child(chip)
-                .child(muted(option.label()).text_xs()),
-        );
-    }
-    group = group.child(chips);
-    group
-}
 impl Player {
     fn apply_native_theme(&mut self, theme: nuvio_core::theme::AppTheme, cx: &mut Context<Self>) {
         if self.app().loading {
@@ -1658,1877 +898,48 @@ impl Player {
         })
     }
 }
-pub(super) fn submit_theme_color(v: &mut Player, cx: &mut Context<Player>) {
-    if v.app().loading {
-        return;
-    }
-    let Some(data) = v.app().data.clone() else { return };
-    let color = nuvio_core::theme::parse_hex_color(v.app().fields.get(Field::ThemeColor));
-    let Some(color) = color else {
-        v.app().notice = Some("Enter a six-digit RGB color such as #B75AFF.".into());
-        cx.notify();
-        return;
-    };
-    v.job(
-        async move { data.set_native_custom_theme(color) },
-        cx,
-        move |v, theme, _| {
-            let a = v.app();
-            *a.fields.get_mut(Field::ThemeColor) = nuvio_core::theme::format_hex_color(color);
-            a.fields.focus_on(Field::ThemeColor);
-            if let Some(data) = a.data.as_mut() {
-                data.theme = theme;
-            }
-            a.notice = Some("Custom color applied to this profile.".into());
-        },
-    )
-}
-
 pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context<Player>) -> Div {
     let title = labels::page(cx, page);
     let p = col()
-        .when(page != "Home Layout", |p| p.max_w(px(760.)))
-        .when(page == "Home Layout", |p| p.w_full().min_w_0())
+        .w_full()
+        .min_w_0()
+        .gap(px(18.))
         .child(screen_heading(title, a, cx));
-    let playable = a.native_settings.playback.as_ref();
     match page {
-        "Account" => account(p, a, cx),
-        "Home Layout" => home(p, a, available_width >= 960., cx),
+        "Account" => system::account(p, a, cx),
+        "Home Layout" => home_layout::screen(p, a, cx),
+        "Poster customization" => cards::screen(p, a, cx),
+        "Hover preview" => cards::hover(p, a, cx),
         catalogs::ROUTE => catalogs::screen(p, a, cx),
-        "Continue Watching" => continue_preferences(p, a, cx),
+        "Continue Watching" => watching::screen(p, a, cx),
         "Detail Page" => meta_layout::screen(p, a, cx),
-        "Streams" => stream_appearance(p, a, cx),
-        "Layout" => p
-            .child(link(
-                "stream-layout",
-                "Streams",
-                "Badges and addon logos in stream results",
-                cx,
-            ))
-            .child(link(
-                "details-layout",
-                "Detail Page",
-                "Appearance and sections of the title details screen",
-                cx,
-            ))
-            .child(link(
-                "home-screen",
-                "Home Layout",
-                "Adjust featured titles and Home layout",
-                cx,
-            ))
-            .child(link(
-                "layout-navigation",
-                "Appearance",
-                "Choose sidebar or top navigation",
-                cx,
-            )),
-        "Custom color" => {
-            let field = super::view::input(Field::ThemeColor, "custom-hex", "Hex color", a, cx);
-            #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-            let field = field.relative().child(
-                gpui::canvas(
-                    |_, _, _| (),
-                    |bounds, _, _, _| fixture::capture(&"Hex color".into(), bounds),
-                )
-                .absolute()
-                .inset_0(),
-            );
-            p.child(muted("Set a solid accent color for this profile."))
-                .child(field)
-                .child(button("apply-theme-color", "Apply", cx, submit_theme_color))
+        "Streams" => badges::screen(p, a, cx),
+        "Appearance" => {
+            // The pane without the categories beside it and its padding.
+            let around = if available_width >= 960. { 360. } else { 32. };
+            look::screen(p, a, available_width - around, cx)
         }
-        "P2P streaming" => p2p(p, a, cx),
-        "Usenet" => p.child(super::usenet::render(a, cx)),
-        "Usenet sorting" => p.child(super::usenet::render_sorting(a, cx)),
-        "Usenet statistics" => p.child(super::usenet::render_statistics(a, cx)),
-        "Usenet diagnostics" => p.child(super::usenet::render_diagnostics(a)),
-        "Media servers" => p.child(super::media_servers::render(a, cx)),
-        "Tracking" => tracking(p, a, cx),
+        "Layout" => menus::layout(p, a, cx),
+        page if usenet::is(page) => usenet::screen(page, p, a, cx),
+        servers::ALL => servers::all(p, a, cx),
+        servers::ONE => servers::one(p, a, cx),
+        "Tracking" => trackers::screen(p, a, cx),
 
-        "Content discovery" => p
-            .child(link(
-                "content-media-servers",
-                "Media servers",
-                "Browse Jellyfin, Emby and saved Plex",
-                cx,
-            ))
-            .child(link(
-                "home-catalogs",
-                catalogs::ROUTE,
-                "Catalogs enabled on Home",
-                cx,
-            ))
-            .child(link(
-                "recent-searches",
-                "Search history",
-                "Manage recent searches",
-                cx,
-            ))
-            .child(settings_row(
-                "content-collections",
-                "Collections",
-                "Browse catalogs grouped into collections",
-                "›",
-                cx,
-                |v, cx| v.open_collections(cx),
-            ))
-            .child(settings_row(
-                "content-addons",
-                "Addons",
-                "Content and stream providers",
-                "›",
-                cx,
-                |v, cx| v.section(Section::Addons, cx),
-            )),
-        "Gamepad" => {
-            if !super::controller::SUPPORTED {
-                return p.child(muted("Physical gamepad input is not implemented on this platform. Keyboard directional navigation is still available."));
-            }
-            let enabled = a.data.as_ref().is_some_and(|d| d.controller_enabled);
-            p.child(muted("Off by default. Enabling this profile allows Nuvio to read supported connected controllers. Only the active main window responds; Nuvio does not grab input or send system-wide keystrokes."))
-                .child(toggle("gpui-gamepad",crate::locale::tr(cx,"settings_advanced_controller_input","Controller Input"),crate::locale::tr(cx,"settings_advanced_controller_input_description","Use a gamepad to navigate and control playback."),enabled,cx,|enable,v,cx|{
-                    if v.app().loading {return}
-                    let Some(data)=v.app().data.clone()else{return};
-                    if !enable {
-                        let a=v.app();
-                        a.controller=None;
-                        if let Some(data)=a.data.as_mut(){data.controller_enabled=false}
-                    }
-                    v.job(async move {data.set_controller_enabled(enable)},cx,|v,enabled,_|{
-                        let a=v.app();
-                        if let Some(data)=a.data.as_mut(){data.controller_enabled=enabled}
-                        if !enabled{a.controller=None;}
-                    });
-                }))
-        }
-        "Stream selection" => stream_selection(p, a, cx),
-        "Playback" => playback_root(p, a, cx),
-        "Player" => {
-            let mut p = p;
-            if let Some(prefs) = playable {
-                let enabled = prefs.external_local_enabled;
-                let mut external = section("External player").child(settings_row(
-                    "external-player-enable",
-                    "Use installed external players",
-                    "Only sends the local file you select. No stream URL or account credentials are passed.",
-                    if enabled { "On" } else { "Off" },
-                    cx,
-                    move |v, cx| v.playback_setting(PlaybackSetting::ExternalLocal(!enabled), cx),
-                ));
-                if enabled {
-                    if prefs.external_players.is_empty() {
-                        external =
-                            external.child(muted("No recognized local mpv or VLC installation found."));
-                    }
-                    for kind in prefs.external_players.iter().copied() {
-                        external = external.child(settings_row(
-                            kind.key(),
-                            format!("Open local video with {}", kind.label()),
-                            "Select a file to open in another app",
-                            "›",
-                            cx,
-                            move |v, cx| v.pick_external_local(kind, cx),
-                        ));
-                    }
-                }
-                p = p.child(external);
-            }
-            p.child(button("open-local", "Open local video", cx, |v, cx| v.pick(cx)))
-        }
-        "Player interface" => match playable {
-            Some(prefs) => playback_interface(p, prefs, a, cx),
-            None => p,
-        },
-        "Video" => match playable {
-            Some(prefs) => playback_video(p, prefs, a, cx),
-            None => p,
-        },
-        "Audio" => {
-            let Some(prefs) = playable else { return p };
-            if let Some(f @ (LanguageField::Audio | LanguageField::SecondaryAudio)) =
-                a.native_settings.languages
-            {
-                return choices(p, f, prefs, cx);
-            }
-            p.child(language_row(
-                LanguageField::Audio,
-                "Preferred audio language",
-                Some(&prefs.primary_audio),
-                cx,
-            ))
-            .child(language_row(
-                LanguageField::SecondaryAudio,
-                "Secondary preferred audio language",
-                prefs.secondary_audio.as_deref(),
-                cx,
-            ))
-        }
-        "Subtitles" => {
-            let Some(prefs) = playable else { return p };
-            if let Some(f @ (LanguageField::Subtitle | LanguageField::SecondarySubtitle)) =
-                a.native_settings.languages
-            {
-                return choices(p, f, prefs, cx);
-            }
-            p.child(language_row(
-                LanguageField::Subtitle,
-                "Preferred subtitle language",
-                Some(&prefs.primary_subtitle),
-                cx,
-            ))
-            .child(language_row(
-                LanguageField::SecondarySubtitle,
-                "Secondary preferred subtitle language",
-                prefs.secondary_subtitle.as_deref(),
-                cx,
-            ))
-            .child(toggle(
-                "subtitle-strip-sdh",
-                crate::locale::tr(cx, "settings_playback_subtitle_strip_sdh", "Strip SDH"),
-                crate::locale::tr(
-                    cx,
-                    "settings_playback_subtitle_strip_sdh_description",
-                    "Remove SDH annotations from subtitles",
-                ),
-                prefs.subtitle_strip_sdh,
-                cx,
-                |on, v, cx| v.playback_setting(PlaybackSetting::SubtitleStripSdh(on), cx),
-            ))
-            .child(toggle(
-                "subtitle-use-forced",
-                crate::locale::tr(
-                    cx,
-                    "settings_playback_subtitle_use_forced",
-                    "Use Forced Subtitles",
-                ),
-                crate::locale::tr(
-                    cx,
-                    "settings_playback_subtitle_use_forced_description",
-                    "Use forced captions when audio matches the preferred subtitle language",
-                ),
-                prefs.subtitle_use_forced,
-                cx,
-                |on, v, cx| v.playback_setting(PlaybackSetting::SubtitleUseForced(on), cx),
-            ))
-            .child({
-                let title = crate::locale::tr(
-                    cx,
-                    "settings_playback_subtitle_show_preferred_only",
-                    "Show Only Preferred Languages",
-                );
-                if prefs.can_filter_captions() {
-                    toggle(
-                        "subtitle-show-preferred",
-                        title,
-                        crate::locale::tr(
-                            cx,
-                            "settings_playback_subtitle_show_preferred_only_description",
-                            "Only show preferred languages in the subtitle picker",
-                        ),
-                        prefs.subtitle_show_preferred,
-                        cx,
-                        |on, v, cx| v.playback_setting(PlaybackSetting::SubtitleShowPreferred(on), cx),
-                    )
-                    .into_any_element()
-                } else {
-                    div()
-                        .px_4()
-                        .py_3()
-                        .child(title)
-                        .child(muted(crate::locale::tr(
-                            cx,
-                            "settings_playback_subtitle_show_preferred_only_needs_language",
-                            "Choose a preferred subtitle language first",
-                        )))
-                        .into_any_element()
-                }
-            })
-            .child({
-                use nuvio_core::subtitle_style::{BOTTOM_OFFSET_MAX, FONT_SIZE_MAX_SP, FONT_SIZE_MIN_SP};
-                let plain = &prefs.plain_subtitle_style;
-                let rendering = crate::locale::tr(
-                    cx,
-                    "settings_playback_section_subtitle_rendering",
-                    "Subtitle rendering",
-                );
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().px_4().pt_4().child(rendering))
-                    .child(
-                        div()
-                            .px_4()
-                            .child(muted("Applies to plain subtitles on the next video.")),
-                    )
-                    .child(
-                        CaptionStyleStep {
-                            id: "subtitle-font-size",
-                            title: crate::locale::tr(cx, "settings_playback_subtitle_size", "Subtitle size"),
-                            value: plain.font_size_sp,
-                            bounds: FONT_SIZE_MIN_SP..=FONT_SIZE_MAX_SP,
-                            step: 2,
-                            change: PlaybackSetting::SubtitleFontSize,
-                        }
-                        .render(cx),
-                    )
-                    .child(toggle(
-                        "subtitle-bold",
-                        crate::locale::tr(cx, "settings_playback_subtitle_bold", "Bold subtitles"),
-                        "Use heavier lettering for plain subtitles",
-                        plain.bold,
-                        cx,
-                        |on, v, cx| v.playback_setting(PlaybackSetting::SubtitleBold(on), cx),
-                    ))
-                    .child(
-                        CaptionStyleStep {
-                            id: "subtitle-offset",
-                            title: crate::locale::tr(
-                                cx,
-                                "settings_playback_subtitle_vertical_offset",
-                                "Vertical offset",
-                            ),
-                            value: plain.bottom_offset,
-                            bounds: 0..=BOTTOM_OFFSET_MAX,
-                            step: 5,
-                            change: PlaybackSetting::SubtitleBottomOffset,
-                        }
-                        .render(cx),
-                    )
-            })
-        }
-        "Skip segments" => {
-            let Some(prefs) = playable else { return p };
-            p.child(toggle(
-                "skip-intro",
-                "Skip intro",
-                "Show Skip intro when an intro segment is available",
-                prefs.skip_intro,
-                cx,
-                |on, v, cx| v.playback_setting(PlaybackSetting::SkipIntro(on), cx),
-            ))
-            .child(toggle("introdb-consent", "Use IntroDB",
-                "Send the public IMDb ID and episode numbers to IntroDB for skip times. Local chapters do not require this.",
-                prefs.introdb, cx, |on, v, cx| v.playback_setting(PlaybackSetting::IntroDbLookup(on), cx)))
-            .child(toggle(
-                "chapters",
-                "Chapters",
-                "Enable chapter navigation and markers",
-                prefs.chapters,
-                cx,
-                |on, v, cx| v.playback_setting(PlaybackSetting::Chapters(on), cx),
-            ))
-        }
-        "Up Next" => {
-            let Some(prefs) = playable else { return p };
-            up_next(p, prefs, cx)
-        }
-        "Advanced" => advanced(p, a, cx),
-        "Plugins" => plugin_inventory::screen(p, a, cx),
-        plugin_inventory::preview::ROUTE => plugin_inventory::preview::screen(p, a, cx),
-        "Integrations" => integrations(p, a, cx),
-        "About" => release_check::about(p, cx)
-            .child(link(
-                "open-supporters",
-                "Supporters & contributors",
-                "Membership status and profile personalization",
-                cx,
-            ))
-            .child(link(
-                "open-licenses",
-                "Licenses & attributions",
-                "Application, service and playback notices",
-                cx,
-            )),
-        "Supporters & contributors" => membership::view(p, a, cx),
+        "Content discovery" => menus::discovery(p, a, cx),
+        "Playback" => p.child(playback::root(a, cx)),
+        page if playback::is(page) => playback::screen(page, p, a, cx),
+        "Advanced" => system::advanced(p, a, cx),
+        plugins::ROUTE => plugins::screen(p, a, cx),
+        "Integrations" => menus::integrations(p, a, cx),
+        debrid::ROUTE => debrid::screen(p, a, cx),
+        metadata::TMDB => metadata::tmdb(p, a, cx),
+        metadata::RATINGS => metadata::ratings(p, a, cx),
+        "About" => menus::about(p, a, cx),
+        supporters::ROUTE => supporters::screen(p, a, cx),
         "Licenses & attributions" => attributions::screen(p, a, cx),
 
         _ => p,
     }
-}
-
-/// The desktop release lists the actual feature routes together; external
-/// playback and optional native integrations stay discoverable elsewhere.
-fn playback_root(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    let tr = |key, fallback| crate::locale::tr(cx, key, fallback);
-    // Keep the release's real descriptions where the native settings implement them.
-    // Other rows describe the controls actually present, not the original's unsupported options.
-    let routes = [
-        (
-            "playback-player",
-            "Player",
-            "Built-in playback and external players for local files",
-        ),
-        (
-            "playback-source-selection",
-            "Stream selection",
-            tr(
-                "settings_playback_page_stream_selection_description",
-                "Choose streams automatically or reuse the last link",
-            ),
-        ),
-        (
-            "up-next",
-            "Up Next",
-            tr(
-                "settings_playback_page_up_next_description",
-                "Next episode autoplay and when to show the prompt",
-            ),
-        ),
-        (
-            "skip-segments",
-            "Skip segments",
-            "Intro skipping and chapter navigation",
-        ),
-        (
-            "playback-interface",
-            "Player interface",
-            "Controls, overlays, chapters and hold to speed",
-        ),
-        ("audio", "Audio", "Preferred audio languages"),
-        (
-            "subtitles",
-            "Subtitles",
-            "Preferred subtitle languages and rendering",
-        ),
-        ("playback-video", "Video", "Video decoder priority"),
-        ("playback-torrent", "P2P streaming", "Optional torrent playback"),
-    ];
-    let colors = shell::colors(a);
-    let release_neutral = colors.background.to_rgb_u32() == 0x0d0d0d;
-    let surface = rgb(if release_neutral {
-        0x1a1a1a
-    } else {
-        colors.background_card.to_rgb_u32()
-    });
-    let text = rgb(0xf5f7f8);
-    let subtitle = rgb(if release_neutral { 0x8d9399 } else { 0xbdbdbd });
-    let mut group = col()
-        .mt(px(7.))
-        .mx(px(1.))
-        .gap_0()
-        .rounded(px(18.))
-        .overflow_hidden()
-        .bg(surface);
-    for (index, (id, route, description)) in routes.into_iter().enumerate() {
-        let title = labels::page(cx, route).to_owned();
-        let tile = col()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(title.clone())
-            .aria_description(description)
-            .tab_index(0)
-            .cursor_pointer()
-            .flex_none()
-            .w_full()
-            .min_h(px(if index == 8 { 69. } else { 72. }))
-            .px(px(20.))
-            .pt(px(13.))
-            .pb(px(10.))
-            .gap_0()
-            .hover(|tile| tile.bg(gpui::rgba(0xffffff0c)))
-            .focus_visible(|tile| tile.bg(gpui::rgba(0xffffff17)))
-            .child(
-                div()
-                    .text_size(px(16.))
-                    .line_height(px(21.))
-                    .text_color(text)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title.clone()),
-            )
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .line_height(px(21.))
-                    .text_color(subtitle)
-                    .child(description),
-            )
-            .on_click(cx.listener(move |v, _, _, cx| v.open_setting(route, cx)))
-            .on_key_down(cx.listener(move |v, event: &KeyDownEvent, _, cx| {
-                if activate_key(event) {
-                    v.open_setting(route, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .when(index != 8, |tile| {
-                tile.relative().child(
-                    div()
-                        .absolute()
-                        .left(px(20.))
-                        .right_0()
-                        .bottom_0()
-                        .h(px(1.))
-                        .bg(rgb(if release_neutral {
-                            0x1b1d1d
-                        } else {
-                            colors.background_elevated.to_rgb_u32()
-                        })),
-                )
-            });
-        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-        let title: SharedString = title.into();
-        #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-        let tile = tile.relative().child(
-            gpui::canvas(
-                |_, _, _| (),
-                move |bounds, _, _, _| fixture::capture(&title, bounds),
-            )
-            .absolute()
-            .inset_0(),
-        );
-        group = group.child(tile);
-    }
-    p.child(group)
-}
-
-fn playback_video(p: Div, prefs: &PlaybackPreferences, a: &Desktop, cx: &Context<Player>) -> Div {
-    let title = crate::locale::tr(cx, "settings_playback_decoder_priority", "Decoder Priority");
-    let selection = |priority| match priority {
-        DecoderPriority::Auto => "Automatic",
-        DecoderPriority::Software => "Software only",
-        DecoderPriority::HardwareOnly => "Hardware only (saved; native uses Automatic)",
-    };
-    let mut group = section(title).child(settings_row(
-        "video-decoder-picker",
-        title,
-        "Applies to the next catalog stream or local video opened in Nuvio",
-        selection(prefs.decoder_priority),
-        cx,
-        |v, cx| {
-            let state = &mut v.app().native_settings.playback_picker;
-            *state = (*state != Some(PlaybackPicker::Decoder)).then_some(PlaybackPicker::Decoder);
-            cx.notify();
-        },
-    ));
-    if a.native_settings.playback_picker == Some(PlaybackPicker::Decoder) {
-        for (i, priority) in [DecoderPriority::Auto, DecoderPriority::Software]
-            .into_iter()
-            .enumerate()
-        {
-            group = group.child(settings_row(
-                ("dec", i),
-                selection(priority),
-                "",
-                if prefs.decoder_priority == priority {
-                    "✓"
-                } else {
-                    ""
-                },
-                cx,
-                move |v, cx| v.playback_setting(PlaybackSetting::Decoder(priority), cx),
-            ));
-        }
-    }
-    p.child(group)
-}
-
-fn playback_interface(p: Div, prefs: &PlaybackPreferences, a: &Desktop, cx: &Context<Player>) -> Div {
-    type Change = fn(bool) -> PlaybackSetting;
-    let ui = prefs.interface;
-    let tr = |key, fallback| crate::locale::tr(cx, key, fallback);
-    let controls: [(&str, &str, &str, bool, Change); 4] = [
-        (
-            "player-loading-overlay",
-            tr("settings_playback_show_loading_overlay", "Show loading overlay"),
-            "Show the opening overlay until the first frame",
-            ui.loading_overlay,
-            PlaybackSetting::LoadingOverlay,
-        ),
-        (
-            "player-loading-status",
-            tr("playback_show_loading_status", "Show player loading status"),
-            "Show status text while the opening overlay is visible",
-            ui.loading_status,
-            PlaybackSetting::LoadingStatus,
-        ),
-        (
-            "player-pause-overlay",
-            tr("settings_playback_pause_overlay", "Pause overlay"),
-            "Show the title while playback is paused",
-            ui.pause_overlay,
-            PlaybackSetting::PauseOverlay,
-        ),
-        (
-            "player-hold-speed",
-            tr("settings_playback_hold_to_speed", "Hold to speed"),
-            "Hold the left mouse button on playing video to temporarily change speed",
-            ui.hold_speed_enabled,
-            PlaybackSetting::HoldSpeedEnabled,
-        ),
-    ];
-    let mut group = section(tr("settings_playback_page_interface", "Player interface"));
-    for (id, title, desc, value, change) in controls {
-        group = group.child(toggle(id, title, desc, value, cx, move |on, v, cx| {
-            v.playback_setting(change(on), cx)
-        }));
-    }
-    if ui.hold_speed_enabled {
-        group = group.child(settings_row(
-            "player-hold-speed-picker",
-            tr("settings_playback_hold_speed", "Hold speed"),
-            "Temporary rate while holding the video",
-            format!("{}x", ui.hold_speed),
-            cx,
-            |v, cx| {
-                let state = &mut v.app().native_settings.playback_picker;
-                *state = (*state != Some(PlaybackPicker::HoldSpeed)).then_some(PlaybackPicker::HoldSpeed);
-                cx.notify();
-            },
-        ));
-        if a.native_settings.playback_picker == Some(PlaybackPicker::HoldSpeed) {
-            for (i, speed) in service::HOLD_SPEED_OPTIONS.into_iter().enumerate() {
-                group = group.child(settings_row(
-                    ("hold-speed-value", i),
-                    format!("{speed}x"),
-                    "",
-                    if ui.hold_speed == speed { "✓" } else { "" },
-                    cx,
-                    move |v, cx| v.playback_setting(PlaybackSetting::HoldSpeed(speed), cx),
-                ));
-            }
-        }
-    }
-    group = group.child(toggle(
-        "player-chapters",
-        tr("settings_playback_exo_chapters", "Chapters"),
-        "Show chapter navigation and markers",
-        prefs.chapters,
-        cx,
-        |on, v, cx| v.playback_setting(PlaybackSetting::Chapters(on), cx),
-    ));
-    if prefs.chapters {
-        group = group.child(toggle(
-            "player-chapter-title",
-            tr("settings_playback_chapter_title", "Show chapter title"),
-            "Show the current chapter name with the player controls",
-            ui.chapter_title,
-            cx,
-            |on, v, cx| v.playback_setting(PlaybackSetting::ChapterTitle(on), cx),
-        ));
-    }
-    p.child(group)
-}
-
-fn account(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    if !matches!(a.host, Some(Host::Cloud(_))) {
-        return p
-            .child(muted(
-                "This installation uses local storage. Account sign-in and cloud sync are not configured.",
-            ))
-            .child(settings_row(
-                "edit-local-profile",
-                "Edit profile",
-                "Name and avatar color on this device",
-                "›",
-                cx,
-                |v, cx| v.profile_editor(false, cx),
-            ));
-    }
-    let Some((user, remember)) = a.native_settings.account.as_ref() else {
-        return p;
-    };
-    p = p
-        .child(muted(if user.is_anonymous {
-            "Guest profile".to_owned()
-        } else {
-            user.email.clone().unwrap_or_else(|| "Signed in".into())
-        }))
-        .child(link("account-profiles", "Profiles", "Choose a profile", cx))
-        .child(settings_row(
-            "edit-profile",
-            "Edit profile",
-            "Name, avatar color and addon inheritance",
-            "›",
-            cx,
-            |v, cx| v.profile_editor(false, cx),
-        ));
-    let owner = user.clone();
-    p = p.child(toggle(
-        "remember-profile",
-        "Remember last profile",
-        "Auto-select the last profile when the app opens",
-        *remember,
-        cx,
-        move |on, v, cx| v.remember_profile(owner.clone(), on, cx),
-    ));
-    if !user.is_anonymous {
-        let owner = user.clone();
-        p = p.child(settings_row(
-            "sync-library",
-            "Sync library now",
-            "Send pending library changes and fetch changes from your account",
-            "↻",
-            cx,
-            move |v, cx| v.sync_library(owner.clone(), cx),
-        ));
-        if a.native_settings.confirm_progress_download {
-            let owner = user.clone();
-            p = p.child(muted("Add supported movie and episode progress from this account. Existing entries stay unchanged. Nothing is uploaded."))
-                .child(settings_row("confirm-progress-download", "Download and add", "Only this profile’s public IMDb playback entries", "↓", cx,
-                    move |v, cx| v.download_watch_progress(owner.clone(), cx),
-                ))
-                .child(settings_row("cancel-progress-download", "Cancel", "", "", cx, |v, cx| {
-                    v.app().native_settings.confirm_progress_download = false;
-                    cx.notify();
-                }));
-        } else if !a.loading {
-            p = p.child(settings_row(
-                "progress-download",
-                "Download playback progress",
-                "Add missing progress saved to this profile in your account",
-                "↓",
-                cx,
-                |v, cx| {
-                    let a = v.app();
-                    a.notice = None;
-                    a.native_settings.confirm_playback_download = false;
-                    a.native_settings.confirm_progress_download = true;
-                    cx.notify();
-                },
-            ));
-        }
-        if a.native_settings.confirm_playback_download {
-            let owner = user.clone();
-            p = p
-                .child(muted("Replace matching audio and subtitle languages, subtitle switches, intro skipping and chapter preferences for this profile. Nothing will be uploaded."))
-                .child(settings_row(
-                    "confirm-playback-download", "Download and apply", "Only this profile’s supported playback preferences", "↓", cx,
-                    move |v, cx| v.download_playback_preferences(owner.clone(), cx),
-                ))
-                .child(settings_row("cancel-playback-download", "Cancel", "", "", cx, |v, cx| {
-                    v.app().native_settings.confirm_playback_download = false;
-                    cx.notify();
-                }));
-        } else if !a.loading {
-            p = p.child(settings_row(
-                "playback-download",
-                "Download playback preferences",
-                "Restore supported preferences saved to this profile in your account",
-                "↓",
-                cx,
-                |v, cx| {
-                    let a = v.app();
-                    a.notice = None;
-                    a.native_settings.confirm_progress_download = false;
-                    a.native_settings.confirm_playback_download = true;
-                    cx.notify();
-                },
-            ));
-        }
-    } else {
-        p = p.child(muted("Guest profiles are stored on this device only."));
-    }
-    p.child(settings_row(
-        "sign-out",
-        "Sign out",
-        "Return to the sign-in screen",
-        "›",
-        cx,
-        |v, cx| {
-            v.app().navigate(Page::ConfirmLogout, true);
-            cx.notify();
-        },
-    ))
-}
-
-fn continue_preferences(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    use crate::services::continue_watching::Setting;
-    use nuvio_trackers::preferences::{ClickAction, SectionStyle, SortMode};
-    let Some(prefs) = &a.native_settings.continue_prefs else {
-        return p;
-    };
-    for (id, name, desc, value, make) in [
-        (
-            "cw-visible",
-            "Show Continue Watching",
-            "Display the shelf in Home",
-            prefs.is_visible,
-            Setting::Visible as fn(bool) -> Setting,
-        ),
-        (
-            "cw-thumbnails",
-            "Episode thumbnails",
-            "Use an episode’s own artwork when available",
-            prefs.use_episode_thumbnails,
-            Setting::Thumbnails,
-        ),
-        (
-            "cw-spoilers",
-            "Hide spoiler images",
-            "Use series artwork for unwatched episodes",
-            prefs.blur_next_up,
-            Setting::Spoilers,
-        ),
-        (
-            "cw-unaired",
-            "Show unaired episodes",
-            "Include upcoming episodes from the saved Next Up cache",
-            prefs.show_unaired_next_up,
-            Setting::Unaired,
-        ),
-        (
-            "cw-furthest",
-            "Next up from furthest episode",
-            "Prefer the furthest episode you completed",
-            prefs.up_next_from_furthest_episode,
-            Setting::Furthest,
-        ),
-    ] {
-        p = p.child(toggle(id, name, desc, value, cx, move |on, v, cx| {
-            update_continue(v, make(on), cx)
-        }));
-    }
-    let (style, next_style) = match prefs.style {
-        SectionStyle::Card => ("Card", SectionStyle::Wide),
-        SectionStyle::Wide => ("Wide", SectionStyle::Poster),
-        SectionStyle::Poster => ("Poster", SectionStyle::Card),
-    };
-    let (sort, next_sort) = match prefs.sort_mode {
-        SortMode::Default => ("Recent first", SortMode::StreamingStyle),
-        SortMode::StreamingStyle => ("Released first", SortMode::SplitUpcoming),
-        SortMode::SplitUpcoming => ("Separate upcoming", SortMode::Default),
-    };
-    let (click, next_click) = match prefs.click_action {
-        ClickAction::Stream => ("Streams", ClickAction::Details),
-        ClickAction::Details => ("Details", ClickAction::DetailsForUpcoming),
-        ClickAction::DetailsForUpcoming => ("Details for upcoming", ClickAction::Stream),
-    };
-    for (id, label, value, change) in [
-        ("cw-style", "Card style", style, Setting::Style(next_style)),
-        ("cw-sort", "Sort order", sort, Setting::Sort(next_sort)),
-        ("cw-click", "Open on click", click, Setting::Click(next_click)),
-    ] {
-        p = p.child(settings_row(
-            id,
-            label,
-            "Click to change",
-            value,
-            cx,
-            move |v, cx| update_continue(v, change, cx),
-        ));
-    }
-    p.child(
-        section(crate::locale::tr(cx, "settings_continue_watching_section_on_launch", "ON LAUNCH"))
-            .child(toggle(
-                "cw-resume-launch",
-                crate::locale::tr(
-                    cx,
-                    "settings_continue_watching_resume_prompt_title",
-                    "Resume prompt on launch",
-                ),
-                crate::locale::tr(
-                    cx,
-                    "settings_continue_watching_resume_prompt_description",
-                    "Show a popup to continue where you left off when opening the app after leaving from the player.",
-                ),
-                prefs.show_resume_prompt_on_launch,
-                cx,
-                |on, v, cx| update_continue(v, Setting::ResumePrompt(on), cx),
-            )),
-    )
-}
-
-fn update_continue(
-    v: &mut Player,
-    setting: crate::services::continue_watching::Setting,
-    cx: &mut Context<Player>,
-) {
-    if v.app().loading {
-        return;
-    }
-    let Some(data) = v.app().data.clone() else { return };
-    v.job(
-        async move {
-            let prefs = data.set_continue_preference(setting)?;
-            let rows = data.continue_watching()?;
-            Ok((prefs, rows))
-        },
-        cx,
-        |v, (prefs, rows), _| {
-            v.app().native_settings.continue_prefs = Some(prefs);
-            v.app().home.continue_rows = rows;
-        },
-    );
-}
-
-fn hero_sources(
-    settings: &HomeCatalogSettings,
-    catalogs: &[Catalog],
-    selected: &[String],
-    a: &Desktop,
-    wide: bool,
-    cx: &Context<Player>,
-) -> Option<Div> {
-    use crate::{
-        locale::tr,
-        locale_format::{Arg, text},
-    };
-    let mut counts = std::collections::BTreeMap::new();
-    for catalog in catalogs {
-        *counts.entry(service::catalog_key(catalog)).or_insert(0_u32) += 1;
-    }
-    let catalogs: Vec<_> = catalogs
-        .iter()
-        .filter(|c| {
-            let key = service::catalog_key(c);
-            !key.starts_with("collection_") && counts[&key] == 1
-        })
-        .collect();
-    if !settings.hero_enabled || catalogs.is_empty() {
-        return None;
-    }
-    let cap = nuvio_core::home_catalog::HERO_SOURCE_SELECTION_LIMIT;
-    let expanded = a.native_settings.hero_sources_expanded;
-    let name = |c: &Catalog| {
-        let key = service::catalog_key(c);
-        if let Some(title) = settings
-            .items
-            .iter()
-            .find(|row| row.key == key)
-            .map(|row| row.custom_title.trim())
-            .filter(|title| !title.is_empty())
-        {
-            return title.to_owned();
-        }
-        let clean = if c.entry.name.trim().is_empty() {
-            c.manifest.name.trim()
-        } else {
-            c.entry.name.trim()
-        };
-        let kind = match c.entry.kind.as_str() {
-            "movie" => tr(cx, "media_movies", "Movies"),
-            "series" => tr(cx, "media_series", "Series"),
-            other => other,
-        };
-        if kind.is_empty() {
-            clean.into()
-        } else {
-            format!("{clean} - {kind}")
-        }
-    };
-    let active = catalogs
-        .iter()
-        .filter(|c| selected.contains(&service::catalog_key(c)))
-        .map(|c| name(c))
-        .collect::<Vec<_>>();
-    let summary = if active.is_empty() {
-        tr(
-            cx,
-            "settings_homescreen_no_sources_selected",
-            "No hero sources selected",
-        )
-        .to_owned()
-    } else {
-        active.join(", ")
-    };
-    let count = text(
-        cx,
-        "settings_homescreen_selected_count",
-        "%1$d of %2$d selected",
-        &[Arg::Number(active.len() as i32), Arg::Number(cap as i32)],
-    );
-    let rtl = crate::locale::is_rtl(cx);
-    let muted_ink = rgb(nuvio_core::theme::TEXT_MUTED.to_rgb_u32());
-    let primary_ink = rgb(nuvio_core::theme::TEXT_PRIMARY.to_rgb_u32());
-    let palette = shell::colors(a);
-    let border = rgb(0x252525);
-    let flip = |v: &mut Player, cx: &mut Context<Player>| {
-        let settings = &mut v.app().native_settings;
-        settings.hero_sources_expanded = !settings.hero_sources_expanded;
-        cx.notify();
-    };
-    let expander = div()
-        .id("hero-sources")
-        .role(Role::Button)
-        .tab_index(0)
-        .aria_label(count.clone())
-        .aria_description(summary.clone())
-        .aria_expanded(expanded)
-        .cursor_pointer()
-        .focus(|s| s.border_1().border_color(rgb(0xf5f5f5)))
-        .flex()
-        .flex_none()
-        .when(rtl, |s| s.flex_row_reverse().text_align(gpui::TextAlign::Right))
-        .items_start()
-        .justify_between()
-        .w_full()
-        .min_h(px(66.))
-        .px(px(15.))
-        .py(px(12.))
-        .gap_3()
-        .child(
-            col()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
-                .child(
-                    div()
-                        .text_color(primary_ink)
-                        .text_size(px(16.))
-                        .line_height(px(20.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(count),
-                )
-                .child(
-                    div()
-                        .text_color(muted_ink)
-                        // The release and GPUI use different text shapers at fractional size.
-                        // Match the summary advance without changing its 18 px line box.
-                        .text_size(px(13.32))
-                        .line_height(px(18.))
-                        .relative()
-                        .top(px(0.5))
-                        .child(summary),
-                ),
-        )
-        .child(
-            gpui::svg()
-                .flex_none()
-                .size(px(24.))
-                .mt(px(2.))
-                .text_color(muted_ink)
-                .path(if expanded {
-                    "hero-source-up"
-                } else {
-                    "hero-source-down"
-                }),
-        )
-        .on_click(cx.listener(move |v, _, _, cx| flip(v, cx)))
-        .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
-            if activate_key(e) {
-                cx.stop_propagation();
-                flip(v, cx);
-            }
-        }));
-    #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-    let expander = expander.relative().child(
-        gpui::canvas(
-            |_, _, _| (),
-            |bounds, _, _, _| {
-                fixture::capture(&"hero-source-expander".into(), bounds);
-            },
-        )
-        .absolute()
-        .inset_0(),
-    );
-    let mut surface = col()
-        .gap_0()
-        .w_full()
-        .rounded(px(24.))
-        .border_1()
-        .border_color(border)
-        .overflow_hidden()
-        .bg(rgb(palette.background_elevated.to_rgb_u32()))
-        .child(expander);
-    if expanded {
-        for catalog in catalogs {
-            let key = service::catalog_key(catalog);
-            let on = selected.contains(&key);
-            let locked = !on && active.len() >= cap;
-            let subtitle = if locked {
-                text(
-                    cx,
-                    "settings_homescreen_limit_reached",
-                    "%1$s • Limit reached (max %2$d)",
-                    &[Arg::Text(&catalog.manifest.name), Arg::Number(cap as i32)],
-                )
-            } else {
-                catalog.manifest.name.clone()
-            };
-            let title = name(catalog);
-            let indent = px(if wide { 77. } else { 65. });
-            let divider = div()
-                .h(px(1.))
-                .bg(border)
-                .flex_none()
-                .when(rtl, |s| s.mr(indent))
-                .when(!rtl, |s| s.ml(indent));
-            let knob = div()
-                .size(px(if on { 24. } else { 16. }))
-                .rounded_full()
-                .bg(if on {
-                    rgb(palette.on_secondary.to_rgb_u32())
-                } else {
-                    muted_ink
-                });
-            let switch = row()
-                .w(px(52.))
-                .h(px(32.))
-                .gap_0()
-                .flex_none()
-                .rounded_full()
-                .when(on != rtl, |s| s.justify_end())
-                .when(on == rtl, |s| s.justify_start())
-                .px(px(if on { 4. } else { 8. }))
-                .bg(if on {
-                    rgb(palette.secondary.to_rgb_u32())
-                } else {
-                    rgb(0x242829)
-                })
-                .when(locked, |s| {
-                    s.bg(gpui::rgba(0)).border_1().border_color(rgb(0x46484a))
-                })
-                .child(if locked { knob.opacity(0.55) } else { knob });
-            let enabled = !locked && !a.loading;
-            let apply = key.clone();
-            let switch_row = row()
-                .id(format!("hero-source:{key}"))
-                .role(Role::Switch)
-                .aria_label(title.clone())
-                .aria_description(subtitle.clone())
-                .aria_toggled(if on {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                })
-                .when(rtl, |s| s.flex_row_reverse().text_align(gpui::TextAlign::Right))
-                .w_full()
-                .flex_none()
-                .min_h(px(if wide { 80. } else { 76. }))
-                .py(px(if wide { 16. } else { 14. }))
-                .px(px(if wide { 19. } else { 15. }))
-                .justify_between()
-                .child(
-                    col()
-                        .min_w_0()
-                        .flex_1()
-                        .gap_1()
-                        .when(locked, |c| c.opacity(0.70))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(primary_ink)
-                                .text_size(px(16.))
-                                .line_height(px(24.))
-                                .relative()
-                                .top(px(2.))
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_color(muted_ink)
-                                .text_size(px(15.))
-                                .line_height(px(20.))
-                                .child(subtitle),
-                        ),
-                )
-                .child(switch)
-                .when(enabled, |r| {
-                    let click = apply.clone();
-                    r.cursor_pointer()
-                        .tab_index(0)
-                        .focus(|s| s.border_1().border_color(rgb(0xf5f5f5)))
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            v.home_setting(HomeSetting::HeroSource(click.clone(), !on), cx)
-                        }))
-                        .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
-                            if activate_key(e) {
-                                cx.stop_propagation();
-                                v.home_setting(HomeSetting::HeroSource(apply.clone(), !on), cx);
-                            }
-                        }))
-                });
-            #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-            let switch_row = switch_row.relative().child(
-                gpui::canvas(
-                    |_, _, _| (),
-                    move |bounds, _, _, _| {
-                        fixture::capture(&format!("hero-source:{key}").into(), bounds);
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            );
-            surface = surface.child(divider).child(switch_row);
-        }
-    }
-    let heading = crate::locale::resource(cx, "settings_homescreen_section_hero_sources", "Hero catalogs");
-    Some(
-        col()
-            .w_full()
-            .gap(px(if wide { 12. } else { 10. }))
-            .child(
-                div()
-                    .px(px(24.))
-                    .text_size(px(14.))
-                    .line_height(px(16.))
-                    .relative()
-                    .top(px(1.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(muted_ink)
-                    .when(rtl, |s| s.text_align(gpui::TextAlign::Right))
-                    .child(heading.to_uppercase()),
-            )
-            .child(surface),
-    )
-}
-
-fn home(mut p: Div, a: &Desktop, wide: bool, cx: &Context<Player>) -> Div {
-    let Some((settings, catalogs, trailers, hero)) = a.native_settings.home.as_ref() else {
-        return p;
-    };
-    p = p
-        .gap(px(18.))
-        .child(super::home_layout::group(a, settings, wide, cx));
-    if let Some(picker) = hero_sources(settings, catalogs, hero, a, wide, cx) {
-        p = p.child(picker);
-    }
-    // Preserve native-only capabilities without mixing them into the release's Home Layout group.
-    p = p
-        .child(toggle(
-            "home-trailers",
-            "Hero trailers",
-            "Play supported trailers muted in the Home banner. Watch pages open only on request.",
-            *trailers,
-            cx,
-            |on, v, cx| v.home_trailers(on, cx),
-        ))
-        .child(link(
-            "home-continue",
-            "Continue Watching",
-            "Cards, progress, and next episodes",
-            cx,
-        ));
-    p
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LanguageField {
-    Audio,
-    SecondaryAudio,
-    Subtitle,
-    SecondarySubtitle,
-}
-const LANGUAGES: &[&str] = &[
-    "ar", "bn", "bg", "ca", "zh-cn", "zh-tw", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el",
-    "he", "hi", "hu", "id", "it", "ja", "ko", "lv", "lt", "ms", "no", "fa", "pl", "pt", "pt-br", "ro", "ru",
-    "sr", "sk", "sl", "es", "es-419", "sw", "sv", "ta", "th", "tr", "uk", "ur", "vi",
-];
-fn language_label(code: Option<&str>) -> String {
-    match code {
-        None | Some("none") => "None".into(),
-        Some("device") => "Device language".into(),
-        Some("original") => "Original".into(),
-        Some("default") => "Default track".into(),
-        Some("forced") => "Forced only".into(),
-        Some(code) => nuvio_player::languages::language_label(code)
-            .unwrap_or(code)
-            .into(),
-    }
-}
-fn language_row(
-    field: LanguageField,
-    title: &'static str,
-    code: Option<&str>,
-    cx: &Context<Player>,
-) -> Stateful<Div> {
-    settings_row(
-        title,
-        title,
-        "Applies to the next catalog stream",
-        language_label(code),
-        cx,
-        move |v, cx| {
-            v.app().native_settings.languages = Some(field);
-            cx.notify();
-        },
-    )
-}
-fn stream_selection(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    let Some(policy) = &a.native_settings.stream_policy else {
-        return p.child(muted(if a.loading {
-            "Loading source preferences…"
-        } else {
-            "Source preferences unavailable."
-        }));
-    };
-    let mode = policy.mode;
-    p = p
-        .child(section("Selection mode"))
-        .child(settings_row(
-            "stream-manual-mode",
-            "Manual",
-            "Choose the stream yourself (default)",
-            if mode == SourceMode::Manual {
-                "Selected"
-            } else {
-                ""
-            },
-            cx,
-            |v, cx| v.change_stream_policy(SourceChange::Manual, cx),
-        ))
-        .child(settings_row(
-            "stream-first-mode",
-            "First eligible stream",
-            "Try the first supported media source after the cancellation window",
-            if mode == SourceMode::FirstStream {
-                "Selected"
-            } else {
-                ""
-            },
-            cx,
-            |v, cx| v.change_stream_policy(SourceChange::First, cx),
-        ))
-        .child(section("Match preset"));
-    for (i, (name, pattern)) in stream_policy::PRESETS.into_iter().enumerate() {
-        p = p.child(settings_row(
-            ("stream-match-preset", i),
-            name,
-            "Use a saved regular-expression rule",
-            if mode == SourceMode::RegexMatch && policy.regex == pattern {
-                "Selected"
-            } else {
-                ""
-            },
-            cx,
-            move |v, cx| v.change_stream_policy(SourceChange::Preset(pattern), cx),
-        ));
-    }
-    if mode == SourceMode::RegexMatch
-        && !stream_policy::PRESETS
-            .iter()
-            .any(|(_, pattern)| policy.regex == *pattern)
-    {
-        p = p.child(muted(
-            "This profile has a custom match rule saved by another client.",
-        ));
-    }
-    if mode != SourceMode::Manual {
-        let installed_only = policy.source == SourceScope::InstalledAddonsOnly;
-        p = p
-            .child(section("Automatic playback"))
-            .child(settings_row(
-                "stream-scope",
-                "Source scope",
-                "Only eligible direct installed addons can launch automatically in this app",
-                match policy.source {
-                    SourceScope::AllSources => "All supported",
-                    SourceScope::InstalledAddonsOnly => "Installed addons",
-                    SourceScope::EnabledPluginsOnly => "Plugins only (unavailable)",
-                },
-                cx,
-                move |v, cx| {
-                    v.change_stream_policy(
-                        SourceChange::Scope(if installed_only {
-                            SourceScope::AllSources
-                        } else {
-                            SourceScope::InstalledAddonsOnly
-                        }),
-                        cx,
-                    )
-                },
-            ))
-            .child(toggle(
-                "stream-fallback",
-                "Try another match",
-                "If the stream fails before its first video frame",
-                policy.fallback_on_failure,
-                cx,
-                |on, v, cx| v.change_stream_policy(SourceChange::Fallback(on), cx),
-            ));
-    }
-    p
-}
-
-fn stream_appearance(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    let Some(prefs) = a.native_settings.stream_appearance else {
-        return p.child(muted(if a.loading {
-            "Loading stream preferences…"
-        } else {
-            "Stream preferences unavailable."
-        }));
-    };
-    let top = prefs.placement == StreamBadgePlacement::Top;
-    p.child(section("Badges"))
-        .child(toggle(
-            "stream-size-badges",
-            "File-size badges",
-            "Show the size when provided by the source",
-            prefs.sizes,
-            cx,
-            |on, v, cx| v.change_stream_appearance(StreamAppearanceChange::Sizes(on), cx),
-        ))
-        .child(settings_row(
-            "stream-badge-position",
-            "Badge position",
-            "Place badges above or below the stream name",
-            if top { "Top" } else { "Bottom" },
-            cx,
-            move |v, cx| {
-                v.change_stream_appearance(
-                    StreamAppearanceChange::Placement(if top {
-                        StreamBadgePlacement::Bottom
-                    } else {
-                        StreamBadgePlacement::Top
-                    }),
-                    cx,
-                )
-            },
-        ))
-        .child(section("Display"))
-        .child(toggle(
-            "stream-addon-logos",
-            "Addon logo",
-            "Show the source logo when one is available",
-            prefs.logos,
-            cx,
-            |on, v, cx| v.change_stream_appearance(StreamAppearanceChange::Logos(on), cx),
-        ))
-        .child(settings_row(
-            "reset-stream-display",
-            "Reset stream display",
-            "Restore the default badge position, sizes and logos",
-            "",
-            cx,
-            |v, cx| v.change_stream_appearance(StreamAppearanceChange::Reset, cx),
-        ))
-}
-
-fn choices(mut p: Div, field: LanguageField, prefs: &PlaybackPreferences, cx: &Context<Player>) -> Div {
-    p = p.child(button("cancel-language", "Cancel", cx, |v, cx| {
-        v.app().native_settings.languages = None;
-        cx.notify()
-    }));
-    let (active, options): (_, &[Option<&'static str>]) = match field {
-        LanguageField::Audio => (
-            Some(prefs.primary_audio.as_str()),
-            &[Some("device"), Some("default"), Some("original")],
-        ),
-        LanguageField::SecondaryAudio => (
-            prefs.secondary_audio.as_deref(),
-            &[None, Some("device"), Some("original")],
-        ),
-        LanguageField::Subtitle => (
-            Some(prefs.primary_subtitle.as_str()),
-            &[Some("none"), Some("device"), Some("forced")],
-        ),
-        LanguageField::SecondarySubtitle => (prefs.secondary_subtitle.as_deref(), &[None]),
-    };
-    let mut tiles = row().flex_wrap();
-    for (i, option) in options
-        .iter()
-        .copied()
-        .chain(LANGUAGES.iter().copied().map(Some))
-        .enumerate()
-    {
-        let same = active == option;
-        let label = language_label(option);
-        tiles = tiles.child(button(
-            ("language", i),
-            if same { format!("✓ {label}") } else { label },
-            cx,
-            move |v, cx| {
-                let change = match field {
-                    LanguageField::Audio => {
-                        PlaybackSetting::PrimaryAudio(option.expect("required audio setting"))
-                    }
-                    LanguageField::SecondaryAudio => PlaybackSetting::SecondaryAudio(option),
-                    LanguageField::SecondarySubtitle => PlaybackSetting::SecondarySubtitle(option),
-                    LanguageField::Subtitle => {
-                        PlaybackSetting::Subtitle(option.expect("required subtitle setting"))
-                    }
-                };
-                v.playback_setting(change, cx)
-            },
-        ))
-    }
-    p.child(tiles)
-}
-fn up_next(p: Div, prefs: &PlaybackPreferences, cx: &Context<Player>) -> Div {
-    let mode = prefs.threshold.threshold_mode;
-    let is_pct = mode == NextEpisodeThresholdMode::Percentage;
-    let (value, min, max, suffix) = if is_pct {
-        (
-            prefs.threshold.threshold_percent,
-            next_episode::MIN_THRESHOLD_PERCENT,
-            next_episode::MAX_THRESHOLD_PERCENT,
-            " %",
-        )
-    } else {
-        (
-            prefs.threshold.threshold_minutes_before_end,
-            next_episode::MIN_THRESHOLD_MINUTES,
-            next_episode::MAX_THRESHOLD_MINUTES,
-            " min",
-        )
-    };
-    let label = if is_pct {
-        "Percentage watched"
-    } else {
-        "Minutes before the end"
-    };
-    let alt = if is_pct {
-        NextEpisodeThresholdMode::MinutesBeforeEnd
-    } else {
-        NextEpisodeThresholdMode::Percentage
-    };
-    let step = |id: &'static str, label: &'static str, delta: f32| {
-        button(id, label, cx, move |v, cx| {
-            let next = (value + delta).clamp(min, max);
-            if next != value {
-                v.playback_setting(
-                    if is_pct {
-                        PlaybackSetting::UpNextPercent(next)
-                    } else {
-                        PlaybackSetting::UpNextMinutes(next)
-                    },
-                    cx,
-                )
-            }
-        })
-    };
-    let autoplay = prefs.threshold.auto_play_next_episode_enabled;
-    let still_watching = prefs.threshold.still_watching_enabled;
-    let still_after = prefs.threshold.still_watching_episode_threshold;
-    p.child(settings_row(
-        "next-auto",
-        "Auto-play next episode",
-        "Start an aired episode when exactly one eligible direct source is available",
-        if autoplay { "On" } else { "Off" },
-        cx,
-        move |v, cx| v.playback_setting(PlaybackSetting::UpNextAuto(!autoplay), cx),
-    ))
-    .when(autoplay, |p| {
-        p.child(settings_row(
-            "still-watching",
-            "Are you still watching?",
-            "Pause after consecutive automatic episodes to confirm you want to continue",
-            if still_watching { "On" } else { "Off" },
-            cx,
-            move |v, cx| v.playback_setting(PlaybackSetting::StillWatching(!still_watching), cx),
-        ))
-    })
-    .when(autoplay && still_watching, |p| {
-        p.child(
-            row()
-                .child(button("still-fewer", "−", cx, move |v, cx| {
-                    if still_after > next_episode::MIN_STILL_WATCHING_EPISODE_THRESHOLD {
-                        v.playback_setting(PlaybackSetting::StillWatchingThreshold(still_after - 1), cx)
-                    }
-                }))
-                .child(heading(format!("After {still_after} automatic episodes")))
-                .child(button("still-more", "+", cx, move |v, cx| {
-                    if still_after < next_episode::MAX_STILL_WATCHING_EPISODE_THRESHOLD {
-                        v.playback_setting(PlaybackSetting::StillWatchingThreshold(still_after + 1), cx)
-                    }
-                })),
-        )
-    })
-    .child(settings_row(
-        "threshold-mode",
-        "Show next episode control",
-        "Choose how its appearance is timed",
-        label,
-        cx,
-        move |v, cx| v.playback_setting(PlaybackSetting::UpNextMode(alt), cx),
-    ))
-    .child(
-        row()
-            .child(step("next-less", "−", -0.5))
-            .child(heading(format!("{value}{suffix}")))
-            .child(step("next-more", "+", 0.5)),
-    )
-}
-
-fn advanced(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    if matches!(a.host, Some(Host::Cloud(_))) {
-        p = p.child(section("Startup").child(link(
-            "advanced-account",
-            "Account",
-            "Remember the last selected profile",
-            cx,
-        )));
-    }
-    if let Some(enabled) = a.native_settings.discord_allowed {
-        p = p.child(section(crate::locale::tr(cx, "settings_advanced_section_discord", "Discord")).child(toggle(
-            "discord-rich-presence",
-            crate::locale::tr(cx, "settings_advanced_discord_rich_presence", "Discord Rich Presence"),
-            "Share only “Watching a movie” or “Watching a series” with the local Discord app. No title, time, art or browsing activity is shared.",
-            enabled,
-            cx,
-            |on, v, cx| v.set_discord_presence(on, cx),
-        )));
-    }
-    p = p.child(section("Privacy").child(link(
-        "advanced-search",
-        "Search history",
-        "View or clear recent searches",
-        cx,
-    )));
-    p = p.child(
-        section(crate::locale::tr(
-            cx,
-            "settings_advanced_section_controller",
-            "Controller",
-        ))
-        .child(settings_row(
-            "advanced-controller",
-            crate::locale::tr(cx, "settings_advanced_controller_input", "Controller Input"),
-            crate::locale::tr(
-                cx,
-                "settings_advanced_controller_input_description",
-                "Use a gamepad to navigate and control playback.",
-            ),
-            "›",
-            cx,
-            |v, cx| v.open_setting("Gamepad", cx),
-        )),
-    );
-    if let Some(stats) = a.native_settings.storage.as_ref() {
-        let figures = section("Local storage")
-            .child(muted(format!(
-                "{} saved items · {} addons",
-                stats.library, stats.addons
-            )))
-            .child(muted(format!(
-                "{} artwork files · {:.1} MiB on disk",
-                stats.artwork_entries,
-                stats.artwork_bytes as f64 / (1024. * 1024.)
-            )));
-        p = p.child(figures);
-        if let Some(path) = stats.artwork_path.as_ref() {
-            p=p.child(section("Artwork cache").child(muted(path.display().to_string()))
-                .child(settings_row("trim-artwork","Trim artwork cache","Clear artwork from memory and evict old disk entries above its budget. Does not delete watch history or downloads.","›",cx,|v,cx|v.trim_settings_artwork(cx))));
-        }
-    }
-    p
-}
-
-fn p2p(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    let Some(data) = a.data.as_ref() else { return p };
-    if !data.engines.torrent_available() {
-        return p.child(muted("The torrent engine is not installed in this build."));
-    }
-    p.child(toggle(
-        "torrent-playback",
-        "Torrent playback",
-        "Play torrent sources by connecting to peers. Uploads follow the profile’s saved P2P preference.",
-        data.engines.torrent_enabled(),
-        cx,
-        |enabled, v, cx| {
-            if v.app().loading {
-                return;
-            }
-            let Some(data) = v.app().data.clone() else { return };
-            v.job(
-                async move { data.set_torrent_enabled(enabled) },
-                cx,
-                |v, access, _| {
-                    if let Some(data) = v.app().data.as_mut() {
-                        data.engines = access;
-                    }
-                },
-            );
-        },
-    ))
-}
-
-fn integrations(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    p = p.child(link(
-        "playback-usenet",
-        "Usenet",
-        "Configure private providers and Newznab indexers",
-        cx,
-    ));
-    p = p
-        .child(link(
-            "installed-plugins",
-            "Plugins",
-            "Installed repositories and saved fallback permissions",
-            cx,
-        ))
-        .child(settings_row(
-            "manage-integrations",
-            "Addons",
-            "Review, enable or disable installed providers",
-            "›",
-            cx,
-            |v, cx| v.section(Section::Addons, cx),
-        ));
-    if matches!(a.host, Some(Host::Cloud(_))) {
-        p = p.child(settings_row(
-            "watch-party",
-            "Watch Party",
-            "Create or join a synchronized watch party",
-            "›",
-            cx,
-            |v, cx| v.open_party(None, cx),
-        ));
-    }
-    p = p.child(settings_row(
-        "tmdb-metadata",
-        "TMDB enrichment",
-        "People, production metadata and related titles",
-        "›",
-        cx,
-        |v, cx| v.open_metadata_preferences(cx),
-    ));
-    p.child(link(
-        "saved-tracking",
-        "Tracking",
-        "View saved tracking connections and tracking addons",
-        cx,
-    ))
-}
-
-fn tracking(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
-    if let Some(activity) = &a.native_settings.playback_activity {
-        p = p.child(section("Playback activity"))
-            .child(muted("Optional capture for this profile’s catalog playback. Saves public IMDb IDs, progress and playback actions on this device. Nothing is sent automatically."))
-            .child(toggle("capture-playback-activity", "Capture playback activity",
-                "Turning this off clears the playback activity queue", activity.enabled, cx, |on, v, cx| {
-                    v.change_playback_activity(Some(on), cx)
-                }))
-            .child(muted(format!("Recent activity queued on this device: {}", activity.queued)));
-        if activity.queued > 0 {
-            p = p.child(settings_row(
-                "clear-playback-activity",
-                "Clear queued activity",
-                "Remove captured events on this device",
-                "",
-                cx,
-                |v, cx| v.change_playback_activity(None, cx),
-            ));
-        }
-        if activity.can_send && !a.loading {
-            if a.native_settings.confirm_activity_send {
-                p = p.child(muted("Send recent movie start, pause and stop actions with IMDb ID and progress to the same connected Trakt account. Trakt records their receipt now."))
-                    .child(settings_row("confirm-trakt-activity", "Send movie activity", "Up to 12 items per request", "›", cx, Player::send_playback_activity))
-                    .child(settings_row("cancel-trakt-activity", "Cancel", "", "", cx, |v, cx| {
-                        v.app().native_settings.confirm_activity_send = false;
-                        cx.notify();
-                    }));
-            } else {
-                p = p.child(settings_row(
-                    "send-trakt-activity",
-                    "Send queued movie activity to Trakt",
-                    "Only sends events captured for this same connection",
-                    "›",
-                    cx,
-                    |v, cx| {
-                        v.app().native_settings.confirm_activity_send = true;
-                        cx.notify();
-                    },
-                ));
-            }
-        }
-    }
-    if let Some(status) = a.native_settings.tracking {
-        let mut providers = section("Tracking providers");
-        for (name, saved) in [
-            ("Trakt", status.trakt),
-            ("Simkl", status.simkl),
-            ("MDBList", status.mdblist),
-        ] {
-            providers = providers.child(
-                row()
-                    .justify_between()
-                    .px_4()
-                    .py_2()
-                    .rounded(px(10.))
-                    .bg(rgb(shell::colors(a).background_card.to_rgb_u32()))
-                    .child(name)
-                    .child(muted(if saved {
-                        "Saved connection"
-                    } else {
-                        "No saved connection"
-                    })),
-            );
-        }
-        p=p.child(providers.child(muted("Status reflects this profile’s saved connections. Provider sign-in, automatic scrobbling and provider sync are not available in the native client.")));
-    }
-    if let Some(snapshot) = &a.native_settings.offline_tracking {
-        use crate::services::tracking_cache::{CacheStatus, Cached};
-        fn records<T>(
-            title: &'static str,
-            source: Option<&Cached<T>>,
-            local: &'static str,
-            name: impl Fn(&T) -> String,
-        ) -> Div {
-            let group = section(title);
-            let Some(source) = source else {
-                return group.child(muted(local));
-            };
-            let description = match source.status {
-                CacheStatus::Disconnected => "No saved connection. Private cached records are hidden.",
-                CacheStatus::Unavailable => {
-                    "No compatible saved snapshot is available. Remote data may still exist."
-                }
-                CacheStatus::Unverified => "The saved snapshot could not be tied to the saved connection.",
-                CacheStatus::Cached if source.rows.is_empty() => {
-                    "No matching records in the saved snapshot. It has not been refreshed here."
-                }
-                CacheStatus::Cached => "Saved snapshot. It may be out of date.",
-            };
-            let mut group = group.child(muted(format!(
-                "{} • {description}",
-                source.provider.display_name()
-            )));
-            for value in source.rows.iter().take(100) {
-                group = group.child(div().py_2().px_4().child(name(value)));
-            }
-            if source.rows.len() > 100 {
-                group = group.child(muted(format!(
-                    "Showing 100 of {} saved records.",
-                    source.rows.len()
-                )));
-            }
-            group
-        }
-        p = p
-            .child(records(
-                "Continue Watching source",
-                snapshot.progress.as_ref(),
-                "Nuvio progress. See Home.",
-                |entry| entry.title.clone(),
-            ))
-            .child(records(
-                "Watched history source",
-                snapshot.watched.as_ref(),
-                "Nuvio progress. See History.",
-                |entry| match (entry.season, entry.episode) {
-                    (Some(season), Some(episode)) => format!("{} · S{season:02}E{episode:02}", entry.name),
-                    _ => entry.name.clone(),
-                },
-            ))
-            .child(records(
-                "Library source",
-                snapshot.library.as_ref(),
-                "Local library. See Library.",
-                |entry| entry.name.clone(),
-            ));
-    }
-    let mut tracking = section("Tracking addons");
-    let mut available = false;
-    for addon in &a.native_settings.addons {
-        if addon.manifest.as_ref().is_some_and(|m| m.is_tracking_addon()) {
-            available = true;
-            tracking = tracking.child(row().child(addon.display_title()).child(muted(if addon.enabled {
-                "Enabled"
-            } else {
-                "Disabled"
-            })));
-        }
-    }
-    if !available {
-        tracking = tracking.child(muted("No tracking addon is installed."))
-    }
-    p.child(tracking)
-}
-
-#[cfg(test)]
-#[test]
-fn settings_search_ranks_actual_pages_and_respects_profile_availability() {
-    let matching = |query: &str, cloud: bool| matching_with(query, cloud, |hit| (hit.label, hit.desc));
-    assert_eq!(matching("  AUDIO ", false)[0].target, Target::Page("Audio"));
-    assert_eq!(
-        matching("clear searches", false)[0].target,
-        Target::Page("Search history")
-    );
-    assert!(matching("watch party", false).is_empty());
-    assert_eq!(matching("watch party", true)[0].target, Target::WatchParty);
-    assert!(matching("   ", true).is_empty());
 }
 
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
@@ -3538,6 +949,11 @@ pub(super) mod fixture {
     use std::{cell::RefCell, collections::BTreeMap, path::PathBuf};
     thread_local! {
         static POSITIONS: RefCell<BTreeMap<String, Bounds<Pixels>>> = const { RefCell::new(BTreeMap::new()) };
+    }
+    /// Tells where its parent is, by a name.
+    pub(in crate::desktop) fn marked(name: &'static str) -> gpui::Canvas<()> {
+        let mark = gpui::canvas(|_, _, _| (), move |bounds, _, _, _| capture(&name.into(), bounds));
+        mark.absolute().inset_0()
     }
     pub(in crate::desktop) fn capture(label: &SharedString, bounds: Bounds<Pixels>) {
         POSITIONS.with_borrow_mut(|seen| {
@@ -3574,7 +990,20 @@ pub(super) mod fixture {
         app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
             .unwrap();
     }
-    fn press(app: &mut HeadlessAppContext, win: WindowHandle<Player>, label: &str) {
+    /// A page that is still read shows its rows a little later.
+    fn await_row(app: &mut HeadlessAppContext, win: WindowHandle<Player>, label: &str) {
+        let start = Instant::now();
+        loop {
+            app.run_until_parked();
+            draw(app, win);
+            if POSITIONS.with_borrow(|seen| seen.contains_key(label)) {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(8), "{label} was not shown");
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    }
+    pub(in crate::desktop) fn press(app: &mut HeadlessAppContext, win: WindowHandle<Player>, label: &str) {
         let viewport = app
             .update_window(win.into(), |_, w, _| w.viewport_size())
             .unwrap();
@@ -3646,177 +1075,6 @@ pub(super) mod fixture {
 
     #[test]
     #[ignore = "run tools/verify-desktop.sh with native fonts and isolated storage"]
-    fn real_desktop_account_progress_explicit_cancel_mismatch_and_download() {
-        use std::{
-            io::{BufRead, BufReader, Read, Write},
-            net::TcpListener,
-        };
-        let scratch = PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
-        let root = scratch.join("account-progress-local");
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let (accounts, user) =
-            nuvio_sync::Accounts::offscreen_progress_account(listener.local_addr().unwrap().port()).unwrap();
-        let db = rt()
-            .block_on(accounts.with_account_data(&user, nuvio_storage::Database::session_handle))
-            .unwrap();
-        let db = Arc::new(db);
-        let current = crate::services::library::test_profile_data(db.clone(), 2).unwrap();
-        let sibling = crate::services::library::test_profile_data(db, 3).unwrap();
-        let cloud = Host::Cloud(Arc::new(accounts));
-
-        let mut app = HeadlessAppContext::with_platform(
-            gpui_platform::current_platform(true).text_system(),
-            Arc::new(crate::assets::Assets),
-            gpui_platform::current_headless_renderer,
-        );
-        app.update(|cx| crate::assets::load_fonts(cx));
-        let win = app
-            .open_window(size(px(1100.), px(860.)), move |w, cx| {
-                cx.new(|cx| {
-                    let mut v = Player::new(w, cx);
-                    v.start_host(move || Host::configured(&root, "", ""), cx);
-                    v
-                })
-            })
-            .unwrap();
-        app.simulate_window_scale_factor_change(win.into(), 1.0);
-        wait(&mut app, win, |a| !a.loading && a.data.is_some());
-        update(&mut app, win, |v, cx| v.section(Section::Settings, cx));
-        press(&mut app, win, "You");
-        press(&mut app, win, "Account");
-        wait(&mut app, win, |a| {
-            matches!(&a.page, Page::Setting(name) if name == "Account") && !a.loading
-        });
-        let visible = |label: &str| POSITIONS.with_borrow(|seen| seen.contains_key(label));
-        let no_connection = || {
-            assert_eq!(
-                listener.accept().unwrap_err().kind(),
-                std::io::ErrorKind::WouldBlock
-            );
-        };
-        draw(&mut app, win);
-        assert!(!visible("Download playback progress"));
-        let install_screen = |app: &mut HeadlessAppContext, screen_user: User| {
-            update(app, win, |v, cx| {
-                let a = v.app();
-                a.host = Some(cloud.clone());
-                a.native_settings.account = Some((screen_user, false));
-                a.data = Some(current.clone());
-                cx.notify();
-            });
-            draw(app, win);
-        };
-        // Exercise the real Account view with injected guest and registered screen sessions.
-        // Auth/onboarding/profile unlock are outside this fixture.
-        install_screen(
-            &mut app,
-            User {
-                is_anonymous: true,
-                ..user.clone()
-            },
-        );
-        assert!(!visible("Download playback progress"));
-        no_connection();
-        install_screen(&mut app, user.clone());
-        press(&mut app, win, "Download playback progress");
-        draw(&mut app, win);
-        assert!(visible("Download and add"));
-        no_connection();
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(scratch.join("account-progress-confirm-native.png"))
-            .unwrap();
-        press(&mut app, win, "Cancel");
-        draw(&mut app, win);
-        assert!(!visible("Download and add"));
-        no_connection();
-        assert!(current.progress().unwrap().entries().is_empty());
-
-        install_screen(
-            &mut app,
-            User {
-                id: "different-fixture-user".into(),
-                ..user.clone()
-            },
-        );
-        press(&mut app, win, "Download playback progress");
-        press(&mut app, win, "Download and add");
-        wait(&mut app, win, |a| {
-            !a.loading && a.notice.as_deref().is_some_and(|s| s.starts_with("Sign in"))
-        });
-        no_connection();
-        assert!(current.progress().unwrap().entries().is_empty());
-
-        let server = std::thread::spawn(move || {
-            let at = Instant::now();
-            let socket = loop {
-                match listener.accept() {
-                    Ok((socket, _)) => break socket,
-                    Err(e)
-                        if e.kind() == std::io::ErrorKind::WouldBlock
-                            && at.elapsed() < Duration::from_secs(8) =>
-                    {
-                        std::thread::sleep(Duration::from_millis(5))
-                    }
-                    Err(e) => panic!("Fixture HTTP accept: {e}"),
-                }
-            };
-            socket.set_nonblocking(false).unwrap();
-            socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            let mut reader = BufReader::new(socket);
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            assert_eq!(line.trim(), "POST /rest/v1/rpc/sync_pull_watch_progress HTTP/1.1");
-            let mut length: Option<usize> = None;
-            let mut bearer = false;
-            loop {
-                line.clear();
-                assert!(reader.read_line(&mut line).unwrap() > 0);
-                if line.trim().is_empty() {
-                    break;
-                }
-                let (name, value) = line.trim().split_once(':').unwrap();
-                if name.eq_ignore_ascii_case("content-length") {
-                    length = Some(value.trim().parse().unwrap());
-                } else if name.eq_ignore_ascii_case("authorization") {
-                    bearer = value.trim() == "Bearer synthetic-progress-token";
-                }
-            }
-            assert!(bearer);
-            let mut body = vec![0; length.filter(|n| *n <= 1024).unwrap()];
-            reader.read_exact(&mut body).unwrap();
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-                serde_json::json!({"p_profile_id":2})
-            );
-            let response = r#"[{"content_id":"tt1234567","content_type":"movie","video_id":"tt1234567","position":35000,"duration":2500000,"last_watched":1730000000000}]"#;
-            write!(reader.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
-            assert_eq!(
-                listener.accept().unwrap_err().kind(),
-                std::io::ErrorKind::WouldBlock
-            );
-        });
-        install_screen(&mut app, user);
-        press(&mut app, win, "Download playback progress");
-        press(&mut app, win, "Download and add");
-        wait(&mut app, win, |a| {
-            !a.loading && a.notice.as_deref() == Some("Added 1 playback progress entry to this profile.")
-        });
-        server.join().unwrap();
-        let progress = current.progress().unwrap();
-        assert_eq!(progress.entry("tt1234567").unwrap().last_position_ms, 35_000);
-        assert!(progress.dirty_keys().is_empty());
-        assert!(sibling.progress().unwrap().entries().is_empty());
-        draw(&mut app, win);
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(scratch.join("account-progress-complete-native.png"))
-            .unwrap();
-    }
-
-    #[test]
-    #[ignore = "run tools/verify-desktop.sh with native fonts and isolated storage"]
     fn real_desktop_usenet_statistics_filters_resets_and_shows_measured_diagnostics() {
         use nuvio_engines::usenet::model::{UsenetIndexer, UsenetProvider, UsenetSourceConfiguration};
         use nuvio_storage::secrets::{AesGcmCipher, SecretProtection};
@@ -3857,56 +1115,52 @@ pub(super) mod fixture {
             }],
             ..Default::default()
         };
+        use crate::services::usenet::measurements;
+        measurements::fixture_engine();
+        let here = |a: &Desktop, page: &str| matches!(&a.page, Page::Setting(open) if open == page);
         update(&mut app, win, |v, cx| {
             let data = v.app().data.as_ref().unwrap();
             data.save_usenet_profile_config(&config).unwrap();
-            crate::services::usenet::measurements::fixture_sample(&data.engines.usenet, &config);
-            v.open_setting("Usenet", cx);
+            measurements::fixture_sample(data);
+            v.open_setting(usenet::ALL, cx);
         });
+        await_row(&mut app, win, "usenet-statistics");
+        press(&mut app, win, "usenet-statistics");
+        wait(&mut app, win, |a| here(a, usenet::STATS));
+        let read = |a: &Desktop| a.data.as_ref().unwrap().usenet_counts().unwrap().unwrap();
+        let (indexer, provider) = (&config.indexers[0].id, &config.providers[0].id);
+        let searches = |a: &Desktop| read(a).indexers[indexer].counts.map(|counts| counts.searches);
         wait(&mut app, win, |a| {
-            !a.loading && matches!(&a.page, Page::Setting(s) if s == "Usenet")
+            read(a).providers[provider]
+                .counts
+                .is_some_and(|counts| counts.bytes == 4096)
         });
-        press(&mut app, win, "Statistics");
-        wait(&mut app, win, |a| {
-            !a.loading && matches!(&a.page, Page::Setting(s) if s == "Usenet statistics")
-        });
-        let read = |app: &mut HeadlessAppContext| {
-            update(app, win, |v, _| {
-                v.app()
-                    .data
-                    .as_ref()
-                    .unwrap()
-                    .engines
-                    .usenet
-                    .measurements(&config)
-            })
-        };
-        assert_eq!(read(&mut app).providers[0].1.counts.unwrap().bytes, 4096);
         draw(&mut app, win);
         app.capture_screenshot(win.into())
             .unwrap()
             .save(scratch.join("usenet-statistics-native.png"))
             .unwrap();
-        press(&mut app, win, "TV shows");
-        assert!(read(&mut app).indexers[0].1.counts.is_none());
+        press(&mut app, win, "usenet-content");
+        press(&mut app, win, "Shows");
+        wait(&mut app, win, |a| searches(a).is_none());
+        press(&mut app, win, "usenet-content");
         press(&mut app, win, "Movies");
-        assert_eq!(read(&mut app).indexers[0].1.counts.unwrap().searches, 1);
-        press(&mut app, win, "Reset statistics");
-        press(&mut app, win, "Cancel reset");
-        assert_eq!(read(&mut app).indexers[0].1.counts.unwrap().searches, 1);
-        press(&mut app, win, "Reset statistics");
-        press(&mut app, win, "Clear statistics");
-        assert!(read(&mut app).indexers[0].1.counts.is_none());
-        update(&mut app, win, |v, cx| v.back_screen(cx));
-        wait(&mut app, win, |a| {
-            !a.loading && matches!(&a.page, Page::Setting(s) if s == "Usenet")
+        wait(&mut app, win, |a| searches(a) == Some(1));
+        press(&mut app, win, "usenet-reset");
+        assert!(update(&mut app, win, |v, cx| {
+            let asks = v.app().native_settings.controls.modal();
+            v.drop_setting_dialog(cx);
+            asks
+        }));
+        assert!(update(&mut app, win, |v, _| searches(v.app()) == Some(1)));
+        update(&mut app, win, |v, _| {
+            v.app().data.as_ref().unwrap().reset_usenet_counts()
         });
-        press(&mut app, win, "Diagnostics");
-        wait(
-            &mut app,
-            win,
-            |a| matches!(&a.page, Page::Setting(s) if s == "Usenet diagnostics"),
-        );
+        wait(&mut app, win, |a| searches(a).is_none());
+        update(&mut app, win, |v, cx| v.back_screen(cx));
+        wait(&mut app, win, |a| here(a, usenet::ALL));
+        press(&mut app, win, "usenet-last-startup");
+        wait(&mut app, win, |a| here(a, usenet::DIAGNOSTICS));
         draw(&mut app, win);
         app.capture_screenshot(win.into())
             .unwrap()
@@ -3941,49 +1195,34 @@ pub(super) mod fixture {
             .unwrap();
         app.simulate_window_scale_factor_change(win.into(), 1.0);
         wait(&mut app, win, |a| !a.loading && a.data.is_some());
-        // The parent Usenet route is opened on synthetic standalone storage; the
-        // sorting destination and every edit below use actual painted controls.
-        update(&mut app, win, |v, cx| v.open_setting("Usenet", cx));
-        wait(&mut app, win, |a| {
-            !a.loading && matches!(&a.page, Page::Setting(s) if s == "Usenet")
-        });
-        press(&mut app, win, "Sorting");
-        wait(&mut app, win, |a| {
-            !a.loading && matches!(&a.page, Page::Setting(s) if s == "Usenet sorting")
-        });
-        let read = |app: &mut HeadlessAppContext| {
-            update(app, win, |v, _| {
-                v.app().data.as_ref().unwrap().usenet_sorting().unwrap()
-            })
+        use nuvio_engines::usenet::ranking::{editing::starting_draft, profile::StreamRankingKey};
+        update(&mut app, win, |v, cx| v.open_setting(usenet::ALL, cx));
+        await_row(&mut app, win, "usenet-customize");
+        press(&mut app, win, "usenet-customize");
+        wait(
+            &mut app,
+            win,
+            |a| matches!(&a.page, Page::Setting(open) if open == usenet::SORTING),
+        );
+        let read = |a: &Desktop| a.data.as_ref().unwrap().usenet_profile_config().unwrap();
+        let initial = update(&mut app, win, |v, _| read(v.app()));
+        let order = |config: &nuvio_engines::usenet::model::UsenetSourceConfiguration| {
+            starting_draft(&config.ranking, config.sort).sort
         };
-        let initial = read(&mut app);
-        press(&mut app, win, "Move Size up");
-        press(&mut app, win, "1. Size");
-        assert_eq!(read(&mut app), initial);
-        press(&mut app, win, "Discard sorting changes");
-        assert_eq!(read(&mut app), initial);
-        draw(&mut app, win);
-        assert!(POSITIONS.with_borrow(|seen| seen.contains_key("1. Resolution")));
-        press(&mut app, win, "Move Size up");
-        press(&mut app, win, "1. Size");
-        press(&mut app, win, "Save sorting");
-        wait(&mut app, win, |a| {
-            !a.loading && a.notice.as_deref() == Some("Usenet sorting saved for this profile.")
-        });
-        let ranking = read(&mut app).ranking.profile().unwrap();
-        assert_eq!(
-            ranking.sort[0],
-            nuvio_engines::usenet::ranking::profile::StreamRankingSort::ascending(
-                nuvio_engines::usenet::ranking::profile::StreamRankingKey::Size
-            )
-        );
-        assert!(
-            crate::services::usenet::sorting_preview(&ranking)
-                .unwrap()
-                .results[0]
-                .title
-                .contains("1080p")
-        );
+        let before = order(&initial);
+        let at = before
+            .iter()
+            .position(|one| one.key == StreamRankingKey::Size)
+            .unwrap();
+        let up = format!("usenet-priority-up-{at}");
+        press(&mut app, win, &up);
+        assert_eq!(update(&mut app, win, |v, _| read(v.app())), initial);
+        press(&mut app, win, "Discard changes");
+        press(&mut app, win, &up);
+        press(&mut app, win, "Save");
+        wait(&mut app, win, |a| read(a) != initial);
+        let after = order(&update(&mut app, win, |v, _| read(v.app())));
+        assert_eq!((after[at - 1], after[at]), (before[at], before[at - 1]));
         press(&mut app, win, "Preview sorting");
         draw(&mut app, win);
         app.capture_screenshot(win.into())
@@ -3994,22 +1233,10 @@ pub(super) mod fixture {
 
     #[test]
     #[ignore = "run tools/verify-desktop.sh with native fonts and isolated storage"]
-    fn real_desktop_plugin_catalog_preview_is_explicit_and_never_fetches_code() {
-        use gpui::EntityInputHandler;
-        use std::{
-            io::{BufRead, BufReader, Write},
-            net::TcpListener,
-        };
+    fn real_desktop_plugins_are_installed_tested_and_switched_off() {
         let scratch = PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
-        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
-        socket.set_nonblocking(true).unwrap();
-        let port = socket.local_addr().unwrap().port();
-        let address = format!("http://127.0.0.1:{port}/fixture");
-        let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
-        let host = Host::Local(db.clone());
-        let scope = nuvio_core::plugins::stored_plugin_state_key(1);
-        let raw = r#"{"pluginsEnabled":false,"repositories":[],"scrapers":[],"opaque":{"keep":true}}"#;
-        db.set_setting(&scope, raw).unwrap();
+        let port = crate::services::plugins::fixture_repository();
+        let host = Host::Local(Arc::new(nuvio_storage::Database::open_in_memory().unwrap()));
         let mut app = HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
             Arc::new(crate::assets::Assets),
@@ -4025,223 +1252,29 @@ pub(super) mod fixture {
                 })
             })
             .unwrap();
-        app.simulate_window_scale_factor_change(win.into(), 1.);
-        wait(&mut app, win, |a| !a.loading && a.data.is_some());
-        update(&mut app, win, |v, cx| {
-            v.app().native_settings.plugin_preview.policy.literal_fixture_port = Some(port);
-            v.open_setting("Plugins", cx);
-        });
-        wait(&mut app, win, |a| {
-            !a.loading && a.native_settings.installed_plugins.is_some()
-        });
-        assert_eq!(
-            socket.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        press(&mut app, win, "Preview repository metadata");
-        let prepare = |app: &mut HeadlessAppContext| {
-            press(app, win, "Plugin repository URL");
-            app.update_window(win.into(), |v, w, cx| {
-                v.downcast::<Player>().ok().unwrap().update(cx, |v, cx| {
-                    assert_eq!(v.app().fields.focus, Some(Field::PluginRepository));
-                    v.replace_text_in_range(None, &address, w, cx);
-                });
-            })
-            .unwrap();
-            press(app, win, "Review repository URL");
-            draw(app, win);
-            assert!(POSITIONS.with_borrow(|seen| seen.contains_key("Fetch metadata")));
-        };
-        prepare(&mut app);
-        assert_eq!(
-            socket.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        press(&mut app, win, "Cancel preview");
-        assert_eq!(
-            socket.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        prepare(&mut app);
-        draw(&mut app, win);
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(scratch.join("plugin-catalog-consent-native.png"))
-            .unwrap();
-        let server = std::thread::spawn(move || {
-            let start = Instant::now();
-            let (mut conn, _) = loop {
-                match socket.accept() {
-                    Ok(ok) => break ok,
-                    Err(e)
-                        if e.kind() == std::io::ErrorKind::WouldBlock
-                            && start.elapsed() < Duration::from_secs(8) =>
-                    {
-                        std::thread::sleep(Duration::from_millis(5))
-                    }
-                    Err(e) => panic!("Plugin fixture accept: {e}"),
-                }
-            };
-            conn.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            let mut reader = BufReader::new(&conn);
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            assert_eq!(line.trim(), "GET /fixture/manifest.json HTTP/1.1");
-            loop {
-                line.clear();
-                assert!(reader.read_line(&mut line).unwrap() > 0);
-                if line.trim().is_empty() {
-                    break;
-                }
-            }
-            let body = r#"{"name":"Fixture catalog","version":"1.0","scrapers":[{"id":"demo","name":"Demo provider","version":"2.0","filename":"do-not-fetch.js","logo":"http://127.0.0.1:1/do-not-load.png"}]}"#;
-            write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-            socket
-        });
-        press(&mut app, win, "Fetch metadata");
-        wait(&mut app, win, |a| {
-            !a.loading && a.native_settings.plugin_preview.reviewed_for_test()
-        });
-        draw(&mut app, win);
-        assert!(POSITIONS.with_borrow(|seen| seen.contains_key("Preview another URL")));
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(scratch.join("plugin-catalog-preview-native.png"))
-            .unwrap();
-        let socket = server.join().unwrap();
-        assert_eq!(
-            socket.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        assert_eq!(db.get_setting(&scope).unwrap().as_deref(), Some(raw));
-    }
-
-    #[test]
-    #[ignore = "run tools/verify-desktop.sh with native fonts and isolated storage"]
-    fn real_desktop_plugins_inventory_and_fallback_revoke() {
-        let scratch = PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
-        let root = scratch.join("stored-plugin-ui");
-        let data = rt()
-            .block_on(Host::configured(&root, "", "").unwrap().select(1, ""))
-            .unwrap();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let repo = format!(
-            "http://{}/manifest.json?secret=private-fixture",
-            listener.local_addr().unwrap()
-        );
-        let installed = serde_json::json!({
-            "pluginsEnabled":true, "groupStreamsByRepository":true,
-            "repositories":[{"name":"Owner repository","manifestUrl":repo,"version":"1.0.0"}],
-            "scrapers":[{"id":"owner_provider","repositoryUrl":repo,"name":"Owner provider","version":"1.0.0",
-                "manifestEnabled":true,"enabled":true,"hasSettings":true,"supportedTypes":["movie","anime"],
-                "code":"inert legacy fixture is never evaluated","futureDetail":{"keep":true}}],
-            "futureField":{"keep":12}
-        });
-        let key = nuvio_core::plugins::stored_plugin_state_key(1);
-        data.db.set_setting(&key, &installed.to_string()).unwrap();
-
-        let mut app = HeadlessAppContext::with_platform(
-            gpui_platform::current_platform(true).text_system(),
-            Arc::new(crate::assets::Assets),
-            gpui_platform::current_headless_renderer,
-        );
-        app.update(|cx| crate::assets::load_fonts(cx));
-        let win = app
-            .open_window(size(px(1100.), px(860.)), move |w, cx| {
-                cx.new(|cx| {
-                    let mut v = Player::new(w, cx);
-                    v.start_host(move || Host::configured(&root, "", ""), cx);
-                    v
-                })
-            })
-            .unwrap();
         app.simulate_window_scale_factor_change(win.into(), 1.0);
         wait(&mut app, win, |a| !a.loading && a.data.is_some());
-        update(&mut app, win, |v, cx| v.section(Section::Settings, cx));
-        press(&mut app, win, "Services");
-        press(&mut app, win, "Integrations");
-        wait(&mut app, win, |a| !a.loading);
-        press(&mut app, win, "Plugins");
-        wait(&mut app, win, |a| {
-            !a.loading
-                && a.native_settings
-                    .installed_plugins
-                    .as_ref()
-                    .is_some_and(|p| p.repositories.len() == 1)
+        update(&mut app, win, |v, cx| v.open_setting(plugins::ROUTE, cx));
+        wait(&mut app, win, |a| a.native_settings.plugins.shown().is_some());
+        update(&mut app, win, |v, cx| {
+            *v.app().fields.get_mut(Field::PluginRepository) = format!("http://127.0.0.1:{port}");
+            cx.notify();
         });
+        press(&mut app, win, "Install Plugin Repository");
+        let shown = |a: &Desktop| {
+            let state = a.native_settings.plugins.shown()?;
+            state.scrapers.first().map(|one| one.enabled)
+        };
+        wait(&mut app, win, |a| shown(a) == Some(true));
+        press(&mut app, win, "Test Provider");
+        wait(&mut app, win, |a| a.native_settings.plugins.tested() == Some(1));
         draw(&mut app, win);
         app.capture_screenshot(win.into())
             .unwrap()
-            .save(scratch.join("plugins-inventory.png"))
+            .save(scratch.join("plugins-native.png"))
             .unwrap();
-        press(&mut app, win, "Turn off all fallback plugins");
-        press(&mut app, win, "Cancel");
-        assert!(data.installed_plugins().unwrap().fallback_enabled);
-        press(&mut app, win, "Owner provider");
-        press(&mut app, win, "Revoke permission");
-        wait(&mut app, win, |a| {
-            !a.loading
-                && a.native_settings
-                    .installed_plugins
-                    .as_ref()
-                    .is_some_and(|p| !p.repositories[0].providers[0].fallback_enabled)
-        });
-        let after: serde_json::Value =
-            serde_json::from_str(&data.db.get_setting(&key).unwrap().unwrap()).unwrap();
-        assert_eq!(after["scrapers"][0]["enabled"], false);
-        assert_eq!(after["scrapers"][0]["code"], installed["scrapers"][0]["code"]);
-        assert_eq!(
-            after["scrapers"][0]["futureDetail"],
-            installed["scrapers"][0]["futureDetail"]
-        );
-        assert_eq!(after["futureField"], installed["futureField"]);
-        assert!(data.installed_plugins().unwrap().fallback_enabled);
-        press(&mut app, win, "Turn off all fallback plugins");
-        press(&mut app, win, "Revoke permission");
-        wait(&mut app, win, |a| {
-            !a.loading
-                && a.native_settings
-                    .installed_plugins
-                    .as_ref()
-                    .is_some_and(|p| !p.fallback_enabled)
-        });
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        draw(&mut app, win);
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(scratch.join("plugins-permissions-revoked.png"))
-            .unwrap();
-        press(&mut app, win, "Remove Owner repository…");
-        draw(&mut app, win);
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(scratch.join("plugins-remove-confirmation.png"))
-            .unwrap();
-        press(&mut app, win, "Cancel");
-        assert_eq!(data.installed_plugins().unwrap().repositories.len(), 1);
-        press(&mut app, win, "Remove Owner repository…");
-        press(&mut app, win, "Remove repository");
-        wait(&mut app, win, |a| {
-            !a.loading
-                && a.native_settings
-                    .installed_plugins
-                    .as_ref()
-                    .is_some_and(|plugins| plugins.repositories.is_empty())
-        });
-        let value: serde_json::Value =
-            serde_json::from_str(&data.db.get_setting(&key).unwrap().unwrap()).unwrap();
-        assert_eq!(value["repositories"], serde_json::json!([]));
-        assert_eq!(value["scrapers"], serde_json::json!([]));
-        assert_eq!(value["pluginsEnabled"], false);
-        assert_eq!(value["futureField"], installed["futureField"]);
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
+        press(&mut app, win, "Demo provider");
+        wait(&mut app, win, |a| shown(a) == Some(false));
     }
 
     #[test]
@@ -4284,16 +1317,17 @@ pub(super) mod fixture {
             .save(scratch.join("settings-dutch-services.png"))
             .unwrap();
 
-        // The text enters through the native field and Enter opens the canonical route, not
-        // a second ad-hoc translated page ID.
+        // The text enters through the native field, and what it finds opens the canonical route,
+        // not a second ad-hoc translated page ID.
         press(&mut app, win, "Search settings");
         draw(&mut app, win);
         app.update_window(win.into(), |_, w, cx| {
-            for key in ["g", "e", "a", "v", "a", "n", "c", "e", "e", "r", "d", "enter"] {
+            for key in ["g", "e", "a", "v", "a", "n", "c", "e", "e", "r", "d"] {
                 w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
             }
         })
         .unwrap();
+        press(&mut app, win, "Geavanceerd");
         wait(&mut app, win, |a| {
             matches!(&a.page,Page::Setting(s) if s=="Advanced") && !a.loading
         });
@@ -4317,9 +1351,10 @@ pub(super) mod fixture {
         );
         press(&mut app, win, "Controller Input");
         wait(&mut app, win, |a| {
-            matches!(&a.page,Page::Setting(s) if s=="Gamepad") && !a.loading
+            matches!(&a.page,Page::Setting(s) if s=="Advanced") && !a.loading
         });
-        assert!(!update(&mut app, win, |v, _| v
+        // It only leads there: the gamepad works until it is turned off.
+        assert!(update(&mut app, win, |v, _| v
             .app()
             .data
             .as_ref()
@@ -4408,26 +1443,26 @@ pub(super) mod fixture {
         press(&mut app, win, "Look");
         press(&mut app, win, "Layout");
         press(&mut app, win, "Streams");
-        wait(&mut app, win, |a| {
-            !a.loading && a.native_settings.stream_appearance.is_some()
-        });
-        press(&mut app, win, "File-size badges");
-        wait(&mut app, win, |a| {
-            !a.loading && a.native_settings.stream_appearance.is_some_and(|p| !p.sizes)
-        });
-        press(&mut app, win, "Badge position");
-        wait(&mut app, win, |a| {
-            !a.loading
-                && a.native_settings
-                    .stream_appearance
-                    .is_some_and(|p| p.placement == StreamBadgePlacement::Top)
-        });
-        press(&mut app, win, "Addon logo");
-        wait(&mut app, win, |a| {
-            !a.loading && a.native_settings.stream_appearance.is_some_and(|p| p.logos)
-        });
-        let saved = data.stream_appearance().unwrap();
-        assert!(!saved.sizes && saved.logos && saved.placement == StreamBadgePlacement::Top);
+        let look = |app: &mut HeadlessAppContext, sizes, placement, logos| {
+            press(app, win, "Size badges");
+            press(app, win, "Badge position");
+            press(
+                app,
+                win,
+                if placement == StreamBadgePlacement::Top {
+                    "Top"
+                } else {
+                    "Bottom"
+                },
+            );
+            press(app, win, "Addon logo");
+            wait(app, win, |_| {
+                let saved = data.stream_appearance();
+                saved.sizes == sizes && saved.placement == placement && saved.logos == logos
+            });
+        };
+        wait(&mut app, win, |a| a.setting_values().is_some());
+        look(&mut app, false, StreamBadgePlacement::Top, true);
         draw(&mut app, win);
         app.capture_screenshot(win.into())
             .unwrap()
@@ -4453,11 +1488,12 @@ pub(super) mod fixture {
             ..Default::default()
         };
         let open_streams = |v: &mut Player, _: &mut Context<Player>| {
+            v.app().native_settings.stream_appearance = Some(data.stream_appearance());
             v.app().navigate(
                 Page::Streams {
                     meta: meta.clone(),
                     video: meta.id.clone(),
-                    rows: vec![stream.clone()],
+                    rows: vec![stream.clone().into()],
                 },
                 true,
             );
@@ -4469,18 +1505,8 @@ pub(super) mod fixture {
             .save(scratch.join("stream-results-customized.png"))
             .unwrap();
         update(&mut app, win, |v, cx| v.open_setting("Streams", cx));
-        wait(&mut app, win, |a| {
-            !a.loading && a.native_settings.stream_appearance.is_some()
-        });
-        press(&mut app, win, "Reset stream display");
-        wait(&mut app, win, |a| {
-            !a.loading
-                && a.native_settings
-                    .stream_appearance
-                    .is_some_and(|p| p.sizes && !p.logos && p.placement == StreamBadgePlacement::Bottom)
-        });
-        let defaults = data.stream_appearance().unwrap();
-        assert!(defaults.sizes && !defaults.logos && defaults.placement == StreamBadgePlacement::Bottom);
+        wait(&mut app, win, |a| a.setting_values().is_some());
+        look(&mut app, true, StreamBadgePlacement::Bottom, false);
         update(&mut app, win, open_streams);
         draw(&mut app, win);
         let reset = app.capture_screenshot(win.into()).unwrap();
@@ -4493,33 +1519,9 @@ pub(super) mod fixture {
 
     #[test]
     #[ignore = "run tools/verify-desktop.sh with Vulkan/real fonts"]
-    fn real_desktop_tracking_shows_selected_offline_snapshot() {
+    fn real_desktop_tracking_page_offers_the_three_services() {
         let scratch = PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
-        let root = scratch.join("tracking-cache-ui");
-        let fixture = rt()
-            .block_on(Host::configured(&root, "", "").unwrap().select(1, ""))
-            .unwrap();
-        let write = |key, value| {
-            fixture
-                .db
-                .set_setting(&nuvio_storage::profile_setting_key(key, fixture.profile), value)
-                .unwrap()
-        };
-        write(
-            "trakt_settings",
-            r#"{"watchProgressSource":"NUVIO_SYNC","librarySourceMode":"TRAKT"}"#,
-        );
-        write(
-            "trakt_auth_state",
-            r#"{"accessToken":"fake","refreshToken":"fake"}"#,
-        );
-        let tab = nuvio_trackers::trakt_library::watchlist_tab();
-        let bucket = tab.key.clone();
-        let payload = serde_json::json!({"listTabs":[tab],"entriesByList":{(bucket):[{
-            "id": "tt1234567", "type": "movie", "name": "Private Trakt Fixture"
-        }]}});
-        write("trakt_library", &payload.to_string());
-
+        let root = scratch.join("tracking-ui");
         let mut app = HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
             Arc::new(crate::assets::Assets),
@@ -4537,26 +1539,12 @@ pub(super) mod fixture {
             .unwrap();
         app.simulate_window_scale_factor_change(win.into(), 1.0);
         wait(&mut app, win, |a| !a.loading && a.data.is_some());
-        // Tracking caches are not loaded by startup.
-        assert!(update(&mut app, win, |v, _| v
-            .app()
-            .native_settings
-            .offline_tracking
-            .is_none()));
         update(&mut app, win, |v, cx| v.open_setting("Tracking", cx));
-        wait(&mut app, win, |a| a.native_settings.offline_tracking.is_some());
-        update(&mut app, win, |v, _| {
-            let cache = v.app().native_settings.offline_tracking.as_ref().unwrap();
-            assert!(cache.progress.is_none());
-            assert_eq!(
-                cache.library.as_ref().unwrap().rows[0].name,
-                "Private Trakt Fixture"
-            );
-        });
+        wait(&mut app, win, |a| a.native_settings.trackers.loaded());
         draw(&mut app, win);
         app.capture_screenshot(win.into())
             .unwrap()
-            .save(scratch.join("tracking-cache.png"))
+            .save(scratch.join("tracking.png"))
             .unwrap();
     }
     #[test]
@@ -4586,7 +1574,7 @@ pub(super) mod fixture {
             win
         };
         let open_edit = |app: &mut HeadlessAppContext, win| {
-            press(app, win, "Edit profile");
+            press(app, win, "Edit Profile");
             wait(app, win, |a| matches!(a.page, Page::EditProfile(_)) && !a.loading);
         };
         let enter = |app: &mut HeadlessAppContext, win: WindowHandle<Player>, keys: &[&'static str]| {
@@ -4672,44 +1660,21 @@ pub(super) mod fixture {
             .unwrap();
         app.simulate_window_scale_factor_change(win.into(), 1.);
         wait(&mut app, win, |a| !a.loading && a.data.is_some());
+        // Only the active window tells its fields about the focus.
+        app.update_window(win.into(), |_, w, _| w.activate_window())
+            .unwrap();
         update(&mut app, win, |v, cx| v.section(Section::Settings, cx));
         draw(&mut app, win);
         POSITIONS.with_borrow(|seen| {
             assert!(seen["category:Look"].right() < seen["Search settings"].left());
         });
 
-        super::super::language::ARABIC_BUTTON.set(None);
-        update(&mut app, win, |v, cx| v.open_setting("App language", cx));
-        draw(&mut app, win);
-        let point = super::super::language::ARABIC_BUTTON
-            .get()
-            .expect("Arabic option was painted");
-        assert!(point.0 > 0. && point.0 < 1100. && point.1 > 0. && point.1 < 860.);
-        let position = gpui::point(px(point.0), px(point.1));
-        app.update_window(win.into(), |_, w, cx| {
-            w.simulate_mouse_move(position, cx);
-            w.draw(cx).clear(cx);
-            w.dispatch_event(
-                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                    button: gpui::MouseButton::Left,
-                    position,
-                    click_count: 1,
-                    modifiers: Default::default(),
-                    first_mouse: false,
-                }),
-                cx,
-            );
-            w.dispatch_event(
-                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                    button: gpui::MouseButton::Left,
-                    position,
-                    click_count: 1,
-                    modifiers: Default::default(),
-                }),
-                cx,
-            );
-        })
-        .unwrap();
+        update(&mut app, win, |v, cx| v.open_setting("Appearance", cx));
+        press(&mut app, win, "App Language");
+        let arabic = update(&mut app, win, |_, cx| {
+            crate::locale::resource(cx, "lang_arabic", "").to_owned()
+        });
+        press(&mut app, win, &arabic);
         wait(&mut app, win, |a| {
             !a.loading && nuvio_storage::app_language::load(&preferences).as_deref() == Some("ar")
         });
@@ -4741,6 +1706,8 @@ pub(super) mod fixture {
             w.dispatch_keystroke(gpui::Keystroke::parse("left").unwrap(), cx);
         })
         .unwrap();
+        // The field hears that it has the focus with the next frame.
+        draw(&mut app, win);
         assert!(
             app.update_window(win.into(), |entity, w, cx| {
                 entity.downcast::<Player>().ok().unwrap().update(cx, |v, _| {
@@ -5013,7 +1980,7 @@ pub(super) mod fixture {
         };
         let data = rt().block_on(host.select(1, "")).unwrap();
         let sibling = crate::services::library::test_profile_data(db.clone(), 2).unwrap();
-        data.set_native_playback(PlaybackSetting::Subtitle("en")).unwrap();
+        data.set(crate::services::settings::SUBTITLE, "en");
         let mut app = HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
             Arc::new(crate::assets::Assets),
@@ -5039,9 +2006,7 @@ pub(super) mod fixture {
         };
         let settings = open(&mut app);
         update(&mut app, settings, |v, cx| v.open_setting("Subtitles", cx));
-        wait(&mut app, settings, |a| {
-            !a.loading && a.native_settings.playback.is_some()
-        });
+        wait(&mut app, settings, |a| a.setting_values().is_some());
         let caption = update(&mut app, settings, |_, cx| {
             crate::locale::tr(
                 cx,
@@ -5051,26 +2016,13 @@ pub(super) mod fixture {
             .to_owned()
         });
         press(&mut app, settings, &caption);
-        wait(&mut app, settings, |a| {
-            !a.loading
-                && a.native_settings
-                    .playback
-                    .as_ref()
-                    .is_some_and(|p| p.subtitle_show_preferred)
-        });
-        assert!(
-            rt().block_on(load().select(1, ""))
-                .unwrap()
-                .native_playback_settings()
-                .unwrap()
-                .subtitle_show_preferred
-        );
-        assert!(
-            !sibling
-                .native_playback_settings()
-                .unwrap()
-                .subtitle_show_preferred
-        );
+        let saved = rt().block_on(load().select(1, "")).unwrap();
+        let shows = |data: &Data| {
+            let saved = data.preference(crate::services::settings::SUBTITLE_SHOW_PREFERRED);
+            saved.unwrap().as_deref() == Some("true")
+        };
+        wait(&mut app, settings, |_| shows(&saved));
+        assert!(!shows(&sibling));
 
         let player = open(&mut app);
         update(&mut app, player, |v, cx| v.open(clip.to_str().unwrap(), cx));
@@ -5138,7 +2090,7 @@ pub(super) mod fixture {
         show(&mut app);
         let keys = labels(&mut app);
         let language = |name| ("Languages".to_owned(), name);
-        assert!(keys.contains_key(&language("Off".to_owned())));
+        assert!(keys.contains_key(&language("None".to_owned())));
         assert!(keys.contains_key(&language("English".to_owned())));
         assert!(keys.contains_key(&language("Unknown".to_owned())));
         assert!(
@@ -5159,8 +2111,8 @@ pub(super) mod fixture {
                 .iter()
                 .any(|r| r.selected && r.label.contains("Unknown fixture"))
         });
-        show(&mut app);
-        tap(&mut app, "Languages", "Off");
+        // The panel stays open after a choice.
+        tap(&mut app, "Languages", "None");
         until(&mut app, |v| {
             v.output.playback.subtitle_tracks.iter().all(|r| !r.selected)
         });
@@ -5364,7 +2316,7 @@ pub(super) mod fixture {
                         && a.native_settings
                             .home
                             .as_ref()
-                            .is_some_and(|p| p.3.len() == count)
+                            .is_some_and(|p| p.2.len() == count)
                 });
             };
             picker(&mut app, win);
@@ -5413,7 +2365,7 @@ pub(super) mod fixture {
                         && a.native_settings
                             .home
                             .as_ref()
-                            .is_some_and(|p| p.3.len() == count)
+                            .is_some_and(|p| p.2.len() == count)
                 });
             }
             selected(&["second", "third"]);
@@ -5462,6 +2414,9 @@ pub(super) mod fixture {
             win
         };
         let wide = open(&mut app, 1100., 860.);
+        // Only the active window tells its fields about the focus.
+        app.update_window(wide.into(), |_, w, _| w.activate_window())
+            .unwrap();
         let key = |app: &mut HeadlessAppContext, win: WindowHandle<Player>, key: &'static str| {
             draw(app, win);
             app.update_window(win.into(), |_, w, cx| {
@@ -5490,6 +2445,8 @@ pub(super) mod fixture {
         assert!(update(&mut app, wide, |v, _| v.app().native_settings.category
             == Category::Watch));
         key(&mut app, wide, "right");
+        // The field hears that it has the focus with the next frame.
+        draw(&mut app, wide);
         assert!(update(&mut app, wide, |v, _| v.app().fields.focus
             == Some(Field::SettingsSearch)));
         press(&mut app, wide, "Watch");
@@ -5594,9 +2551,6 @@ pub(super) mod fixture {
         img.save(scratch.join("settings-root-full.png")).unwrap();
         press(&mut app, win, "Watch");
         press(&mut app, win, "Playback");
-        wait(&mut app, win, |a| {
-            !a.loading && a.native_settings.playback.is_some()
-        });
         draw(&mut app, win);
         let titles = update(&mut app, win, |_, cx| {
             [
@@ -5618,28 +2572,19 @@ pub(super) mod fixture {
                     .windows(2)
                     .all(|pair| seen[pair[0]].top() < seen[pair[1]].top())
             );
-            assert!(!seen.contains_key("Use installed external players"));
         });
         app.capture_screenshot(win.into())
             .unwrap()
             .save(scratch.join("settings-playback-root-native.png"))
             .unwrap();
         press(&mut app, win, "Video");
-        wait(&mut app, win, |a| {
-            !a.loading && a.native_settings.playback.is_some()
-        });
+        wait(&mut app, win, |a| a.setting_values().is_some());
         press(&mut app, win, "Decoder Priority");
-        press(&mut app, win, "Software only");
+        press(&mut app, win, "Prefer app decoders (FFmpeg)");
         wait(&mut app, win, |a| {
-            a.native_settings
-                .playback
-                .as_ref()
-                .is_some_and(|p| p.decoder_priority == DecoderPriority::Software)
+            assert!(!a.native_settings.controls.modal(), "a choice closes its dialog");
+            data.native_playback_settings().unwrap().decoder_priority == DecoderPriority::Software
         });
-        assert_eq!(
-            data.native_playback_settings().unwrap().decoder_priority,
-            DecoderPriority::Software
-        );
         draw(&mut app, win);
         app.capture_screenshot(win.into())
             .unwrap()
@@ -5731,11 +2676,12 @@ pub(super) mod fixture {
         press(&mut app, win, "Search settings");
         draw(&mut app, win);
         app.update_window(win.into(), |_, w, cx| {
-            for key in ["a", "u", "d", "i", "o", "enter"] {
+            for key in ["a", "u", "d", "i", "o"] {
                 w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
             }
         })
         .unwrap();
+        press(&mut app, win, "Audio");
         wait(&mut app, win, |a| {
             matches!(&a.page,Page::Setting(s) if s=="Audio") && !a.loading
         });
@@ -5759,7 +2705,7 @@ pub(super) mod fixture {
             win,
             |a| matches!(&a.page,Page::Setting(s) if s=="Detail Page"),
         );
-        press(&mut app, win, "Overall ratings");
+        press(&mut app, win, "Overall Ratings");
         wait(&mut app, win, |a| {
             !a.loading
                 && a.data
@@ -5811,11 +2757,12 @@ pub(super) mod fixture {
             nuvio_core::theme::AppTheme::Ocean
         );
         press(&mut app, win, "Custom theme");
-        wait(
-            &mut app,
-            win,
-            |a| matches!(&a.page,Page::Setting(page) if page=="Custom color"),
-        );
+        draw(&mut app, win);
+        assert!(update(&mut app, win, |v, _| v
+            .app()
+            .native_settings
+            .controls
+            .modal()));
         press(&mut app, win, "Hex color");
         draw(&mut app, win);
         app.update_window(win.into(), |_, w, cx| {
@@ -5832,7 +2779,8 @@ pub(super) mod fixture {
         assert_eq!(
             service::ThemeProfile::load(&data.db, data.profile)
                 .unwrap()
-                .custom_color(),
+                .custom
+                .second,
             0x123abc
         );
         // Keep the compact capture in the same default palette as the packaged reference.

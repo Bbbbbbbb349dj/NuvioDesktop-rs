@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{Duration, NaiveDate};
-use nuvio_core::library::LibraryItem;
+use nuvio_core::library::{LibraryItem, TrackingListStatus};
 use nuvio_core::meta::{MetaDetails, MetaVideo};
 use nuvio_core::release_date::{
     LocalZone, SystemZone, parse_episode_release_epoch_ms_in, parse_episode_release_local_date_in,
@@ -704,10 +704,14 @@ fn simkl_status(item: &LibraryItem) -> Option<SimklListStatus> {
         .find_map(|key| status_definition_for_key(key).map(|definition| definition.status))
 }
 
+/// `isPausedOrDropped`: a Simkl list, or the Nuvio library status (upstream PR #3061).
 fn is_paused_or_dropped(item: &LibraryItem) -> bool {
     matches!(
         simkl_status(item),
         Some(SimklListStatus::Dropped | SimklListStatus::OnHold)
+    ) || matches!(
+        item.status,
+        Some(TrackingListStatus::Dropped | TrackingListStatus::OnHold)
     )
 }
 
@@ -1651,6 +1655,32 @@ mod tests {
             .map(|t| t.content_id.as_str())
             .collect::<Vec<_>>(),
             vec!["latest", "watched", "new", "old"]
+        );
+        // `nuvioLibraryPausedAndDroppedSeriesAreLeftOut` (upstream PR #3061).
+        let with_status = |id: &str, saved: i64, status| LibraryItem {
+            status: Some(status),
+            ..lib(id, saved, None)
+        };
+        assert_eq!(
+            calendar_targets(
+                &[
+                    with_status("hold", now - day, TrackingListStatus::OnHold),
+                    with_status("dropped", now - 2 * day, TrackingListStatus::Dropped),
+                    with_status("watching", now - 3 * day, TrackingListStatus::Watching),
+                    with_status("plan", now - 4 * day, TrackingListStatus::PlanToWatch),
+                ],
+                &[progress("dropped", now - day)],
+                now,
+                |_| false,
+                &[],
+                &HashMap::new(),
+                &HashSet::new(),
+                CALENDAR_MAX_TARGETS
+            )
+            .iter()
+            .map(|t| t.content_id.as_str())
+            .collect::<Vec<_>>(),
+            vec!["watching", "plan"]
         );
         assert_eq!(
             calendar_targets(

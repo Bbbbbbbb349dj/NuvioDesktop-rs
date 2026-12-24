@@ -1,5 +1,10 @@
 # Playback error: before the first frame
 
+The message now says why (`desktop/failed_source.rs`, `mpv_errors.rs`): what the host answered, or what libmpv
+made of the file, in the interface's language and without any address. Before that the source is asked for
+again, see GPA-104 in the [parity audit](../audits/2026-12-22-parity.md). The images below are of the generic
+message, which is still the one of a player that could not start.
+
 These are matched release 0.1.44-beta Chromium and native offscreen GPUI images, with no decoded frame behind the error. The native view and release used the same generic message, viewport, 1× scale and fonts. The title, message and button’s painted bounds were measured independently; neither image was resized.
 
 | Size | Reference | Native | Worst edge error | Pixels differing by >16 in a channel |

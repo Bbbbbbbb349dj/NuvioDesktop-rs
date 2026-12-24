@@ -145,8 +145,8 @@ fn real_desktop_local_cc_auto_sync() {
         w.draw(cx).clear(cx);
     })
     .unwrap();
-    // At 1024x576, the local action sits directly above the manual-delay row.
-    click(&mut app, win, 96., 390.);
+    // The button sits below the style controls of a column that scrolls.
+    action(&mut app, win, |v, cx| v.pick_local_sync(cx));
     wait(
         &mut app,
         win,
@@ -163,13 +163,13 @@ fn real_desktop_local_cc_auto_sync() {
     );
     shot(&mut app, win, &scratch, "local-cc-aligned");
     action(&mut app, win, |v, _| v.local_sync.fixture_pick = Some(invalid));
-    click(&mut app, win, 96., 390.);
+    action(&mut app, win, |v, cx| v.pick_local_sync(cx));
     wait(
         &mut app,
         win,
         "invalid SRT leaves active track and manual offset alone",
         |v| {
-            v.local_sync.message == Some("The selected file is not a supported UTF-8 SRT.")
+            v.local_sync.message == Some("The selected file is not a supported SRT.")
                 && v.output
                     .playback
                     .subtitle_tracks
@@ -178,6 +178,29 @@ fn real_desktop_local_cc_auto_sync() {
                 && v.output.subtitle_delay_ms == 100
         },
     );
+    // With a profile only an add-on's subtitle has its lines read, as in the release. A player
+    // without one reads those of the aligned file.
+    let win = app
+        .open_window(size(px(1024.), px(576.)), |w, cx| cx.new(|cx| Player::new(w, cx)))
+        .unwrap();
+    app.simulate_window_scale_factor_change(win.into(), 1.);
+    action(&mut app, win, |v, cx| v.open(clip.to_str().unwrap(), cx));
+    wait(&mut app, win, "the same MP4 without a profile", |v| {
+        v.output.frame.is_some() && v.output.playback.subtitle_tracks.iter().any(|t| !t.external)
+    });
+    app.update_window(win.into(), |_, w, cx| {
+        w.dispatch_keystroke(gpui::Keystroke::parse("s").unwrap(), cx);
+        w.draw(cx).clear(cx);
+    })
+    .unwrap();
+    action(&mut app, win, |v, cx| {
+        v.local_sync.fixture_pick = Some(late.clone());
+        v.pick_local_sync(cx)
+    });
+    wait(&mut app, win, "the aligned SRT without a profile", |v| {
+        let mut tracks = v.output.playback.subtitle_tracks.iter();
+        tracks.any(|t| t.external && t.selected && t.label.contains("Aligned local SRT"))
+    });
     // Pause at a deterministic audible marker and select the nearest caption line.
     let marker = starts[0] as i64 + 1_300;
     action(&mut app, win, |v, _| {
@@ -189,8 +212,10 @@ fn real_desktop_local_cc_auto_sync() {
     });
     app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
         .unwrap();
-    let at = crate::hud::cue_button_center(0);
-    click(&mut app, win, f32::from(at.x), f32::from(at.y));
+    // The buttons sit below the style controls of a column that scrolls.
+    action(&mut app, win, |v, _| {
+        v.send(crate::player::Command::CaptureSubtitleCue)
+    });
     wait(&mut app, win, "nearest external caption cues appear", |v| {
         v.output.subtitle_cue_capture.as_ref().is_some_and(|c| {
             c.cues
@@ -205,8 +230,9 @@ fn real_desktop_local_cc_auto_sync() {
     assert!(expected > 100 && expected <= 1_500);
     shot(&mut app, win, &scratch, "local-cc-manual-cue-capture");
     // Selecting a line requests the same absolute delay as the release's cue action.
-    let at = crate::hud::cue_button_center(1);
-    click(&mut app, win, f32::from(at.x), f32::from(at.y));
+    action(&mut app, win, |v, _| {
+        v.send(crate::player::Command::ApplySubtitleCue(captured, 0))
+    });
     wait(&mut app, win, "real libmpv delay, still paused", |v| {
         v.output.subtitle_delay_ms == expected
             && v.output.subtitle_cue_capture.is_none()

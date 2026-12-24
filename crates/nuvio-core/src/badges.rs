@@ -542,29 +542,115 @@ pub fn with_badges(mut stream: StreamItem, badges: &[StreamBadge]) -> StreamItem
     stream
 }
 
+/// One rule set and its filters, compiled at most once (`StreamBadgePresentation.cachedRules` /
+/// `cachedFilters`). Compiling a large badge pack takes most of a second with this regex engine
+/// (each pattern becomes an automaton; the JVM's `Regex` only parses it), so it is never done per
+/// stream, and [`CompiledBadgeRules::prepare`] does it off the caller's thread.
+pub struct CompiledBadgeRules {
+    rules: StreamBadgeRules,
+    filters: std::sync::OnceLock<std::sync::Arc<Vec<CompiledStreamBadgeFilter>>>,
+    preparing: std::sync::atomic::AtomicBool,
+}
+
+impl CompiledBadgeRules {
+    fn new(rules: StreamBadgeRules) -> Self {
+        Self {
+            rules,
+            filters: std::sync::OnceLock::new(),
+            preparing: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    pub fn rules(&self) -> &StreamBadgeRules {
+        &self.rules
+    }
+
+    /// The compiled filters, compiled here on first use. A caller that arrives while another
+    /// thread compiles them waits for that one instead of compiling again.
+    pub fn filters(&self) -> std::sync::Arc<Vec<CompiledStreamBadgeFilter>> {
+        std::sync::Arc::clone(
+            self.filters
+                .get_or_init(|| std::sync::Arc::new(compile(&self.rules))),
+        )
+    }
+
+    /// The compiled filters, if they are ready.
+    pub fn ready(&self) -> Option<std::sync::Arc<Vec<CompiledStreamBadgeFilter>>> {
+        self.filters.get().cloned()
+    }
+
+    /// Compiles the filters on a thread of their own, once, so the caller goes on at once.
+    pub fn prepare(self: &std::sync::Arc<Self>) {
+        if !self.rules.has_import()
+            || self.filters.get().is_some()
+            || self.preparing.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let compiled = std::sync::Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("nuvio-badge-rules".into())
+            .spawn(move || {
+                compiled.filters();
+            });
+        if spawned.is_err() {
+            self.preparing.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+/// `StreamBadgePresentation.compiledFilters`: the rule set compiled last. Every addon group, the
+/// player's panels and each title opened later present with the same rules, so equal rules share
+/// one compilation until they change (`adoptIfEqual`).
+#[derive(Default)]
+pub struct CompiledBadgeRulesCache {
+    current: std::sync::Mutex<Option<std::sync::Arc<CompiledBadgeRules>>>,
+}
+
+impl CompiledBadgeRulesCache {
+    pub fn get(&self, rules: &StreamBadgeRules) -> std::sync::Arc<CompiledBadgeRules> {
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(held) = current.as_ref()
+            && held.rules == *rules
+        {
+            return std::sync::Arc::clone(held);
+        }
+        let fresh = std::sync::Arc::new(CompiledBadgeRules::new(rules.clone()));
+        *current = Some(std::sync::Arc::clone(&fresh));
+        fresh
+    }
+}
+
+/// The app-wide [`CompiledBadgeRulesCache`] (upstream's `StreamBadgePresentation` object).
+pub fn compiled_rules(rules: &StreamBadgeRules) -> std::sync::Arc<CompiledBadgeRules> {
+    static CACHE: std::sync::OnceLock<CompiledBadgeRulesCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(CompiledBadgeRulesCache::default).get(rules)
+}
+
 /// In-memory matched-badge cache keyed by `match_key`, reset when rules change (`MATCHED_CACHE_LIMIT` 1024).
 pub struct StreamBadgeCache {
-    rules: StreamBadgeRules,
-    filters: Vec<CompiledStreamBadgeFilter>,
+    compiled: std::sync::Arc<CompiledBadgeRules>,
     matched: std::collections::HashMap<String, Vec<StreamBadge>>,
     order: std::collections::VecDeque<String>,
 }
 
 impl StreamBadgeCache {
+    /// Compiles nothing: the rules are compiled once, on the first match ([`compiled_rules`]).
     pub fn new(rules: StreamBadgeRules) -> Self {
-        let filters = compile(&rules);
+        Self::with_compiled(compiled_rules(&rules))
+    }
+
+    fn with_compiled(compiled: std::sync::Arc<CompiledBadgeRules>) -> Self {
         Self {
-            rules,
-            filters,
+            compiled,
             matched: std::collections::HashMap::new(),
             order: std::collections::VecDeque::new(),
         }
     }
 
     pub fn ensure_rules(&mut self, rules: &StreamBadgeRules) {
-        if &self.rules != rules {
-            self.rules = rules.clone();
-            self.filters = compile(rules);
+        if self.compiled.rules() != rules {
+            self.compiled = compiled_rules(rules);
             self.matched.clear();
             self.order.clear();
         }
@@ -597,7 +683,7 @@ impl StreamBadgeCache {
         if let Some(cached) = self.cached(&key) {
             return cached;
         }
-        let badges = matched_badges(stream, &self.filters);
+        let badges = matched_badges(stream, &self.compiled.filters());
         if let Some(index) = self.order.iter().position(|item| item == &key) {
             self.order.remove(index);
         }
@@ -612,9 +698,15 @@ impl StreamBadgeCache {
     }
 }
 
+/// `\s+`, compiled once: it runs for every stream and every candidate.
+fn whitespace_regex() -> &'static Regex {
+    static WHITESPACE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    WHITESPACE.get_or_init(|| Regex::new(r"\s+").expect("static regex"))
+}
+
 /// `badgeMatchCandidates`: every text field a rule may match, plus their concatenation.
 pub fn badge_match_candidates(stream: &StreamItem) -> Vec<String> {
-    let whitespace = Regex::new(r"\s+").expect("static regex");
+    let whitespace = whitespace_regex();
     let mut candidates: Vec<String> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for value in candidate_sources(stream).into_iter().flatten() {
@@ -661,7 +753,7 @@ pub fn matched_badges_from_candidates_with_cancel(
     if filters.is_empty() || candidates.is_empty() {
         return Vec::new();
     }
-    let whitespace = Regex::new(r"\s+").expect("static regex");
+    let whitespace = whitespace_regex();
     let normalized: Vec<String> = candidates
         .iter()
         .map(|candidate| whitespace.replace_all(candidate, " ").into_owned())
@@ -695,7 +787,7 @@ pub fn matched_player_badges(
     if filters.is_empty() {
         return Vec::new();
     }
-    let whitespace = Regex::new(r"\s+").expect("static regex");
+    let whitespace = whitespace_regex();
     let playback = playback_candidate.map(|value| whitespace.replace_all(value, " ").into_owned());
     let meta: Vec<String> = meta_candidates
         .iter()
@@ -766,12 +858,15 @@ pub type BadgesMatchedCallback =
 const BATCH_SIZE: usize = 8;
 
 struct DeferredInner {
-    rules: StreamBadgeRules,
+    compiled: std::sync::Arc<CompiledBadgeRules>,
     matcher: BadgeMatcherFn,
     on_matched: BadgesMatchedCallback,
     cache: std::sync::Mutex<StreamBadgeCache>,
     state: std::sync::Mutex<DeferredState>,
     cv: std::sync::Condvar,
+    /// How long `present` waited for the rules to compile, in microseconds, since the last
+    /// [`DeferredStreamBadges::take_compile_wait`].
+    compile_wait_us: std::sync::atomic::AtomicU64,
 }
 
 struct DeferredState {
@@ -783,7 +878,9 @@ struct DeferredState {
 }
 
 /// Port of `DeferredStreamBadges`: one queue + worker per load; cached badges are applied
-/// immediately, misses are queued in arrival order and matched in batches of 8 concurrently.
+/// immediately, misses are queued in arrival order and matched in batches of 8 concurrently, so
+/// a large badge pack never holds a group back. The rules are compiled once
+/// ([`compiled_rules`]), on a thread of their own while the search starts.
 pub struct DeferredStreamBadges {
     inner: std::sync::Arc<DeferredInner>,
 }
@@ -802,19 +899,23 @@ impl DeferredStreamBadges {
         matcher: Option<BadgeMatcherFn>,
         on_matched: BadgesMatchedCallback,
     ) -> Self {
-        let rules_for_matcher = rules.clone();
-        let filters = compile(&rules_for_matcher);
-        let matcher = matcher.unwrap_or_else(move || {
+        // Upstream's constructor compiles nothing either; the first `present` would. Here the
+        // compilation starts now, off this thread, so it is mostly done when the first group
+        // arrives and never delays the search (TST-30).
+        let compiled = compiled_rules(&rules);
+        compiled.prepare();
+        let matcher = matcher.unwrap_or_else(|| {
+            let compiled = std::sync::Arc::clone(&compiled);
             std::sync::Arc::new(
                 move |stream: &StreamItem, _rules: &StreamBadgeRules, cancel: &dyn Fn() -> bool| {
-                    matched_badges_with_cancel(stream, &filters, cancel)
+                    matched_badges_with_cancel(stream, &compiled.filters(), cancel)
                 },
             )
         });
-        let cache = StreamBadgeCache::new(rules.clone());
+        let cache = StreamBadgeCache::with_compiled(std::sync::Arc::clone(&compiled));
         Self {
             inner: std::sync::Arc::new(DeferredInner {
-                rules,
+                compiled,
                 matcher,
                 on_matched,
                 cache: std::sync::Mutex::new(cache),
@@ -826,8 +927,19 @@ impl DeferredStreamBadges {
                     generation: 0,
                 }),
                 cv: std::sync::Condvar::new(),
+                compile_wait_us: std::sync::atomic::AtomicU64::new(0),
             }),
         }
+    }
+
+    /// How long `present` waited for the badge rules to compile since the last call: only a
+    /// stream matched before it is shown (`match_now`) waits, and only while the rules compile.
+    pub fn take_compile_wait(&self) -> std::time::Duration {
+        std::time::Duration::from_micros(
+            self.inner
+                .compile_wait_us
+                .swap(0, std::sync::atomic::Ordering::SeqCst),
+        )
     }
 
     pub fn cached_badges(&self, key: &str) -> Option<Vec<StreamBadge>> {
@@ -836,8 +948,14 @@ impl DeferredStreamBadges {
     }
 
     /// Returns the stream with badges already known (cache or `match_now`) and queues misses.
+    /// It never compiles the rules for a queued stream: the port compiled the whole badge pack
+    /// for every stream here, about 0.8 s each on a tester's PC with a large pack, which held
+    /// each addon group back for seconds to minutes (TST-30). Upstream's `hasFilters` reads the
+    /// filters compiled once. Until they are ready, whether any is valid is not known yet, so
+    /// the stream is queued and the worker finds out.
     pub fn present<F: Fn(&StreamItem) -> bool>(&self, stream: StreamItem, match_now: F) -> StreamItem {
-        if !self.inner.rules.has_import() || compile(&self.inner.rules).is_empty() {
+        let compiled = &self.inner.compiled;
+        if !compiled.rules().has_import() || compiled.ready().is_some_and(|filters| filters.is_empty()) {
             return stream;
         }
         let key = match_key(&stream);
@@ -846,8 +964,20 @@ impl DeferredStreamBadges {
             return with_badges(stream, &badges);
         }
         if match_now(&stream) {
+            // These badges are part of what is shown (debrid formatting), so upstream matches
+            // them before the group is shown; that waits for the rules only while they compile.
+            let compiling = compiled.ready().is_none().then(std::time::Instant::now);
+            if compiling.is_some() && compiled.filters().is_empty() {
+                return stream;
+            }
+            if let Some(started) = compiling {
+                let waited = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+                self.inner
+                    .compile_wait_us
+                    .fetch_add(waited, std::sync::atomic::Ordering::SeqCst);
+            }
             let cancel = || false;
-            let badges = (self.inner.matcher)(&stream, &self.inner.rules, &cancel);
+            let badges = (self.inner.matcher)(&stream, compiled.rules(), &cancel);
             let mut cache = self.inner.cache.lock().unwrap_or_else(|e| e.into_inner());
             cache.insert(key, badges.clone());
             return with_badges(stream, &badges);
@@ -960,7 +1090,7 @@ impl DeferredStreamBadges {
                                         };
                                         let badges = match cached {
                                             Some(badges) => badges,
-                                            None => (inner.matcher)(&stream, &inner.rules, cancel),
+                                            None => (inner.matcher)(&stream, inner.compiled.rules(), cancel),
                                         };
                                         let badges = if cancel() { Vec::new() } else { badges };
                                         (key, stream, badges)
@@ -1344,6 +1474,145 @@ mod tests {
             url: Some(url.into()),
             ..stream(name, None)
         }
+    }
+
+    /// A badge pack like a large imported one (TST-30): `count` different filters over
+    /// resolution, HDR, codec, audio, source and language tags, every fourth one a list of
+    /// release-group style tokens. This regex engine takes a while to compile it.
+    fn large_badge_pack(source: &str, count: usize) -> StreamBadgeRules {
+        const TAGS: [&str; 12] = [
+            r"(?i)(?<![a-z0-9])(?:2160p|4k|uhd)(?![a-z0-9])",
+            r"(?i)\b(?:hdr10\+|hdr10plus)\b",
+            r"(?i)\b(?:dv|dovi|dolby[ ._-]?vision)\b",
+            r"(?i)\b(?:x265|h[ ._]?265|hevc)\b",
+            r"(?i)\batmos\b",
+            r"(?i)\bdts[ ._-]?(?:hd[ ._-]?)?(?:ma|x)\b",
+            r"(?i)\b(?:ddp?|e-?ac-?3)[ ._-]?(?:5[ ._]1|7[ ._]1)\b",
+            r"(?i)\bremux\b",
+            r"(?i)\b(?:blu[ ._-]?ray|bd[ ._-]?rip)\b",
+            r"(?i)\bweb[ ._-]?(?:dl|rip)\b",
+            r"(?i)\b(?:español|français|deutsch|italiano)\b",
+            r"(?i)\b(?:multi|dual[ ._-]?audio)\b",
+        ];
+        let filters = (0..count)
+            .map(|index| {
+                let pattern = if index % 4 == 3 {
+                    let tokens: Vec<String> = (0..24).map(|token| format!("GRP{index}X{token}")).collect();
+                    format!(r"(?i)(?<=[-.\[ ])(?:{})(?=[\].\s]|$)", tokens.join("|"))
+                } else {
+                    format!("{}(?:{index})?", TAGS[index % TAGS.len()])
+                };
+                StreamBadgeFilter {
+                    id: format!("f{index}"),
+                    name: format!("TAG{index}"),
+                    pattern,
+                    ..StreamBadgeFilter::default()
+                }
+            })
+            .collect();
+        StreamBadgeRules {
+            imports: vec![StreamBadgeImport {
+                source_url: format!("https://badges.invalid/{source}.json"),
+                filters,
+                groups: Vec::new(),
+                is_active: true,
+            }],
+        }
+    }
+
+    fn wait_within(limit: std::time::Duration, mut done: impl FnMut() -> bool) {
+        let started = std::time::Instant::now();
+        while !done() {
+            assert!(started.elapsed() < limit, "condition not met within {limit:?}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// `StreamBadgePresentation.compiledFilters` / `adoptIfEqual`: equal rules share one
+    /// compilation, made on first use; other rules replace it.
+    #[test]
+    fn equal_rules_share_one_compilation_until_they_change() {
+        let cache = CompiledBadgeRulesCache::default();
+        let rules = single_filter_rules("SHARED", r"(?i)web-dl");
+        let first = cache.get(&rules);
+        let again = cache.get(&rules.clone());
+        assert!(std::sync::Arc::ptr_eq(&first, &again));
+        assert!(
+            first.ready().is_none(),
+            "nothing is compiled until a match needs it"
+        );
+        let filters = first.filters();
+        assert_eq!(filters.len(), 1);
+        assert!(std::sync::Arc::ptr_eq(&filters, &again.filters()));
+        assert!(first.ready().is_some());
+        let other = cache.get(&single_filter_rules("OTHER", r"(?i)remux"));
+        assert!(!std::sync::Arc::ptr_eq(&first, &other));
+        // Only the rules used last are held, as upstream holds one `cachedRules`.
+        assert!(!std::sync::Arc::ptr_eq(&first, &cache.get(&rules)));
+    }
+
+    /// TST-30: `present` compiled the whole pack for every stream (and `new` twice), so with a
+    /// large pack each stream of a group cost a full compilation before the group was shown.
+    /// Now the streams go out at once and get their badges after.
+    #[test]
+    fn a_large_badge_pack_never_holds_back_the_streams_it_presents() {
+        let rules = large_badge_pack("tst30-present", 24);
+        let compiling = std::time::Instant::now();
+        assert_eq!(compile(&rules).len(), 24);
+        let one_compilation = compiling.elapsed();
+
+        let matched = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+        let matched_cb = matched.clone();
+        let started = std::time::Instant::now();
+        let handle = DeferredStreamBadges::new(
+            rules,
+            None,
+            std::sync::Arc::new(move |found| matched_cb.lock().unwrap().extend(found.keys().cloned())),
+        );
+        let shown: Vec<StreamItem> = (0..20)
+            .map(|index| {
+                handle.present(
+                    deferred_stream(
+                        &format!("Movie.2026.2160p.WEB-DL.REMUX.Atmos-GRP{index}"),
+                        &format!("https://example.test/{index}.mkv"),
+                    ),
+                    |_| false,
+                )
+            })
+            .collect();
+        let presenting = started.elapsed();
+        assert!(
+            presenting < one_compilation / 4,
+            "presenting 20 streams took {presenting:?}; one compilation takes {one_compilation:?}"
+        );
+        assert!(shown.iter().all(|stream| stream.badges.is_empty()));
+        // The badges follow once the rules are compiled, off the presenting thread.
+        wait_within(std::time::Duration::from_secs(60), || {
+            matched.lock().unwrap().len() == 20
+        });
+    }
+
+    /// A stream whose badges are part of what is shown (`match_now`) is matched before it is
+    /// shown, as upstream does; it waits only while the rules compile, and says how long.
+    #[test]
+    fn a_stream_matched_before_it_is_shown_waits_only_for_the_first_compilation() {
+        let handle = DeferredStreamBadges::new(
+            large_badge_pack("tst30-match-now", 12),
+            None,
+            std::sync::Arc::new(|_| {}),
+        );
+        let first = handle.present(
+            deferred_stream("Movie.2026.2160p.REMUX-GRP", "https://example.test/now1.mkv"),
+            |_| true,
+        );
+        assert!(!first.badges.is_empty());
+        let _ = handle.take_compile_wait();
+        let second = handle.present(
+            deferred_stream("Movie.2026.1080p.WEB-DL-GRP", "https://example.test/now2.mkv"),
+            |_| true,
+        );
+        assert!(!second.badges.is_empty());
+        assert_eq!(handle.take_compile_wait(), std::time::Duration::ZERO);
     }
 
     #[test]

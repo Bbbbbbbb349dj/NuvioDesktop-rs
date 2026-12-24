@@ -78,6 +78,11 @@ impl Render for Fixture {
                                     accent: rgb(0x99a9e3),
                                     muted: rgb(0xc3c5cd),
                                 },
+                                status::Parts {
+                                    text: &|size, line| div().text_size(px(size)).line_height(px(line)),
+                                    light: &|| div().size_full().bg(rgb(0x343434)).into_any_element(),
+                                    sweep: &|words| div().child(words).into_any_element(),
+                                },
                                 |_, fallback| SharedString::from(fallback),
                             ))
                             .child(
@@ -255,7 +260,7 @@ fn row_witness_and_filter_offer_fail_closed() {
         provider: "A",
         opaque_id: 1,
     };
-    let witness = status::RowWitness::new(0, old);
+    let witness = status::RowWitness::new(0, old.into());
     let cloned = witness.clone();
     assert_eq!(cloned.index(), 0);
     let rows = [
@@ -267,7 +272,8 @@ fn row_witness_and_filter_offer_fail_closed() {
             provider: "A",
             opaque_id: 2,
         },
-    ];
+    ]
+    .map(std::sync::Arc::new);
     assert!(std::ptr::eq(
         witness.current(&rows, false, Some(0), true).unwrap(),
         &rows[0]

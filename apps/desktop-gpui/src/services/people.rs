@@ -13,7 +13,7 @@ use nuvio_metadata::tmdb::{
 };
 use nuvio_net::{HttpClient, NetConfig};
 use nuvio_storage::profile_setting_key;
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 const REQUEST_TIME: Duration = Duration::from_secs(8);
 const ENRICH_TIME: Duration = Duration::from_secs(5);
@@ -24,6 +24,11 @@ impl MetadataClient {
     pub(super) fn new() -> Result<Self> {
         let http = HttpClient::new(NetConfig::default()).map_err(err)?;
         Ok(Self(Arc::new(TmdbMetadataService::new(TmdbService::new(http)))))
+    }
+
+    /// TMDB itself, for its lists.
+    pub(super) fn tmdb(&self) -> &TmdbService {
+        self.0.ids()
     }
 
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
@@ -39,16 +44,7 @@ impl MetadataClient {
     }
 }
 
-/// Display-safe settings. Never hand a stored key to the renderer or include it in Debug output.
-#[derive(Clone, Debug)]
-pub(crate) struct MetadataPreferences {
-    pub enabled: bool,
-    pub has_personal_key: bool,
-    pub has_bundled_key: bool,
-    pub language: String,
-}
-
-fn bundled_key() -> &'static str {
+pub(super) fn bundled_key() -> &'static str {
     option_env!("TMDB_API_KEY").unwrap_or_default().trim()
 }
 
@@ -65,7 +61,7 @@ fn supports_metadata(kind: &str) -> bool {
 }
 
 impl Data {
-    fn tmdb_settings(&self) -> Result<TmdbSettings> {
+    pub(super) fn tmdb_settings(&self) -> Result<TmdbSettings> {
         // Check the scoped profile handle before metadata can be returned from memory caches.
         self.db
             .get_setting(&profile_setting_key("tmdb_enabled", self.profile))
@@ -93,60 +89,64 @@ impl Data {
         Ok(settings)
     }
 
-    pub(super) fn check_collection_metadata_permission(&self) -> Result<()> {
-        self.authorized_metadata().map(|_| ())
+    /// A `tmdb:` title is found by its id with the key alone, also while details come from elsewhere
+    /// (`meta_open_id`, `tryFetchTmdbFallbackMeta`).
+    fn title_metadata(&self) -> Option<TmdbSettings> {
+        let settings = self.tmdb_settings().ok()?;
+        valid_api_key(settings.effective_api_key(bundled_key())).then_some(settings)
     }
 
-    pub(super) async fn tmdb_collection_page(
-        &self,
-        source: &nuvio_core::collections::CollectionSource,
-        page: u32,
-    ) -> Result<nuvio_core::collections::CollectionSourcePage> {
-        use nuvio_metadata::tmdb::collection_source::TmdbCollectionSourceResolver;
-        if !source.is_tmdb() || !(1..=10).contains(&page) || source.tmdb_id.is_some_and(|id| id <= 0) {
-            return Err("Invalid TMDB collection source or page.".into());
-        }
-        let settings = self.authorized_metadata()?;
+    /// The key and the language TMDB's lists are read with. They need the key only: the release
+    /// shows them also while its details come from elsewhere.
+    pub(super) fn tmdb_lists(&self) -> Result<(String, String)> {
+        let settings = self.tmdb_settings()?;
         let key = settings.effective_api_key(bundled_key());
+        if !valid_api_key(key) {
+            return Err("Add a TMDB API key in Settings to use this feature.".into());
+        }
         let language = nuvio_metadata::tmdb::settings::normalize_tmdb_language(Some(&settings.language));
-        let resolver = TmdbCollectionSourceResolver {
-            service: self.metadata.0.ids(),
-            api_key: key,
-            language: &language,
+        Ok((key.to_owned(), language))
+    }
+
+    /// `rememberDetailBackdrop`: the wide pictures of these titles in the language of the profile's
+    /// metadata, for cards that have nothing else written on them.
+    pub(crate) async fn backdrops(&self, titles: Vec<(String, String)>) -> HashMap<String, String> {
+        use futures::StreamExt;
+        let Some(settings) = self.title_metadata() else {
+            return HashMap::new();
         };
-        let response = tokio::time::timeout(REQUEST_TIME, resolver.resolve(source, page))
+        let artwork = settings.enabled && settings.use_artwork;
+        let titles = titles
+            .into_iter()
+            .filter(|(id, _)| artwork || id.starts_with("tmdb:"));
+        let found = futures::stream::iter(titles).map(|(id, kind)| {
+            let settings = &settings;
+            async move {
+                let key = settings.effective_api_key(bundled_key());
+                let service = &self.metadata.0;
+                let url = service
+                    .fetch_localized_backdrop(key, &id, &kind, &settings.language)
+                    .await?;
+                Some((id, url))
+            }
+        });
+        found
+            .buffer_unordered(4)
+            .filter_map(|found| async { found })
+            .collect()
             .await
-            .map_err(|_| "TMDB did not respond in time.")?
-            .map_err(|_| "TMDB did not provide titles for this collection source.")?;
-        if self.authorized_metadata()? != settings {
-            return Err("TMDB settings changed. Reopen this folder to try again.".into());
-        }
-        Ok(response)
     }
 
-    pub(crate) fn metadata_preferences(&self) -> Result<MetadataPreferences> {
-        let current = self.tmdb_settings()?;
-        Ok(MetadataPreferences {
-            enabled: current.enabled,
-            has_personal_key: !current.api_key.is_empty(),
-            has_bundled_key: !bundled_key().is_empty(),
-            language: current.language,
-        })
+    /// `tmdb_settings_get`.
+    pub(crate) fn metadata_preferences(&self) -> Result<TmdbSettings> {
+        self.tmdb_settings()
     }
 
-    pub(crate) fn change_metadata_preferences(
-        &self,
-        patch: TmdbSettingsPatch,
-    ) -> Result<MetadataPreferences> {
+    /// `tmdb_settings_update`. A key TMDB cannot have is kept as it was written, and not sent.
+    pub(crate) fn change_metadata_preferences(&self, patch: TmdbSettingsPatch) -> Result<TmdbSettings> {
         let current = self.tmdb_settings()?;
-        if patch
-            .api_key
-            .as_ref()
-            .is_some_and(|k| !k.is_empty() && !valid_api_key(k))
-        {
-            return Err("Enter a TMDB API key using letters, numbers, dots, underscores or dashes.".into());
-        }
         let writes = patch.writes(&current);
+        let new_key = writes.api_key_changed;
         for (key, value) in writes.writes {
             let scoped = profile_setting_key(key, self.profile);
             if key == API_KEY_KEY && value.is_empty() {
@@ -155,6 +155,9 @@ impl Data {
             } else {
                 self.db.set_setting(&scoped, &value).map_err(err)?;
             }
+        }
+        if new_key {
+            self.tracking().forget_row_details();
         }
         self.metadata_preferences()
     }
@@ -244,7 +247,7 @@ impl Data {
         let Some(id_number) = tmdb_numeric_id(id).filter(|n| *n > 0) else {
             return id.into();
         };
-        let Ok(settings) = self.authorized_metadata() else {
+        let Some(settings) = self.title_metadata() else {
             return id.into();
         };
         tokio::time::timeout(
@@ -259,6 +262,21 @@ impl Data {
         .flatten()
         .filter(|v| v.len() > 2 && v.starts_with("tt") && v[2..].chars().all(|c| c.is_ascii_digit()))
         .unwrap_or_else(|| id.into())
+    }
+
+    /// The TMDB id a plugin provider is asked for, and the key it may use (`ensureTmdbId`).
+    pub(super) async fn plugin_title_id(&self, content: &str, kind: &str) -> (String, String) {
+        let content = content.trim();
+        let key = self
+            .tmdb_settings()
+            .map(|settings| settings.effective_api_key(bundled_key()).to_owned())
+            .unwrap_or_default();
+        let found = if content.is_empty() {
+            None
+        } else {
+            self.metadata.0.ids().ensure_tmdb_id(&key, content, kind, None).await
+        };
+        (found.unwrap_or_else(|| content.to_owned()), key)
     }
 
     pub(super) async fn enrich_metadata(&self, meta: MetaDetails, id: &str) -> MetaDetails {
@@ -287,7 +305,7 @@ impl Data {
             return None;
         }
         tmdb_numeric_id(id).filter(|n| *n > 0)?;
-        let settings = self.authorized_metadata().ok()?;
+        let settings = self.title_metadata()?;
         tokio::time::timeout(
             ENRICH_TIME,
             self.metadata.0.fetch_standalone_meta(

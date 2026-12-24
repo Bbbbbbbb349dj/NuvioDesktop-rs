@@ -3,41 +3,59 @@ use super::{
     view::{button, col, row},
     *,
 };
-use gpui::{
-    Animation, AnimationExt, Div, FontWeight, MouseButton, ObjectFit, Role, div, linear_color_stop,
-    linear_gradient, px, rgb, rgba,
-};
+use crate::services::addon_manifests::Installed;
+use gpui::{Div, FontWeight, MouseButton, Role, div, linear_color_stop, linear_gradient, px, rgb, rgba};
 use nuvio_core::home_catalog::HomeCatalogSettings;
 use std::collections::HashSet;
+mod feed;
+mod hero;
+mod hero_meta;
+pub(super) use hero_meta::capitalized;
+mod pager;
+mod progress;
+pub(super) use hero::{banner_height, hero, persistent_background, round_button, shows_hero_slot};
+
+#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+pub(super) use hero::hero_background_color;
+
 #[derive(Default)]
 pub(super) struct Home {
-    pub(super) trailer_preview: TrailerPreview,
+    pub(super) trailer_preview: trailer::TrailerPreview,
     pub(super) detail_trailer: Option<super::detail_trailer::Modal>,
     pub(super) continue_rows: services::continue_watching::Rows,
+    progress: progress::Progress,
     pub(super) continue_resume: Option<super::continue_watching::Resume>,
-    pub(super) continue_actions: Option<super::continue_watching::Actions>,
-    pub(super) continue_hold: Option<super::continue_watching::Hold>,
-
     pub(super) settings: HomeCatalogSettings,
     catalog_order: Vec<String>,
     pub(super) shelves: Vec<super::home_index::Shelf>,
     placeholder_since: std::cell::Cell<Option<Instant>>,
+    pub(super) skeleton_since: std::cell::Cell<Option<Instant>>,
     metadata_fade: std::cell::RefCell<super::hero_fade::HeroFade>,
     pub(super) slides: Vec<MetaPreview>,
-    index: usize,
-    last_move: Option<Instant>,
-    drag: Option<(f32, f32)>,
+    pager: pager::Pager,
+    rotation: u64,
+    hero_details: hero_meta::Details,
+    /// The last color the featured title gave the page.
+    swatch: std::cell::Cell<Option<u32>>,
+    /// The window is the one in use, and how tall the banner in it is.
+    in_front: std::cell::Cell<bool>,
+    tall: std::cell::Cell<f32>,
     pub(super) scroll: gpui::ScrollHandle,
+    pub(super) rows: super::near::Rows,
+    /// Where the page was last drawn, and when it moved there.
+    moved: std::cell::Cell<(f32, Option<Instant>)>,
+    pub(super) stretch: super::stretch::Stretch,
     pub(super) shelf_scroll: super::home_scroll::HomeScroll,
-    generation: u64,
-    shelf_positions: Vec<usize>,
-    hero_rails: Vec<(usize, Arc<Rail>)>,
+    pub(super) feed: feed::Feed,
+    hero_rails: Vec<Arc<Rail>>,
     pub(super) trailers: bool,
-    trailer_pending: Option<String>,
-    trailer_link_lookup: Option<tokio::task::AbortHandle>,
-    failed_providers: usize,
+    /// The sound of the trailers behind the featured titles, and of those behind the page of a
+    /// title, stays as it was last chosen.
+    pub(super) trailer_sound: bool,
+    pub(super) page_sound: bool,
     pub(super) complete: bool,
     has_catalog_sources: bool,
+    installed: Installed,
     setup_failed: bool,
 }
 impl Home {
@@ -48,22 +66,40 @@ impl Home {
 
     pub(super) fn cancel_trailers(&mut self) {
         self.detail_trailer = None;
-        self.continue_actions = None;
-        self.continue_hold = None;
         self.trailer_preview.cancel();
-        self.cancel_trailer_link();
     }
-    fn cancel_trailer_link(&mut self) {
-        self.trailer_pending = None;
-        if let Some(task) = self.trailer_link_lookup.take() {
-            task.abort();
-        }
+    /// Something of the page is still on its way.
+    pub(super) fn is_loading(&self) -> bool {
+        self.feed.loading || self.awaits_addons()
+    }
+    /// The addons are the only sources, and none has said yet what it has.
+    pub(super) fn awaits_addons(&self) -> bool {
+        self.complete && !self.has_catalog_sources && self.installed == Installed::Reading
+    }
+    fn fail_setup(&mut self) {
+        self.setup_failed = true;
+        self.feed.loading = false;
+    }
+    pub(super) fn featured(&self) -> Option<&MetaPreview> {
+        self.slides.get(self.pager.index(self.slides.len()))
+    }
+    pub(super) fn after_featured(&self) -> Option<&MetaPreview> {
+        let next = self.pager.index(self.slides.len()) + 1;
+        self.slides.get(next % self.slides.len().max(1))
+    }
+    /// How far the page is from its top, while the banner is at rest in the window in use.
+    pub(super) fn rests(&self) -> f32 {
+        let still = self.in_front.get() && self.pager.settled(Instant::now());
+        if still { self.scrolled() } else { f32::INFINITY }
+    }
+    /// How far the page is from its top.
+    fn scrolled(&self) -> f32 {
+        (-f32::from(self.scroll.offset().y)).max(0.)
     }
 }
 impl Drop for Home {
     fn drop(&mut self) {
         self.shelf_scroll.reset();
-        self.cancel_trailer_link()
     }
 }
 
@@ -78,291 +114,10 @@ fn update_shelves(a: &mut Desktop) {
     );
 }
 
-const PREVIEW_DELAY: Duration = Duration::from_millis(800);
-const PREVIEW_MAX: Duration = Duration::from_secs(90);
 static PREVIEW_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-fn preview_epoch() -> u64 {
+pub(super) fn preview_epoch() -> u64 {
     PREVIEW_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-pub(super) struct TrailerPreview {
-    key: Option<String>,
-    epoch: u64,
-    request: Option<tokio::task::AbortHandle>,
-    listener: Option<gpui::Task<()>>,
-    commands: Option<crate::player::Connection>,
-    pub(super) file: Option<tempfile::NamedTempFile>,
-    pub(super) frame: Option<Arc<gpui::RenderImage>>,
-    pub(super) muted: bool,
-    pub(super) paused: bool,
-    #[cfg(test)]
-    pub(super) playback: Option<Arc<nuvio_core::PlayerPlaybackSnapshot>>,
-}
-impl Default for TrailerPreview {
-    fn default() -> Self {
-        Self {
-            key: None,
-            epoch: 0,
-            request: None,
-            listener: None,
-            commands: None,
-            file: None,
-            frame: None,
-            muted: true,
-            paused: true,
-            #[cfg(test)]
-            playback: None,
-        }
-    }
-}
-impl TrailerPreview {
-    pub(super) fn cancel(&mut self) {
-        self.epoch = preview_epoch();
-        self.key = None;
-        if let Some(request) = self.request.take() {
-            request.abort();
-        }
-        self.listener = None;
-        self.commands = None;
-        self.file = None;
-        #[cfg(test)]
-        {
-            self.playback = None;
-        }
-    }
-    fn drop_frame(&mut self, cx: &mut Context<Player>) {
-        if let Some(frame) = self.frame.take() {
-            cx.drop_image(frame, None);
-        }
-    }
-}
-impl Drop for TrailerPreview {
-    fn drop(&mut self) {
-        if let Some(request) = self.request.take() {
-            request.abort();
-        }
-    }
-}
-
-impl Player {
-    pub(crate) fn end_home_preview(&mut self, cx: &mut Context<Self>) {
-        if let Some(a) = self.desktop.as_mut() {
-            a.home.detail_trailer = None;
-            if a.home.trailer_preview.key.is_some() {
-                a.home.trailer_preview.cancel();
-            }
-            a.home.trailer_preview.drop_frame(cx);
-        }
-    }
-
-    pub(super) fn sync_home_preview(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(a) = self.desktop.as_ref() else { return };
-        if let Some(modal) = &a.home.detail_trailer {
-            if !window.is_window_active() || self.commands.is_some() || !modal.matches(&a.page) {
-                self.end_home_preview(cx);
-            }
-            return;
-        }
-        let viewport = window.viewport_size();
-        let height = dimensions(viewport.width.into(), viewport.height.into()).0;
-        let active = window.is_window_active()
-            && self.commands.is_none()
-            && matches!(a.page, Page::Section(Section::Home))
-            && a.home.trailers
-            && a.home.settings.hero_enabled
-            && a.home.drag.is_none()
-            && f32::from(a.home.scroll.offset().y) > -height * 0.35;
-        let choice = active.then(|| a.home.slides.get(a.home.index)).flatten();
-        let Some((item, data)) = choice.zip(a.data.as_ref()) else {
-            self.end_home_preview(cx);
-            return;
-        };
-        let key = item.stable_key();
-        if a.home.trailer_preview.key.as_deref() == Some(key.as_str()) {
-            return;
-        }
-        let item = item.clone();
-        let data = data.clone();
-        self.end_home_preview(cx);
-        self.request_trailer(key, item, data, None, cx);
-    }
-
-    pub(super) fn request_trailer(
-        &mut self,
-        key: String,
-        item: MetaPreview,
-        data: services::Data,
-        selected: Option<nuvio_core::meta::MetaTrailer>,
-        cx: &mut Context<Self>,
-    ) {
-        let detail = selected.is_some();
-        let preview = &mut self.app().home.trailer_preview;
-        preview.muted = true;
-        preview.paused = true;
-        preview.key = Some(key);
-        preview.epoch = preview_epoch();
-        let epoch = preview.epoch;
-        let request = rt().spawn(async move {
-            if !detail {
-                tokio::time::sleep(PREVIEW_DELAY).await;
-            }
-            tokio::time::timeout(Duration::from_secs(9), async {
-                match selected.as_ref() {
-                    Some(selected) => data.direct_trailer(&item, Some(selected)).await,
-                    None => data.home_preview(&item).await,
-                }
-            })
-            .await
-            .ok()?
-            .ok()?
-        });
-        preview.request = Some(request.abort_handle());
-        cx.spawn(async move |entity, cx| {
-            let file = request.await.ok().flatten();
-            let _ = entity.update(cx, |v, cx| {
-                if v.commands.is_some() {
-                    return;
-                }
-                let Some(a) = v.desktop.as_mut().filter(|a| active_preview(a, epoch)) else {
-                    return;
-                };
-                a.home.trailer_preview.request = None;
-                if let Some(file) = file {
-                    v.start_home_preview(epoch, file, cx);
-                } else if let Some(modal) = a.home.detail_trailer.as_mut() {
-                    modal.unavailable = true;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn start_home_preview(&mut self, epoch: u64, file: tempfile::NamedTempFile, cx: &mut Context<Self>) {
-        use crate::player::{Command, open_config};
-        let Some(source) = file.path().to_str() else {
-            self.preview_open_failed(cx);
-            return;
-        };
-        let Ok((commands, mut output)) = open_config(nuvio_core::PlayerInitConfig {
-            source_url: source.to_owned(),
-            play_when_ready: false,
-            decoder_priority: nuvio_core::DecoderPriority::Software,
-            ..Default::default()
-        }) else {
-            self.preview_open_failed(cx);
-            return;
-        };
-        // Always start paused. The decoder sees volume before its first resume command.
-        let preview = &mut self.app().home.trailer_preview;
-        let volume = if preview.muted { 0. } else { 35. };
-        if commands.try_send(Command::Volume(volume)).is_err() {
-            self.preview_open_failed(cx);
-            return;
-        }
-        if let Some(viewport) = crate::presentation::Viewport::new([640., 360.], 1., false) {
-            commands.set_viewport(viewport);
-        }
-        preview.commands = Some(commands);
-        preview.file = Some(file);
-        let started = Instant::now();
-        preview.listener = Some(cx.spawn(async move |entity, cx| {
-            let mut resumed = false;
-            while output.changed().await.is_ok() {
-                let latest = output.borrow_and_update().clone();
-                let more = entity
-                    .update(cx, |v, cx| {
-                        if v.commands.is_some() {
-                            return false;
-                        }
-                        let Some(a) = v.desktop.as_mut().filter(|a| active_preview(a, epoch)) else {
-                            return false;
-                        };
-                        let preview = &mut a.home.trailer_preview;
-                        preview.paused = latest.playback.paused;
-                        #[cfg(test)]
-                        {
-                            preview.playback = Some(latest.playback.clone());
-                        }
-                        if latest.error.is_some() || latest.playback.ended || started.elapsed() > PREVIEW_MAX
-                        {
-                            if let Some(modal) = a.home.detail_trailer.as_mut() {
-                                modal.unavailable = latest.error.is_some();
-                                modal.ended = !modal.unavailable;
-                            }
-                            preview.commands = None;
-                            preview.file = None;
-                            preview.drop_frame(cx);
-                            cx.notify();
-                            return false;
-                        }
-                        if !resumed && latest.playback.duration_ms > 0 && !latest.playback.loading {
-                            resumed = preview
-                                .commands
-                                .as_ref()
-                                .is_some_and(|c| c.try_send(Command::SetPaused(false)).is_ok());
-                        }
-                        if let Some(frame) = latest.frame
-                            && preview.frame.as_ref().is_none_or(|old| old.id != frame.id)
-                        {
-                            preview.drop_frame(cx);
-                            preview.frame = Some(frame);
-                            cx.notify();
-                        }
-                        true
-                    })
-                    .unwrap_or(false);
-                if !more {
-                    break;
-                }
-            }
-        }));
-    }
-
-    fn preview_open_failed(&mut self, cx: &mut Context<Self>) {
-        if let Some(modal) = self.app().home.detail_trailer.as_mut() {
-            modal.unavailable = true;
-            cx.notify();
-        }
-    }
-
-    pub(super) fn pause_detail_trailer(&mut self, paused: bool, cx: &mut Context<Self>) {
-        let preview = &mut self.app().home.trailer_preview;
-        if let Some(commands) = &preview.commands
-            && commands
-                .try_send(crate::player::Command::SetPaused(paused))
-                .is_ok()
-        {
-            preview.paused = paused;
-            cx.notify();
-        }
-    }
-
-    pub(super) fn toggle_preview_audio(&mut self, cx: &mut Context<Self>) {
-        let preview = &mut self.app().home.trailer_preview;
-        if let Some(commands) = &preview.commands
-            && commands
-                .try_send(crate::player::Command::Volume(if preview.muted {
-                    35.
-                } else {
-                    0.
-                }))
-                .is_ok()
-        {
-            preview.muted = !preview.muted;
-            cx.notify();
-        }
-    }
-}
-
-fn active_preview(a: &Desktop, epoch: u64) -> bool {
-    a.home.trailer_preview.epoch == epoch
-        && (matches!(a.page, Page::Section(Section::Home))
-            || a.home
-                .detail_trailer
-                .as_ref()
-                .is_some_and(|modal| modal.matches(&a.page)))
 }
 
 // Kotlin Random(seed), used for the upstream deterministic catalog presentation order only.
@@ -404,13 +159,13 @@ impl Shuffle {
         }
     }
 }
-fn slides(rails: &[(usize, Arc<Rail>)], settings: &HomeCatalogSettings) -> Vec<MetaPreview> {
+fn slides(rails: &[Arc<Rail>], settings: &HomeCatalogSettings) -> Vec<MetaPreview> {
     if !settings.hero_enabled {
         return vec![];
     }
     let mut keys: Vec<_> = rails
         .iter()
-        .map(|(_, r)| format!("{}|", services::settings::catalog_key(&r.catalog)))
+        .map(|r| format!("{}|", services::settings::catalog_key(&r.catalog)))
         .collect();
     keys.sort();
     let hash = keys
@@ -421,7 +176,7 @@ fn slides(rails: &[(usize, Arc<Rail>)], settings: &HomeCatalogSettings) -> Vec<M
     let mut seen = HashSet::new();
     let mut items: Vec<_> = rails
         .iter()
-        .flat_map(|(_, r)| &r.items)
+        .flat_map(|r| &r.items)
         .filter(|m| seen.insert(m.stable_key()))
         .collect();
     for i in (1..items.len()).rev() {
@@ -429,6 +184,45 @@ fn slides(rails: &[(usize, Arc<Rail>)], settings: &HomeCatalogSettings) -> Vec<M
         items.swap(i, swap)
     }
     items.into_iter().take(8).cloned().collect()
+}
+impl Desktop {
+    /// What the rows on screen call the title with this id.
+    pub(super) fn title_on_home(&self, id: &str) -> String {
+        let opened = match &self.page {
+            Page::Catalog(rail) => Some(rail),
+            _ => None,
+        };
+        let mut items = self.rails.iter().chain(opened).flat_map(|rail| &rail.items);
+        items
+            .find(|item| item.id == id)
+            .map_or(String::new(), |item| item.name.clone())
+    }
+}
+
+/// `sectionTitle`: the title the profile gave the row, a server's own, or the catalog's name with
+/// what it holds.
+pub(super) fn row_title(rail: &Rail, settings: &HomeCatalogSettings, cx: &gpui::App) -> String {
+    services::home::custom_title(rail, settings)
+        .unwrap_or_else(|| catalog_name(&rail.catalog, settings.show_catalog_type, cx))
+}
+/// What a catalog is called, with its type when `typed`.
+pub(super) fn catalog_name(catalog: &services::Catalog, typed: bool, cx: &gpui::App) -> String {
+    use crate::locale::tr;
+    let entry = &catalog.entry;
+    if let Some(server) = services::media_servers::home::resumed(catalog) {
+        return format!("{server} · {}", tr(cx, "servers_resume_row", "Continue watching"));
+    }
+    let name = match entry.name.trim() {
+        "" => catalog.manifest.name.trim(),
+        name => name,
+    };
+    let server = services::media_servers::home::connection(catalog).is_some();
+    if server || !typed || entry.kind.is_empty() {
+        return name.into();
+    }
+    let kind = catalog::kind_label(&entry.kind, cx);
+    let args = [name, &kind].map(crate::locale_format::Arg::Text);
+    crate::locale_format::text(cx, "home_catalog_default_title", "%1$s - %2$s", &args)
 }
 pub(super) fn padding(width: f32) -> f32 {
     if width >= 1440. {
@@ -441,15 +235,85 @@ pub(super) fn padding(width: f32) -> f32 {
         16.
     }
 }
-fn dimensions(width: f32, height: f32) -> (f32, f32, f32) {
-    let u = ((width / height.max(1.) - 2.0) / (32. / 9. - 2.0)).clamp(0., 1.);
-    let h = (width * 0.56).clamp(460., 640.);
-    let p = padding(width);
-    (h + (height - h).max(0.) * u, p + (120. - p) * u, 40. + 152. * u)
+/// Between the rows of the page.
+pub(super) const ROWS_GAP: f32 = 12.;
+
+/// The catalogs and collections in the profile's order, of which only those near the window are drawn.
+pub(super) fn rows(a: &Desktop, width: f32, pad: f32, cx: &Context<Player>) -> Vec<Div> {
+    let look = super::poster_shelf::measures(a);
+    let ahead = a.spatial.page_ahead();
+    let mut walk = a.home.rows.walk(&a.home.scroll, ahead, look, ROWS_GAP);
+    let room = super::poster_shelf::Room {
+        width,
+        pad,
+        scrolls: &a.home.shelf_scroll,
+        page: &a.home.scroll,
+    };
+    let collections = &a.home_collections;
+    let row = |shelf: &super::home_index::Shelf| match *shelf {
+        super::home_index::Shelf::Rail(i) => {
+            let rail = a.rails.get(i)?;
+            walk.row((Arc::as_ptr(rail) as usize, usize::MAX), || {
+                let title = row_title(rail, &a.home.settings, cx);
+                Some(super::poster_shelf::rail(rail, i, title, room, a, cx))
+            })
+        }
+        super::home_index::Shelf::Collection(i) => walk.row((Arc::as_ptr(collections) as usize, i), || {
+            super::library::home_collection_row(collections, i, (width, pad), a, cx)
+        }),
+    };
+    a.home.shelves.iter().filter_map(row).collect()
 }
+
+/// `HomeSkeletonRow`: a title block and enough posters to overflow the row.
+pub(super) fn skeleton_row(a: &Desktop, width: f32, pad: f32, cx: &Context<Player>) -> Div {
+    let since = &a.home.skeleton_since;
+    let started = since.get().unwrap_or_else(|| cx.background_executor().now());
+    since.set(Some(started));
+    let block = move |radius| super::hero_placeholder::skeleton(radius, started, true);
+    let style = a.data.as_ref().map(|d| &d.poster);
+    let landscape = style.is_some_and(|s| s.catalog_landscape_mode_enabled);
+    let labels = !style.is_some_and(|s| s.hide_labels_enabled);
+    let radius = style.map_or(12., |s| s.corner_radius_dp.clamp(0, 32) as f32);
+    let edge = super::poster_shelf::look(a).width;
+    let height = super::poster_shelf::look(a).height;
+    let mut posters = div().flex().gap(px(10.)).overflow_hidden();
+    for _ in 0..((width - pad).max(0.) / (edge + 10.)) as usize + 2 {
+        let mut poster = div()
+            .flex_none()
+            .w(px(edge))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(div().h(px(height)).child(block(radius)));
+        if labels {
+            poster = poster.child(div().w(px(edge * 0.82)).h(px(16.)).child(block(6.)));
+            if !landscape {
+                poster = poster.child(div().w(px(edge * 0.46)).h(px(12.)).child(block(6.)));
+            }
+        }
+        posters = posters.child(poster);
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .pl(px(pad))
+        .pb(px(12.))
+        .child(
+            div()
+                .h(px(32.))
+                .flex()
+                .items_center()
+                .child(div().w(px(128.)).h(px(16.)).child(block(6.))),
+        )
+        .child(posters)
+}
+
 pub(super) fn empty_card(a: &Desktop, pad: f32, cx: &Context<Player>) -> Option<Div> {
     let h = &a.home;
-    if a.loading
+    if h.feed.loading
+        || h.awaits_addons()
         || (!h.complete && !h.setup_failed)
         || !a.rails.is_empty()
         || !h.slides.is_empty()
@@ -457,12 +321,21 @@ pub(super) fn empty_card(a: &Desktop, pad: f32, cx: &Context<Player>) -> Option<
     {
         return None;
     }
-    let failure = h.setup_failed || h.failed_providers > 0;
+    let unreachable = !h.has_catalog_sources && h.installed == Installed::Unreachable;
+    let failure = h.setup_failed || unreachable || !h.feed.failed.is_empty();
     let no_sources = !h.has_catalog_sources && !failure;
-    if !no_sources && (!h.continue_rows.items.is_empty() || !h.continue_rows.upcoming.is_empty()) {
+    if !no_sources
+        && !unreachable
+        && (!h.continue_rows.items.is_empty() || !h.continue_rows.upcoming.is_empty())
+    {
         return None;
     }
-    let (title, message) = if failure {
+    let (title, message) = if unreachable {
+        (
+            crate::locale::tr(cx, "home_load_failed_title", "Could not load Home"),
+            crate::locale::tr(cx, "addon_load_manifest_failed", "Unable to load manifest"),
+        )
+    } else if failure {
         (
             crate::locale::tr(cx, "home_load_failed_title", "Could not load Home"),
             "Some Home catalogs could not be loaded.",
@@ -486,6 +359,8 @@ pub(super) fn empty_card(a: &Desktop, pad: f32, cx: &Context<Player>) -> Option<
             ),
         )
     };
+    let missing = network::missing(a, cx).filter(|_| failure);
+    let (title, message) = missing.unwrap_or((title, message));
     let palette = super::shell::colors(a);
     let mut surface = col()
         .p(px(18.))
@@ -494,24 +369,21 @@ pub(super) fn empty_card(a: &Desktop, pad: f32, cx: &Context<Player>) -> Option<
         .bg(rgb(palette.background_card.to_rgb_u32()))
         .child(
             div()
-                .text_size(px(18.))
-                .line_height(px(24.))
+                .lines(18., 24.)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title),
         )
-        .child(
-            super::view::muted(message)
-                .text_size(px(15.))
-                .line_height(px(22.)),
-        );
+        .child(super::view::muted(message).lines(15., 22.));
     if failure {
         let retry = button(
             "retry-home-load",
             crate::locale::tr(cx, "action_retry", "Retry"),
             cx,
             |v, cx| {
-                if matches!(v.app().page, Page::Section(Section::Home)) && !v.app().loading {
-                    v.section(Section::Home, cx);
+                if !v.app().home.feed.loading {
+                    v.look_at_network(false, cx);
+                    v.ask_addons_again();
+                    v.refresh_home(true, cx);
                 }
             },
         )
@@ -524,8 +396,12 @@ pub(super) fn empty_card(a: &Desktop, pad: f32, cx: &Context<Player>) -> Option<
         .bg(rgb(palette.secondary.to_rgb_u32()))
         .text_color(rgb(palette.on_secondary.to_rgb_u32()))
         .on_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, _, cx| {
-            if !e.is_held && matches!(e.keystroke.key.as_str(), "enter" | "space") && !v.app().loading {
-                v.section(Section::Home, cx);
+            if !e.is_held
+                && matches!(e.keystroke.key.as_str(), "enter" | "space")
+                && !v.app().home.feed.loading
+            {
+                v.ask_addons_again();
+                v.refresh_home(true, cx);
                 cx.stop_propagation();
             }
         }));
@@ -549,251 +425,18 @@ thread_local! {
 }
 
 impl Player {
-    pub(super) fn start_home(&mut self, data: Data, writes: Vec<ProgressBarrier>, cx: &mut Context<Self>) {
-        self.job(
-            async move {
-                futures::future::join_all(writes).await;
-                let plan = match data.native_home_spec() {
-                    Ok(plan) => plan,
-                    Err(_) => return Ok(None),
-                };
-                let continue_rows = data.continue_watching().unwrap_or_default();
-                Ok(Some((data, plan, continue_rows)))
-            },
-            cx,
-            |v, result, cx| {
-                let a = v.app();
-                let Some((data, mut plan, continue_rows)) = result else {
-                    a.home.setup_failed = true;
-                    return;
-                };
-                a.home.has_catalog_sources = plan.has_catalog_sources;
-                a.home.settings = plan.settings.clone();
-                a.home.trailers = plan.trailers;
-                a.home.last_move = Some(Instant::now());
-                a.home.generation = a.home.generation.wrapping_add(1);
-                a.home.shelf_scroll.reset();
-                a.home_collections = plan.collections.clone();
-                a.home.catalog_order = std::mem::take(&mut plan.catalog_order);
-                update_shelves(a);
-                a.home.continue_rows = continue_rows;
-                if plan.collection_error {
-                    a.notice = Some("Could not load your saved collections.".into())
-                }
-                let token = a.generation;
-                a.loading = true;
-                let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-                let worker = rt().spawn(data.home_feed(plan, tx));
-                a.job = Some(worker.abort_handle());
-                cx.spawn(async move |weak, cx| {
-                    while let Some(event) = rx.recv().await {
-                        let alive = weak
-                            .update(cx, |v, cx| {
-                                if v.desktop.as_ref().is_none_or(|a| {
-                                    a.generation != token || !matches!(a.page, Page::Section(Section::Home))
-                                }) {
-                                    return false;
-                                }
-                                v.apply_home_event(event, cx);
-                                true
-                            })
-                            .unwrap_or(false);
-                        if !alive {
-                            worker.abort();
-                            return;
-                        }
-                    }
-                    let result = worker.await;
-                    let _ = weak.update(cx, |v, cx| {
-                        let Some(a) = v.desktop.as_mut().filter(|a| {
-                            a.generation == token && matches!(a.page, Page::Section(Section::Home))
-                        }) else {
-                            return;
-                        };
-                        a.loading = false;
-                        a.job = None;
-                        a.home.complete = result.is_ok();
-                        if result.is_err() {
-                            a.home.setup_failed = true;
-                            a.notice = Some("Catalog loading was interrupted.".into());
-                        } else if a.home.failed_providers > 0 {
-                            a.notice = Some(format!("{} catalog requests failed.", a.home.failed_providers))
-                        }
-                        v.maybe_resume_launch(cx);
-                        cx.notify();
-                    });
-                })
-                .detach();
-                v.schedule_home_rotation(cx);
-            },
-        )
-    }
-
-    fn set_home_slides(&mut self, slides: Vec<MetaPreview>) {
+    /// The title on screen stays there while it is one of the new ones.
+    fn set_home_slides(&mut self, slides: Vec<MetaPreview>, cx: &mut Context<Self>) {
         let home = &mut self.app().home;
-        let old = home.slides.get(home.index).map(MetaPreview::stable_key);
+        let keys = |slides: &[MetaPreview]| slides.iter().map(MetaPreview::stable_key).collect::<Vec<_>>();
+        let (old, new) = (keys(&home.slides), keys(&slides));
+        let shown = home.featured().map(MetaPreview::stable_key);
         home.slides = slides;
-        home.index = old
-            .as_ref()
-            .and_then(|k| home.slides.iter().position(|m| m.stable_key() == *k))
-            .unwrap_or(0);
-        if home.slides.get(home.index).map(MetaPreview::stable_key) != old {
-            home.last_move = Some(Instant::now());
-            home.cancel_trailer_link();
+        if old != new {
+            let place = new.iter().position(|key| Some(key) == shown.as_ref());
+            home.pager.place(place.unwrap_or(0));
         }
-    }
-
-    fn apply_home_event(&mut self, event: services::home::HomeEvent, cx: &mut Context<Self>) {
-        use services::home::HomeEvent::*;
-        let a = self.app();
-        match event {
-            Rail {
-                position,
-                visible,
-                hero,
-                rail,
-            } => {
-                let rail: Arc<services::Rail> = Arc::from(rail);
-                if hero && !rail.items.is_empty() {
-                    let i = a.home.hero_rails.partition_point(|(p, _)| *p < position);
-                    a.home.hero_rails.insert(i, (position, Arc::clone(&rail)));
-                }
-                if visible && !rail.items.is_empty() {
-                    let i = a.home.shelf_positions.partition_point(|p| *p < position);
-                    a.home.shelf_positions.insert(i, position);
-                    a.rails.insert(i, rail);
-                    update_shelves(a);
-                }
-                if hero {
-                    let items = slides(&a.home.hero_rails, &a.home.settings);
-                    self.set_home_slides(items);
-                }
-            }
-            Failed => a.home.failed_providers += 1,
-            Fallback(items) => self.set_home_slides(items),
-        }
-        cx.notify();
-    }
-
-    pub(super) fn resume_home(&mut self, cx: &mut Context<Self>) {
-        let a = self.app();
-        a.home.cancel_trailer_link();
-        let Some(data) = a.data.clone() else { return };
-        let writes = a.finishing.clone();
-        self.job(
-            async move {
-                futures::future::join_all(writes).await;
-                Ok(data.continue_watching().ok())
-            },
-            cx,
-            |v, rows, cx| {
-                if let Some(rows) = rows {
-                    v.app().home.continue_rows = rows;
-                }
-                v.maybe_resume_launch(cx);
-                v.schedule_home_rotation(cx);
-            },
-        );
-    }
-    fn schedule_home_rotation(&mut self, cx: &mut Context<Self>) {
-        let token = self.app().home.generation;
-        let route = self.app().generation;
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(8)).await;
-                let alive = this
-                    .update(cx, |v, cx| {
-                        let Some(a) = v.desktop.as_mut() else { return false };
-                        if a.home.generation != token
-                            || a.generation != route
-                            || !matches!(a.page, Page::Section(Section::Home))
-                        {
-                            return false;
-                        }
-                        if a.home.slides.len() > 1
-                            && a.home.drag.is_none()
-                            && a.home.trailer_pending.is_none()
-                            && a.home.trailer_preview.commands.is_none()
-                            && f32::from(a.home.scroll.offset().y) > -150.
-                            && a.home
-                                .last_move
-                                .is_none_or(|t| t.elapsed() >= Duration::from_secs(8))
-                        {
-                            a.home.index = (a.home.index + 1) % a.home.slides.len();
-                            a.home.last_move = Some(Instant::now());
-                            cx.notify();
-                        }
-                        true
-                    })
-                    .unwrap_or(false);
-                if !alive {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn open_home_trailer(&mut self, item: MetaPreview, cx: &mut Context<Self>) {
-        let a = self.app();
-        let k = item.stable_key();
-        if !a.home.trailers
-            || a.home.trailer_pending.is_some()
-            || !matches!(a.page, Page::Section(Section::Home))
-        {
-            return;
-        }
-        let Some(data) = a.data.clone() else { return };
-        a.home.trailer_pending = Some(k.clone());
-        let route = a.generation;
-        let work = rt().spawn(async move {
-            let result = tokio::time::timeout(Duration::from_secs(8), data.meta(&item.kind, &item.id))
-                .await
-                .ok()?
-                .ok()?;
-            services::home::public_trailer_url(&result.trailers)
-        });
-        self.app().home.trailer_link_lookup = Some(work.abort_handle());
-        cx.spawn(async move |weak, cx| {
-            let Ok(url) = work.await else { return };
-            let _ = weak.update(cx, |v, cx| {
-                let Some(a) = v
-                    .desktop
-                    .as_mut()
-                    .filter(|a| a.generation == route && matches!(a.page, Page::Section(Section::Home)))
-                else {
-                    return;
-                };
-                if a.home.trailer_pending.as_deref() != Some(&k) {
-                    return;
-                }
-                a.home.trailer_pending = None;
-                a.home.trailer_link_lookup = None;
-                if a.home
-                    .slides
-                    .get(a.home.index)
-                    .is_some_and(|m| m.stable_key() == k)
-                {
-                    if let Some(url) = url {
-                        cx.open_url(&url)
-                    } else {
-                        a.notice = Some("No public trailer link is available for this title.".into());
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-    fn slide(&mut self, direction: isize, cx: &mut Context<Self>) {
-        let h = &mut self.app().home;
-        if !h.slides.is_empty() {
-            h.index = (h.index as isize + direction).rem_euclid(h.slides.len() as isize) as usize;
-            h.last_move = Some(Instant::now());
-            h.cancel_trailer_link();
-            cx.notify()
-        }
+        self.load_hero_details(cx);
     }
 }
 pub(super) fn background_mode(raw: &str) -> nuvio_core::meta_screen::MetaScreenBackgroundMode {
@@ -813,444 +456,9 @@ fn base_background(a: &Desktop) -> u32 {
     }
 }
 
-pub(super) fn hero_background_color(a: &Desktop) -> u32 {
-    let base = base_background(a);
-    let Some(d) = a.data.as_ref() else {
-        return base;
-    };
-    if background_mode(&d.poster.home_background_mode)
-        == nuvio_core::meta_screen::MetaScreenBackgroundMode::Normal
-    {
-        return base;
-    }
-    let swatch = a
-        .home
-        .slides
-        .get(a.home.index)
-        .and_then(|item| item.banner.as_ref().or(item.poster.as_ref()))
-        .and_then(|url| a.artwork.detail_swatch(url));
-    // Same 42% blend used in the original HomeBackdrop/ThemeColors.
-    super::details::backdrop_tint(swatch, base)
-}
-
-pub(super) fn persistent_background(a: &Desktop) -> Option<Div> {
-    use nuvio_core::meta_screen::MetaScreenBackgroundMode as Mode;
-    if !a.home.settings.hero_enabled {
-        return None;
-    }
-    let data = a.data.as_ref()?;
-    let mode = background_mode(&data.poster.home_background_mode);
-    if mode == Mode::Normal {
-        return None;
-    }
-    let item = a.home.slides.get(a.home.index)?;
-    let color = hero_background_color(a);
-    let mut layer = div().absolute().inset_0().bg(rgb(color));
-    if mode == Mode::Cinematic
-        && let Some((cache, url)) = data
-            .images
-            .as_ref()
-            .zip(item.banner.as_ref().or(item.poster.as_ref()))
-    {
-        layer = layer
-            .child(
-                a.artwork
-                    .spoiler_panel(cache.clone(), url.clone(), 384, 0.)
-                    .absolute()
-                    .inset_0(),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(rgba((base_background(a) << 8) | 158)),
-            );
-    }
-    Some(layer)
-}
-
-pub(super) fn shows_hero_slot(a: &Desktop) -> bool {
-    let home = &a.home;
-    a.data.is_some()
-        && home.settings.hero_enabled
-        && (home.index < home.slides.len()
-            || (a.loading && !home.complete && !home.setup_failed)
-            || !a.rails.is_empty()
-            || a.home_collections.iter().any(|c| !c.folders.is_empty()))
-}
-
-pub(super) fn hero(a: &Desktop, width: f32, height: f32, active: bool, cx: &Context<Player>) -> Option<Div> {
-    use super::{
-        hero_fade::HeroSlot,
-        hero_placeholder::{PlaceholderOptions, pending_kind, placeholder},
-    };
-    let home = &a.home;
-    let now = cx.background_executor().now();
-    let slot = if !shows_hero_slot(a) {
-        HeroSlot::NoSlot
-    } else if home.index >= home.slides.len() && a.loading && !home.complete && !home.setup_failed {
-        HeroSlot::MetadataPending
-    } else {
-        HeroSlot::Content
-    };
-    home.metadata_fade
-        .borrow_mut()
-        .update(home.generation, slot, active && !cx.reduce_motion(), now);
-    if slot == HeroSlot::NoSlot {
-        home.placeholder_since.set(None);
-        return None;
-    }
-    let cache = a.data.as_ref()?.images.as_ref();
-    let (h, pad, bottom) = dimensions(width, height);
-    let options = || {
-        let started = home.placeholder_since.get().unwrap_or_else(|| {
-            let time = cx.background_executor().now();
-            home.placeholder_since.set(Some(time));
-            time
-        });
-        PlaceholderOptions {
-            background: base_background(a),
-            section_padding: pad,
-            bottom_padding: bottom,
-            active,
-            started,
-        }
-    };
-    // The overlay paints only the decorative skeleton. The actual controls below are
-    // created once and remain responsive during the release's 320ms exit transition.
-    let metadata_overlay = home.metadata_fade.borrow().overlay(options, now);
-    let Some(item) = home.slides.get(home.index) else {
-        if metadata_overlay.is_none() {
-            home.placeholder_since.set(None);
-        }
-        // Settled Home with real rows reserves the slot after the skeleton exits.
-        return Some(
-            div()
-                .w_full()
-                .h(px(h))
-                .relative()
-                .flex_none()
-                .children(metadata_overlay),
-        );
-    };
-    let id = item.id.clone();
-    let kind = item.kind.clone();
-    let bg = hero_background_color(a);
-    let surface = |alpha: u32| rgba(bg << 8 | alpha);
-    let backdrop = h.max(height);
-    let cinematic = a.data.as_ref().is_some_and(|d| {
-        background_mode(&d.poster.home_background_mode)
-            == nuvio_core::meta_screen::MetaScreenBackgroundMode::Cinematic
-            && item.banner.as_ref().or(item.poster.as_ref()).is_some()
-    });
-    let mut stage = div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .flex_none()
-        .w_full()
-        .h(px(backdrop))
-        .overflow_hidden()
-        .when(!cinematic, |stage| stage.bg(rgb(bg)));
-    let current_video = home.trailer_preview.frame.as_ref().filter(|_| {
-        home.trailer_preview.key.as_deref() == Some(item.stable_key().as_str())
-    });
-    let artwork = cache.zip(item.banner.as_ref().or(item.poster.as_ref()).filter(|u| !u.trim().is_empty()));
-    let waiting = current_video.is_none() && artwork.is_some_and(|(_, url)| a.artwork.variant_outcome(url, 1920).is_none());
-    if let Some(kind) = pending_kind(true, true, false, waiting, false) {
-        stage = stage.child(placeholder(kind, options()).absolute().top_0().left_0().w_full().h(px(h)));
-    } else if metadata_overlay.is_none() {
-        home.placeholder_since.set(None);
-    }
-    if let Some((c, url)) = artwork {
-        stage = stage.child(
-            a.artwork
-                .panel(c.clone(), url.clone(), 1920, 0.)
-                .absolute()
-                .inset_0()
-                .size_full(),
-        )
-    }
-    if let Some(frame) = current_video {
-        stage = stage.child(
-            gpui::img(frame.clone())
-                .absolute()
-                .inset_0()
-                .size_full()
-                .object_fit(ObjectFit::Cover),
-        );
-    }
-    // Actual release gradient stops, rendered as adjacent two-stop native GPUI fills.
-    let stops = [
-        (0., 245_u32),
-        (0.08, 230),
-        (0.16, 194),
-        (0.26, 138),
-        (0.36, 77),
-        (0.46, 31),
-        (0.54, 0),
-    ];
-    for pair in stops.windows(2) {
-        let ((start, alpha), (end, next)) = (pair[0], pair[1]);
-        stage = stage.child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(px(width * start))
-                .w(px(width * (end - start)))
-                .bg(linear_gradient(
-                    90.,
-                    linear_color_stop(surface(alpha), 0.),
-                    linear_color_stop(surface(next), 1.),
-                )),
-        );
-    }
-    stage = stage
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(px(backdrop.min(160.)))
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(surface(208), 0.),
-                    linear_color_stop(surface(0), 1.),
-                )),
-        )
-        .child(
-            div()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .h(px(backdrop.min(if cinematic { 420. } else { 300. })))
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(surface(0), 0.),
-                    linear_color_stop(surface(255), 1.),
-                )),
-        );
-    let mut info = col()
-        .absolute()
-        .left(px(pad))
-        .bottom(px(bottom + (backdrop - h)))
-        .w(px(((width - pad - 32.) * 0.58).clamp(100., 760.)))
-        .gap_0();
-    let title = || {
-        div()
-            .text_size(px(48. * 1.08))
-            .line_height(px(52. * 1.08))
-            .font_weight(FontWeight::EXTRA_BOLD)
-            .line_clamp(3)
-            .child(item.name.clone())
-    };
-    if let Some((c, url)) = cache.zip(item.logo.as_ref().filter(|u| !u.trim().is_empty())) {
-        let status = a.artwork.variant_outcome(url, 704);
-        if status == Some(false) {
-            info = info.child(title());
-        } else {
-            let logo = a.artwork.fitted(c.clone(), url.clone(), 704, 0., ObjectFit::Contain);
-            let slot = div()
-                .relative()
-                .w(px((width * 0.42).clamp(100., 562.)))
-                .h(px(120.))
-                .overflow_hidden();
-            // The real logo canvas stays visible so its existing lazy, profile-owned
-            // request still starts. Do not lose the known title while waiting for it.
-            info = info.child(slot.when(status.is_none(), |s| s.child(title())).child(logo.absolute().inset_0()));
-        }
-    } else {
-        info = info.child(title());
-    }
-    let category = match item.kind.as_str() {
-        "movie" => crate::locale::tr(cx, "media_movie", "Movie"),
-        "series" => crate::locale::tr(cx, "media_series", "Series"),
-        "anime" => crate::locale::tr(cx, "media_anime", "Anime"),
-        s => s,
-    };
-    let mut metadata = vec![category.to_string()];
-    metadata.extend(item.genres.first().cloned());
-    metadata.extend(item.runtime.clone());
-    metadata.extend(item.release_info.clone());
-    if let Some(rating) = &item.imdb_rating {
-        metadata.push(format!("IMDb {rating}"))
-    }
-    info = info.child(
-        div()
-            .pt(px(12.))
-            .text_size(px(14. * 1.08))
-            .line_height(px(18. * 1.08))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(metadata.join("   ·   ")),
-    );
-    if let Some(desc) = item.description.as_ref().filter(|s| !s.trim().is_empty()) {
-        info = info.child(
-            div()
-                .pt(px(16.))
-                .text_size(px(16. * 1.08))
-                .line_height(px(22. * 1.08))
-                .line_clamp(4)
-                .child(desc.clone()),
-        )
-    }
-    info = info.child(
-        row()
-            .pt(px(24.))
-            .child({
-                let control = button(
-                    "hero-details",
-                    crate::locale::tr(cx, "home_view_details", "View Details"),
-                    cx,
-                    move |v, cx| v.open_details(kind.clone(), id.clone(), cx),
-                )
-                .py_0()
-                .px(px(24.))
-                .min_w(px(142.))
-                .h(px(48.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(16.2))
-                .font_weight(FontWeight::BOLD)
-                .rounded_full()
-                .bg(rgb(super::shell::colors(a).secondary.to_rgb_u32()))
-                .text_color(rgb(super::shell::colors(a).on_secondary.to_rgb_u32()));
-                #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-                let control = control.relative().child(
-                    gpui::canvas(|_, _, _| (), |b, _, _, _| HOME_HERO_DETAILS_BOUNDS.set(Some(b)))
-                        .absolute()
-                        .inset_0(),
-                );
-                control
-            })
-            .when(home.trailers, |actions| {
-                let selected = item.clone();
-                actions.child(button(
-                    "hero-trailer-link",
-                    if home.trailer_pending.is_some() {
-                        "Looking up trailer…".into()
-                    } else {
-                        format!("{} ↗", crate::locale::tr(cx, "generic_trailer", "Trailer"))
-                    },
-                    cx,
-                    move |v, cx| v.open_home_trailer(selected.clone(), cx),
-                ))
-            }),
-    );
-
-    stage = stage.child(info.with_animation(
-        ("hero-transition", home.index),
-        Animation::new(Duration::from_millis(330)),
-        |el, t| el.opacity(t),
-    ));
-    if home.slides.len() > 1 {
-        let mut dots = row()
-            .absolute()
-            .bottom(px(16. + (backdrop - h)))
-            .left(px(pad))
-            .gap(px(5.));
-        for n in 0..home.slides.len() {
-            dots = dots.child(
-                div()
-                    .id(("hero-page", n))
-                    .role(Role::Button)
-                    .aria_label(format!("Show featured title {}", n + 1))
-                    .tab_index(0)
-                    .cursor_pointer()
-                    .h(px(8.))
-                    .w(px(if n == home.index { 22. } else { 8. }))
-                    .rounded_full()
-                    .bg(rgba(if n == home.index { 0xfffffff0 } else { 0xffffff66 }))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        let h = &mut v.app().home;
-                        h.index = n;
-                        h.cancel_trailer_link();
-                        h.last_move = Some(Instant::now());
-                        cx.notify()
-                    })),
-            )
-        }
-        stage = stage.child(dots);
-    }
-    if home.trailer_preview.frame.is_some() {
-        let label = if home.trailer_preview.muted {
-            "Unmute trailer"
-        } else {
-            "Mute trailer"
-        };
-        stage = stage.child(
-            button("hero-preview-mute", label, cx, Player::toggle_preview_audio)
-                .absolute()
-                .right(px(82.))
-                .top(px(32.))
-                .h(px(48.))
-                .rounded_full(),
-        );
-    }
-    stage = stage.child(
-        div()
-            .id("home-fullscreen")
-            .role(Role::Button)
-            .aria_label("Toggle fullscreen")
-            .tab_index(0)
-            .cursor_pointer()
-            .absolute()
-            .right(px(24.))
-            .top(px(32.))
-            .size(px(48.))
-            .rounded_full()
-            .bg(rgba(0x151515bb))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                gpui::svg()
-                    .path("icon-fullscreen")
-                    .size(px(24.))
-                    .text_color(rgb(0xf5f5f5)),
-            )
-            .on_click(|_, w, _| w.toggle_fullscreen()),
-    );
-    Some(
-        div().w_full().h(px(h)).relative().flex_none().child(
-            stage
-                .id("home-feature")
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|v, e: &gpui::MouseDownEvent, _, _| {
-                        v.app().home.drag = Some((e.position.x.into(), e.position.y.into()))
-                    }),
-                )
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(move |v, e: &gpui::MouseUpEvent, _, cx| {
-                        if let Some((x, y)) = v.app().home.drag.take() {
-                            let dx = f32::from(e.position.x) - x;
-                            let dy = f32::from(e.position.y) - y;
-                            if dx.abs() > width * 0.16 && dx.abs() > dy.abs() {
-                                v.slide(if dx < 0. { 1 } else { -1 }, cx);
-                                cx.stop_propagation()
-                            }
-                        }
-                    }),
-                ),
-        )
-        .children(metadata_overlay),
-    )
-}
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn normal_and_ultrawide_hero_geometry() {
-        assert_eq!(dimensions(956., 576.), (535.36, 24., 40.));
-        let wide = dimensions(3840., 1080.);
-        assert_eq!(wide.0, 1080.);
-        assert_eq!(wide.1, 120.);
-    }
     #[test]
     fn kotlin_shuffle_is_stable_and_uses_upper_bits() {
         let mut r = Shuffle::new(1);
@@ -1264,7 +472,7 @@ mod tests {
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod native_fixture {
     use super::*;
-    use gpui::{HeadlessAppContext, WindowHandle, point, size};
+    use gpui::{HeadlessAppContext, WindowHandle, size};
     fn action<R>(
         app: &mut HeadlessAppContext,
         w: WindowHandle<Player>,
@@ -1462,19 +670,16 @@ mod native_fixture {
                             a.home.trailer_preview.key.is_some(),
                             a.home.trailer_preview.commands.is_some(),
                             a.home.trailer_preview.frame.is_some(),
-                            a.home
-                                .trailer_preview
-                                .playback
-                                .as_ref()
-                                .map(|p| (p.position_ms, p.volume_level)),
+                            (
+                                a.home.trailer_preview.playback.position_ms,
+                                a.home.trailer_preview.playback.volume_level,
+                            ),
                         )
                     })
                     .unwrap();
-                if state.4
-                    && state
-                        .5
-                        .is_some_and(|(position, volume)| position > 300 && volume == 0.)
-                {
+                // Only a trailer that was asked for has its sound.
+                let volume = if details { 1. } else { 0. };
+                if state.4 && state.5.0 > 300 && state.5.1 == volume {
                     break;
                 }
                 assert!(
@@ -1489,7 +694,7 @@ mod native_fixture {
             assert!(p.commands.is_none());
             assert!(p.output.frame.is_none());
             let preview = &p.app().home.trailer_preview;
-            assert!(preview.muted && preview.file.is_some());
+            assert!(preview.muted != details && preview.file.is_some());
         };
         action(&mut app, win, verify);
         if details {
@@ -1701,7 +906,7 @@ mod native_fixture {
             }
         };
         let click = |app: &mut HeadlessAppContext, b: gpui::Bounds<gpui::Pixels>| {
-            let position = point(b.left() + b.size.width * 0.5, b.top() + b.size.height * 0.5);
+            let position = gpui::point(b.left() + b.size.width * 0.5, b.top() + b.size.height * 0.5);
             app.update_window(win.into(), |_, w, cx| {
                 w.simulate_mouse_move(position, cx);
                 w.draw(cx).clear(cx);
@@ -1728,10 +933,10 @@ mod native_fixture {
             .unwrap();
         };
         wait_for(&mut app, |a| {
-            !a.loading && a.home.failed_providers == 1 && a.rails.is_empty()
+            !a.home.feed.loading && a.home.feed.failed.len() == 1 && a.rails.is_empty()
         });
         app.update_window(win.into(), |_, w, cx| {
-            w.simulate_mouse_move(point(px(1000.), px(703.)), cx);
+            w.simulate_mouse_move(gpui::point(px(1000.), px(703.)), cx);
             w.draw(cx).clear(cx);
         })
         .unwrap();
@@ -1747,7 +952,9 @@ mod native_fixture {
                 .expect("failed Home has a native Retry button"),
         );
         wait_for(&mut app, |a| {
-            !a.loading && a.home.failed_providers == 0 && a.home.slides.iter().any(|m| m.id == "tt0000043")
+            !a.home.feed.loading
+                && a.home.feed.failed.is_empty()
+                && a.home.slides.iter().any(|m| m.id == "tt0000043")
         });
         app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
             .unwrap();
@@ -1797,26 +1004,28 @@ mod native_fixture {
             .unwrap();
         app.simulate_window_scale_factor_change(win.into(), 1.0);
         app.update_window(win.into(), |_, w, cx| {
-            w.simulate_mouse_move(point(px(990.), px(550.)), cx)
+            w.simulate_mouse_move(gpui::point(px(990.), px(550.)), cx)
         })
         .unwrap();
         let start = Instant::now();
         loop {
             app.run_until_parked();
-            if action(&mut app, win, |v, _| {
-                v.app()
-                    .rails
-                    .iter()
-                    .any(|r| r.catalog.manifest.id == "fixture.fast")
-            }) {
+            if action(&mut app, win, |v, _| v.app().home.feed.loaded.len() == 1) {
                 break;
             }
             assert!(
                 start.elapsed() < Duration::from_secs(6),
-                "Fast shelf was blocked by the unreleased slow request"
+                "The fast catalog was blocked by the unreleased slow request"
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+        assert!(action(&mut app, win, |v, _| {
+            let a = v.app();
+            // The rows and the featured titles give every one of their first catalogs time to answer.
+            a.home.feed.loading && a.home.hero_rails.is_empty() && a.rails.is_empty()
+        }));
+        app.advance_clock(Duration::from_secs(8));
+        app.run_until_parked();
         assert!(action(&mut app, win, |v, _| {
             let a = v.app();
             let shelf = a
@@ -1824,7 +1033,7 @@ mod native_fixture {
                 .iter()
                 .find(|r| r.catalog.manifest.id == "fixture.fast")
                 .unwrap();
-            a.loading && a.home.hero_rails.iter().any(|(_, hero)| Arc::ptr_eq(shelf, hero))
+            a.home.feed.loading && a.home.hero_rails.iter().any(|hero| Arc::ptr_eq(shelf, hero))
         }));
         app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
             .unwrap();
@@ -1839,7 +1048,8 @@ mod native_fixture {
         app.run_until_parked();
         assert!(action(&mut app, win, |v, _| {
             let a = v.app();
-            matches!(a.page, Page::Section(Section::Library)) && a.rails.is_empty()
+            // The load goes on behind another tab.
+            matches!(a.page, Page::Section(Section::Library)) && !a.rails.is_empty()
         }));
     }
 }

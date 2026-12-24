@@ -16,6 +16,12 @@ impl Player {
         }
     }
     pub(super) fn profile_ready(&mut self, cx: &mut Context<Self>) {
+        self.look_at_network(false, cx);
+        self.start_sync(cx);
+        self.start_tracking(cx);
+        self.begin_party(cx);
+        self.follow_membership(cx);
+        self.read_looks(cx);
         if self.pending_link.is_some() {
             self.app().navigate(Page::Section(Section::Home), false);
             if self.dispatch_app_link(cx) {
@@ -27,6 +33,9 @@ impl Player {
     pub(crate) fn dismiss_player(&mut self, cx: &mut Context<Self>) {
         self.stop(cx);
         self.restore_player_fullscreen(cx);
+        if self.pending_link.is_none() {
+            self.leave_player(cx);
+        }
         if self.pending_link.is_some() {
             if self.desktop.is_none() {
                 self.start_desktop(cx)

@@ -1,7 +1,13 @@
 //! Native counterpart of 0.1.44-beta ProfileSelectionScreen and ProfileMeshBackground.
 //! The background is an analytic, low resolution sprite, not a reference screen image.
-use super::*;
-use gpui::{App, Div, FontWeight, RenderImage, Role, Stateful, Window, canvas, div, px, rgb, rgba};
+use super::{
+    parts::icon,
+    profile_editor::{PinDialog, pin_dialog},
+    *,
+};
+use gpui::{
+    AnyElement, App, Div, FontWeight, RenderImage, Role, Stateful, Window, canvas, div, px, rgb, rgba,
+};
 use nuvio_core::theme::Rgba;
 use nuvio_sync::NuvioProfile;
 use std::{
@@ -15,7 +21,7 @@ const TEXT: u32 = 0xf5f7f8;
 const FALLBACK_COLOR: u32 = 0x1e88e5;
 
 fn color(p: &NuvioProfile) -> u32 {
-    u32::from_str_radix(p.avatar_color_hex.trim_start_matches('#'), 16).unwrap_or(FALLBACK_COLOR) & 0xffffff
+    super::profile_editor::color(&p.avatar_color_hex)
 }
 
 fn center() -> Div {
@@ -28,8 +34,7 @@ fn col() -> Div {
 
 fn text(label: String, size: f32, height: f32, weight: FontWeight, tint: u32) -> Div {
     div()
-        .text_size(px(size))
-        .line_height(px(height))
+        .lines(size, height)
         .font_weight(weight)
         .text_color(rgb(tint))
         .child(label)
@@ -47,7 +52,7 @@ fn action(
         .id(id)
         .role(Role::Button)
         .aria_label(label)
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .flex_none()
         .h(px(39.))
@@ -56,7 +61,7 @@ fn action(
         .border_1()
         .border_color(rgba(if active { 0xf5f5f566 } else { 0x969ca34d }))
         .when(active, |v| v.bg(rgba(0xf5f5f526)))
-        .focus(|s| s.border_color(rgb(0xf5f5f5)))
+        .focus_visible(|s| s.border_color(rgb(0xf5f5f5)))
         .on_click(cx.listener(move |v, _, _, cx| cb(v, cx)))
         .child(text(
             label.into(),
@@ -67,16 +72,11 @@ fn action(
         ))
 }
 
-fn card(p: &NuvioProfile, editing: bool, cx: &Context<Player>) -> Stateful<Div> {
-    let n = if p.name.is_empty() {
-        format!("Profile {}", p.profile_index)
-    } else {
-        p.name.clone()
-    };
+fn card(p: &NuvioProfile, editing: bool, a: &Desktop, cx: &Context<Player>) -> Stateful<Div> {
+    let n = super::profile_switcher::label(p, cx);
     let i = p.profile_index;
     let locked = p.pin_enabled;
-    let c = color(p);
-    let initial = n.chars().next().unwrap_or('?').to_uppercase().collect::<String>();
+    let (c, ground, picture) = super::profile_editor::face(p, 256, 50., a);
     col()
         .id(("profile", i as usize))
         .role(Role::Button)
@@ -85,27 +85,43 @@ fn card(p: &NuvioProfile, editing: bool, cx: &Context<Player>) -> Stateful<Div> 
         } else {
             n.clone()
         })
-        .tab_index(0)
+        .reach(cx)
         .w(px(150.))
         .h(px(158.))
         .p(px(8.))
         .justify_start()
         .rounded(px(20.))
         .cursor_pointer()
-        .focus(|s| s.bg(rgba(0xffffff12)))
+        .focus_visible(|s| s.bg(rgba(0xffffff12)))
         .child(
             center()
                 .size(px(110.))
                 .relative()
-                .child(
-                    center()
-                        .size(px(100.))
-                        .rounded_full()
-                        .border_2()
-                        .border_color(rgba(c << 8 | 102))
-                        .bg(rgba(c << 8 | 38))
-                        .child(text(initial, 41.04, 44., FontWeight::BOLD, c)),
-                )
+                .when(picture.is_some(), |halo| {
+                    halo.rounded_full().bg(rgba(ground << 8 | 51))
+                })
+                .child({
+                    let circle = center().size(px(100.)).rounded_full().overflow_hidden();
+                    match picture {
+                        Some(picture) => circle.bg(rgb(ground)).child(picture),
+                        None => {
+                            let circle = circle
+                                .border_2()
+                                .border_color(rgba(c << 8 | 102))
+                                .bg(rgba(c << 8 | 38));
+                            match p.name.chars().next().filter(|_| !p.name.trim().is_empty()) {
+                                Some(initial) => circle.child(text(
+                                    initial.to_uppercase().collect(),
+                                    41.04,
+                                    44.,
+                                    FontWeight::BOLD,
+                                    c,
+                                )),
+                                None => circle.child(icon("material:roundedPerson", 46., c)),
+                            }
+                        }
+                    }
+                })
                 .when(editing || locked, |card| {
                     card.child(
                         center()
@@ -117,13 +133,11 @@ fn card(p: &NuvioProfile, editing: bool, cx: &Context<Player>) -> Stateful<Div> 
                             .border_2()
                             .border_color(rgb(0x0d0d0d))
                             .bg(rgb(if editing { 0xf5f5f5 } else { 0x222222 }))
-                            .child(text(
-                                if editing { "✎" } else { "▣" }.into(),
-                                16.,
-                                16.,
-                                FontWeight::BOLD,
-                                if editing { 0x111111 } else { GREY },
-                            )),
+                            .child(if editing {
+                                icon("material:roundedEdit", 16., 0x111111)
+                            } else {
+                                icon("material:lock", 14., GREY)
+                            }),
                     )
                 }),
         )
@@ -143,22 +157,29 @@ fn card(p: &NuvioProfile, editing: bool, cx: &Context<Player>) -> Stateful<Div> 
             }
             cx.notify()
         }))
-        .on_click(cx.listener(move |v, _, _, cx| v.enter_profile(i, n.clone(), locked, cx)))
+        .on_click(cx.listener(move |v, _, _, cx| {
+            if editing {
+                v.edit_profile(Some(i), cx)
+            } else {
+                v.enter_profile(i, n.clone(), locked, cx)
+            }
+        }))
 }
 
 fn add(cx: &Context<Player>) -> Stateful<Div> {
+    let label = crate::locale::tr(cx, "compose_profile_add_profile", "Add Profile");
     col()
         .id("create-profile")
         .role(Role::Button)
-        .aria_label("Add profile")
-        .tab_index(0)
+        .aria_label(label)
+        .reach(cx)
         .w(px(150.))
         .h(px(158.))
         .p(px(8.))
         .justify_start()
         .rounded(px(20.))
         .cursor_pointer()
-        .focus(|s| s.bg(rgba(0xffffff12)))
+        .focus_visible(|s| s.bg(rgba(0xffffff12)))
         .child(
             center().size(px(110.)).child(
                 center()
@@ -187,8 +208,17 @@ fn add(cx: &Context<Player>) -> Stateful<Div> {
             ),
         )
         .child(div().h(px(12.)).flex_none())
-        .child(text("Add profile".into(), 17.28, 20., FontWeight::SEMIBOLD, GREY))
+        .child(text(label.into(), 17.28, 20., FontWeight::SEMIBOLD, GREY))
         .on_click(cx.listener(|v, _, _, cx| v.profile_editor(true, cx)))
+}
+
+/// `ProfileBackgroundBackdrop`: the picture the last profile chose, under a scrim.
+fn background(state: &ProfileState, a: &Desktop) -> Option<Div> {
+    let last = state.active_profile.as_ref().or(state.profiles.first())?;
+    let shown = a.looks.background(last)?;
+    let shown = super::profile_editor::picture(&shown, 1920, 0., a)?;
+    let scrim = div().absolute().inset_0().bg(rgba(0x00000047));
+    Some(div().absolute().inset_0().child(shown).child(scrim))
 }
 
 pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Context<Player>) -> Div {
@@ -205,42 +235,80 @@ pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Co
         })
         .map_or(FALLBACK_COLOR, color);
 
-    let mut list = div()
-        .flex()
-        .justify_center()
-        .items_center()
-        .gap(px(20.))
-        .flex_none();
-    for p in &state.profiles {
-        list = list.child(card(p, a.manage_profiles, cx));
-    }
+    let mut cards: Vec<_> = state
+        .profiles
+        .iter()
+        .map(|p| card(p, a.manage_profiles, a, cx).into_any_element())
+        .collect();
     if (a.manage_profiles || state.profiles.is_empty()) && state.profiles.len() < 6 {
-        list = list.child(add(cx));
+        cards.push(add(cx).into_any_element());
     }
+
     let list = if tablet {
+        // Center the row only while it fits. The inner minimum width centers short
+        // lists; its intrinsic width makes the first and last cards reachable on
+        // smaller tablets. Do not center an overflowing child in its scroll port.
+        let row_width = 8. + 150. * cards.len() as f32 + 20. * cards.len().saturating_sub(1) as f32;
         div()
             .id("profiles-scroll")
             .w_full()
-            .max_w_full()
-            .flex()
-            .justify_center()
+            .flex_none()
             .overflow_x_scroll()
-            .child(list)
+            .steer(gpui::Axis::Horizontal, cx)
+            .child(
+                center()
+                    .min_w_full()
+                    .w(px(row_width))
+                    .px(px(4.))
+                    .gap(px(20.))
+                    .children(cards),
+            )
             .into_any_element()
     } else {
-        list.flex_wrap().w_full().into_any_element()
+        // The release always uses pairs, not as many columns as fit. The blank
+        // second slot keeps an unpaired final profile in the first column.
+        let mut rows = col().w_full().flex_none().gap(px(20.));
+        let mut cards = cards.into_iter();
+        while let Some(first) = cards.next() {
+            let second = cards
+                .next()
+                .unwrap_or_else(|| div().w(px(150.)).into_any_element());
+            rows = rows.child(center().w_full().gap(px(20.)).child(first).child(second));
+        }
+        rows.into_any_element()
     };
 
     let flow = col()
-        .size_full()
+        .w_full()
         .relative()
-        .when(!tablet, |p| p.justify_start().pt(px(60.)))
-        .child(crate::assets::brand_lockup(148., if tablet { 42. } else { 34. }))
+        .px(px(24.))
+        .when(tablet, |p| p.h_full())
+        .when(!tablet, |p| {
+            p.min_h_full().justify_start().pt(px(60.)).pb(px(32.))
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .child(crate::assets::brand_lockup(148., if tablet { 42. } else { 34. }))
+                .children(member_badge::beside_name(
+                    a.looks.tier,
+                    if tablet { 42. } else { 34. },
+                    cx,
+                )),
+        )
         .child(div().h(px(if tablet { 22. } else { 18. })).flex_none())
         .child(
-            text("Who’s watching?".into(), 32.4, 38., FontWeight::BOLD, TEXT)
-                .h(px(38.))
-                .flex_none(),
+            text(
+                crate::locale::tr(cx, "profile_who_is_watching", "Who's watching?").into(),
+                32.4,
+                38.,
+                FontWeight::BOLD,
+                TEXT,
+            )
+            .boxed()
+            .h(px(38.))
+            .flex_none(),
         )
         .child(div().h(px(if tablet { 28. } else { 48. })).flex_none())
         .child(list)
@@ -248,9 +316,9 @@ pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Co
         .child(action(
             "manage-profiles",
             if a.manage_profiles {
-                "Done"
+                crate::locale::tr(cx, "action_done", "Done")
             } else {
-                "Manage profiles"
+                crate::locale::tr(cx, "profile_manage_profiles", "Manage Profiles")
             },
             a.manage_profiles,
             Box::new(|v, cx| {
@@ -263,16 +331,6 @@ pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Co
             }),
             cx,
         ));
-    let flow = if let Some(index) = a.selected_profile
-        && let Some(profile) = state
-            .profiles
-            .iter()
-            .find(|p| p.profile_index == index && p.pin_enabled)
-    {
-        super::account_view::pin(&profile.name, a, cx)
-    } else {
-        flow
-    };
     div()
         .size_full()
         .relative()
@@ -319,14 +377,35 @@ pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Co
             .absolute()
             .inset_0(),
         )
+        .children(background(state, a))
         .child(
             div()
                 .id("profiles-page")
                 .size_full()
                 .relative()
                 .overflow_y_scroll()
+                .steer(gpui::Axis::Vertical, cx)
                 .child(flow),
         )
+}
+
+/// What asks for the PIN of the profile that was picked, over the others.
+pub(super) fn overlay(a: &Desktop, cx: &Context<Player>) -> Option<AnyElement> {
+    let (Page::Profiles(state), Some(index)) = (&a.page, a.selected_profile) else {
+        return None;
+    };
+    let mut locked = state.profiles.iter().filter(|p| p.pin_enabled);
+    let profile = locked.find(|p| p.profile_index == index)?;
+    let dialog = PinDialog {
+        prompt: profile.name.clone(),
+        filled: if a.loading { 4 } else { a.fields.pin.len() },
+        error: a.notice.clone(),
+        focus: None,
+        digit: Player::profile_pin_digit,
+        erase: Player::erase_profile_pin,
+        close: |v, _, cx| v.close_profile_pin(cx),
+    };
+    Some(pin_dialog(dialog, a, cx))
 }
 
 // The released Compose mesh is static at rest. Only its tint interpolates, using a
@@ -719,3 +798,7 @@ mod fixture {
         );
     }
 }
+
+#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+#[path = "profile_picker_responsive.rs"]
+mod responsive_fixture;

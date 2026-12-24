@@ -328,12 +328,15 @@ fn reusable_adapter_crossing_shelves_offsets_and_buttons() {
                     row = row.child(div().w(px(180.)).h_full().flex_none().bg(rgb(0x305070)));
                 }
                 let manual = self.manual.clone();
-                page = page.child(
-                    self.home
-                        .shelf(("shelf", i), key, row, &self.page, move |_, _, _| {
-                            manual.set(manual.get() + 1)
-                        }),
-                );
+                page = page.child(self.home.shelf(
+                    ("shelf", i),
+                    key,
+                    row,
+                    &self.page,
+                    0.,
+                    0x222222,
+                    move |_, _, _| manual.set(manual.get() + 1),
+                ));
             }
             page.child(div().flex_none().w_full().h(px(800.)))
         }
@@ -376,10 +379,10 @@ fn reusable_adapter_crossing_shelves_offsets_and_buttons() {
     app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
         .unwrap();
     app.run_until_parked();
-    // 6*180 + 5*4 gap - 400 viewport, and 2*90 + 800 - 320 height.
+    // 6*180 + 5*4 gap - 400 viewport, and 14 above the first card + 2*90 + 800 - 320 height.
     assert_eq!(
         (a.max_offset().x, b.max_offset().x, page.max_offset().y),
-        (px(700.), px(700.), px(660.))
+        (px(700.), px(700.), px(674.))
     );
     let offsets = || {
         (

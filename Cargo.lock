@@ -2500,6 +2500,7 @@ dependencies = [
  "image",
  "log",
  "nuvio-core",
+ "regex",
  "reqwest",
  "thiserror",
  "tokio",
@@ -2618,6 +2619,7 @@ name = "nuvio-trackers"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "futures",
  "indexmap",
  "log",
  "nuvio-core",

@@ -67,11 +67,15 @@ fn real_desktop_dutch_details_menu_and_streams_provider_filter() {
         ..Default::default()
     });
     let title = meta.clone();
+    // The provider filter belongs to a profile.
+    let host = Host::configured(&dir.path().join("profile"), "", "").unwrap();
+    let data = rt().block_on(host.select(1, "")).unwrap();
     let win = app
         .open_window(size(px(1100.), px(860.)), move |w, cx| {
             cx.new(|cx| {
                 let mut v = Player::new(w, cx);
                 v.desktop = Some(Desktop::new());
+                v.app().data = Some(data);
                 v.app().navigate(Page::Details(title), false);
                 v
             })
@@ -93,6 +97,7 @@ fn real_desktop_dutch_details_menu_and_streams_provider_filter() {
                             name: Some("Catalog result title".into()),
                             ..Default::default()
                         })
+                        .map(Arc::new)
                         .collect(),
                 },
                 false,

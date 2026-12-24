@@ -2,57 +2,111 @@
 //! acceptance boundary; a torrent's backend lease must be retained for its route to work.
 use super::{Data, Result, err, network_source};
 use nuvio_core::{
+    downloads::DownloadTorrentSource,
     paths::{HostOs, app_dir},
     streams::{StreamItem, sanitize_playback_headers},
+    ui_text::marker_with,
 };
 use nuvio_engines::p2p::{
     P2pSettings, P2pStreamRequest, canonical_p2p_info_hash,
     playback::{self, PlaybackLease},
 };
 use nuvio_storage::{Database, profile_setting_key};
-use std::path::{Path, PathBuf};
+pub(crate) use playback::{Activity, Peers};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 #[derive(Clone, Default)]
 pub struct EngineAccess {
     library: Option<PathBuf>,
     enabled: bool,
+    /// What the torrent engine does.
+    pub(crate) torrents: playback::Told,
     pub(crate) usenet: super::usenet::Access,
     pub(crate) servers: super::media_servers::Access,
+    #[cfg(test)]
+    pub(crate) made_up_torrents: Option<MadeUp>,
+}
+#[cfg(test)]
+pub(crate) type MadeUp = Arc<dyn Fn(&DownloadTorrentSource) -> Result<Arc<dyn TorrentFile>> + Send + Sync>;
+
+/// The file of a torrent that a download reads, for as long as this is held.
+pub(crate) trait TorrentFile: Send + Sync {
+    fn url(&self) -> &str;
+    fn peers(&self) -> Option<Peers>;
+    /// The engine that serves it is still the one in use.
+    fn is_open(&self) -> bool {
+        true
+    }
+    /// The same torrent is being watched, which goes first.
+    fn plays(&self) -> bool {
+        false
+    }
+}
+impl TorrentFile for playback::Download {
+    fn url(&self) -> &str {
+        self.url()
+    }
+    fn peers(&self) -> Option<Peers> {
+        self.peers()
+    }
+    fn is_open(&self) -> bool {
+        self.is_open()
+    }
+    fn plays(&self) -> bool {
+        self.plays()
+    }
 }
 impl EngineAccess {
     pub fn load(db: &Database, profile: i32) -> Self {
         Self {
             library: engine_library(),
             enabled: stored(db, profile).p2p_enabled,
+            torrents: Default::default(),
             usenet: super::usenet::Access::detect(db, profile),
             servers: Default::default(),
+            #[cfg(test)]
+            made_up_torrents: None,
         }
     }
 
     pub fn torrent_available(&self) -> bool {
         self.library.is_some()
     }
+    /// The profile's choice, which is stored by who changes it.
+    pub(crate) fn allow_torrents(&mut self, allow: bool) {
+        self.enabled = allow;
+    }
     pub fn torrent_enabled(&self) -> bool {
         self.enabled && self.torrent_available()
+    }
+    /// A torrent that would play if the profile allowed P2P.
+    pub fn needs_consent(&self, row: &StreamItem) -> bool {
+        !self.enabled && self.torrent_available() && request(row).is_some()
     }
     pub fn can_torrent(&self, row: &StreamItem) -> bool {
         self.torrent_enabled() && request(row).is_some()
     }
     pub fn can_play(&self, row: &StreamItem) -> bool {
-        row.behavior_hints.clear_keys.is_none()
-            && (network_source(row).is_some()
-                || self.can_torrent(row)
-                || self.usenet.can_play(row)
-                || self.servers.can_play(row))
+        // libmpv decrypts what it opens by its address (ClearKey), and nothing else.
+        network_source(row).is_some()
+            || row.behavior_hints.clear_keys.is_none()
+                && (self.can_torrent(row) || self.usenet.can_play(row) || self.servers.can_play(row))
     }
 }
 
 pub struct Prepared {
     pub url: String,
+    /// What a file of the user's own needs besides, to be opened as nothing but that.
+    pub file: Option<nuvio_core::PlayerInitConfig>,
     pub headers: Vec<String>,
     pub torrent: Option<PlaybackLease>,
     pub usenet: Option<super::usenet::Lease>,
     pub server: Option<nuvio_engines::servers::relay::Lease>,
+    /// What Reuse Last Link keeps of it.
+    pub link: Option<nuvio_core::stream_auto_play::cache::CachedStreamLink>,
 }
 
 fn stored(db: &Database, profile: i32) -> P2pSettings {
@@ -60,7 +114,7 @@ fn stored(db: &Database, profile: i32) -> P2pSettings {
 }
 
 impl Data {
-    pub(crate) fn set_torrent_enabled(&self, enabled: bool) -> Result<EngineAccess> {
+    pub(crate) fn set_torrent_enabled(&mut self, enabled: bool) -> Result<()> {
         if enabled && self.engines.library.is_none() {
             return Err("The torrent engine is not installed.".into());
         }
@@ -70,7 +124,8 @@ impl Data {
                 if enabled { "true" } else { "false" },
             )
             .map_err(err)?;
-        Ok(EngineAccess::load(&self.db, self.profile))
+        self.engines.enabled = enabled;
+        Ok(())
     }
 
     pub async fn prepare_playback(
@@ -81,12 +136,25 @@ impl Data {
         season: Option<i32>,
         episode: Option<i32>,
     ) -> Result<Prepared> {
-        if row.behavior_hints.clear_keys.is_some() {
-            return Err("Protected playback is not available in this frontend yet.".into());
+        if let Some(file) = self.local_playback(row) {
+            let file = file?;
+            return Ok(Prepared {
+                url: file.source_url.clone(),
+                file: Some(file),
+                headers: vec![],
+                torrent: None,
+                usenet: None,
+                server: None,
+                link: None,
+            });
         }
+        let resolved = self.resolve_debrid(row, season, episode).await?;
+        let row = &resolved;
+        let link = super::last_link::entry(row);
         if let Some(url) = network_source(row) {
             return Ok(Prepared {
                 url: url.to_owned(),
+                file: None,
                 headers: sanitize_playback_headers(row.request_headers())
                     .into_iter()
                     .map(|(k, v)| format!("{k}: {v}"))
@@ -94,26 +162,32 @@ impl Data {
                 torrent: None,
                 usenet: None,
                 server: None,
+                link,
             });
         }
         if super::usenet::Access::is_private_row(row) {
-            let lease = self.prepare_usenet(row, media, video, season, episode).await?;
+            let mut lease = self.prepare_usenet(row, media, video, season, episode).await?;
+            let link = lease.kept.take();
             return Ok(Prepared {
                 url: lease.url.clone(),
+                file: None,
                 headers: vec![],
                 torrent: None,
                 usenet: Some(lease),
                 server: None,
+                link,
             });
         }
         if super::media_servers::Access::recognizes(row) {
             let lease = self.prepare_media_server(row, media, video).await?;
             return Ok(Prepared {
                 url: lease.url().to_owned(),
+                file: None,
                 headers: vec![],
                 torrent: None,
                 usenet: None,
                 server: Some(lease),
+                link: None,
             });
         }
         let request =
@@ -129,6 +203,58 @@ impl Data {
         if !settings.p2p_enabled {
             return Err("Torrent playback is disabled for this profile.".into());
         }
+        let paths = self.torrent_paths(library)?;
+        let lease = playback::start(paths, settings, request, self.engines.torrents.clone())
+            .await
+            .map_err(|error| marker_with("player_error_failed_start_torrent", &[&error.to_string()]))?;
+        // Never attach an addon's request headers to an engine capability URL.
+        Ok(Prepared {
+            url: lease.url().to_owned(),
+            file: None,
+            headers: vec![],
+            torrent: Some(lease),
+            usenet: None,
+            server: None,
+            link,
+        })
+    }
+}
+
+/// What is kept of a torrent that is downloaded.
+pub(super) fn torrent_source(row: &StreamItem) -> Option<DownloadTorrentSource> {
+    let request = request(row)?;
+    Some(DownloadTorrentSource {
+        info_hash: request.info_hash,
+        file_idx: request.file_idx.and_then(|index| i32::try_from(index).ok()),
+        filename: request.filename,
+        trackers: row.p2p_trackers(),
+    })
+}
+
+impl Data {
+    /// The profile's choice as it is now.
+    pub(super) fn allows_torrents(&self) -> bool {
+        stored(&self.db, self.profile).p2p_enabled
+    }
+    pub(super) async fn open_torrent(&self, source: &DownloadTorrentSource) -> Result<Arc<dyn TorrentFile>> {
+        #[cfg(test)]
+        if let Some(open) = &self.engines.made_up_torrents {
+            return open(source);
+        }
+        let library = self.engines.library.clone();
+        let paths = self.torrent_paths(library.ok_or("The torrent engine is not installed.")?)?;
+        let request = P2pStreamRequest {
+            info_hash: source.info_hash.clone(),
+            file_idx: source.file_idx.and_then(|index| u32::try_from(index).ok()),
+            filename: source.filename.clone(),
+            // As when it plays, see `request`.
+            trackers: vec![],
+        };
+        let file = playback::download(paths, stored(&self.db, self.profile), request).await;
+        file.map(|file| Arc::new(file) as Arc<dyn TorrentFile>)
+            .map_err(err)
+    }
+    fn torrent_paths(&self, library: PathBuf) -> Result<playback::Paths> {
         let cache = dirs::cache_dir().ok_or("The app cache directory is unavailable.")?;
         let account = self
             .db
@@ -142,25 +268,24 @@ impl Data {
             .join("gpui-p2p")
             .join(account)
             .join(format!("profile-{}", self.profile));
-        let lease = playback::start(
-            playback::Paths {
-                library,
-                state: folder.join("state"),
-                cache: folder.join("cache"),
-            },
-            settings,
-            request,
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-        // Never attach an addon's request headers to an engine capability URL.
-        Ok(Prepared {
-            url: lease.url().to_owned(),
-            headers: vec![],
-            torrent: Some(lease),
-            usenet: None,
-            server: None,
+        Ok(playback::Paths {
+            library,
+            state: folder.join("state"),
+            cache: folder.join("cache"),
         })
+    }
+    /// `p2pClearCache`: how much the torrents' cache let go of.
+    pub(crate) async fn clear_torrent_cache(&self) -> Result<u64> {
+        let library = self.engines.library.clone();
+        let paths = self.torrent_paths(library.ok_or("The torrent engine is not installed.")?)?;
+        let settings = stored(&self.db, self.profile);
+        playback::clear_cache(paths, settings, self.engines.torrents.clone())
+            .await
+            .map_err(|error| error.to_string())
+    }
+    /// The user does not want to see what torrents do.
+    pub(crate) fn hides_torrent_stats(&self) -> bool {
+        stored(&self.db, self.profile).hide_torrent_stats
     }
 }
 

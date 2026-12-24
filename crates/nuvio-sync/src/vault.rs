@@ -10,7 +10,8 @@ pub(crate) struct Keyring(pub String);
 
 impl Keyring {
     fn entry(&self) -> Result<keyring::Entry, AuthError> {
-        keyring::Entry::new("Nuvio-rs", &format!("refresh:{}", self.0)).map_err(|_| AuthError::Storage)
+        let service = nuvio_core::paths::CREDENTIAL_SERVICE;
+        keyring::Entry::new(service, &format!("refresh:{}", self.0)).map_err(|_| AuthError::Storage)
     }
 }
 

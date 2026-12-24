@@ -66,6 +66,8 @@ impl SupabasePartyRpc {
         }
         // SupabaseClientBuilder default requestTimeout is 10 s; SupabaseProvider does not override it.
         let client = reqwest::Client::builder()
+            // `SupabaseProvider` sends the app's User-Agent with every request (PR #1517).
+            .user_agent(nuvio_core::app_user_agent::app_user_agent())
             .timeout(Duration::from_secs(10))
             .build()
             .map_err(|_| PartyTransportError::Configuration)?;

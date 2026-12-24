@@ -14,7 +14,11 @@
 use std::path::Path;
 
 /// Keychain / Secret Service service and account names.
-pub const SERVICE: &str = "Nuvio-rs";
+pub const SERVICE: &str = match option_env!("NUVIO_APP_NAME") {
+    // A build for a test (`nuvio_core::paths`).
+    Some(name) => name,
+    None => "Nuvio-rs",
+};
 pub const ACCOUNT: &str = "settings-data-key";
 /// Windows: the DPAPI-protected key in the data directory.
 pub const DPAPI_FILE: &str = "secret-store.dpapi";

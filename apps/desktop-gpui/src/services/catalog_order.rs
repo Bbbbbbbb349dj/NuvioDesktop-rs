@@ -33,7 +33,8 @@ pub(crate) struct Row {
 pub(crate) struct Projection {
     pub follow: bool,
     pub rows: Vec<Row>,
-    stored: Vec<String>,
+    /// The order without following the addons'.
+    pub stored: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,7 +58,7 @@ fn object(raw: &Value) -> Result<Value> {
     }
 }
 
-fn settings(raw: &Value) -> Result<HomeCatalogSettings> {
+pub(crate) fn settings(raw: &Value) -> Result<HomeCatalogSettings> {
     serde_json::from_value(object(raw)?).map_err(|_| "Invalid stored Home catalog preferences.".into())
 }
 
@@ -320,6 +321,46 @@ fn by_key(items: &[Value]) -> BTreeMap<&str, &Value> {
         .collect()
 }
 
+/// The number of each stored row once the known ones stand in the order given. The rows of an addon
+/// that is off or was never read here are in the list too, on every device, and keep their place: the
+/// known rows go into the places that known rows had, and new ones go to the end.
+fn places(original: &[Value], known: &[String]) -> Result<BTreeMap<String, i32>> {
+    let mut stored: Vec<(String, i64)> = original
+        .iter()
+        .filter_map(|v| {
+            let key = v.get("key").and_then(Value::as_str)?;
+            Some((
+                key.to_owned(),
+                v.get("order").and_then(Value::as_i64).unwrap_or(0),
+            ))
+        })
+        .collect();
+    stored.sort_by_key(|(_, order)| *order);
+    let here: BTreeSet<&str> = known.iter().map(String::as_str).collect();
+    let mut rest = known.iter();
+    let mut keys = Vec::with_capacity(stored.len() + known.len());
+    for (key, _) in &stored {
+        if here.contains(key.as_str()) {
+            keys.extend(rest.next().cloned());
+        } else {
+            keys.push(key.clone());
+        }
+    }
+    let moved = keys.iter().zip(&stored).any(|(key, (old, _))| key != old);
+    keys.extend(rest.cloned());
+    let mut numbers: Vec<i64> = stored.iter().map(|(_, order)| *order).collect();
+    // Two rows with one number only stay in place for as long as nothing moves.
+    if moved && numbers.windows(2).any(|pair| pair[0] == pair[1]) {
+        numbers = (0..stored.len() as i64).collect();
+    }
+    let last = numbers.last().map_or(0, |last| last + 1);
+    numbers.extend(last..last + (keys.len() - numbers.len()) as i64);
+    keys.into_iter()
+        .zip(numbers)
+        .map(|(key, number)| Ok((key, i32::try_from(number).map_err(|_| "Too many catalog rows.")?)))
+        .collect()
+}
+
 pub(crate) fn edit(raw: &Value, definitions: &[Definition], change: &Edit) -> Result<Value> {
     let view = project(raw, definitions)?;
     let keys = known(definitions)?;
@@ -378,20 +419,36 @@ pub(crate) fn edit(raw: &Value, definitions: &[Definition], change: &Edit) -> Re
             order = moved(&view, definitions, change)?;
         }
     }
+    let places = if matches!(change, Edit::Reset) {
+        let numbered = order.iter().enumerate();
+        numbered
+            .map(|(i, key)| {
+                Ok((
+                    key.clone(),
+                    i32::try_from(i).map_err(|_| "Too many catalog rows.")?,
+                ))
+            })
+            .collect::<Result<_>>()?
+    } else {
+        places(original, &order)?
+    };
     if !matches!(change, Edit::Reset) {
-        // Preserve dormant rows exactly, as well as future per-row fields on known rows.
-        output.extend(
-            original
-                .iter()
-                .filter(|v| {
-                    v.get("key")
-                        .and_then(Value::as_str)
-                        .is_none_or(|k| !keys.contains_key(k))
-                })
-                .cloned(),
-        );
+        // Preserve dormant rows, as well as future per-row fields on known rows.
+        for row in original {
+            let key = row.get("key").and_then(Value::as_str);
+            if key.is_some_and(|key| keys.contains_key(key)) {
+                continue;
+            }
+            let mut row = row.clone();
+            if let Some(place) = key.and_then(|key| places.get(key))
+                && row.get("order").and_then(Value::as_i64).unwrap_or(0) != i64::from(*place)
+            {
+                row["order"] = json!(place);
+            }
+            output.push(row);
+        }
     }
-    for (i, key) in order.iter().enumerate() {
+    for key in &order {
         let r = &rows[key];
         let mut value = if matches!(change, Edit::Reset) {
             json!({})
@@ -407,7 +464,7 @@ pub(crate) fn edit(raw: &Value, definitions: &[Definition], change: &Edit) -> Re
         value["customTitle"] = json!(r.custom_title);
         value["enabled"] = json!(r.enabled);
         value["heroSourceEnabled"] = json!(r.hero);
-        value["order"] = json!(i32::try_from(i).map_err(|_| "Too many catalog rows.")?);
+        value["order"] = json!(places[key]);
         output.push(value);
     }
     root["items"] = Value::Array(output);
@@ -502,6 +559,31 @@ mod tests {
             "keep"
         );
         assert!(p.rows.iter().find(|r| r.definition.key == "a").unwrap().hero);
+    }
+    #[test]
+    fn rows_that_are_not_known_here_keep_their_place_when_others_move() {
+        let defs = [catalog("a", 0), catalog("b", 0), catalog("c", 1)];
+        let all = |value: &Value| {
+            let mut rows: Vec<_> = value["items"].as_array().unwrap().iter().collect();
+            rows.sort_by_key(|row| row["order"].as_i64().unwrap());
+            let keys = rows.iter().map(|row| row["key"].as_str().unwrap().to_owned());
+            keys.collect::<Vec<_>>()
+        };
+        let swap = Edit::Move {
+            source: "c".into(),
+            target: "a".into(),
+        };
+        let raw = json!({"items":[{"key":"a","order":0},{"key":"x","order":1},{"key":"b","order":2},{"key":"y","order":7},{"key":"c","order":8}]});
+        assert_eq!(all(&edit(&raw, &defs, &swap).unwrap()), ["c", "x", "a", "y", "b"]);
+        let hidden = edit(&raw, &defs, &Edit::Enabled("b".into(), false)).unwrap();
+        assert_eq!(all(&hidden), ["a", "x", "b", "y", "c"]);
+        // Numbers that an earlier version gave twice.
+        let raw = json!({"items":[{"key":"a","order":0},{"key":"x","order":0},{"key":"b","order":1},{"key":"y","order":1},{"key":"c","order":2}]});
+        assert_eq!(all(&edit(&raw, &defs, &swap).unwrap()), ["c", "x", "a", "y", "b"]);
+        // A row that is new here goes to the end.
+        let raw = json!({"items":[{"key":"a","order":0},{"key":"x","order":1},{"key":"b","order":2}]});
+        let hidden = edit(&raw, &defs, &Edit::Enabled("b".into(), false)).unwrap();
+        assert_eq!(all(&hidden), ["a", "x", "b", "c"]);
     }
     #[test]
     fn follow_groups_and_collection_moves_preserve_addon_order_and_pins() {

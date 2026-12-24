@@ -59,42 +59,58 @@ claims the original scheme from the fallback.
   cloud test could not set uid/gid ownership on unpack; it did not alter the host or proceed
   to configuration. Use standard privilege/ownership tooling on a suitable local test host.
 
-## Windows NSIS
+## Windows installer
 
-Requires local `makensis`. Select a **trusted** x64 or arm64 `nuvio-gpui.exe`, an adjacent
-`libmpv-2.dll`/ `mpv-2.dll` appropriate to that artifact, and enumerate every required
-companion DLL with a separate `--runtime`. Supply exactly one libmpv alias and the
-runtime license/notices applicable to those explicit files. Before running NSIS,
-the packager checks matching PE machine and DLL flags, then reads the EXE's and
-all supplied DLLs' ordinary and delay-load PE import tables. Every declared
-non-inbox dependency must also be explicitly supplied. This is offline
-validation only: the packager does not search the host, fetch any runtime,
-include additional files, execute selected binaries, or bundle Windows inbox DLLs.
-If a diagnostic names a missing dependency, supply an authorized, vetted
-same-architecture redistributable DLL and its notices, or choose another vetted build.
+`.github/workflows/windows-installer.yml` makes it, only when the owner starts it by hand and confirms. It collects the
+libraries, builds the program, packages both, installs, updates and removes the result on the runner, and keeps the
+installer and its hash as an artifact for a week. It publishes nothing. `profile` is `dist` for what others get, or
+`release` to try something sooner. `account` chooses whether the program can sign in, with the operator's published
+public client settings. The settings of other services (TMDB, Trakt, Simkl, MDBList, Premiumize, IntroDB, IMDb ratings)
+come from secrets of the repository when somebody sets them; whoever has the program can read them.
 
-The inbox list is a conservative Windows 10/11 baseline; an API-set name does
-not prove a specific OS update provides that contract. Programmatic loading,
-export forwarders, symbol/ABI compatibility, OS redistributable eligibility,
-Authenticode trust and actual device behavior are outside static validation.
-A structurally valid PE is not necessarily a trustworthy executable.
+Its first run, on 2026-12-23 at `f74dea8a` without the account, passed in 37 minutes, 34 of which built the program.
+The profile `release` took 20 to 24 minutes on the same kind of runner. Fetching the crates takes one minute, so a cache
+of the downloads saves next to nothing. `build-times-*` of each run shows what each crate took.
+
+The same by hand, after `cargo build --profile dist --locked`:
 
 ```powershell
-python apps/desktop-gpui/tools/package-native/package.py windows `
-  --binary C:/build/nuvio-gpui.exe `
-  --runtime C:/trusted/libmpv-2.dll --runtime-license C:/trusted/RuntimeNotices.txt `
-  --output C:/build/new-installer-output
+$tools = 'apps/desktop-gpui/tools/package-native'
+python "$tools/stage_windows_runtime.py" --output C:/build/runtime
+python "$tools/package.py" windows --binary C:/build/nuvio-gpui.exe `
+  --runtime C:/build/runtime/libmpv-2.dll --runtime-license "$tools/windows-runtime-notices.txt" `
+  --engine C:/build/runtime/binaries/nuvio_engine.dll --engine C:/build/runtime/binaries/nuvio-usenet.exe `
+  --speech-runtime C:/build/runtime/audiosync-runtime/sherpa-onnx-c-api.dll `
+  --speech-runtime C:/build/runtime/audiosync-runtime/onnxruntime.dll `
+  --speech-runtime C:/build/runtime/audiosync-runtime/onnxruntime_providers_shared.dll `
+  --licenses C:/build/runtime/licenses --makensis C:/build/runtime/nsis/makensis.exe --output C:/build/package
+& "$tools/smoke-installer.ps1" -Installer C:/build/package/NuvioGPUI-0.1.0-x64-Setup.exe -Folder 'C:\build\try it'
 ```
 
-The installer is per-user. It installs into its own folder, requires a new directory,
-and uses a separate shortcut and Add/Remove Programs entry. Uninstall deletes only known
-payload names and registry entries still pointing to this installation; it never
-recursively deletes the directory or removes application settings. A local upgrade
-requires uninstall first. Adding `--enable-protocol` offers a **deselected by default**
-installer component for `nuvio-gpui:`; it uses a quoted executable and one quoted URI
-argument. Leave it off until real cold and warm handling passes on Windows.
-Synthetic PE/parser and NSIS source tests passed locally; an actual NSIS build,
-Windows install/uninstall, libmpv loading, and protocol handling were **not** verified.
+- `stage_windows_runtime.py` fetches libmpv, the torrent engine, the Usenet engine, the libraries for speech and NSIS,
+  each by a pin (`tools/*-pin.json`, `windows-runtime.json`), and refuses any other file.
+- `package.py` takes only files that are named, checks that they are for the same architecture, and reads their import
+  tables: whatever is not part of Windows 10 has to be in the package. libmpv's `vsscript.dll` is the one exception; it
+  is only loaded for VapourSynth scripts.
+- The program has the C++ runtime inside when it is built for others (`static_vcruntime`), as the Tauri app has. A new
+  Windows has no `vcruntime140.dll`, and the program did not start without it.
+- `smoke-installer.ps1` installs into a new folder, starts the program with nothing but Windows on the path, updates it,
+  and removes it. An update while the app is open, and a folder with something else in it, have to be refused.
+
+The installer is for the current user and needs no administrator. It installs over the version before, which first takes
+its own files away. Removing it deletes the files it installed by their names, never a folder with something else in it,
+and leaves the settings alone. `--enable-protocol` offers a component for `nuvio-gpui:` links, which is not selected by
+default.
+
+Tried on 2026-12-23 on Windows 11 with a build that has a data folder of its own: 68 MB for 247 MB installed; the
+steps of `smoke-installer.ps1`; the windows of the installer; and from the installed folder a local video with the
+libmpv of the package, and Home with an account. Not tried: a Windows without any other program, arm64, links.
+
+Before it is given to others:
+
+- It is not signed, so Windows warns about it (SmartScreen).
+- It uses the data folder of the Tauri app, `%APPDATA%\Nuvio-rs`, unless `NUVIO_APP_NAME` says otherwise at build time.
+- The GPL asks for the source with the program: this repository is private.
 
 ## macOS app and disk image
 
@@ -132,13 +148,17 @@ publishing, signing, notarization, or external service calls are part of this mi
 
 ### Optional engine binaries
 
-The packaging tools above do not bundle torrent or Usenet engines. The app probes for the
+The Windows package has the torrent and Usenet engines, the Linux and macOS ones do not. The app probes for the
 vetted sidecar `nuvio-usenet` (`nuvio-usenet.exe` on Windows) and optional torrent runtime
 `libnuvio_engine.so`, `libnuvio_engine.dylib`, or `nuvio_engine.dll` next to the executable
 or in a sibling `binaries/` directory. macOS additionally checks the bundle's
 `Contents/Resources/binaries` and `Contents/Resources` for Usenet. Do not copy entire sets
 of host binaries or credentials into the bundle. Debug-only `NUVIO_USENET_ENGINE` allows an
 explicit absolute fixture path; it is not a shipping install or a runtime dependency.
+
+Aligning subtitles by speech needs the libraries of sherpa-onnx 1.13.8 in a folder `audiosync-runtime` next to the
+executable: `sherpa-onnx-c-api.dll`, `onnxruntime.dll` and `onnxruntime_providers_shared.dll` on Windows, the same
+libraries as `.so` files on Linux. Without them the settings say so, and the other ways to align still work.
 
 
 ### Frozen Linux M4 audit

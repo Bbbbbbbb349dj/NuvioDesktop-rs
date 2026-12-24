@@ -609,7 +609,7 @@ pub mod opacity {
 pub const TEXT_PRIMARY: Rgba = Rgba::from_argb(0xFFF5F7F8);
 pub const TEXT_SECONDARY: Rgba = Rgba::from_argb(0xFFB8BEC5);
 pub const TEXT_MUTED: Rgba = Rgba::from_argb(0xFF969CA3);
-const BORDER_DEFAULT: Rgba = Rgba::from_argb(0xFF252A2A);
+pub const BORDER_DEFAULT: Rgba = Rgba::from_argb(0xFF252A2A);
 
 impl ThemePalette {
     /// `defaultNuvioThemeTokens(palette, amoled)` colours as CSS custom properties

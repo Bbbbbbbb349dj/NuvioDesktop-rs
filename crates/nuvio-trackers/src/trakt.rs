@@ -1,6 +1,10 @@
 //! Port of Trakt authentication (`TraktAuthRepository.kt`), scrobbling
 //! (`TraktScrobbleRepository.kt`) and ID/comment models (`upstream/Dev` @ `3bc13a527`).
 
+use crate::completion::TRACKING_COMPLETION_BAR_PERCENT;
+use crate::tracking_media::{TrackingScrobbleAction, TrackingScrobbleEvent};
+use crate::trakt_sync::models::{TraktSyncIds, TraktSyncMedia, TraktSyncPlayback, TraktSyncPlaybackEpisode};
+use crate::trakt_sync::receipt::{TraktMutationReceipt, TraktReceiptShow};
 use nuvio_net::HttpClient;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -125,6 +129,8 @@ impl TraktAuthState {
             status_message,
             error_message,
             comments_enabled,
+            is_syncing: false,
+            sync_error_message: None,
         }
     }
 }
@@ -144,6 +150,12 @@ pub struct TraktAuthUiState {
     pub status_message: Option<String>,
     pub error_message: Option<String>,
     pub comments_enabled: bool,
+    /// The snapshot is syncing (`TraktSyncState.isLoading`).
+    #[serde(default)]
+    pub is_syncing: bool,
+    /// `TraktSyncState.errorMessage`.
+    #[serde(default)]
+    pub sync_error_message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -243,21 +255,16 @@ pub struct TraktUserProfile {
 
 pub use crate::trakt_ids::{TraktExternalIds, parse_trakt_content_ids};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TraktScrobbleAction {
-    Start,
-    Pause,
-    Stop,
-}
+/// `TrackingScrobbleAction`, as the Trakt calls name it.
+pub type TraktScrobbleAction = TrackingScrobbleAction;
 
-impl TraktScrobbleAction {
-    pub fn wire_value(self) -> &'static str {
-        match self {
-            Self::Start => "start",
-            Self::Pause => "pause",
-            Self::Stop => "stop",
-        }
-    }
+/// A scrobble Trakt took.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraktScrobbleSent {
+    pub status: u16,
+    /// What Trakt did with it (`TraktScrobbleResultBody.action`): a stop becomes `scrobble` (one
+    /// watch) or `pause`.
+    pub action: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -308,6 +315,82 @@ impl TraktScrobbleItem {
                     .or_else(|| show_title.clone())
                     .unwrap_or_default()
             ),
+        }
+    }
+
+    /// `watchedReceipt` / `pausedReceipt` (`commitStop`): what a stop changed on Trakt, from its
+    /// answer's `action`. The playback Trakt stored has no id here until the next sync.
+    pub fn stop_receipt(
+        &self,
+        result_action: Option<&str>,
+        progress_percent: f32,
+        now_ms: i64,
+    ) -> Option<TraktMutationReceipt> {
+        let media = |ids: &TraktExternalIds, title: &Option<String>, year: Option<i32>| {
+            Some(TraktSyncMedia {
+                ids: TraktSyncIds::from(ids.clone()).cleaned()?,
+                title: title.clone(),
+                year,
+                runtime_minutes: None,
+            })
+        };
+        let paused = TraktSyncPlayback {
+            id: -now_ms,
+            progress: progress_percent,
+            paused_at_ms: now_ms,
+            ..TraktSyncPlayback::default()
+        };
+        match (result_action?, self) {
+            ("scrobble", Self::Movie { title, year, ids }) => Some(TraktMutationReceipt::HistoryAdded {
+                movies: vec![media(ids, title, *year)?],
+                shows: Vec::new(),
+                watched_at_ms: now_ms,
+            }),
+            (
+                "scrobble",
+                Self::Episode {
+                    show_title,
+                    show_year,
+                    show_ids,
+                    season,
+                    number,
+                    ..
+                },
+            ) => Some(TraktMutationReceipt::HistoryAdded {
+                movies: Vec::new(),
+                shows: vec![TraktReceiptShow {
+                    media: media(show_ids, show_title, *show_year)?,
+                    episodes: vec![(*season, *number)],
+                }],
+                watched_at_ms: now_ms,
+            }),
+            ("pause", Self::Movie { title, year, ids }) => {
+                Some(TraktMutationReceipt::PlaybackPaused(TraktSyncPlayback {
+                    movie: Some(media(ids, title, *year)?),
+                    ..paused
+                }))
+            }
+            (
+                "pause",
+                Self::Episode {
+                    show_title,
+                    show_year,
+                    show_ids,
+                    season,
+                    number,
+                    episode_title,
+                },
+            ) => Some(TraktMutationReceipt::PlaybackPaused(TraktSyncPlayback {
+                show: Some(media(show_ids, show_title, *show_year)?),
+                episode: Some(TraktSyncPlaybackEpisode {
+                    season: *season,
+                    number: *number,
+                    title: episode_title.clone(),
+                    trakt_id: None,
+                }),
+                ..paused
+            })),
+            _ => None,
         }
     }
 
@@ -376,10 +459,36 @@ struct ScrobbleStamp {
 
 #[derive(Debug, Default)]
 pub struct ScrobbleDeduper {
+    /// `lastCompletedPlaybackId`.
+    last_completed_playback_id: i64,
     last: Option<ScrobbleStamp>,
 }
 
+/// A stop from the bar up of a playback the player identified.
+fn completes_playback(action: TraktScrobbleAction, event: &TrackingScrobbleEvent) -> bool {
+    action == TraktScrobbleAction::Stop
+        && event.progress_percent >= TRACKING_COMPLETION_BAR_PERCENT
+        && event.playback_id != 0
+}
+
 impl ScrobbleDeduper {
+    /// `scrobble`'s gate: a start past the completion bar is no new viewing (Trakt would record the
+    /// watch twice, through the start and through the stop that ends it), and one playback completes
+    /// once.
+    pub fn allows(&self, action: TraktScrobbleAction, event: &TrackingScrobbleEvent) -> bool {
+        if action == TraktScrobbleAction::Start && event.progress_percent >= TRACKING_COMPLETION_BAR_PERCENT {
+            return false;
+        }
+        !(completes_playback(action, event) && event.playback_id == self.last_completed_playback_id)
+    }
+
+    /// Records the completion of a stop that Trakt took.
+    pub fn record_completion(&mut self, action: TraktScrobbleAction, event: &TrackingScrobbleEvent) {
+        if completes_playback(action, event) {
+            self.last_completed_playback_id = event.playback_id;
+        }
+    }
+
     pub fn should_skip(
         &self,
         profile_id: i32,
@@ -709,7 +818,7 @@ impl TraktClient {
         action: TraktScrobbleAction,
         item: &TraktScrobbleItem,
         progress_percent: f32,
-    ) -> Result<u16, String> {
+    ) -> Result<TraktScrobbleSent, String> {
         let url = format!("{}/scrobble/{}", self.base_url, action.wire_value());
         let body = item.to_scrobble_payload(progress_percent).to_string();
         // `TraktScrobbleRepository.sendScrobble`: stops are retried twice; transport failures
@@ -744,7 +853,13 @@ impl TraktClient {
                 }
             };
             if (200..300).contains(&response.status) || response.status == 409 {
-                return Ok(response.status);
+                let action = serde_json::from_str::<Value>(&response.body)
+                    .ok()
+                    .and_then(|body| Some(body.get("action")?.as_str()?.to_owned()));
+                return Ok(TraktScrobbleSent {
+                    status: response.status,
+                    action,
+                });
             }
             if (500..600).contains(&response.status) && attempt < attempts {
                 let delay = if (502..=504).contains(&response.status) {
@@ -1163,6 +1278,34 @@ mod tests {
         assert!(!deduper.should_skip(1, TraktScrobbleAction::Stop, "movie:tt1:0", 10.0, 2_000));
     }
 
+    #[test]
+    fn a_start_past_the_bar_and_a_second_completion_of_one_playback_are_not_sent() {
+        let event = |progress_percent, playback_id| TrackingScrobbleEvent {
+            playback_id,
+            ..TrackingScrobbleEvent::new(
+                crate::tracking_media::build_tracking_media_reference(
+                    "movie", "tt1", None, None, None, None, None, None,
+                ),
+                progress_percent,
+            )
+        };
+        let mut deduper = ScrobbleDeduper::default();
+        assert!(deduper.allows(TraktScrobbleAction::Start, &event(79.9, 5)));
+        assert!(!deduper.allows(TraktScrobbleAction::Start, &event(80.0, 5)));
+
+        assert!(deduper.allows(TraktScrobbleAction::Stop, &event(96.0, 5)));
+        // Not sent (Trakt was unreachable): the next stop still goes out.
+        assert!(deduper.allows(TraktScrobbleAction::Stop, &event(96.0, 5)));
+        deduper.record_completion(TraktScrobbleAction::Stop, &event(96.0, 5));
+        assert!(!deduper.allows(TraktScrobbleAction::Stop, &event(100.0, 5)));
+        assert!(deduper.allows(TraktScrobbleAction::Stop, &event(100.0, 6)));
+        // A stop under the bar is only a position, and an unknown playback is never collapsed.
+        assert!(deduper.allows(TraktScrobbleAction::Stop, &event(40.0, 5)));
+        assert!(deduper.allows(TraktScrobbleAction::Stop, &event(100.0, 0)));
+        deduper.record_completion(TraktScrobbleAction::Stop, &event(40.0, 6));
+        assert!(deduper.allows(TraktScrobbleAction::Stop, &event(100.0, 6)));
+    }
+
     #[tokio::test]
     async fn refresh_token_request_and_400_outcome_match_upstream() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1354,7 +1497,7 @@ mod tests {
             year: Some(2024),
             ids: parse_trakt_content_ids("tt0816692"),
         };
-        let status = client
+        let sent = client
             .send_scrobble(
                 &http,
                 &token.access_token,
@@ -1364,7 +1507,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(status, 201);
+        assert_eq!(sent.status, 201);
     }
 
     /// TRR-04: only `device_code` and `user_code` are required; `verification_url`,
@@ -1498,7 +1641,7 @@ mod tests {
                 if n < 2 {
                     (500, "{}".into())
                 } else {
-                    (201, r#"{"id":1}"#.into())
+                    (201, r#"{"id":1,"action":"pause","progress":50}"#.into())
                 }
             }
             "/scrobble/start" => {
@@ -1521,11 +1664,11 @@ mod tests {
             year: None,
             ids: parse_trakt_content_ids("tt0816692"),
         };
-        let status = client
+        let sent = client
             .send_scrobble(&http, "tok", TraktScrobbleAction::Stop, &item, 50.0)
             .await
             .unwrap();
-        assert_eq!(status, 201);
+        assert_eq!((sent.status, sent.action.as_deref()), (201, Some("pause")));
         assert_eq!(stops.load(Ordering::SeqCst), 3);
         assert!(
             client
@@ -1534,6 +1677,61 @@ mod tests {
                 .is_err()
         );
         assert_eq!(starts.load(Ordering::SeqCst), 1);
+    }
+
+    /// `commitStop`: a stop Trakt counted adds one watch, one it kept as a pause replaces the
+    /// playback, anything else (a 409, an unreadable answer) leaves it to the sync.
+    #[test]
+    fn a_stop_is_applied_as_trakt_answered_it() {
+        let now = 1_796_810_400_000;
+        let movie = TraktScrobbleItem::Movie {
+            title: Some("Film".into()),
+            year: Some(2014),
+            ids: parse_trakt_content_ids("tt0816692"),
+        };
+        let episode = TraktScrobbleItem::Episode {
+            show_title: Some("Show".into()),
+            show_year: None,
+            show_ids: parse_trakt_content_ids("tmdb:42"),
+            season: 2,
+            number: 5,
+            episode_title: Some("Fifth".into()),
+        };
+        let Some(TraktMutationReceipt::HistoryAdded {
+            movies,
+            shows,
+            watched_at_ms,
+        }) = movie.stop_receipt(Some("scrobble"), 95.0, now)
+        else {
+            panic!("a watch");
+        };
+        assert_eq!(movies[0].ids.imdb.as_deref(), Some("tt0816692"));
+        assert_eq!((movies[0].year, shows.len(), watched_at_ms), (Some(2014), 0, now));
+        let Some(TraktMutationReceipt::HistoryAdded { shows, .. }) =
+            episode.stop_receipt(Some("scrobble"), 95.0, now)
+        else {
+            panic!("a watch");
+        };
+        assert_eq!(shows[0].media.ids.tmdb, Some(42));
+        assert_eq!(shows[0].episodes, [(2, 5)]);
+        let Some(TraktMutationReceipt::PlaybackPaused(paused)) =
+            episode.stop_receipt(Some("pause"), 40.0, now)
+        else {
+            panic!("a pause");
+        };
+        assert_eq!(
+            (paused.id, paused.progress, paused.paused_at_ms),
+            (-now, 40.0, now)
+        );
+        assert_eq!(paused.episode.unwrap().number, 5);
+        assert_eq!(movie.stop_receipt(None, 40.0, now), None);
+        assert_eq!(movie.stop_receipt(Some("start"), 40.0, now), None);
+        let unknown = TraktScrobbleItem::Movie {
+            title: Some("Film".into()),
+            year: None,
+            ids: TraktExternalIds::default(),
+        };
+        assert_eq!(unknown.stop_receipt(Some("scrobble"), 95.0, now), None);
     }
 
     #[tokio::test]

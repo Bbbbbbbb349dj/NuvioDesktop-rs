@@ -21,6 +21,7 @@ pub(crate) const OPTIONS: &[(&str, &str)] = &[
     ("ro", "lang_romanian"),
     ("ru", "lang_russian"),
     ("sk", "lang_slovak"),
+    ("sl", "lang_slovenian"),
     ("es", "lang_spanish"),
     ("ta", "lang_tamil"),
     ("tr", "lang_turkish"),

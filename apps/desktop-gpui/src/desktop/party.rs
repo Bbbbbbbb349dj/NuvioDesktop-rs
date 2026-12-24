@@ -1,1653 +1,932 @@
-//! Native lobby, overview and chat. An explicitly opened invite can look up
-//! a room, but only an explicit Join sends a membership mutation.
-use super::view::{button, col, heading, input, muted, row};
+//! Watch Party (`party.svelte.ts`): the room of the open profile, what the player tells it and what
+//! it asks of the player. The room itself is the release's (`nuvio-gpui-party`).
 use super::*;
-#[path = "party_playback_dock.rs"]
-mod playback_dock;
-use crate::player::{Command, SPEEDS};
-use crate::services::party::{
-    Action, Control, Correction, LocalPlayback, MediaScope, Session, View, media, public_id,
+use crate::locale_format::{Arg, text};
+use crate::player::Command;
+use gpui::{App, ClipboardItem, FocusHandle};
+use nuvio_gpui_party::{
+    Account, News, PartyMedia, PartySource, PartyStream, PlayerSyncAction, Playing, Room, State,
+    can_share_stream,
 };
-use gpui::{ClipboardItem, Div, px};
-use nuvio_party::{PartyChatStatus, PartyMedia, format_party_code, is_valid_party_code, party_invite_link};
-pub(crate) use playback_dock::PlaybackDock;
+use nuvio_trackers::WatchProgressPlaybackSession;
+use std::collections::BTreeMap;
+
+mod chat;
+mod face;
+mod in_player;
+mod lobby;
+use chat::{Look, chat};
+pub(super) use lobby::{overlay, render};
+
+/// `PARTY_DESCRIPTION_LIMIT`.
+const DESCRIPTION: usize = nuvio_party::PARTY_DESCRIPTION_LIMIT;
+
+/// `partyControlLabels`: the texts of the player's panel, which the room fills in.
+const LABELS: &[(&str, &str)] = &[
+    ("title", "party_title"),
+    ("reconnecting", "party_reconnecting"),
+    ("hostOnlyNote", "party_host_only_note"),
+    ("unavailable", "party_unavailable"),
+    ("signInRequired", "party_sign_in_required"),
+    ("errorNotFound", "party_error_not_found"),
+    ("errorFull", "party_error_full"),
+    ("errorRemoved", "party_error_removed"),
+    ("errorEnded", "party_error_ended"),
+    ("errorRateLimited", "party_error_rate_limited"),
+    ("errorNetwork", "party_error_network"),
+    ("memberJoined", "party_member_joined"),
+    ("memberLeft", "party_member_left"),
+    ("removed", "party_removed"),
+    ("ended", "party_ended"),
+    ("mediaChanged", "party_media_changed"),
+    ("controlHostOnly", "party_control_host_only"),
+    ("controlEveryone", "party_control_everyone"),
+    ("caughtUp", "party_caught_up"),
+    ("actionPaused", "party_action_paused"),
+    ("actionResumed", "party_action_resumed"),
+    ("actionSeeked", "party_action_seeked"),
+    ("actionSpeed", "party_action_speed"),
+    ("statusReady", "party_status_ready"),
+    ("statusBuffering", "party_status_buffering"),
+    ("statusLoading", "party_status_loading"),
+    ("statusChoosing", "party_status_choosing"),
+    ("statusElsewhere", "party_status_elsewhere"),
+    ("statusOffline", "party_status_offline"),
+    ("behind", "party_behind"),
+    ("behindTitle", "party_behind_title"),
+    ("waiting", "party_waiting"),
+    ("waitingFor", "party_waiting_for"),
+    ("pausedForYou", "party_paused_for_you"),
+    ("nowWatching", "party_now_watching"),
+    ("switch", "party_switch"),
+    ("switchMessage", "party_switch_message"),
+    ("shareUnavailable", "party_share_unavailable"),
+    ("seats", "party_seats"),
+    ("removeTitle", "party_remove_title"),
+    ("episodeFormat", "party_episode_format"),
+    ("you", "party_you"),
+];
+
+/// `PendingSeekWindow`: how long the player may take to be where it was sent.
+const SETTLES: Duration = Duration::from_millis(1_500);
+/// How often the player is asked whether another title follows the one it let go of.
+const FOLLOWS: Duration = Duration::from_millis(250);
+
+/// How long the button of an invitation shows that it was copied.
+const COPIED: Duration = Duration::from_millis(1_800);
+
+/// What a question on the page or in the player is about.
+#[derive(Clone, PartialEq)]
+pub(crate) enum Ask {
+    Remove {
+        id: String,
+        name: String,
+    },
+    End,
+    /// Everybody goes on with what plays here.
+    Switch,
+}
+
+/// What the room is told of the title that plays.
+#[derive(Clone)]
+pub(crate) struct Title {
+    media: PartyMedia,
+    stream: Option<PartyStream>,
+}
 
 #[derive(Default)]
-pub(super) struct Ui {
-    session: Option<Session>,
-    listener: Option<gpui::Task<()>>,
-    corrections: Option<gpui::Task<()>>,
-    media: Option<MediaScope>,
-    catalog_media: Option<PartyMedia>,
-    confirm_change: Option<(String, String, String, MediaScope)>,
-    follow_change: Option<(String, String, String)>,
-    party_sources: Option<(String, String, String)>,
-    local_rate: Option<f32>,
-    generation: u64,
-    view: View,
-    target: Option<PartyMedia>,
-    invite_lookup: Option<String>,
-    chat: bool,
-    ending: bool,
-    remove_member: Option<MemberRemoval>,
-}
-
-pub(super) fn chat_label(unread: usize) -> String {
-    match unread {
-        0 => "Chat".into(),
-        1..=99 => format!("Chat ({unread})"),
-        _ => "Chat (99+)".into(),
-    }
+pub(crate) struct Ui {
+    room: Option<Arc<Room>>,
+    news: Option<gpui::Task<()>>,
+    /// It said what there is.
+    heard: bool,
+    pub(crate) state: State,
+    pub(crate) panel: nuvio_gpui_party::Panel,
+    title: Option<Title>,
+    /// The title before it, while the player goes from one to the other.
+    before: Option<String>,
+    /// Where the user went and whether they paused, before the player says so itself.
+    sought: Option<(i64, Instant)>,
+    paused: Option<(bool, Instant)>,
+    loaded: bool,
+    lobby: lobby::Lobby,
+    pub(crate) chat: chat::Scroll,
+    /// The player's panel shows the chat.
+    pub(crate) panel_chat: bool,
+    /// The room knows that its chat is on screen.
+    chat_told: bool,
+    copied: Option<Instant>,
+    pub(crate) ask: Option<(Ask, FocusHandle)>,
 }
 
 impl Ui {
-    /// A room or an in-progress party transition must take priority over a local launch prompt.
+    /// A room, or joining one, comes before a prompt to go on with a title.
     pub(super) fn blocks_resume_launch(&self) -> bool {
-        self.view.room.is_some()
-            || self.view.busy
-            || self.ending
-            || self.party_sources.is_some()
-            || self.follow_change.is_some()
-            || self.confirm_change.is_some()
+        self.state.party.is_some() || self.state.busy
     }
-
-    pub(super) fn clear_invite_lookup(&mut self) {
-        self.invite_lookup = None;
+    /// The page is left.
+    pub(super) fn leave_page(&mut self) {
+        self.ask = None;
+        if std::mem::take(&mut self.lobby).linking
+            && let Some(room) = self.room.clone()
+        {
+            rt().spawn(async move { room.unlink_companion().await });
+        }
+    }
+    pub(super) fn is_shared(&self, row: &StreamItem) -> bool {
+        let stream = self.state.shared_stream.as_ref();
+        stream.is_some_and(|stream| row.url.as_ref() == Some(&stream.url))
+    }
+    pub(crate) fn just_copied(&self) -> bool {
+        self.copied.is_some_and(|at| at.elapsed() < COPIED)
     }
 }
 
-impl Ui {
-    pub(super) fn clear_member_removal(&mut self) {
-        self.remove_member = None;
+/// `partySharedStream`: the host's stream for this title, and what it is called.
+pub(super) fn shared(a: &Desktop, meta: &MetaDetails, video: &str, cx: &App) -> Option<(StreamItem, String)> {
+    let state = &a.party.state;
+    let (party, stream) = (state.party.as_ref()?, state.shared_stream.as_ref()?);
+    let episode = meta.videos.iter().find(|episode| episode.id == video);
+    let (season, number) = (episode.and_then(|e| e.season), episode.and_then(|e| e.episode));
+    let here = nuvio_party::party_media_key(&meta.kind, &meta.id, season, number);
+    if stream.media_key != party.media_key || here != party.media_key {
+        return None;
+    }
+    let label = match party.host() {
+        Some(host) => said(cx, "party_shared_by", &[&host.display_name]),
+        None => crate::locale::tr(cx, "party_source", "Party source").to_owned(),
+    };
+    let mut item = stream.to_stream_item();
+    if item.name.as_ref().is_none_or(|name| name.trim().is_empty()) {
+        item.name = stream
+            .filename
+            .clone()
+            .or_else(|| Some(crate::locale::tr(cx, "party_source", "Party source").to_owned()));
+    }
+    Some((item, label))
+}
+
+/// A text of the party with its names and times in it.
+fn said(cx: &App, key: &'static str, parts: &[&str]) -> String {
+    let parts: Vec<Arg> = parts.iter().map(|part| Arg::Text(part)).collect();
+    text(cx, key, "", &parts)
+}
+
+/// `partyMediaEpisodeLabel`.
+fn episode_label(media: &PartyMedia, cx: &App) -> Option<String> {
+    let (season, episode) = (media.season?, media.episode?);
+    let numbers = [Arg::Number(season), Arg::Number(episode)];
+    let label = text(cx, "party_episode_format", "S%1$d E%2$d", &numbers);
+    let title = media.episode_title.as_deref().map(str::trim);
+    match title.filter(|title| !title.is_empty()) {
+        Some(title) => Some(format!("{label} · {title}")),
+        None => Some(label),
+    }
+}
+/// `partyMediaDisplayTitle`.
+fn display_title(media: &PartyMedia, cx: &App) -> String {
+    let unnamed = PartyMedia {
+        episode_title: None,
+        ..media.clone()
+    };
+    match episode_label(&unnamed, cx) {
+        None => media.title.clone(),
+        Some(label) if media.title.trim().is_empty() => label,
+        Some(label) => format!("{} · {label}", media.title),
     }
 }
 
-#[derive(Clone)]
-struct MemberRemoval {
-    room: String,
-    host: String,
-    target: String,
-}
-impl MemberRemoval {
-    fn allows(&self, active: &nuvio_party::ActiveParty) -> bool {
-        active.connected
-            && active.is_host()
-            && active.id == self.room
-            && active.member_id == self.host
-            && self.target != self.host
-            && active.member(Some(&self.target)).is_some()
+/// `formatPlaybackTime`.
+fn clock(ms: i64) -> String {
+    let seconds = ms.max(0) / 1_000;
+    let (hours, minutes, seconds) = (seconds / 3_600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
     }
+}
+
+/// `partyErrorMessage`.
+fn error_text(code: &str, cx: &App) -> &'static str {
+    let (key, english) = match code {
+        "party_not_found" => ("party_error_not_found", "No party with this code"),
+        "party_full" => ("party_error_full", "This party is full"),
+        "removed" | "not_member" => ("party_error_removed", "You were removed from this party"),
+        "party_ended" => ("party_error_ended", "This party has ended"),
+        "rate_limited" => ("party_error_rate_limited", "Too many attempts. Try again later"),
+        "sign_in_required" | "profile_required" => ("party_sign_in_required", "Sign in to use Watch Party"),
+        "unavailable" | "party_active" => ("party_unavailable", "Watch Party is not available"),
+        _ => ("party_error_network", "Something went wrong. Try again"),
+    };
+    crate::locale::tr(cx, key, english)
+}
+
+/// `currentPartyMedia` and `currentPartyStream`: what plays, as the others may see it.
+pub(super) fn title(
+    session: &WatchProgressPlaybackSession,
+    row: Option<&StreamItem>,
+    url: &str,
+    headers: &[String],
+) -> Title {
+    let text = |value: &Option<String>| value.clone().filter(|value| !value.trim().is_empty());
+    let hints = row.map(|row| &row.behavior_hints);
+    let torrent = row.filter(|row| services::network_source(row).is_some() && row.info_hash.is_some());
+    let source = PartySource {
+        info_hash: torrent.and_then(|row| row.info_hash.clone()),
+        file_idx: torrent.and_then(|row| row.file_idx),
+        filename: hints.and_then(|hints| hints.filename.clone()),
+        video_size: None,
+        binge_group: hints.and_then(|hints| hints.binge_group.clone()),
+        addon_id: session
+            .provider_addon_id
+            .clone()
+            .or_else(|| row.map(|row| row.addon_id.clone())),
+        name: session
+            .last_stream_title
+            .clone()
+            .or_else(|| row.and_then(|row| row.name.clone())),
+    };
+    let kind = match session.content_type.trim() {
+        "" => session.parent_meta_type.clone(),
+        kind => kind.to_owned(),
+    };
+    let description = text(&session.pause_description);
+    let media = PartyMedia {
+        kind,
+        meta_id: session.parent_meta_id.clone(),
+        meta_type: session.parent_meta_type.clone(),
+        video_id: text(&Some(session.video_id.clone())),
+        season: session.season_number,
+        episode: session.episode_number,
+        title: session.title.clone(),
+        episode_title: session.episode_title.clone(),
+        description: description.map(|text| text.chars().take(DESCRIPTION).collect()),
+        poster: session.poster.clone(),
+        background: session.background.clone(),
+        logo: session.logo.clone(),
+        source: Some(source),
+    };
+    let stream = row
+        .filter(|row| can_share_stream(url, row.server_target.is_some()))
+        .map(|row| PartyStream {
+            media_key: media.key(),
+            url: url.to_owned(),
+            headers: headers
+                .iter()
+                .filter_map(|line| line.split_once(':'))
+                .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
+                .collect(),
+            response_headers: BTreeMap::new(),
+            name: row.name.clone().or_else(|| row.title.clone()),
+            description: row.description.clone(),
+            addon_name: row.addon_name.clone(),
+            addon_id: row.addon_id.clone(),
+            addon_logo: row.addon_logo.clone(),
+            filename: row.behavior_hints.filename.clone(),
+            video_size: row.behavior_hints.video_size,
+            binge_group: row.behavior_hints.binge_group.clone(),
+            stream_type: row.stream_type.clone(),
+            badges: row.badges.clone(),
+            clear_keys: row.behavior_hints.clear_keys.clone(),
+        });
+    Title { media, stream }
+}
+
+/// The title of the room where no addon knows it.
+fn bare(media: &PartyMedia) -> MetaDetails {
+    MetaDetails {
+        id: media.meta_id.clone(),
+        kind: media.meta_type.clone(),
+        name: media.title.clone(),
+        poster: media.poster.clone(),
+        logo: media.logo.clone(),
+        background: media.background.clone(),
+        ..Default::default()
+    }
+}
+/// The episode of the room in a title, which is added when it is not listed there.
+fn placed(mut meta: MetaDetails, media: &PartyMedia) -> (MetaDetails, String) {
+    let id = media.video_id.clone().filter(|id| !id.trim().is_empty());
+    if media.season.is_none() && media.episode.is_none() {
+        let own = meta.default_video_id.clone();
+        let video = id.or(own).unwrap_or_else(|| meta.id.clone());
+        return (meta, video);
+    }
+    let known = |video: &&nuvio_core::meta::MetaVideo| Some(&video.id) == id.as_ref();
+    let same =
+        |video: &&nuvio_core::meta::MetaVideo| video.season == media.season && video.episode == media.episode;
+    let listed = meta.videos.iter().find(known);
+    if let Some(video) = listed.or_else(|| meta.videos.iter().find(same)) {
+        let video = video.id.clone();
+        return (meta, video);
+    }
+    let id = id.unwrap_or_else(|| meta.id.clone());
+    meta.videos.push(nuvio_core::meta::MetaVideo {
+        id: id.clone(),
+        title: media.episode_title.clone().unwrap_or_default(),
+        season: media.season,
+        episode: media.episode,
+        available: true,
+        ..Default::default()
+    });
+    (meta, id)
+}
+
+/// What a control comes to, as the others are told it: a state and a place instead of a change.
+fn meant(command: Command, paused: bool, at: i64, duration: i64) -> Command {
+    let within = |to: i64| match duration {
+        ..=0 => to.max(0),
+        _ => to.clamp(0, duration),
+    };
+    match command {
+        Command::Toggle => Command::SetPaused(!paused),
+        Command::SeekBy(by) => Command::SeekTo(within(at + by)),
+        Command::SeekTo(to) => Command::SeekTo(within(to)),
+        command => command,
+    }
+}
+
+enum Heard {
+    News(News),
+    Do(PlayerSyncAction),
 }
 
 impl Player {
-    fn confirm_party_removal(&mut self, cx: &mut Context<Self>) {
-        let a = self.app();
-        let Some(removal) = a.party.remove_member.take() else {
-            return;
-        };
-        if matches!(a.page, Page::Party)
-            && !a.party.chat
-            && !a.party.view.busy
-            && a.party.view.room.as_ref().is_some_and(|r| removal.allows(r))
-        {
-            self.party_action(
-                Action::RemoveMember {
-                    room: removal.room,
-                    host: removal.host,
-                    target: removal.target,
-                },
-                cx,
-            );
-        }
-        cx.notify();
-    }
-
-    pub(super) fn open_party(&mut self, target: Option<PartyMedia>, cx: &mut Context<Self>) {
-        let Some(data) = self.app().data.clone() else {
-            return;
-        };
-        let accounts = self.cloud();
-        let desktop = self.app();
-        desktop.navigate(Page::Party, true);
-        desktop.party.target = target;
-        desktop.party.chat = false;
-        desktop.party.ending = false;
-        desktop.party.remove_member = None;
-        if desktop.party.session.is_some() && !desktop.party.view.unavailable {
-            cx.notify();
-            return;
-        }
-        let target = desktop.party.target.take();
+    /// `startParty`: the profile is open. Only an account has parties.
+    pub(super) fn begin_party(&mut self, cx: &mut Context<Self>) {
         self.reset_party();
-        self.app().party.target = target;
-        let Some(accounts) = accounts else {
-            self.app().notice = Some("Sign in with an account to use Watch Party.".into());
-            cx.notify();
+        let Some(accounts) = self.cloud() else { return };
+        let a = self.app();
+        let Some(data) = a.data.as_ref() else { return };
+        let Some((backend_url, publishable_key)) = accounts.watch_party_endpoint() else {
             return;
         };
-        self.job(
-            async move { Session::open(accounts, data).await },
-            cx,
-            Player::attach_party,
-        )
-    }
-
-    /// The official link opens a review screen, not an automatic join.
-    pub(super) fn open_party_invite(&mut self, code: String, cx: &mut Context<Self>) {
-        if !is_valid_party_code(&code) {
-            return;
-        }
-        self.open_party(None, cx);
-        let a = self.app();
-        // Keep the existing room in view. Never replace or leave an active
-        // membership just because another invite arrived.
-        if a.party.view.room.is_some() {
-            cx.notify();
-            return;
-        }
-        a.fields.party_code = code.clone();
-        a.fields.focus_on(Field::PartyCode);
-        a.party.invite_lookup = Some(code);
-        self.maybe_preview_party_invite(cx);
-        cx.notify();
-    }
-
-    fn maybe_preview_party_invite(&mut self, cx: &mut Context<Self>) {
-        let a = self.app();
-        let Some(code) = a.party.invite_lookup.as_ref() else {
-            return;
+        let official = option_env!("SUPABASE_URL").map(|url| url.trim_end_matches('/'));
+        let account = Account {
+            custom_server: official != Some(backend_url.trim_end_matches('/')),
+            backend_url: backend_url.to_owned(),
+            publishable_key: publishable_key.to_owned(),
+            accounts,
+            database: data.db.clone(),
         };
-        if !matches!(a.page, Page::Party)
-            || a.fields.party_code.as_str() != code
-            || a.party.view.unavailable
-            || a.party.view.room.is_some()
-            || a.party.view.preview_for(code).is_some()
-        {
-            a.party.invite_lookup = None;
-            return;
-        }
-        if a.party.session.is_none() || a.party.view.busy {
-            return;
-        }
-        if let Some(code) = a.party.invite_lookup.take() {
-            // Best effort, once. Errors fall back to the explicit Find action.
-            self.party_action(Action::Preview(code), cx);
-        }
-    }
-
-    fn attach_party(&mut self, mut session: Session, cx: &mut Context<Self>) {
-        self.reset_playback_dock();
-        let mut updates = session.subscribe();
-        self.app().party.view = updates.borrow_and_update().clone();
-        let listener = cx.spawn(async move |entity, cx| {
-            while updates.changed().await.is_ok() {
-                let view = updates.borrow_and_update().clone();
-                if entity.update(cx, |v, cx| v.party_view_changed(view, cx)).is_err() {
+        let (tell, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let act = tell.clone();
+        let room = {
+            let _runtime = rt().enter();
+            Room::open(
+                account,
+                move |news| drop(tell.send(Heard::News(news))),
+                move |action| drop(act.send(Heard::Do(action))),
+            )
+        };
+        let labels = party_labels(cx);
+        let asked = room.clone();
+        rt().spawn(async move {
+            asked.set_labels(labels).await;
+            asked.refresh().await;
+        });
+        let news = cx.spawn(async move |this, cx| {
+            while let Some(heard) = heard.recv().await {
+                let told = this.update(cx, |v, cx| match heard {
+                    Heard::News(news) => v.party_news(news, cx),
+                    Heard::Do(action) => v.follow_party(action, cx),
+                });
+                if told.is_err() {
                     break;
                 }
             }
         });
-        self.app().party.listener = Some(listener);
-        if let Some(mut updates) = session.corrections() {
-            let listener = cx.spawn(async move |entity, cx| {
-                while let Some(correction) = updates.recv().await {
-                    if entity
-                        .update(cx, |v, cx| v.apply_party_correction(correction, cx))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            });
-            self.app().party.corrections = Some(listener);
-        }
-        self.app().party.session = Some(session);
-        if self.party_dock_chat_open()
-            || self
-                .desktop
-                .as_ref()
-                .is_some_and(|a| self.commands.is_none() && matches!(a.page, Page::Party) && a.party.chat)
-        {
-            self.acknowledge_party_chat();
-        }
-        self.maybe_preview_party_invite(cx);
-        self.party_snapshot();
+        let party = &mut self.app().party;
+        party.room = Some(room);
+        party.news = Some(news);
     }
 
-    fn party_view_changed(&mut self, view: View, cx: &mut Context<Self>) {
-        let Some(desktop) = self.desktop.as_mut() else {
-            return;
-        };
-        let party = &mut desktop.party;
-        let old = party.view.room.as_ref();
-        let new = view.room.as_ref();
-        let matched = |room: &nuvio_party::ActiveParty| {
-            party
-                .media
-                .as_ref()
-                .is_some_and(|media| room.media.key() == media.key)
-        };
-        let same_timeline = old.zip(new).is_some_and(|(old, new)| {
-            old.id == new.id && old.member_id == new.member_id && old.media.key() == new.media.key()
-        });
-        let lost = old.is_some_and(matched)
-            && (!same_timeline
-                || old.is_some_and(|room| room.connected) && new.is_none_or(|room| !room.connected));
-        let entered = new.is_some_and(|room| room.connected && matched(room))
-            && (!same_timeline || old.is_none_or(|room| !room.connected));
-        let old_match = old.is_some_and(matched);
-        let pin = new
-            .filter(|r| r.connected)
-            .map(|r| (r.id.clone(), r.member_id.clone(), r.media.key()));
-        let offered = old_match
-            && old.zip(new).is_some_and(|(previous, current)| {
-                previous.id == current.id
-                    && previous.member_id == current.member_id
-                    && current.connected
-                    && !current.is_host()
-                    && previous.media.key() != current.media.key()
-                    && public_id(&current.media.meta_id)
-                    && current.media.video_id.as_ref().is_none_or(|id| public_id(id))
-            });
-        if party.follow_change != pin {
-            party.follow_change = None;
-        }
-        if offered {
-            party.follow_change = pin.clone();
-        }
-        let stale_sources = party.party_sources.as_ref().is_some_and(|requested| {
-            pin.as_ref() != Some(requested)
-                && match &desktop.page {
-                    Page::Party => desktop.loading,
-                    Page::Streams { meta, video, .. } => {
-                        media(meta, Some(video)).is_some_and(|m| m.key() == requested.2)
-                    }
-                    _ => false,
-                }
-        });
-        if party.party_sources != pin {
-            party.party_sources = None;
-        }
-        let pause = offered
-            || same_timeline
-                && old.is_some_and(|room| room.connected && !room.can_control())
-                && new.is_some_and(|room| !room.connected)
-                && lost;
-        if lost || entered {
-            party.generation = party.generation.wrapping_add(1);
-            if let Some(media) = party.media.as_mut() {
-                media.generation = party.generation
-            }
-            self.scrub_ms = None;
-        }
-        let rate = (!same_timeline && old.is_some())
-            .then(|| party.local_rate.take())
-            .flatten();
-        if old.is_some() && new.is_none() {
-            desktop.fields.party_message.clear();
-            party.chat = false;
-            party.ending = false;
-        }
-        if party
-            .remove_member
-            .as_ref()
-            .is_some_and(|p| new.is_none_or(|r| !p.allows(r)))
-        {
-            party.remove_member = None;
-        }
-        if self.playback_dock.observe(&view) {
-            playback_dock::clear_draft(&mut desktop.fields);
-        }
-        party.view = view;
-        if stale_sources {
-            desktop.navigate(Page::Party, false);
-            desktop.notice = Some("The room changed media. Find its current sources again.".into());
-        }
-        if let Some(connection) = &self.commands {
-            if let Some(rate) = rate
-                && let Err(reason) = connection.try_send(Command::Speed(rate.into()))
-            {
-                self.control_notice = Some((reason, Instant::now()));
-            }
-            if pause && let Err(reason) = connection.try_send(Command::SetPaused(true)) {
-                self.control_notice = Some((reason, Instant::now()));
-            }
-        }
-        self.maybe_preview_party_invite(cx);
-        self.party_snapshot();
-        cx.notify();
-    }
-
-    pub(super) fn set_party_media(&mut self, metadata: &MetaDetails, video: &str) {
-        let desktop = self.app();
-        let party = &mut desktop.party;
-        party.generation = party.generation.wrapping_add(1);
-        party.local_rate = None;
-        party.catalog_media = media(metadata, Some(video));
-        party.confirm_change = None;
-        party.media = party.catalog_media.as_ref().map(|m| MediaScope {
-            key: m.key(),
-            generation: party.generation,
-        });
-        self.party_snapshot();
-    }
-
-    pub(crate) fn clear_party_media(&mut self) {
-        self.reset_playback_dock();
-        if let Some(a) = self.desktop.as_mut() {
-            a.party.media = None;
-            a.party.catalog_media = None;
-            a.party.confirm_change = None;
-            a.party.follow_change = None;
-            a.party.local_rate = None;
-            if let Some(session) = &a.party.session {
-                session.sample(None);
-            }
+    /// The window is used again (`refreshPartyOnForeground`).
+    pub(crate) fn refresh_party(&mut self) {
+        if let Some(room) = self.party_room() {
+            rt().spawn(async move { room.refresh().await });
         }
     }
 
-    pub(crate) fn party_snapshot(&self) {
-        let Some(party) = self.desktop.as_ref().map(|d| &d.party) else {
-            return;
-        };
-        if let Some((session, scope)) = party.session.as_ref().zip(party.media.as_ref()) {
-            let p = &self.output.playback;
-            session.sample(Some(LocalPlayback {
-                scope: scope.clone(),
-                error: self.output.error.is_some(),
-                scrubbing: self.scrub_ms.is_some(),
-                snapshot: nuvio_party::PlayerSyncSnapshot {
-                    position_ms: p.position_ms,
-                    duration_ms: p.duration_ms,
-                    paused: p.paused,
-                    loading: p.loading,
-                    ended: p.ended,
-                    speed: p.speed,
-                },
-            }));
-        }
-    }
-
-    pub(crate) fn party_room_active(&self) -> bool {
-        self.desktop.as_ref().is_some_and(|a| a.party.view.room.is_some())
-    }
-
-    pub(crate) fn party_timeline_locked(&self) -> bool {
-        self.desktop.as_ref().is_some_and(|a| {
-            a.party
-                .view
-                .room
-                .as_ref()
-                .zip(a.party.media.as_ref())
-                .is_some_and(|(room, media)| {
-                    room.media.key() == media.key && (!room.can_control() || !room.connected)
-                })
-        })
-    }
-
-    pub(crate) fn party_dispatch(&mut self, command: Command) -> bool {
-        let Some(party) = self.desktop.as_ref().map(|d| &d.party) else {
-            return false;
-        };
-        let Some(((room, media), session)) = party
-            .view
-            .room
-            .as_ref()
-            .zip(party.media.as_ref())
-            .zip(party.session.as_ref())
-        else {
-            return false;
-        };
-        if room.media.key() != media.key {
-            return false;
-        }
-        let control = match command {
-            Command::Toggle => Control::Toggle,
-            Command::SetPaused(paused) => Control::Pause(paused),
-            Command::SeekBy(ms) => Control::SeekBy(ms),
-            Command::SeekTo(ms) => Control::SeekTo(ms),
-            Command::Speed(rate) => Control::Speed(rate as f32),
-            Command::StepSpeed(next) => {
-                let current = self.output.playback.speed;
-                let index = SPEEDS
-                    .iter()
-                    .position(|v| (*v - current as f64).abs() < 0.0001)
-                    .unwrap_or(3);
-                let target = if next {
-                    (index + 1) % SPEEDS.len()
-                } else {
-                    (index + SPEEDS.len() - 1) % SPEEDS.len()
-                };
-                Control::Speed(SPEEDS[target] as f32)
-            }
-            _ => return false,
-        };
-        if self.party_timeline_locked() {
-            let reason = if room.connected {
-                "Only the host can control playback."
-            } else {
-                "Reconnecting to Watch Party…"
-            };
-            self.control_notice = Some((reason, Instant::now()));
-        } else if session
-            .send(Action::timeline(room, media.clone(), control))
-            .is_err()
-        {
-            self.control_notice = Some(("Watch Party is processing another control.", Instant::now()));
-        }
-        true
-    }
-
-    fn apply_party_correction(&mut self, correction: Correction, cx: &mut Context<Self>) {
-        let Some(party) = self.desktop.as_ref().map(|d| &d.party) else {
-            return;
-        };
-        if party.media.as_ref() != Some(&correction.scope)
-            || party.view.room.as_ref().is_none_or(|room| {
-                room.id != correction.room_id
-                    || !room.connected
-                    || correction
-                        .control_member
-                        .as_ref()
-                        .is_some_and(|member| member != &room.member_id || !room.can_control())
-            })
-        {
-            return;
-        }
-        if correction
-            .effects
-            .iter()
-            .any(|effect| matches!(effect, nuvio_party::PlayerSyncAction::SetSpeed(_)))
-        {
-            let current = self.output.playback.speed;
-            self.app().party.local_rate.get_or_insert(current);
-        }
-        let Some(connection) = self.commands.as_ref() else {
-            return;
-        };
-        for effect in correction.effects {
-            let command = match effect {
-                nuvio_party::PlayerSyncAction::SetPaused(paused) => Command::SetPaused(paused),
-                nuvio_party::PlayerSyncAction::SeekTo(ms) => Command::SeekTo(ms),
-                nuvio_party::PlayerSyncAction::SetSpeed(rate) => Command::Speed(rate.into()),
-                _ => continue,
-            };
-            if let Err(reason) = connection.try_send(command) {
-                self.control_notice = Some((reason, Instant::now()));
-                // Change only local playback generation so a stale correction cannot be applied;
-                // the worker reinitializes from current party state on the next sample.
-                let party = &mut self.app().party;
-                party.generation = party.generation.wrapping_add(1);
-                if let Some(scope) = party.media.as_mut() {
-                    scope.generation = party.generation;
-                }
-                self.party_snapshot();
-                break;
-            }
-        }
-        cx.notify();
+    pub(crate) fn party_room(&self) -> Option<Arc<Room>> {
+        self.desktop.as_ref()?.party.room.clone()
     }
 
     pub(crate) fn reset_party(&mut self) {
-        self.reset_playback_dock();
-        if let Some(desktop) = self.desktop.as_mut() {
-            let rate = desktop.party.local_rate.take();
-            desktop.party = Ui::default();
-            if let (Some(rate), Some(command)) = (rate, &self.commands) {
-                let _ = command.try_send(Command::Speed(rate.into()));
-            }
-            desktop.fields.party_code.clear();
-            desktop.fields.party_message.clear();
+        if let Some(a) = self.desktop.as_mut() {
+            a.party = Ui::default();
+            a.fields.party_code.clear();
+            a.fields.party_message.clear();
+            a.fields.playback_party_message.clear();
         }
     }
 
-    pub(super) fn party_submit(&mut self, cx: &mut Context<Self>) {
-        let a = self.app();
-        match a.fields.focus {
-            Some(Field::PartyMessage) if !a.fields.party_message.trim().is_empty() => {
-                let text = a.fields.party_message.trim().to_owned();
-                if self.party_action(Action::Send(text), cx) {
-                    self.app().fields.party_message.clear();
-                }
-            }
-            Some(Field::PartyCode) if is_valid_party_code(&a.fields.party_code) => {
-                let code = a.fields.party_code.clone();
-                let action = if a
-                    .party
-                    .view
-                    .preview_for(&code)
-                    .is_some_and(|p| p.error.is_none() && !p.is_full())
-                {
-                    Action::Join(code)
-                } else {
-                    Action::Preview(code)
-                };
-                self.party_action(action, cx);
-            }
-            _ => {}
-        }
-    }
-
-    pub(super) fn acknowledge_party_chat(&mut self) {
-        let Some(p) = self.desktop.as_ref().map(|a| &a.party) else {
-            return;
-        };
-        let (Some(room), Some(session)) = (p.view.room.as_ref(), p.session.as_ref()) else {
-            return;
-        };
-        if !p.view.unavailable && p.view.unread != 0 {
-            let _ = session.send(Action::MarkChatRead {
-                room: room.id.clone(),
-                member: room.member_id.clone(),
-            });
-        }
-    }
-
-    fn party_action(&mut self, action: Action, cx: &mut Context<Self>) -> bool {
-        let a = self.app();
-        if a.party.view.busy || a.party.view.unavailable {
-            return false;
-        }
-        let Some(session) = a.party.session.as_ref() else {
-            return false;
-        };
-        match session.send(action) {
-            Ok(()) => {
-                a.party.view.busy = true;
-                a.notice = None;
-                cx.notify();
-                true
-            }
-            Err(error) => {
-                a.notice = Some(error);
-                cx.notify();
-                false
-            }
-        }
-    }
-
-    fn resolve_party_title(&mut self, party_id: String, target: PartyMedia, cx: &mut Context<Self>) {
-        if !public_id(&target.meta_id) || target.video_id.as_ref().is_some_and(|id| !public_id(id)) {
-            self.app().notice = Some("This room does not contain a public catalog title ID.".into());
-            cx.notify();
-            return;
-        }
-        let Some(data) = self.app().data.clone() else {
-            return;
-        };
-        let key = target.key();
-        let Some(pin) = self
-            .app()
-            .party
-            .view
-            .room
-            .as_ref()
-            .filter(|r| r.connected && r.id == party_id && r.media.key() == key)
-            .map(|r| (r.id.clone(), r.member_id.clone(), r.media.key()))
-        else {
-            return;
-        };
-        self.app().party.party_sources = Some(pin.clone());
-        let same_key = key.clone();
-        self.job(
-            async move {
-                let metadata = Arc::new(data.meta(&target.meta_type, &target.meta_id).await?);
-                let video = if target.meta_type == "series" {
-                    metadata
-                        .videos
-                        .iter()
-                        .find(|local| {
-                            local.available
-                                && local.season == target.season
-                                && local.episode == target.episode
-                                && target.video_id.as_ref().is_none_or(|id| id == &local.id)
-                        })
-                        .or_else(|| {
-                            metadata.videos.iter().find(|local| {
-                                local.available
-                                    && local.season == target.season
-                                    && local.episode == target.episode
-                                    && target.season.is_some()
-                                    && target.episode.is_some()
-                            })
-                        })
-                        .map(|local| local.id.clone())
-                        .ok_or("That party episode is not available from your current metadata providers.")?
-                } else {
-                    metadata
-                        .default_video_id
-                        .clone()
-                        .unwrap_or_else(|| metadata.id.clone())
-                };
-                let local = media(&metadata, Some(&video))
-                    .ok_or("That title cannot be resolved from your current metadata providers.")?;
-                if local.key() != same_key {
-                    return Err("Your metadata provider returned a different title or episode.".into());
-                }
-                let (rows, failures) = data.streams(&metadata, &video).await?;
-                let appearance = data.stream_appearance().ok();
-                Ok((metadata, video, rows, failures, appearance))
-            },
-            cx,
-            move |v, (meta, video, rows, failures, appearance), _| {
-                let a = v.app();
-                if a.party.view.room.as_ref().is_none_or(|room| {
-                    !room.connected
-                        || room.id != party_id
-                        || room.member_id != pin.1
-                        || room.media.key() != key
-                }) || a.party.party_sources.as_ref() != Some(&pin)
-                {
-                    a.notice = Some("The party changed titles. Open its current title instead.".into());
+    fn party_news(&mut self, news: News, cx: &mut Context<Self>) {
+        match news {
+            News::State(state) => {
+                let party = &mut self.app().party;
+                if std::mem::replace(&mut party.heard, true) && party.state == *state {
                     return;
                 }
-                a.native_settings.stream_appearance = appearance;
-                a.stream_filter = None;
-                a.stream_menu = None;
-                a.navigate(Page::Streams { meta, video, rows }, true);
-                if failures > 0 {
-                    a.notice = Some(format!("{failures} stream providers could not be reached."));
+                party.chat.follow(&party.state.chat, &state.chat);
+                let gone = party.state.party.is_some() && state.party.is_none();
+                let title = |state: &State| {
+                    state
+                        .party
+                        .as_ref()
+                        .map(|room| (room.id.clone(), room.media_key.clone()))
+                };
+                let (was, now) = (title(&party.state), title(&state));
+                let moved = was
+                    .zip(now)
+                    .is_some_and(|(was, now)| was.0 == now.0 && was.1 != now.1);
+                party.state = *state;
+                if moved {
+                    self.follow_party_title(cx);
                 }
-            },
-        );
-    }
-
-    fn party_replacement(&self) -> Option<(String, String, String, MediaScope, PartyMedia)> {
-        let party = &self.desktop.as_ref()?.party;
-        let room = party.view.room.as_ref()?;
-        let (local, target) = party.media.as_ref().zip(party.catalog_media.as_ref())?;
-        (self.commands.is_some()
-            && self.output.error.is_none()
-            && !self.output.playback.loading
-            && !self.output.playback.ended
-            && self.output.playback.duration_ms > 0
-            && room.connected
-            && room.is_host()
-            && room.can_control()
-            && !party.view.busy
-            && local.key != room.media.key()
-            && crate::services::party::catalog_replacement(target))
-        .then(|| {
-            (
-                room.id.clone(),
-                room.member_id.clone(),
-                room.media.key(),
-                local.clone(),
-                target.clone(),
-            )
-        })
-    }
-
-    pub(crate) fn party_media_prompt(&self, cx: &Context<Self>) -> Option<Div> {
-        let party = &self.desktop.as_ref()?.party;
-        let panel = || {
-            col()
-                .absolute()
-                .top(px(85.))
-                .right(px(24.))
-                .max_w(px(360.))
-                .gap_2()
-                .p_3()
-                .rounded_md()
-                .bg(gpui::rgba(0x16161ef5))
-        };
-        if party.follow_change.is_some() {
-            return Some(
-                panel()
-                    .child(heading("The room changed what’s playing"))
-                    .child(button("party-follow", "Watch with party", cx, |v, cx| {
-                        let a = v.app();
-                        let found = a
-                            .party
-                            .view
-                            .room
-                            .as_ref()
-                            .filter(|r| {
-                                r.connected
-                                    && a.data.is_some()
-                                    && a.party.follow_change.as_ref().is_some_and(|(id, member, key)| {
-                                        id == &r.id && member == &r.member_id && key == &r.media.key()
-                                    })
-                            })
-                            .map(|r| (r.id.clone(), r.media.clone()));
-                        if let Some((id, target)) = found {
-                            v.stop(cx);
-                            v.restore_player_fullscreen(cx);
-                            v.app().navigate(Page::Party, false);
-                            v.resolve_party_title(id, target, cx);
-                        }
-                    }))
-                    .child(button("party-stay", "Stay here", cx, |v, cx| {
-                        v.app().party.follow_change = None;
-                        cx.notify();
-                    })),
-            );
-        }
-        let (room, member, previous, local, target) = self.party_replacement()?;
-        let pin = (room, member, previous, local);
-        let body = panel().child(visible(&target.title, 150));
-        if party.confirm_change.as_ref() != Some(&pin) {
-            return Some(body.child(button(
-                "party-propose-switch",
-                "Switch room to this title",
-                cx,
-                move |v, cx| {
-                    v.app().party.confirm_change = Some(pin.clone());
-                    cx.notify();
-                },
-            )));
-        }
-        Some(
-            body.child(heading("Switch what the room is watching?"))
-                .child(muted("Members will choose their own playback source."))
-                .child(button("party-confirm-switch", "Switch", cx, |v, cx| {
-                    let prior = v.app().party.confirm_change.take();
-                    if let Some((room, member, previous, local, target)) = v.party_replacement()
-                        && prior == Some((room.clone(), member.clone(), previous.clone(), local.clone()))
-                    {
-                        v.party_snapshot();
-                        v.party_action(
-                            Action::ReplaceMedia {
-                                room,
-                                member,
-                                previous,
-                                local,
-                                target: Box::new(target),
-                            },
-                            cx,
-                        );
+                let party = &mut self.app().party;
+                if gone {
+                    party.ask = None;
+                    self.app().fields.party_message.clear();
+                    self.app().fields.playback_party_message.clear();
+                }
+                self.follow_lobby(cx);
+            }
+            News::Panel(panel) => {
+                let party = &mut self.app().party;
+                if party.panel == *panel {
+                    return;
+                }
+                let said = panel.message_token != party.panel.message_token;
+                let message = panel.message.clone();
+                party.panel = *panel;
+                if said && !message.is_empty() && self.commands.is_some() {
+                    self.toast(message, None, cx);
+                }
+            }
+            News::Happened(what) => {
+                let name = what.member_name.as_deref().unwrap_or_default();
+                let title = what.media_title.as_deref().unwrap_or_default();
+                let message = match what.kind.as_str() {
+                    "member_joined" => said(cx, "party_member_joined", &[name]),
+                    "member_left" => said(cx, "party_member_left", &[name]),
+                    "removed" => said(cx, "party_removed", &[]),
+                    "ended" => said(cx, "party_ended", &[]),
+                    "media_changed" => said(cx, "party_media_changed", &[title]),
+                    "control_changed" if what.host_only == Some(true) => {
+                        said(cx, "party_control_host_only", &[])
                     }
-                    cx.notify();
-                }))
-                .child(button("party-cancel-switch", "Cancel", cx, |v, cx| {
-                    v.app().party.confirm_change = None;
-                    cx.notify();
-                })),
-        )
+                    "control_changed" => said(cx, "party_control_everyone", &[]),
+                    _ => return,
+                };
+                self.party_toast(message);
+            }
+            News::Notice(notice) => {
+                let name = notice.name.as_str();
+                let message = match notice.action.as_str() {
+                    "paused" => said(cx, "party_action_paused", &[name]),
+                    "resumed" => said(cx, "party_action_resumed", &[name]),
+                    "seeked" => said(cx, "party_action_seeked", &[name, &clock(notice.position_ms)]),
+                    "speed" => said(cx, "party_action_speed", &[name, &format!("{}x", notice.rate)]),
+                    _ => return,
+                };
+                self.party_toast(message);
+            }
+            News::CopyInvite(link) => self.copy_invite(link, cx),
+            News::Watch => {
+                self.stop(cx);
+                self.restore_player_fullscreen(cx);
+                self.watch_party_title(cx);
+            }
+        }
+        cx.notify();
     }
 
-    fn copy_party_link(&mut self, cx: &mut Context<Self>) {
-        let a = self.app();
-        let (Some(session), Some(room)) = (&a.party.session, &a.party.view.room) else {
+    /// Over the pages. The player says the same in its own place.
+    fn party_toast(&mut self, message: String) {
+        if self.commands.is_none() {
+            self.app().notify(message);
+        }
+    }
+
+    /// `party_apply_sync_action`: the player goes along with the others.
+    fn follow_party(&mut self, action: PlayerSyncAction, cx: &mut Context<Self>) {
+        let Some(player) = &self.commands else { return };
+        let command = match action {
+            PlayerSyncAction::SetPaused(paused) => Command::SetPaused(paused),
+            PlayerSyncAction::SeekTo(at) => Command::SeekTo(at.max(0)),
+            PlayerSyncAction::SetSpeed(rate) => Command::Speed(rate.into()),
+            _ => return,
+        };
+        if let Err(reason) = player.try_send(command) {
+            self.control_notice = Some((reason, Instant::now()));
+        }
+        cx.notify();
+    }
+
+    /// What opened in the player.
+    pub(crate) fn set_party_title(&mut self, title: Title, cx: &App) {
+        let party = &mut self.app().party;
+        let media = title.media.clone();
+        party.title = Some(title);
+        party.loaded = false;
+        party.sought = None;
+        party.paused = None;
+        let before = party.before.take();
+        if let Some(room) = party.room.clone() {
+            // The room goes on to the next title with its host.
+            let rooms = party.state.party.as_ref().map(|room| &room.media_key);
+            if before.is_some() && before.as_ref() == rooms && before != Some(media.key()) {
+                room.publish_media(media, 0);
+            }
+            let labels = party_labels(cx);
+            rt().spawn(async move { room.set_labels(labels).await });
+        }
+        self.party_snapshot();
+    }
+
+    /// The player lets go of what it has. Another title may follow it.
+    pub(crate) fn clear_party_media(&mut self, cx: &mut Context<Self>) {
+        let position = self.output.playback.reached_ms();
+        let Some(a) = self.desktop.as_mut() else { return };
+        a.party.ask = None;
+        a.fields.playback_party_message.clear();
+        let Some(room) = &a.party.room else { return };
+        room.playing(None);
+        let Some(title) = a.party.title.take() else { return };
+        let key = title.media.key();
+        a.party.before = Some(key.clone());
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(FOLLOWS).await;
+                let over = this.update(cx, |v, _| {
+                    let Some(a) = v.desktop.as_mut() else { return true };
+                    if a.party.title.is_some() || a.party.before.as_ref() != Some(&key) {
+                        return true;
+                    }
+                    if a.opens_something() {
+                        return false;
+                    }
+                    a.party.before = None;
+                    if let Some(room) = &a.party.room {
+                        room.left(key.clone(), position);
+                    }
+                    true
+                });
+                if over.unwrap_or(true) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Tells the room where the player is. It looks four times a second.
+    pub(crate) fn party_snapshot(&mut self) {
+        let snapshot = self.output.playback.clone();
+        let picture = self.output.picture().is_some();
+        let failed = self.output.error.is_some();
+        let Some(party) = self.desktop.as_mut().map(|a| &mut a.party) else {
             return;
         };
-        let code = nuvio_party::normalize_party_code(&room.code);
-        if is_valid_party_code(&code) {
-            cx.write_to_clipboard(ClipboardItem::new_string(party_invite_link(
-                &code,
-                session.custom_server,
-            )));
-            a.notice = Some("Invite link copied.".into());
-            cx.notify();
+        let Some(room) = &party.room else { return };
+        party.loaded |= picture && !snapshot.loading && snapshot.duration_ms > 0;
+        let playing = party.title.clone().filter(|_| !failed).map(|title| Playing {
+            snapshot,
+            loaded: party.loaded,
+            media: Some(title.media),
+            stream: title.stream,
+        });
+        room.playing(playing);
+    }
+
+    /// The room's own title plays here.
+    pub(crate) fn party_synced(&self) -> bool {
+        self.desktop.as_ref().is_some_and(|a| a.party.panel.synced)
+    }
+    /// It does, and only the host may pause and seek.
+    pub(crate) fn party_timeline_locked(&self) -> bool {
+        let party = self.desktop.as_ref().map(|a| &a.party);
+        self.party_synced()
+            && party
+                .and_then(|party| party.state.party.as_ref())
+                .is_some_and(|party| !party.can_control)
+    }
+
+    /// Whether the room answers to a control itself (`handle_player_control_block`).
+    pub(crate) fn party_dispatch(&mut self, command: Command) -> bool {
+        let Some(room) = self.party_room().filter(|_| self.party_synced()) else {
+            return false;
+        };
+        let _runtime = rt().enter();
+        let playback = &self.output.playback;
+        let (at, duration, ended) = (playback.position_ms, playback.duration_ms, playback.ended);
+        let party = &self.app().party;
+        let now = |asked: Option<(i64, Instant)>| asked.filter(|(_, when)| when.elapsed() < SETTLES);
+        let from = now(party.sought).map_or(at, |(to, _)| to);
+        let was = party.paused.filter(|(_, when)| when.elapsed() < SETTLES);
+        let was = ended || was.map_or(self.output.playback.paused, |(paused, _)| paused);
+        let command = meant(command, was, from, duration);
+        // Who only follows pauses and rewinds for themselves.
+        let own = match command {
+            Command::SetPaused(paused) if paused == was => return false,
+            Command::SetPaused(_) => room.control("toggle", 0.),
+            Command::SeekTo(to) => room.control("scrubFinish", to as f64),
+            Command::Speed(rate) => room.control("speed", rate),
+            _ => return false,
+        };
+        if own {
+            return true;
+        }
+        let when = Instant::now();
+        let party = &mut self.app().party;
+        match command {
+            Command::SetPaused(paused) => {
+                party.paused = Some((paused, when));
+                room.publish(paused, if ended && !paused { 0 } else { from }, None);
+            }
+            Command::SeekTo(to) => {
+                party.sought = Some((to, when));
+                room.publish(was, to, None);
+            }
+            Command::Speed(rate) => room.publish(was, from, Some(rate as f32)),
+            _ => {}
+        }
+        // It starts over by itself.
+        self.play(if ended && matches!(command, Command::SetPaused(false)) {
+            Command::Toggle
+        } else {
+            command
+        });
+        true
+    }
+
+    /// `handlePartyMediaChange`: the host went on to another title, and the player goes along.
+    fn follow_party_title(&mut self, cx: &mut Context<Self>) {
+        let playing = self.commands.is_some();
+        let party = &self.app().party;
+        let (Some(room), Some(own)) = (&party.state.party, &party.title) else {
+            return;
+        };
+        if !playing || room.media_key == own.media.key() {
+            return;
+        }
+        let media = room.media.clone();
+        let ours = media.meta_id == own.media.meta_id && media.season.is_some() && media.episode.is_some();
+        let same = |video: &nuvio_core::meta::MetaVideo| {
+            video.season == media.season && video.episode == media.episode
+        };
+        if ours && self.next_episode_is(same) {
+            self.play_next_with_party(cx);
+            return;
+        }
+        let video = self.playback_route().filter(|_| ours).and_then(|(meta, _, _)| {
+            let video = meta.videos.iter().find(|video| same(video))?;
+            Some(video.id.clone())
+        });
+        match video {
+            Some(video) => self.pick_next_episode_source(video, cx),
+            None => {
+                self.clear_playback_panel();
+                self.app().party.panel_chat = false;
+                self.panel = Some(crate::Panel::Party);
+            }
         }
     }
-}
 
-pub(super) fn stream_action(
-    m: &Arc<MetaDetails>,
-    video: &str,
-    binding: Option<super::streams::BoundRow>,
-    cx: &Context<Player>,
-) -> impl IntoElement {
-    col().when_some(media(m, Some(video)), |c, _| {
-        c.child(button("party-with-title", "Watch Party", cx, move |v, cx| {
-            let Some(binding) = &binding else { return };
-            let Some((meta, video, _)) = binding.current(v.app(), true) else {
-                return;
-            };
-            if let Some(target) = media(meta, Some(video)) {
-                v.open_party(Some(target), cx)
-            }
-        }))
-    })
-}
+    /// The chat is on screen, so nothing in it stays unread.
+    pub(crate) fn sync_party_chat(&mut self) {
+        let in_player = self.commands.is_some();
+        let chat = self.party_panel_chat() && self.pip.is_none();
+        let Some(a) = self.desktop.as_mut() else { return };
+        let page = !in_player && matches!(a.page, Page::Party) && a.party.lobby.shows_chat(&a.party.state);
+        let open = page || in_player && chat && a.party.state.party.is_some();
+        if std::mem::replace(&mut a.party.chat_told, open) != open
+            && let Some(room) = a.party.room.clone()
+        {
+            rt().spawn(async move { room.show_chat(open).await });
+        }
+    }
 
-fn visible(text: &str, max: usize) -> String {
-    text.chars()
-        .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
-        .take(max)
-        .collect()
-}
+    pub(super) fn send_party_message(&mut self, field: Field) {
+        let Some(room) = self.party_room() else { return };
+        let written = self.app().fields.get_mut(field);
+        let text = written.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        written.clear();
+        self.app().fields.focus_on(field);
+        rt().spawn(async move { room.say(text).await });
+    }
+    pub(crate) fn repeat_party_message(&mut self, key: String) {
+        if let Some(room) = self.party_room() {
+            rt().spawn(async move { room.say_again(key).await });
+        }
+    }
 
-pub(super) fn render(a: &Desktop, cx: &Context<Player>) -> Div {
-    let p = &a.party;
-    let mut body = col().w_full().max_w(px(580.)).p_6().child(heading("Watch Party"));
-    if let Some(error) = p.view.error {
-        body = body.child(muted(error));
+    /// `copyPartyInvite`.
+    pub(crate) fn copy_party_invite(&mut self, cx: &mut Context<Self>) {
+        let Some(room) = self.party_room() else { return };
+        let Some(party) = &self.app().party.state.party else {
+            return;
+        };
+        let link = room.invite_link(&party.code);
+        self.copy_invite(link, cx);
     }
-    if a.loading || p.view.busy {
-        body = body.child(muted("Connecting…"));
+    fn copy_invite(&mut self, link: String, cx: &mut Context<Self>) {
+        let party = &mut self.app().party;
+        let code = party.state.party.as_ref().map(|party| party.code.clone());
+        party.copied = Some(Instant::now());
+        let text = match code.as_deref().and_then(|code| code.split_at_checked(3)) {
+            Some((first, last)) => said(cx, "party_invite_message", &[&format!("{first}-{last}"), &link]),
+            None => link,
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        let copied = crate::locale::tr(cx, "party_invite_copied", "Invite copied").to_owned();
+        if self.commands.is_some() {
+            self.toast(copied, None, cx);
+        } else {
+            self.app().notify(copied);
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+        cx.notify();
     }
-    if p.session.is_none() || p.view.unavailable {
-        return body;
+
+    pub(crate) fn ask_party(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        self.app().party.ask = Some((ask, focus));
+        cx.notify();
     }
-    if let Some(room) = &p.view.room {
-        body = body
-            .child(heading(visible(&room.media.title, 150)))
-            .when_some(room.media.episode_title.as_ref(), |p, e| {
-                p.child(muted(visible(e, 150)))
-            })
-            .child(muted(if room.connected {
-                "Connected"
-            } else {
-                "Reconnecting…"
-            }))
-            .child(
-                row()
-                    .child(button("party-overview-tab", "Overview", cx, |v, cx| {
-                        v.app().party.chat = false;
-                        cx.notify()
-                    }))
-                    .child(button(
-                        "party-chat-tab",
-                        chat_label(p.view.unread),
-                        cx,
-                        |v, cx| {
-                            v.app().party.chat = true;
-                            v.app().party.remove_member = None;
-                            v.acknowledge_party_chat();
-                            cx.notify()
-                        },
-                    )),
-            );
-        if p.chat {
-            for (i, message) in p.view.messages.iter().rev().take(60).rev().enumerate() {
-                let sender = if message.mine {
-                    "You".into()
-                } else {
-                    visible(&message.name, 40)
-                };
-                let mut line = col()
-                    .gap_1()
-                    .child(muted(sender))
-                    .child(visible(&message.body, 500));
-                match message.status {
-                    PartyChatStatus::Failed => {
-                        let key = message.key.clone();
-                        line = line.child(button(("party-chat-retry", i), "Retry", cx, move |v, cx| {
-                            v.party_action(Action::Retry(key.clone()), cx);
-                        }));
-                    }
-                    PartyChatStatus::Sending => line = line.child(muted("Sending…")),
-                    PartyChatStatus::Sent => {}
+    /// The question is answered with yes.
+    pub(crate) fn confirm_party(&mut self, cx: &mut Context<Self>) {
+        let Some((ask, _)) = self.app().party.ask.take() else {
+            return;
+        };
+        if let Some(room) = self.party_room() {
+            match ask {
+                Ask::Remove { id, .. } => drop(rt().spawn(async move { room.remove(id).await })),
+                Ask::End => {
+                    self.panel = None;
+                    rt().spawn(async move { room.end().await });
                 }
-                body = body.child(line);
-            }
-            return body
-                .child(input(Field::PartyMessage, "party-message", "Message", a, cx))
-                .when(
-                    !a.fields.party_message.trim().is_empty() && !p.view.busy,
-                    |body| {
-                        body.child(button("party-send", "Send", cx, |v, cx| {
-                            let text = v.app().fields.party_message.trim().to_owned();
-                            if v.party_action(Action::Send(text), cx) {
-                                v.app().fields.party_message.clear();
-                            }
-                        }))
-                    },
-                );
-        }
-        let code = format_party_code(&room.code);
-        body = body.child(row().child(code).child(button(
-            "party-copy",
-            "Copy invite link",
-            cx,
-            Player::copy_party_link,
-        )));
-        if matches!(room.media.meta_type.as_str(), "movie" | "series") && !room.media.meta_id.is_empty() {
-            let target = room.media.clone();
-            let party_id = room.id.clone();
-            body = body.child(button("party-title", "Find sources", cx, move |v, cx| {
-                v.resolve_party_title(party_id.clone(), target.clone(), cx)
-            }));
-        }
-        body = body.child(muted(format!(
-            "Members · {}/{}",
-            room.members.len(),
-            room.max_members.max(0)
-        )));
-        for (index, member) in room.members.iter().take(40).enumerate() {
-            let suffix = if Some(member.id.as_str()) == room.host_member_id.as_deref() {
-                " · Host"
-            } else {
-                ""
-            };
-            let display = visible(&member.display_name, 40);
-            let name = format!("{display}{suffix}");
-            let removal = MemberRemoval {
-                room: room.id.clone(),
-                host: room.member_id.clone(),
-                target: member.id.clone(),
-            };
-            if !room.connected || !room.is_host() || !removal.allows(room) || p.view.busy || p.ending {
-                body = body.child(name);
-            } else if p.remove_member.as_ref().is_some_and(|active| {
-                active.room == removal.room && active.host == removal.host && active.target == removal.target
-            }) {
-                let cancel = button("party-remove-cancel", "Cancel", cx, |v, cx| {
-                    v.app().party.remove_member = None;
-                    cx.notify();
-                });
-                let confirm = button(
-                    "party-remove-confirm",
-                    "Remove member",
-                    cx,
-                    Player::confirm_party_removal,
-                );
-                #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-                let cancel = cancel.relative().child(tests::removal_fixture::mark("cancel"));
-                #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-                let confirm = confirm.relative().child(tests::removal_fixture::mark("confirm"));
-                body = body.child(
-                    col()
-                        .child(format!("Remove {display} from the party?"))
-                        .child(row().child(cancel).child(confirm)),
-                );
-            } else if p.remove_member.is_none() {
-                let label = format!("Remove {display}…");
-                let remove = button(("party-member-remove", index), label, cx, move |v, cx| {
-                    let a = v.app();
-                    if matches!(a.page, Page::Party)
-                        && !a.party.chat
-                        && !a.party.ending
-                        && !a.party.view.busy
-                        && a.party.view.room.as_ref().is_some_and(|r| removal.allows(r))
-                    {
-                        a.party.remove_member = Some(removal.clone());
-                        cx.notify();
-                    }
-                });
-                #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
-                let remove = remove.relative().child(tests::removal_fixture::mark("remove"));
-                body = body.child(row().child(name).child(remove));
-            } else {
-                body = body.child(name);
+                Ask::Switch => self.press_party("partySwitch", false),
             }
         }
-        if room.is_host() && p.ending {
-            return body.child(muted("End the party for everyone?")).child(
-                row()
-                    .child(button("party-keep", "Cancel", cx, |v, cx| {
-                        v.app().party.ending = false;
-                        cx.notify()
-                    }))
-                    .child(button("party-end-confirm", "End party", cx, |v, cx| {
-                        v.party_action(Action::End, cx);
-                    })),
-            );
-        }
-        if room.is_host() {
-            let enabled = room.host_only;
-            body = body
-                .child(button(
-                    "party-host-only",
-                    if enabled {
-                        "Host controls only: On"
-                    } else {
-                        "Host controls only: Off"
-                    },
-                    cx,
-                    move |v, cx| {
-                        v.party_action(Action::HostOnly(!enabled), cx);
-                    },
-                ))
-                .child(button("party-end", "End party…", cx, |v, cx| {
-                    v.app().party.ending = true;
-                    v.app().party.remove_member = None;
-                    cx.notify()
-                }));
-        }
-        return body.child(button("party-leave", "Leave party", cx, |v, cx| {
-            v.party_action(Action::Leave, cx);
-        }));
+        cx.notify();
     }
-    if let Some(media) = &p.target {
-        let selected = media.clone();
-        body = body
-            .child(muted(format!("Start a party for {}", visible(&media.title, 150))))
-            .child(button("party-create", "Create party", cx, move |v, cx| {
-                v.party_action(Action::Create(Box::new(selected.clone())), cx);
-            }));
-    }
-    let code = &a.fields.party_code;
-    body = body.child(input(
-        Field::PartyCode,
-        "party-code",
-        "Enter six-character code",
-        a,
-        cx,
-    ));
-    if let Some(preview) = p.view.preview_for(code) {
-        if let Some(media) = &preview.media {
-            body = body.child(visible(&media.title, 150));
-        }
-        if let Some(host) = &preview.host {
-            body = body.child(muted(format!("Hosted by {}", visible(&host.display_name, 40))));
-        }
-        body = body.child(muted(format!(
-            "Members · {}/{}",
-            preview.members.max(0),
-            preview.max_members.max(0)
-        )));
-        if preview.error.is_none() && !preview.is_full() && !p.view.busy {
-            let code = code.to_owned();
-            return body.child(button("party-join", "Join party", cx, move |v, cx| {
-                v.party_action(Action::Join(code.clone()), cx);
-            }));
+
+    /// A button of the player's panel, by the name the release gives it.
+    pub(crate) fn press_party(&mut self, name: &'static str, on: bool) {
+        if let Some(room) = self.party_room() {
+            let _runtime = rt().enter();
+            room.press(name, on);
         }
     }
-    if is_valid_party_code(code) && !p.view.busy {
-        let code = code.to_owned();
-        body = body.child(button("party-preview", "Find party", cx, move |v, cx| {
-            v.party_action(Action::Preview(code.clone()), cx);
-        }));
+
+    /// `openPartyMedia`: the sources of the room's title, to choose one from, where the room is.
+    pub(super) fn watch_party_title(&mut self, cx: &mut Context<Self>) {
+        let Some(room) = self.party_room() else { return };
+        let a = self.app();
+        let Some(data) = a.data.clone() else { return };
+        let Some(media) = a.party.state.party.as_ref().map(|party| party.media.clone()) else {
+            return;
+        };
+        let find = async move {
+            let position = room.position(&media).await;
+            let known = data.meta(&media.meta_type, &media.meta_id).await;
+            let (meta, video) = placed(known.unwrap_or_else(|_| bare(&media)), &media);
+            Ok((Arc::new(meta), video, position, data.profile))
+        };
+        self.job(find, cx, |v, (meta, video, position, profile), cx| {
+            if matches!(v.app().page, Page::Party) {
+                v.back_screen(cx);
+            }
+            let resume = continue_watching::Resume {
+                profile,
+                parent: meta.id.clone(),
+                video: video.clone(),
+                position: position.unwrap_or_default(),
+                restart: position.is_none(),
+                fraction: None,
+                party: true,
+            };
+            v.app().home.continue_resume = Some(resume);
+            v.streams_by_hand(meta, video, cx);
+        });
     }
-    body
 }
 
-#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+fn party_labels(cx: &App) -> BTreeMap<String, String> {
+    let text = |(name, key): &(&str, &str)| (name.to_string(), crate::locale::tr(cx, key, "").to_owned());
+    LABELS.iter().map(text).collect()
+}
+
+#[cfg(test)]
 mod tests {
-    pub(in crate::desktop::party) mod removal_fixture {
-        include!("party_remove_member_fixture.rs");
-    }
-
     use super::*;
-    use gpui::{HeadlessAppContext, WindowHandle, px, size};
 
-    pub(super) fn route<R>(
-        app: &mut HeadlessAppContext,
-        window: WindowHandle<Player>,
-        f: impl FnOnce(&mut Player, &mut Context<Player>) -> R,
-    ) -> R {
-        app.update_window(window.into(), |root, _, cx| {
-            root.downcast::<Player>().ok().unwrap().update(cx, f)
-        })
-        .unwrap()
-    }
-
-    #[track_caller]
-    pub(super) fn wait(
-        app: &mut HeadlessAppContext,
-        window: WindowHandle<Player>,
-        predicate: impl Fn(&Player) -> bool,
-    ) {
-        let started = Instant::now();
-        loop {
-            app.run_until_parked();
-            if route(app, window, |v, _| predicate(v)) {
-                return;
-            }
-            if started.elapsed() >= Duration::from_secs(8) {
-                let state = route(app, window, |v, _| {
-                    let room = v.desktop.as_ref().and_then(|d| d.party.view.room.as_ref());
-                    let p = &v.output.playback;
-                    (
-                        room.map(|r| (r.connected, r.is_host())),
-                        p.paused,
-                        p.position_ms,
-                        p.duration_ms,
-                        p.speed,
-                        v.output.frame.is_some(),
-                        v.output.error.is_some(),
-                    )
-                });
-                panic!("Party fixture timed out: {state:?}");
-            }
-            std::thread::sleep(Duration::from_millis(10));
+    fn session() -> WatchProgressPlaybackSession {
+        WatchProgressPlaybackSession {
+            content_type: "series".into(),
+            parent_meta_type: "series".into(),
+            parent_meta_id: "tt1".into(),
+            video_id: "tt1:1:2".into(),
+            title: "Title".into(),
+            season_number: Some(1),
+            episode_number: Some(2),
+            ..Default::default()
         }
     }
 
-    fn keys(app: &mut HeadlessAppContext, window: WindowHandle<Player>, strokes: &[&'static str]) {
-        app.update_window(window.into(), |_, w, cx| {
-            w.draw(cx).clear(cx);
-            for stroke in strokes {
-                w.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
-            }
-        })
-        .unwrap();
-    }
-
-    mod invite_fixture {
-        include!("party_invite_fixture.rs");
-    }
-
     #[test]
-    #[ignore = "run tools/verify-desktop.sh with Vulkan/real fonts and disposable database"]
-    fn real_desktop_watch_party_lobby() {
-        let base =
-            std::path::PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
-        let (session, repo, token, mut requests) = {
-            let _rt = rt().enter();
-            crate::services::party::tests::fixture()
+    fn a_stream_is_only_shared_from_an_address_the_others_reach() {
+        let row = StreamItem {
+            name: Some("Stream".into()),
+            ..Default::default()
         };
-        let mut app = HeadlessAppContext::with_platform(
-            gpui_platform::current_platform(true).text_system(),
-            Arc::new(crate::assets::Assets),
-            gpui_platform::current_headless_renderer,
-        );
-        app.update(|cx| crate::assets::load_fonts(cx));
-        let win = app
-            .open_window(size(px(1024.), px(576.)), |w, cx| cx.new(|cx| Player::new(w, cx)))
-            .unwrap();
-        app.simulate_window_scale_factor_change(win.into(), 1.0);
-        route(&mut app, win, |v, cx| {
-            let mut a = Desktop::new();
-            a.navigate(Page::Party, false);
-            a.fields.focus_on(Field::PartyCode);
-            v.desktop = Some(a);
-            v.attach_party(session, cx);
-        });
-        wait(&mut app, win, |v| !v.desktop.as_ref().unwrap().party.view.busy);
-        keys(&mut app, win, &["a", "b", "c", "2", "3", "4", "enter"]);
-        wait(&mut app, win, |v| {
-            v.desktop
-                .as_ref()
-                .unwrap()
-                .party
-                .view
-                .preview_for("ABC234")
-                .is_some()
-        });
-        keys(&mut app, win, &["enter"]);
-        wait(&mut app, win, |v| {
-            v.desktop
-                .as_ref()
-                .unwrap()
-                .party
-                .view
-                .room
-                .as_ref()
-                .is_some_and(|p| p.connected)
-        });
-        app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
-            .unwrap();
-        let image = app.capture_screenshot(win.into()).unwrap();
-        assert_eq!(image.dimensions(), (1024, 576));
-        assert!(image.pixels().any(|p| p.0[0] > 180));
-        image.save(base.join("party-overview.png")).unwrap();
-        route(&mut app, win, |v, cx| {
-            v.app().party.chat = true;
-            v.app().fields.focus_on(Field::PartyMessage);
-            cx.notify();
-        });
-        keys(&mut app, win, &["h", "i", "enter"]);
-        wait(&mut app, win, |v| {
-            v.desktop
-                .as_ref()
-                .unwrap()
-                .party
-                .view
-                .messages
-                .iter()
-                .any(|m| m.body == "hi" && m.is_sent())
-        });
-        app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
-            .unwrap();
-        app.capture_screenshot(win.into())
-            .unwrap()
-            .save(base.join("party-chat.png"))
-            .unwrap();
-        route(&mut app, win, |v, _| v.reset_party());
-        assert!(token.lock().unwrap().is_none());
-        rt().block_on(async {
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
-            while repo.snapshot().await.state.party.is_some() {
-                assert!(tokio::time::Instant::now() < deadline);
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        });
+        let of = |url: &str| title(&session(), Some(&row), url, &["Referer: https://a.test/".into()]);
+        let open = of("https://files.test/video.mkv");
+        assert_eq!(open.media.key(), "series|tt1|1|2");
+        let stream = open.stream.unwrap();
+        assert_eq!(stream.media_key, "series|tt1|1|2");
+        assert_eq!(stream.headers["Referer"], "https://a.test/");
+        assert!(of("http://127.0.0.1:9000/video.mkv").stream.is_none());
+        assert!(of("file:///video.mkv").stream.is_none());
         assert!(
-            std::iter::from_fn(|| requests.try_recv().ok())
-                .any(|(op, body)| op == "join" && body["p_profile_index"] == 2)
+            title(&session(), None, "https://files.test/video.mkv", &[])
+                .stream
+                .is_none()
         );
     }
 
     #[test]
-    #[ignore = "run tools/verify-desktop.sh with Vulkan/real fonts and disposable database"]
-    fn real_desktop_watch_party_two_client_playback() {
-        let scratch =
-            std::path::PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
-        // Only generated media, loaded independently by both native players. Its source is not
-        // part of the room state or the local broker's message payload.
-        let clip = scratch.join("clip.mp4");
-        let (host_session, follower_session, bus, mut calls) = {
-            let _guard = rt().enter();
-            crate::services::party::tests::two_player_fixture()
-        };
-        let mut app = HeadlessAppContext::with_platform(
-            gpui_platform::current_platform(true).text_system(),
-            Arc::new(crate::assets::Assets),
-            gpui_platform::current_headless_renderer,
-        );
-        app.update(|cx| crate::assets::load_fonts(cx));
-        let host = app
-            .open_window(size(px(1024.), px(576.)), |w, cx| cx.new(|cx| Player::new(w, cx)))
-            .unwrap();
-        let follower = app
-            .open_window(size(px(1024.), px(576.)), |w, cx| cx.new(|cx| Player::new(w, cx)))
-            .unwrap();
-        let title = MetaDetails {
-            kind: "movie".into(),
-            id: "tt1".into(),
-            name: "Fixture Movie".into(),
-            videos: vec![nuvio_core::meta::MetaVideo {
-                id: "tt1".into(),
-                title: "Movie source entry".into(),
-                available: true,
-                ..Default::default()
-            }],
+    fn the_rooms_episode_is_found_or_added() {
+        let media = title(&session(), None, "", &[]).media;
+        let video = |id: &str, episode| nuvio_core::meta::MetaVideo {
+            id: id.into(),
+            season: Some(1),
+            episode: Some(episode),
             ..Default::default()
         };
-        for (window, session) in [(host, host_session), (follower, follower_session)] {
-            app.simulate_window_scale_factor_change(window.into(), 1.);
-            app.update_window(window.into(), |root, w, cx| {
-                root.downcast::<Player>().ok().unwrap().update(cx, |p, cx| {
-                    let mut desktop = Desktop::new();
-                    desktop.input_handles = Some(crate::desktop::focus::Inputs::new(w, cx));
-                    desktop.navigate(Page::Party, false);
-                    p.desktop = Some(desktop);
-                    p.attach_party(session, cx);
-                });
-            })
-            .unwrap();
-            wait(&mut app, window, |p| !p.desktop.as_ref().unwrap().party.view.busy);
-        }
-        let owner = |p: &Player| {
-            p.desktop
-                .as_ref()
-                .unwrap()
-                .party
-                .view
-                .room
-                .as_ref()
-                .is_some_and(|room| room.connected && room.is_host())
-        };
-        let visitor = |p: &Player| {
-            p.desktop
-                .as_ref()
-                .unwrap()
-                .party
-                .view
-                .room
-                .as_ref()
-                .is_some_and(|room| room.connected && !room.can_control())
-        };
-        route(&mut app, host, |p, cx| {
-            assert!(p.party_action(Action::Create(Box::new(media(&title, None).unwrap())), cx))
-        });
-        wait(&mut app, host, owner);
-        route(&mut app, follower, |p, cx| {
-            assert!(p.party_action(Action::Preview("ABC234".into()), cx))
-        });
-        wait(&mut app, follower, |p| {
-            let party = &p.desktop.as_ref().unwrap().party;
-            !party.view.busy && party.view.preview_for("ABC234").is_some()
-        });
-        route(&mut app, follower, |p, cx| {
-            assert!(p.party_action(Action::Join("ABC234".into()), cx))
-        });
-        wait(&mut app, follower, visitor);
-        for window in [host, follower] {
-            route(&mut app, window, |p, cx| {
-                p.open_config(
-                    nuvio_core::PlayerInitConfig {
-                        source_url: clip.to_string_lossy().into_owned(),
-                        ..Default::default()
-                    },
-                    title.name.clone(),
-                    cx,
-                );
-                p.set_party_media(&title, "tt1");
-            });
-            wait(&mut app, window, |p| {
-                p.output.frame.is_some() && p.output.playback.duration_ms >= 100_000
-            });
-        }
-        wait(&mut app, follower, |p| {
-            p.output.playback.position_ms > 300 && !p.output.playback.paused
-        });
-        route(&mut app, host, |p, cx| {
-            p.send(Command::SetPaused(true));
-            p.interact(cx);
-        });
-        wait(&mut app, host, |p| p.output.playback.paused);
-        wait(&mut app, follower, |p| p.output.playback.paused);
-        route(&mut app, host, |p, cx| {
-            p.send(Command::SeekTo(18_000));
-            p.interact(cx);
-        });
-        for window in [host, follower] {
-            wait(&mut app, window, |p| {
-                p.output.playback.paused && (p.output.playback.position_ms - 18_000).abs() < 600
-            });
-        }
-        let before_dock: Vec<_> = std::iter::from_fn(|| calls.try_recv().ok()).collect();
-        route(&mut app, host, |p, cx| {
-            assert!(p.party_action(Action::Send("Synthetic unread while watching".into()), cx));
-        });
-        wait(&mut app, follower, |p| {
-            p.desktop.as_ref().unwrap().party.view.unread == 1
-        });
-        let chat_requests: Vec<_> = std::iter::from_fn(|| calls.try_recv().ok()).collect();
-        assert_eq!(
-            chat_requests
-                .iter()
-                .filter(|(op, _)| op == "send_message")
-                .count(),
-            1
-        );
-        playback_dock::test_support::exercise(&mut app, follower, &scratch);
-        let after_dock: Vec<_> = std::iter::from_fn(|| calls.try_recv().ok()).collect();
-        assert!(!after_dock.iter().any(|(op, _)| matches!(
-            op.as_str(),
-            "join" | "create" | "leave" | "end" | "preview" | "enabled" | "send_message" | "list_messages"
-        )));
-        playback_dock::test_support::exercise_compose(&mut app, follower, &scratch);
-        wait(&mut app, host, |p| {
-            p.desktop
-                .as_ref()
-                .unwrap()
-                .party
-                .view
-                .messages
-                .iter()
-                .any(|message| !message.mine && message.body == playback_dock::test_support::CHAT_PROOF)
-        });
-        playback_dock::test_support::prove_peer_render(&mut app, host, &scratch);
-        let sent: Vec<_> = std::iter::from_fn(|| calls.try_recv().ok())
-            .filter(|(op, _)| op == "send_message")
-            .collect();
-        assert_eq!(
-            sent.len(),
-            1,
-            "only the explicit composer submit crosses the RPC boundary"
-        );
-        assert_eq!(sent[0].1["p_body"], playback_dock::test_support::CHAT_PROOF);
-        assert_eq!(sent[0].1["p_device_id"], "fixture-follower-device");
-        let before = bus
-            .playback_states()
-            .iter()
-            .rfind(|(_, s)| s["member_id"] == "fixture-host")
-            .unwrap()
-            .1["seq"]
-            .clone();
-        route(&mut app, follower, |p, cx| {
-            assert!(p.party_timeline_locked());
-            for command in [
-                Command::Toggle,
-                Command::SetPaused(false),
-                Command::SeekTo(70_000),
-                Command::Speed(4.),
-            ] {
-                p.send(command);
-            }
-            assert_eq!(p.control_notice.unwrap().0, "Only the host can control playback.");
-            p.interact(cx);
-        });
-        let until = Instant::now() + Duration::from_millis(650);
-        while Instant::now() < until {
-            app.run_until_parked();
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let records = bus.playback_states();
-        assert!(
-            records
-                .iter()
-                .all(|(_, state)| state["member_id"] != "fixture-follower"),
-            "follower never authors room playback"
-        );
-        assert_eq!(
-            records
-                .iter()
-                .rfind(|(_, s)| s["member_id"] == "fixture-host")
-                .unwrap()
-                .1["seq"],
-            before
-        );
-        for window in [host, follower] {
-            assert!(route(&mut app, window, |p, _| p.output.playback.paused
-                && (p.output.playback.position_ms - 18_000).abs() < 600));
-        }
-
-        route(&mut app, host, |p, cx| {
-            p.send(Command::SetPaused(false));
-            p.interact(cx);
-        });
-        wait(&mut app, follower, |p| {
-            !p.output.playback.paused && p.output.playback.position_ms > 18_200
-        });
-        bus.connection("fixture-follower", false);
-        wait(&mut app, follower, |p| {
-            p.output.playback.paused
-                && p.desktop
-                    .as_ref()
-                    .unwrap()
-                    .party
-                    .view
-                    .room
-                    .as_ref()
-                    .is_some_and(|room| !room.connected)
-        });
-        route(&mut app, host, |p, cx| {
-            p.send(Command::SeekTo(38_000));
-            p.interact(cx);
-        });
-        wait(&mut app, host, |p| {
-            (p.output.playback.position_ms - 38_000).abs() < 1_000
-        });
-        bus.connection("fixture-follower", true);
-        wait(&mut app, follower, |p| {
-            visitor(p) && !p.output.playback.paused && p.output.playback.position_ms >= 37_000
-        });
-        route(&mut app, host, |p, cx| {
-            p.send(Command::Speed(1.5));
-            p.interact(cx);
-        });
-        wait(&mut app, follower, |p| {
-            (p.output.playback.speed - 1.5).abs() < 0.02
-        });
-        app.update_window(follower.into(), |_, w, cx| w.draw(cx).clear(cx))
-            .unwrap();
-        app.capture_screenshot(follower.into())
-            .unwrap()
-            .save(scratch.join("party-following.png"))
-            .unwrap();
-
-        // A connected follower cannot author the new title. The host already has
-        // independently selected and decoded that title before publishing.
-        let replacement = MetaDetails {
-            kind: "series".into(),
-            id: "tt2".into(),
-            name: "Synthetic show".into(),
-            videos: vec![nuvio_core::meta::MetaVideo {
-                id: "tt2:1:2".into(),
-                title: "Synthetic episode".into(),
-                available: true,
-                season: Some(1),
-                episode: Some(2),
-                ..Default::default()
-            }],
+        let mut meta = bare(&media);
+        assert_eq!(placed(meta.clone(), &media).1, "tt1:1:2");
+        assert_eq!(placed(meta.clone(), &media).0.videos.len(), 1);
+        meta.videos = vec![video("other:1", 1), video("other:2", 2)];
+        assert_eq!(placed(meta.clone(), &media).1, "other:2", "by its number");
+        meta.videos.push(video("tt1:1:2", 3));
+        assert_eq!(placed(meta, &media).1, "tt1:1:2", "by its id first");
+        let movie = PartyMedia {
+            meta_id: "tt2".into(),
+            meta_type: "movie".into(),
             ..Default::default()
         };
-        let target = media(&replacement, Some("tt2:1:2")).unwrap();
-        route(&mut app, follower, |p, cx| {
-            let a = p.app();
-            let room = a.party.view.room.as_ref().unwrap();
-            let request = Action::ReplaceMedia {
-                room: room.id.clone(),
-                member: room.member_id.clone(),
-                previous: room.media.key(),
-                local: a.party.media.clone().unwrap(),
-                target: Box::new(target.clone()),
-            };
-            assert!(p.party_action(request, cx));
-        });
-        wait(&mut app, follower, |p| {
-            p.desktop.as_ref().unwrap().party.view.error.is_some()
-        });
-        route(&mut app, host, |p, cx| {
-            p.open_config(
-                nuvio_core::PlayerInitConfig {
-                    source_url: clip.to_string_lossy().into(),
-                    initial_position_ms: 7_000,
-                    play_when_ready: false,
-                    ..Default::default()
-                },
-                replacement.name.clone(),
-                cx,
-            );
-            p.set_party_media(&replacement, "tt2:1:2");
-        });
-        wait(&mut app, host, |p| {
-            p.party_replacement().is_some()
-                && p.output.playback.paused
-                && p.output.frame.is_some()
-                && p.output.playback.position_ms >= 6_800
-        });
-        route(&mut app, host, |p, cx| {
-            let (room, member, previous, local, target) = p.party_replacement().unwrap();
-            p.party_snapshot();
-            assert!(p.party_action(
-                Action::ReplaceMedia {
-                    room,
-                    member,
-                    previous,
-                    local,
-                    target: Box::new(target)
-                },
-                cx
-            ));
-        });
-        wait(&mut app, follower, |p| {
-            p.desktop.as_ref().unwrap().party.follow_change.is_some() && p.output.playback.paused
-        });
-        // No decoder is opened by a room event. Use the generated media to exercise
-        // subsequent explicitly selected replacement and actual libmpv synchronization.
-        assert!(route(&mut app, follower, |p, _| p.output.playback.position_ms > 25_000));
-        route(&mut app, follower, |p, cx| {
-            p.open_config(
-                nuvio_core::PlayerInitConfig {
-                    source_url: clip.to_string_lossy().into(),
-                    ..Default::default()
-                },
-                replacement.name.clone(),
-                cx,
-            );
-            p.set_party_media(&replacement, "tt2:1:2");
-        });
-        wait(&mut app, follower, |p| {
-            p.output.frame.is_some()
-                && p.output.playback.paused
-                && (p.output.playback.position_ms - 7_000).abs() < 800
-        });
-        // A movie with an embedded playable video can replace the episode
-        // too. Its public room identity must stay movie-shaped, not episode-shaped.
-        route(&mut app, host, |p, cx| {
-            p.open_config(
-                nuvio_core::PlayerInitConfig {
-                    source_url: clip.to_string_lossy().into(),
-                    initial_position_ms: 11_000,
-                    play_when_ready: false,
-                    ..Default::default()
-                },
-                title.name.clone(),
-                cx,
-            );
-            p.set_party_media(&title, "tt1");
-        });
-        wait(&mut app, host, |p| {
-            p.party_replacement().is_some()
-                && p.output.playback.paused
-                && p.output.frame.is_some()
-                && p.output.playback.position_ms >= 10_800
-        });
-        route(&mut app, host, |p, cx| {
-            let (room, member, previous, local, target) = p.party_replacement().unwrap();
-            assert_eq!(target.kind, "movie");
-            assert!(target.video_id.is_none());
-            p.party_snapshot();
-            assert!(p.party_action(
-                Action::ReplaceMedia {
-                    room,
-                    member,
-                    previous,
-                    local,
-                    target: Box::new(target),
-                },
-                cx
-            ));
-        });
-        wait(&mut app, follower, |p| {
-            p.desktop
-                .as_ref()
-                .unwrap()
-                .party
-                .view
-                .room
-                .as_ref()
-                .is_some_and(|room| room.media.kind == "movie" && room.media.meta_id == title.id)
-        });
-        playback_dock::test_support::type_unsent_draft(&mut app, follower);
-        route(&mut app, follower, |p, cx| {
-            assert!(p.party_action(Action::Leave, cx))
-        });
-        wait(&mut app, follower, |p| {
-            !p.party_room_active()
-                && (p.output.playback.speed - 1.).abs() < 0.02
-                && p.desktop
-                    .as_ref()
-                    .unwrap()
-                    .fields
-                    .playback_party_message
-                    .is_empty()
-                && !p.party_dock_open()
-        });
-        assert!(route(&mut app, host, |p, _| owner(p)));
-        rt().block_on(async {
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-            while bus.joined("fixture-follower") {
-                assert!(tokio::time::Instant::now() < deadline);
-                tokio::time::sleep(Duration::from_millis(15)).await;
-            }
-        });
-        let mut seen: Vec<_> = before_dock;
-        seen.extend(after_dock);
-        seen.extend(std::iter::from_fn(|| calls.try_recv().ok()));
-        let transitions = seen
-            .iter()
-            .filter(|(op, body)| op == "update" && body["p_media"].is_object())
-            .collect::<Vec<_>>();
-        assert_eq!(transitions.len(), 2);
-        for (_, payload) in &transitions {
-            assert_eq!(payload["p_device_id"], "fixture-host-device");
-            assert!(payload["p_media"].get("source").is_none());
-        }
-        assert_eq!(transitions[0].1["p_media"]["video_id"], "tt2:1:2");
-        let movie = &transitions[1].1["p_media"];
-        assert_eq!(movie["type"], "movie");
-        assert_eq!(movie["meta_id"], "tt1");
-        for field in ["video_id", "season", "episode"] {
-            assert!(movie.get(field).is_none());
-        }
-        assert!(
-            seen.iter()
-                .any(|(op, body)| op == "leave" && body["p_device_id"] == "fixture-follower-device")
-        );
-        assert!(
-            seen.iter()
-                .all(|(_, body)| !body.to_string().contains("clip.mp4")),
-            "the actual source must never reach Watch Party"
-        );
-        playback_dock::test_support::type_unsent_draft(&mut app, host);
-        route(&mut app, host, |p, cx| {
-            // Account/profile replacement calls this exact local teardown.
-            p.reset_party();
-            assert!(p.app().fields.playback_party_message.is_empty());
-            p.stop(cx);
-        });
-        route(&mut app, follower, |p, cx| {
-            p.stop(cx);
-            p.reset_party();
-        });
+        assert_eq!(placed(bare(&movie), &movie).1, "tt2");
+    }
+
+    #[test]
+    fn the_others_are_told_a_state_and_a_place() {
+        let of = |command| meant(command, true, 5_000, 60_000);
+        assert!(matches!(of(Command::Toggle), Command::SetPaused(false)));
+        assert!(matches!(of(Command::SeekBy(-10_000)), Command::SeekTo(0)));
+        assert!(matches!(of(Command::SeekBy(10_000)), Command::SeekTo(15_000)));
+        assert!(matches!(of(Command::SeekTo(90_000)), Command::SeekTo(60_000)));
+        let unknown = meant(Command::SeekTo(90_000), true, 0, 0);
+        assert!(matches!(unknown, Command::SeekTo(90_000)));
+        assert!(matches!(of(Command::Speed(1.5)), Command::Speed(1.5)));
+    }
+
+    #[test]
+    fn a_room_goes_on_while_somebody_else_watches_it() {
+        let there = |status: &str, key: &str| nuvio_gpui_party::Presence {
+            status: status.into(),
+            media_key: Some(key.into()),
+            behind_ms: None,
+        };
+        let mut room = nuvio_gpui_party::Party {
+            member_id: "me".into(),
+            media_key: "movie|tt1||".into(),
+            presence: [("me".into(), there("ready", "movie|tt1||"))].into(),
+            ..Default::default()
+        };
+        assert!(!room.others_watch());
+        room.presence.insert("a".into(), there("ready", "movie|tt2||"));
+        room.presence.insert("b".into(), there("browsing", "movie|tt1||"));
+        assert!(!room.others_watch());
+        room.presence.insert("c".into(), there("behind", "movie|tt1||"));
+        assert!(room.others_watch());
+    }
+
+    #[test]
+    fn times_are_short_until_an_hour() {
+        assert_eq!(clock(65_000), "01:05");
+        assert_eq!(clock(3_725_000), "1:02:05");
+        assert_eq!(clock(-5), "00:00");
     }
 }

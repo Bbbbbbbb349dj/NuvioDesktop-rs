@@ -8,10 +8,9 @@ use nuvio_core::{
 use nuvio_player::{
     languages::{self, audio_option, subtitle_option},
     next_episode::{NextEpisodeThresholdMode, UpNextSettings},
+    skip_intro::SkipSegmentsSettings,
 };
 use nuvio_storage::profile_setting_key;
-use nuvio_sync::{Accounts, User};
-use std::time::Duration;
 
 pub(crate) const HOLD_SPEED_OPTIONS: [f32; 6] = [1.25, 1.5, 1.75, 2., 2.5, 3.];
 
@@ -20,6 +19,7 @@ pub(crate) struct PlaybackInterface {
     pub loading_overlay: bool,
     pub loading_status: bool,
     pub pause_overlay: bool,
+    pub content_warnings: bool,
     pub chapter_title: bool,
     pub hold_speed_enabled: bool,
     pub hold_speed: f32,
@@ -31,6 +31,7 @@ impl Default for PlaybackInterface {
             loading_overlay: defaults.show_loading_overlay,
             loading_status: defaults.show_player_loading_status,
             pause_overlay: defaults.pause_overlay_enabled,
+            content_warnings: defaults.show_parental_guide,
             chapter_title: defaults.chapter_title_enabled,
             hold_speed_enabled: defaults.hold_to_speed_enabled,
             hold_speed: defaults.hold_to_speed_value,
@@ -38,26 +39,36 @@ impl Default for PlaybackInterface {
     }
 }
 
+impl PlaybackPreferences {
+    /// What of these libmpv is started with.
+    pub(crate) fn configure(&self, config: &mut nuvio_core::PlayerInitConfig) {
+        config.decoder_priority = self.decoder_priority;
+        config.nvidia_rtx_super_resolution = self.rtx_super_resolution;
+        config.nvidia_rtx_hdr = self.rtx_hdr;
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PlaybackPreferences {
     pub(crate) interface: PlaybackInterface,
     pub decoder_priority: DecoderPriority,
+    /// NVIDIA's own sharpening and HDR, where libmpv draws with Direct3D itself.
+    pub rtx_super_resolution: bool,
+    pub rtx_hdr: bool,
     pub resize_mode: nuvio_core::ResizeMode,
     pub primary_audio: String,
     pub secondary_audio: Option<String>,
     pub primary_subtitle: String,
     pub secondary_subtitle: Option<String>,
-    pub skip_intro: bool,
-    pub(crate) introdb: bool,
+    pub(crate) skip: SkipSegmentsSettings,
     pub chapters: bool,
     pub threshold: UpNextSettings,
+    /// `streamAutoPlayTimeoutSeconds`.
+    pub search_seconds: i32,
     pub plain_subtitle_style: nuvio_core::subtitle_style::SubtitleStyleState,
     pub ass_subtitle_style: nuvio_core::subtitle_style::SubtitleStyleState,
     pub subtitle_strip_sdh: bool,
     pub subtitle_use_forced: bool,
-    pub subtitle_show_preferred: bool,
-    pub external_local_enabled: bool,
-    pub external_players: Vec<super::external_player::Kind>,
 }
 pub(crate) fn device_caption_languages() -> Vec<String> {
     sys_locale::get_locales()
@@ -65,51 +76,6 @@ pub(crate) fn device_caption_languages() -> Vec<String> {
         .filter_map(|s| languages::normalize_language_code(&s))
         .filter(|s| s != "c" && s != "posix")
         .collect()
-}
-impl PlaybackPreferences {
-    pub(crate) fn caption_filter_targets(&self) -> Vec<String> {
-        languages::preferred_subtitle_targets(
-            &self.primary_subtitle,
-            self.secondary_subtitle.as_deref(),
-            &device_caption_languages(),
-        )
-    }
-
-    pub(crate) fn can_filter_captions(&self) -> bool {
-        self.caption_filter_targets()
-            .iter()
-            .any(|target| target != subtitle_option::FORCED)
-    }
-}
-#[derive(Clone)]
-pub enum PlaybackSetting {
-    Decoder(DecoderPriority),
-    PrimaryAudio(&'static str),
-    SecondaryAudio(Option<&'static str>),
-    Subtitle(&'static str),
-    SecondarySubtitle(Option<&'static str>),
-    LoadingOverlay(bool),
-    LoadingStatus(bool),
-    PauseOverlay(bool),
-    ChapterTitle(bool),
-    HoldSpeedEnabled(bool),
-    HoldSpeed(f32),
-    SubtitleStripSdh(bool),
-    SubtitleFontSize(i32),
-    SubtitleBold(bool),
-    SubtitleBottomOffset(i32),
-    SubtitleUseForced(bool),
-    SubtitleShowPreferred(bool),
-    SkipIntro(bool),
-    IntroDbLookup(bool),
-    Chapters(bool),
-    UpNextAuto(bool),
-    StillWatching(bool),
-    StillWatchingThreshold(i32),
-    ExternalLocal(bool),
-    UpNextMode(NextEpisodeThresholdMode),
-    UpNextPercent(f32),
-    UpNextMinutes(f32),
 }
 pub use nuvio_core::badges::StreamBadgePlacement;
 
@@ -131,79 +97,64 @@ impl Default for StreamAppearance {
     }
 }
 
-#[derive(Clone, Copy)]
-pub enum StreamAppearanceChange {
-    Sizes(bool),
-    Logos(bool),
-    Placement(StreamBadgePlacement),
-    Reset,
+impl StreamAppearance {
+    pub(crate) fn of(read: impl Fn(&str) -> Option<String>) -> Self {
+        let defaults = Self::default();
+        let flag = |key, unset| read(key).map_or(unset, |on| on.trim().eq_ignore_ascii_case("true"));
+        Self {
+            sizes: flag(STREAM_SIZES, defaults.sizes),
+            logos: flag(STREAM_LOGOS, defaults.logos),
+            placement: StreamBadgePlacement::parse_storage(read(STREAM_PLACEMENT).as_deref()),
+        }
+    }
 }
 
-const STREAM_SIZES: &str = "show_file_size_badges";
-const STREAM_LOGOS: &str = "show_addon_logo";
-const STREAM_PLACEMENT: &str = "stream_badge_placement";
+pub(crate) const STREAM_SIZES: &str = "show_file_size_badges";
+pub(crate) const STREAM_LOGOS: &str = "show_addon_logo";
+pub(crate) const STREAM_PLACEMENT: &str = "stream_badge_placement";
 
 impl Data {
-    pub fn stream_appearance(&self) -> Result<StreamAppearance> {
-        let defaults = StreamAppearance::default();
-        let flag = |key, fallback| -> Result<_> {
-            Ok(self
-                .preference(key)?
-                .map_or(fallback, |v| v.trim().eq_ignore_ascii_case("true")))
-        };
-        Ok(StreamAppearance {
-            sizes: flag(STREAM_SIZES, defaults.sizes)?,
-            logos: flag(STREAM_LOGOS, defaults.logos)?,
-            placement: StreamBadgePlacement::parse_storage(self.preference(STREAM_PLACEMENT)?.as_deref()),
-        })
-    }
-
-    pub fn set_stream_appearance(&self, change: StreamAppearanceChange) -> Result<StreamAppearance> {
-        match change {
-            StreamAppearanceChange::Sizes(value) => {
-                self.put_preference(STREAM_SIZES, Some(if value { "true" } else { "false" }))?
-            }
-            StreamAppearanceChange::Logos(value) => {
-                self.put_preference(STREAM_LOGOS, Some(if value { "true" } else { "false" }))?
-            }
-            StreamAppearanceChange::Placement(value) => {
-                self.put_preference(STREAM_PLACEMENT, Some(value.storage_value()))?
-            }
-            StreamAppearanceChange::Reset => {
-                for key in [STREAM_SIZES, STREAM_LOGOS, STREAM_PLACEMENT] {
-                    self.put_preference(key, None)?;
-                }
-            }
-        }
-        self.stream_appearance()
+    pub fn stream_appearance(&self) -> StreamAppearance {
+        StreamAppearance::of(|key| self.preference(key).ok().flatten())
     }
 }
 
-const LOADING_OVERLAY: &str = "show_loading_overlay";
-const LOADING_STATUS: &str = "show_player_loading_status";
-const PAUSE_OVERLAY: &str = "pause_overlay_enabled";
-const CHAPTER_TITLE: &str = "chapter_title_enabled";
-const HOLD_ENABLED: &str = "hold_to_speed_enabled";
-const HOLD_VALUE: &str = "hold_to_speed_value";
+pub(crate) const LOADING_OVERLAY: &str = "show_loading_overlay";
+pub(crate) const LOADING_STATUS: &str = "show_player_loading_status";
+pub(crate) const PAUSE_OVERLAY: &str = "pause_overlay_enabled";
+pub(crate) const CHAPTER_TITLE: &str = "chapter_title_enabled";
+pub(crate) const HOLD_ENABLED: &str = "hold_to_speed_enabled";
+pub(crate) const HOLD_VALUE: &str = "hold_to_speed_value";
 
-const AUDIO: &str = "preferred_audio_language";
-const AUDIO_SECONDARY: &str = "secondary_preferred_audio_language";
-const SUBTITLE_STRIP_SDH: &str = "subtitle_strip_sdh";
-const SUBTITLE_USE_FORCED: &str = "subtitle_use_forced_subtitles";
-const SUBTITLE_SHOW_PREFERRED: &str = "subtitle_show_only_preferred_languages";
-const SUBTITLE: &str = "preferred_subtitle_language";
-const SUBTITLE_SECONDARY: &str = "secondary_preferred_subtitle_language";
-pub(crate) const INTRODB_LOOKUP: &str = "gpui_introdb_public_lookup";
-const SKIP_INTRO: &str = "skip_intro_enabled";
-const CHAPTERS: &str = "android_exo_chapters_enabled";
-const STILL_WATCHING: &str = "still_watching_enabled";
-const STILL_WATCHING_THRESHOLD: &str = "still_watching_episode_threshold";
-const UP_NEXT_AUTO: &str = "stream_auto_play_next_episode_enabled";
-const UP_NEXT_FALLBACK: &str = "stream_auto_play_next_episode_fallback_enabled";
-const UP_NEXT_MODE: &str = "next_episode_threshold_mode";
-const UP_NEXT_PERCENT: &str = "next_episode_threshold_percent_v2";
-const UP_NEXT_MINUTES: &str = "next_episode_threshold_minutes_before_end_v2";
-const HOME_CATALOG: &str = "home_catalog_settings";
+pub(crate) const AUDIO: &str = "preferred_audio_language";
+pub(crate) const AUDIO_SECONDARY: &str = "secondary_preferred_audio_language";
+pub(crate) const SUBTITLE_STRIP_SDH: &str = "subtitle_strip_sdh";
+pub(crate) const SUBTITLE_USE_FORCED: &str = "subtitle_use_forced_subtitles";
+pub(crate) const SUBTITLE_SHOW_PREFERRED: &str = "subtitle_show_only_preferred_languages";
+pub(crate) const SUBTITLE: &str = "preferred_subtitle_language";
+pub(crate) const SUBTITLE_SECONDARY: &str = "secondary_preferred_subtitle_language";
+pub(crate) const CONTENT_WARNINGS: &str = "show_parental_guide";
+pub(crate) const SKIP_INTRO: &str = "skip_intro_enabled";
+pub(crate) const AUTO_SKIP: &str = "auto_skip_segment_types";
+pub(crate) const ANIME_SKIP: &str = "animeskip_enabled";
+pub(crate) const ANIME_SKIP_CLIENT: &str = "animeskip_client_id";
+pub(crate) const SUBMIT_SEGMENTS: &str = "intro_submit_enabled";
+pub(crate) const INTRODB_KEY: &str = "introdb_api_key";
+/// The switch there was before each kind of segment got its own.
+pub(crate) const AUTO_SKIP_CREDITS: &str = "auto_skip_movie_credits";
+pub(crate) const DECODER: &str = "decoder_priority";
+pub(crate) const RTX_SUPER_RESOLUTION: &str = "nvidia_rtx_super_resolution_enabled";
+pub(crate) const RTX_HDR: &str = "nvidia_rtx_hdr_enabled";
+pub(crate) const CHAPTERS: &str = "android_exo_chapters_enabled";
+pub(crate) const STILL_WATCHING: &str = "still_watching_enabled";
+pub(crate) const STILL_WATCHING_THRESHOLD: &str = "still_watching_episode_threshold";
+pub(crate) const UP_NEXT_AUTO: &str = "stream_auto_play_next_episode_enabled";
+pub(crate) const UP_NEXT_FALLBACK: &str = "stream_auto_play_next_episode_fallback_enabled";
+pub(crate) const UP_NEXT_PRELOAD: &str = "preload_next_episode_sources";
+pub(crate) const UP_NEXT_MODE: &str = "next_episode_threshold_mode";
+pub(crate) const UP_NEXT_PERCENT: &str = "next_episode_threshold_percent_v2";
+pub(crate) const UP_NEXT_MINUTES: &str = "next_episode_threshold_minutes_before_end_v2";
+pub(crate) const HOME_CATALOG: &str = "home_catalog_settings";
 
 fn language(word: &str, options: &[&str]) -> Option<String> {
     let v = word.trim().to_ascii_lowercase();
@@ -213,9 +164,37 @@ fn language(word: &str, options: &[&str]) -> Option<String> {
         languages::normalize_language_code(&v)
     }
 }
-fn secondary_subtitle_language(code: &str) -> Option<String> {
-    languages::normalize_language_code(code)
-        .filter(|value| !SUBTITLE_OPTIONS.contains(&value.as_str()) && value != audio_option::DEFAULT)
+/// `normalizeLanguageCode` of a saved choice; the choices that are not a language stay as they are.
+pub(crate) fn audio_language(code: &str) -> Option<String> {
+    language(code, AUDIO_OPTIONS)
+}
+pub(crate) fn subtitle_language(code: &str) -> Option<String> {
+    language(code, SUBTITLE_OPTIONS)
+}
+pub(crate) use nuvio_gpui_tracking::skip_settings;
+/// The "Up next" choices, within their limits.
+pub(crate) fn up_next(read: impl Fn(&str) -> Option<String>) -> UpNextSettings {
+    let defaults = UpNextSettings::default();
+    let flag = |key, unset| read(key).and_then(|v| v.trim().parse().ok()).unwrap_or(unset);
+    UpNextSettings {
+        auto_play_next_episode_enabled: flag(UP_NEXT_AUTO, defaults.auto_play_next_episode_enabled),
+        auto_play_next_episode_fallback_enabled: flag(
+            UP_NEXT_FALLBACK,
+            defaults.auto_play_next_episode_fallback_enabled,
+        ),
+        threshold_mode: read(UP_NEXT_MODE)
+            .as_deref()
+            .map(NextEpisodeThresholdMode::parse)
+            .unwrap_or_default(),
+        threshold_percent: number(read(UP_NEXT_PERCENT), defaults.threshold_percent),
+        threshold_minutes_before_end: number(read(UP_NEXT_MINUTES), defaults.threshold_minutes_before_end),
+        still_watching_enabled: flag(STILL_WATCHING, defaults.still_watching_enabled),
+        still_watching_episode_threshold: read(STILL_WATCHING_THRESHOLD)
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(defaults.still_watching_episode_threshold),
+        preload_next_episode_sources: flag(UP_NEXT_PRELOAD, defaults.preload_next_episode_sources),
+    }
+    .clamped()
 }
 const AUDIO_OPTIONS: &[&str] = &[
     audio_option::DEFAULT,
@@ -253,28 +232,27 @@ pub fn order_catalogs(settings: &HomeCatalogSettings, catalogs: &mut [Catalog]) 
     }
 }
 
-/// Scoped appearance as used by the shipping desktop client. An unverified GPUI session only
-/// receives shared standard palettes and the permitted solid custom palette.
+/// The theme of a profile. Some of them, and those of several colours, are for members.
 #[derive(Clone, Debug)]
 pub struct ThemeProfile {
     pub palette: nuvio_core::theme::ThemePalette,
     pub selected: nuvio_core::theme::AppTheme,
     pub options: Vec<nuvio_core::theme::AppTheme>,
-    custom: nuvio_core::theme::CustomThemeColors,
+    /// The user's own colours, as many as the profile can have.
+    pub custom: nuvio_core::theme::CustomThemeColors,
 }
 impl ThemeProfile {
     pub fn load(db: &nuvio_storage::Database, profile: i32) -> Result<Self> {
         use nuvio_core::theme::{AppTheme, CustomThemeColors, palette_for};
-        use nuvio_sync::membership::{
-            MemberAccess, available_app_themes, resolve_app_theme, resolve_custom_theme_colors,
-        };
+        use nuvio_sync::membership::{available_app_themes, resolve_app_theme, resolve_custom_theme_colors};
         let get = |key| db.get_setting(&profile_setting_key(key, profile)).map_err(err);
         let selected = get("theme.key")?.as_deref().and_then(AppTheme::from_key);
         let custom = CustomThemeColors::decode(get("theme.custom")?.as_deref());
-        // Do not trust a cached palette or saved identity as proof of supporter entitlements.
-        let access = MemberAccess::none();
+        // What the membership does not include is not shown, and stays as it was saved.
+        let access = super::membership::known(db);
         let selected = resolve_app_theme(selected, &access);
-        let palette = palette_for(selected, &resolve_custom_theme_colors(custom, access.tier));
+        let custom = resolve_custom_theme_colors(custom, access.tier);
+        let palette = palette_for(selected, &custom);
         Ok(Self {
             selected,
             palette,
@@ -282,18 +260,6 @@ impl ThemeProfile {
             custom,
         })
     }
-    pub fn custom_color(&self) -> u32 {
-        self.custom.second
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct Diagnostics {
-    pub library: usize,
-    pub addons: usize,
-    pub artwork_bytes: u64,
-    pub artwork_entries: usize,
-    pub artwork_path: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -304,7 +270,7 @@ pub struct TrackingStatus {
 }
 
 impl Data {
-    pub(super) fn preference(&self, key: &str) -> Result<Option<String>> {
+    pub(crate) fn preference(&self, key: &str) -> Result<Option<String>> {
         self.db
             .get_setting(&profile_setting_key(key, self.profile))
             .map_err(err)
@@ -317,20 +283,27 @@ impl Data {
         }
     }
 
+    /// `setSubtitleStyle` / `setAssSubtitleStyle`.
+    pub(crate) fn save_caption_look(
+        &self,
+        ass: bool,
+        look: &crate::hud::caption_style::CaptionLook,
+    ) -> Result<()> {
+        use nuvio_core::subtitle_style::ASS_STYLE_KEY;
+        if ass {
+            return self.put_preference(ASS_STYLE_KEY, Some(&look.ass.normalized().encode_ass()));
+        }
+        for (key, value) in look.plain.normalized().storage_values() {
+            self.put_preference(key, Some(&value))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn save_native_resize_mode(&self, mode: nuvio_core::ResizeMode) -> Result<()> {
         self.put_preference("resize_mode", Some(mode.supported_on_desktop().storage_name()))
     }
 
-    pub(crate) fn introdb_allowed(&self) -> Result<bool> {
-        Ok(self.preference(INTRODB_LOOKUP)?.as_deref() == Some("true")
-            && self
-                .preference(SKIP_INTRO)?
-                .as_deref()
-                .is_none_or(|v| v != "false"))
-    }
-
     pub fn native_playback_settings(&self) -> Result<PlaybackPreferences> {
-        let defaults = UpNextSettings::default();
         let flag = |key, fallback| {
             Ok::<_, String>(
                 self.preference(key)?
@@ -338,28 +311,24 @@ impl Data {
                     .unwrap_or(fallback),
             )
         };
-        let allow_external = self.external_players_enabled()?;
         let interface = PlaybackInterface::default();
         Ok(PlaybackPreferences {
             interface: PlaybackInterface {
                 loading_overlay: flag(LOADING_OVERLAY, interface.loading_overlay)?,
                 loading_status: flag(LOADING_STATUS, interface.loading_status)?,
                 pause_overlay: flag(PAUSE_OVERLAY, interface.pause_overlay)?,
+                content_warnings: flag(CONTENT_WARNINGS, interface.content_warnings)?,
                 chapter_title: flag(CHAPTER_TITLE, interface.chapter_title)?,
                 hold_speed_enabled: flag(HOLD_ENABLED, interface.hold_speed_enabled)?,
                 hold_speed: number(self.preference(HOLD_VALUE)?, interface.hold_speed).clamp(1., 4.),
             },
-            external_local_enabled: allow_external,
-            external_players: if allow_external {
-                super::external_player::available()
-            } else {
-                vec![]
-            },
             decoder_priority: self
-                .preference("decoder_priority")?
+                .preference(DECODER)?
                 .and_then(|v| v.trim().parse().ok())
                 .map(DecoderPriority::from_i32)
                 .unwrap_or_default(),
+            rtx_super_resolution: flag(RTX_SUPER_RESOLUTION, false)?,
+            rtx_hdr: flag(RTX_HDR, false)?,
             resize_mode: self
                 .preference("resize_mode")?
                 .as_deref()
@@ -370,23 +339,22 @@ impl Data {
             primary_audio: self
                 .preference(AUDIO)?
                 .as_deref()
-                .and_then(|v| language(v, AUDIO_OPTIONS))
+                .and_then(audio_language)
                 .unwrap_or_else(|| audio_option::DEVICE.into()),
             secondary_audio: self
                 .preference(AUDIO_SECONDARY)?
                 .as_deref()
-                .and_then(|v| language(v, AUDIO_OPTIONS)),
+                .and_then(audio_language),
             primary_subtitle: self
                 .preference(SUBTITLE)?
                 .as_deref()
-                .and_then(|v| language(v, SUBTITLE_OPTIONS))
+                .and_then(subtitle_language)
                 .unwrap_or_else(|| subtitle_option::NONE.into()),
             secondary_subtitle: self
                 .preference(SUBTITLE_SECONDARY)?
                 .as_deref()
-                .and_then(secondary_subtitle_language),
-            skip_intro: flag(SKIP_INTRO, true)?,
-            introdb: flag(INTRODB_LOOKUP, false)?,
+                .and_then(subtitle_language),
+            skip: skip_settings(|key| self.preference(key).ok().flatten()),
             chapters: flag(CHAPTERS, true)?,
             plain_subtitle_style: nuvio_core::subtitle_style::SubtitleStyleState::load(|k| {
                 self.preference(k).ok().flatten()
@@ -397,135 +365,9 @@ impl Data {
             ),
             subtitle_strip_sdh: flag(SUBTITLE_STRIP_SDH, false)?,
             subtitle_use_forced: flag(SUBTITLE_USE_FORCED, true)?,
-            subtitle_show_preferred: flag(SUBTITLE_SHOW_PREFERRED, false)?,
-            threshold: UpNextSettings {
-                auto_play_next_episode_enabled: flag(UP_NEXT_AUTO, false)?,
-                auto_play_next_episode_fallback_enabled: flag(UP_NEXT_FALLBACK, true)?,
-
-                threshold_mode: self
-                    .preference(UP_NEXT_MODE)?
-                    .as_deref()
-                    .map(NextEpisodeThresholdMode::parse)
-                    .unwrap_or_default(),
-                threshold_percent: number(self.preference(UP_NEXT_PERCENT)?, defaults.threshold_percent),
-                threshold_minutes_before_end: number(
-                    self.preference(UP_NEXT_MINUTES)?,
-                    defaults.threshold_minutes_before_end,
-                ),
-                still_watching_enabled: flag(STILL_WATCHING, defaults.still_watching_enabled)?,
-                still_watching_episode_threshold: self
-                    .preference(STILL_WATCHING_THRESHOLD)?
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(defaults.still_watching_episode_threshold),
-                preload_next_episode_sources: defaults.preload_next_episode_sources,
-            }
-            .clamped(),
+            search_seconds: self.stream_policy()?.timeout_seconds,
+            threshold: up_next(|key| self.preference(key).ok().flatten()),
         })
-    }
-
-    pub fn set_native_playback(&self, change: PlaybackSetting) -> Result<PlaybackPreferences> {
-        let (key, value) = match change {
-            PlaybackSetting::Decoder(d) => ("decoder_priority", Some(d.as_i32().to_string())),
-            PlaybackSetting::PrimaryAudio(x) => (
-                AUDIO,
-                Some(language(x, AUDIO_OPTIONS).ok_or("Unknown language.")?),
-            ),
-            PlaybackSetting::SecondaryAudio(x) => (
-                AUDIO_SECONDARY,
-                x.map(|v| language(v, AUDIO_OPTIONS).ok_or("Unknown language."))
-                    .transpose()?,
-            ),
-            PlaybackSetting::Subtitle(x) => (
-                SUBTITLE,
-                Some(language(x, SUBTITLE_OPTIONS).ok_or("Unknown language.")?),
-            ),
-            PlaybackSetting::SecondarySubtitle(value) => (
-                SUBTITLE_SECONDARY,
-                value
-                    .map(|code| secondary_subtitle_language(code).ok_or("Unknown subtitle language."))
-                    .transpose()?,
-            ),
-            PlaybackSetting::LoadingOverlay(on) => (LOADING_OVERLAY, Some(on.to_string())),
-            PlaybackSetting::LoadingStatus(on) => (LOADING_STATUS, Some(on.to_string())),
-            PlaybackSetting::PauseOverlay(on) => (PAUSE_OVERLAY, Some(on.to_string())),
-            PlaybackSetting::ChapterTitle(on) => (CHAPTER_TITLE, Some(on.to_string())),
-            PlaybackSetting::HoldSpeedEnabled(on) => (HOLD_ENABLED, Some(on.to_string())),
-            PlaybackSetting::HoldSpeed(speed) if HOLD_SPEED_OPTIONS.contains(&speed) => {
-                (HOLD_VALUE, Some(speed.to_string()))
-            }
-            PlaybackSetting::SubtitleFontSize(value) => (
-                nuvio_core::subtitle_style::FONT_SIZE_SP_KEY,
-                Some(
-                    value
-                        .clamp(
-                            nuvio_core::subtitle_style::FONT_SIZE_MIN_SP,
-                            nuvio_core::subtitle_style::FONT_SIZE_MAX_SP,
-                        )
-                        .to_string(),
-                ),
-            ),
-            PlaybackSetting::SubtitleBold(value) => {
-                (nuvio_core::subtitle_style::BOLD_KEY, Some(value.to_string()))
-            }
-            PlaybackSetting::SubtitleBottomOffset(value) => (
-                nuvio_core::subtitle_style::BOTTOM_OFFSET_KEY,
-                Some(
-                    value
-                        .clamp(0, nuvio_core::subtitle_style::BOTTOM_OFFSET_MAX)
-                        .to_string(),
-                ),
-            ),
-            PlaybackSetting::SubtitleStripSdh(x) => (SUBTITLE_STRIP_SDH, Some(x.to_string())),
-            PlaybackSetting::SubtitleUseForced(x) => (SUBTITLE_USE_FORCED, Some(x.to_string())),
-            PlaybackSetting::SubtitleShowPreferred(x) => (SUBTITLE_SHOW_PREFERRED, Some(x.to_string())),
-            PlaybackSetting::IntroDbLookup(x) => (INTRODB_LOOKUP, Some(x.to_string())),
-            PlaybackSetting::SkipIntro(x) => (SKIP_INTRO, Some(x.to_string())),
-            PlaybackSetting::Chapters(x) => (CHAPTERS, Some(x.to_string())),
-            PlaybackSetting::ExternalLocal(on) => (super::external_player::ENABLED_KEY, Some(on.to_string())),
-            PlaybackSetting::StillWatching(on) => (STILL_WATCHING, Some(on.to_string())),
-            PlaybackSetting::StillWatchingThreshold(n) => (
-                STILL_WATCHING_THRESHOLD,
-                Some(
-                    UpNextSettings {
-                        still_watching_episode_threshold: n,
-                        ..Default::default()
-                    }
-                    .clamped()
-                    .still_watching_episode_threshold
-                    .to_string(),
-                ),
-            ),
-            PlaybackSetting::UpNextAuto(on) => (UP_NEXT_AUTO, Some(on.to_string())),
-            PlaybackSetting::UpNextMode(x) => (UP_NEXT_MODE, Some(x.as_str().into())),
-            PlaybackSetting::UpNextPercent(x) if x.is_finite() => (
-                UP_NEXT_PERCENT,
-                Some(
-                    UpNextSettings {
-                        threshold_percent: x,
-                        ..Default::default()
-                    }
-                    .clamped()
-                    .threshold_percent
-                    .to_string(),
-                ),
-            ),
-            PlaybackSetting::UpNextMinutes(x) if x.is_finite() => (
-                UP_NEXT_MINUTES,
-                Some(
-                    UpNextSettings {
-                        threshold_minutes_before_end: x,
-                        ..Default::default()
-                    }
-                    .clamped()
-                    .threshold_minutes_before_end
-                    .to_string(),
-                ),
-            ),
-            PlaybackSetting::HoldSpeed(_) => return Err("Choose a supported hold speed.".into()),
-            _ => return Err("Invalid Up Next duration.".into()),
-        };
-        self.put_preference(key, value.as_deref())?;
-        self.native_playback_settings()
     }
 
     pub fn native_home_settings(&self) -> Result<HomeCatalogSettings> {
@@ -587,42 +429,12 @@ impl Data {
         ThemeProfile::load(&self.db, self.profile)
     }
 
-    pub fn set_native_custom_theme(&self, color: u32) -> Result<ThemeProfile> {
-        use nuvio_core::theme::{AppTheme, CustomThemeColors};
-        if color > 0xffffff {
-            return Err("Use a six-digit RGB color.".into());
-        }
-        let current = ThemeProfile::load(&self.db, self.profile)?;
-        // Preserve the other clients' untouched gradient stops. The solid middle-stop policy
-        // is applied at read/render time, not by erasing out-of-scope stored values.
-        let custom = CustomThemeColors {
-            second: color,
-            ..current.custom
-        };
-        self.put_preference("theme.custom", Some(&custom.encode()))?;
-        self.set_native_theme(AppTheme::Custom)
-    }
-
-    pub fn native_diagnostics(&self) -> Result<Diagnostics> {
-        let (artwork_bytes, artwork_entries) = self
-            .images
-            .as_ref()
-            .map(nuvio_net::ImageCache::stats)
-            .unwrap_or_default();
-        Ok(Diagnostics {
-            library: self.library()?.len(),
-            addons: self.addon_list()?.len(),
-            artwork_bytes,
-            artwork_entries,
-            artwork_path: self.images.as_ref().map(|cache| cache.dir().to_owned()),
-        })
-    }
-
-    pub fn trim_artwork_cache(&self) -> Result<Diagnostics> {
-        if let Some(cache) = &self.images {
-            cache.evict_to_budget();
-        }
-        self.native_diagnostics()
+    pub fn set_native_custom_theme(
+        &self,
+        colors: nuvio_core::theme::CustomThemeColors,
+    ) -> Result<ThemeProfile> {
+        self.put_preference("theme.custom", Some(&colors.encode()))?;
+        self.set_native_theme(nuvio_core::theme::AppTheme::Custom)
     }
 
     /// The filter of the existing provider credential records is boolean-only; no token, slug,
@@ -645,88 +457,6 @@ impl Data {
             mdblist,
         })
     }
-
-    pub async fn download_playback_preferences(
-        &self,
-        account: &Accounts,
-        user: &User,
-    ) -> Result<Option<usize>> {
-        if user.is_anonymous || account.current_user().await.as_ref() != Some(user) {
-            return Err("Sign in to a registered account before downloading preferences.".into());
-        }
-        // Check the revocable DB before touching the network and again in the final write.
-        self.db.library_sync_state(self.profile).map_err(err)?;
-        let result = tokio::time::timeout(
-            Duration::from_secs(30),
-            account.pull_profile_settings_for(user, self.profile),
-        )
-        .await;
-        match result {
-            Ok(Ok(Some(blob))) => self.merge_cloud_playback_preferences(&blob).map(Some),
-            Ok(Ok(None)) => Ok(None),
-            Ok(Err(nuvio_sync::AuthError::Expired)) => {
-                Err("Sign in again before downloading preferences.".into())
-            }
-            Ok(Err(_)) => Err("Couldn’t download profile preferences. Nothing was changed.".into()),
-            Err(_) => Err("The download timed out. Nothing was changed.".into()),
-        }
-    }
-
-    fn merge_cloud_playback_preferences(&self, blob: &serde_json::Value) -> Result<usize> {
-        // Only native-presented playback switches and languages. Never import credentials,
-        // paths, server URL data, notification preferences or opaque feature payloads.
-        let mut accepted = Vec::new();
-        for key in [
-            AUDIO,
-            AUDIO_SECONDARY,
-            SUBTITLE,
-            SUBTITLE_SECONDARY,
-            SUBTITLE_STRIP_SDH,
-            SUBTITLE_USE_FORCED,
-            SUBTITLE_SHOW_PREFERRED,
-            SKIP_INTRO,
-            CHAPTERS,
-        ] {
-            let Some(raw) = nuvio_sync::settings_blob::decode_owned_preference(blob, key)
-                .filter(|value| value.len() <= 64)
-            else {
-                continue;
-            };
-            let value = match key {
-                AUDIO | AUDIO_SECONDARY => language(&raw, AUDIO_OPTIONS),
-                SUBTITLE => language(&raw, SUBTITLE_OPTIONS),
-                SUBTITLE_SECONDARY => secondary_subtitle_language(&raw),
-                _ => Some(raw),
-            };
-            if let Some(value) = value {
-                accepted.push((key, value));
-            }
-        }
-        self.db
-            .merge_profile_preferences(self.profile, &accepted)
-            .map_err(err)
-    }
-
-    /// The caller holds the session-scoped profile handle obtained after profile/PIN selection.
-    /// Use the same backend methods, pending marks and cursor logic as the shipped client.
-    pub async fn sync_library_now(&self, account: &Accounts, user: &User) -> Result<()> {
-        if user.is_anonymous || account.current_user().await.as_ref() != Some(user) {
-            return Err("Sign in to a registered account before syncing.".into());
-        }
-        // A revoked handle must not reach an RPC, even if a different account is signed in now.
-        self.db.library_sync_state(self.profile).map_err(err)?;
-        let result = tokio::time::timeout(
-            Duration::from_secs(30),
-            account.sync_library_for(&self.db, self.profile, user),
-        )
-        .await;
-        match result {
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(nuvio_sync::AuthError::Expired)) => Err("Sign in again before syncing.".into()),
-            Ok(Err(_)) => Err("Library sync could not finish. You can try again.".into()),
-            Err(_) => Err("Library sync timed out. You can try again.".into()),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -734,75 +464,20 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     #[test]
-    fn cloud_playback_merge_updates_only_supported_present_keys_and_rejects_retired_profile() {
-        let db = nuvio_storage::Database::open_in_memory().unwrap();
-        let data = Data::new(Arc::new(db.session_handle()), 2, 1).unwrap();
-        let other = Data::new(Arc::new(db.session_handle()), 1, 1).unwrap();
-        data.set_native_playback(PlaybackSetting::Subtitle("en")).unwrap();
-        data.set_native_playback(PlaybackSetting::SecondarySubtitle(Some("de")))
-            .unwrap();
-        other
-            .set_native_playback(PlaybackSetting::Subtitle("nl"))
-            .unwrap();
-        db.set_setting(
-            &profile_setting_key("gpui_physical_controller_enabled", 2),
-            "false",
-        )
-        .unwrap();
-        let blob = serde_json::json!({"features": {
-            "player_settings": {
-                "preferred_subtitle_language":{"type":"string","value":"fra"},
-                "preferred_audio_language":{"type":"float","value":2},
-                "subtitle_strip_sdh":{"type":"boolean","value":true},
-                "gpui_physical_controller_enabled":{"type":"boolean","value":true},
-                "external_player_enabled":{"type":"boolean","value":true},
-                "introdb_api_key":{"type":"string","value":"synthetic"}
-            }
-        }});
-        assert_eq!(data.merge_cloud_playback_preferences(&blob).unwrap(), 2);
-        assert_eq!(data.merge_cloud_playback_preferences(&blob).unwrap(), 0);
-        let playback = data.native_playback_settings().unwrap();
-        assert_eq!(playback.primary_subtitle, "fr");
-        assert_eq!(playback.secondary_subtitle.as_deref(), Some("de"));
-        assert_eq!(playback.primary_audio, audio_option::DEVICE);
-        assert!(playback.subtitle_strip_sdh);
-        assert_eq!(other.native_playback_settings().unwrap().primary_subtitle, "nl");
-        assert_eq!(
-            db.get_setting(&profile_setting_key("gpui_physical_controller_enabled", 2))
-                .unwrap()
-                .as_deref(),
-            Some("false")
-        );
-        assert!(
-            db.get_setting(&profile_setting_key("introdb_api_key", 2))
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            db.get_setting(&profile_setting_key("external_player_enabled", 2))
-                .unwrap()
-                .is_none()
-        );
-        db.replace_session("different", true).unwrap();
-        assert!(data.merge_cloud_playback_preferences(&blob).is_err());
-        assert!(
-            db.get_setting(&profile_setting_key("preferred_subtitle_language", 2))
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
     fn stored_playback_values_match_fallback_and_stay_profile_scoped() {
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
         let a = Data::new(db.clone(), 1, 1).unwrap();
         let b = Data::new(db.clone(), 2, 1).unwrap();
-        a.set_native_playback(PlaybackSetting::Decoder(DecoderPriority::Software))
-            .unwrap();
-        let after = a
-            .set_native_playback(PlaybackSetting::PrimaryAudio("eng"))
-            .unwrap();
+        a.set(DECODER, DecoderPriority::Software.as_i32());
+        a.set(AUDIO, "eng");
+        a.set(UP_NEXT_PERCENT, 200.);
+        let after = a.native_playback_settings().unwrap();
         assert_eq!(after.primary_audio, "en");
+        assert_eq!(after.decoder_priority, DecoderPriority::Software);
+        assert!(after.threshold.threshold_percent < 200.);
+        a.set(UP_NEXT_PERCENT, f32::NAN);
+        let after = a.native_playback_settings().unwrap();
+        assert!(after.threshold.threshold_percent.is_finite());
         assert_eq!(
             db.get_setting(&profile_setting_key("decoder_priority", 1))
                 .unwrap()
@@ -813,16 +488,21 @@ mod tests {
             b.native_playback_settings().unwrap().decoder_priority,
             DecoderPriority::Auto
         );
-        let max = a
-            .set_native_playback(PlaybackSetting::UpNextPercent(200.))
-            .unwrap()
-            .threshold
-            .threshold_percent;
-        assert!(max < 200.);
-        assert!(
-            a.set_native_playback(PlaybackSetting::UpNextPercent(f32::NAN))
-                .is_err()
-        );
+    }
+    #[test]
+    fn the_old_credits_switch_counts_until_a_kind_is_chosen() {
+        let saved = |list: Option<&'static str>| {
+            let settings = skip_settings(move |key| match key {
+                AUTO_SKIP => list.map(str::to_owned),
+                AUTO_SKIP_CREDITS => Some("true".into()),
+                _ => None,
+            });
+            settings.auto_skip_segment_types
+        };
+        use nuvio_player::skip_intro::AutoSkipSegmentType::MovieCredits;
+        assert_eq!(saved(None), [MovieCredits]);
+        assert_eq!(saved(Some("")), []);
+        assert_eq!(saved(Some("INTRO")).len(), 1);
     }
     #[test]
     fn toggling_catalog_order_does_not_replace_other_supported_home_settings() {
@@ -970,7 +650,7 @@ mod tests {
         );
     }
     #[test]
-    fn unverified_theme_access_uses_standard_palettes_without_overwriting_supporter_settings() {
+    fn a_membership_that_is_gone_hides_its_themes_and_keeps_what_was_saved() {
         use nuvio_core::theme::{AppTheme, CustomThemeColors};
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
         let local = Data::new(db.clone(), 1, 1).unwrap();
@@ -988,186 +668,22 @@ mod tests {
         other
             .put_preference("theme.custom", Some(&custom.encode()))
             .unwrap();
-        let new = other.set_native_custom_theme(0xa1b2c3).unwrap();
-        assert_eq!(new.selected, AppTheme::Custom);
-        assert_eq!(new.custom.first, custom.first);
-        assert_eq!(new.custom.third, custom.third);
-        assert!(
-            new.palette
-                .accent_gradient
-                .iter()
-                .all(|c| c.to_rgb_u32() == 0xa1b2c3)
-        );
+        // Without a membership the middle one is the only colour.
+        let shown = ThemeProfile::load(&other.db, 2).unwrap();
+        assert_eq!(shown.custom, CustomThemeColors::solid(0x334455));
+        let solid = CustomThemeColors::solid(0xa1b2c3);
+        let new = other.set_native_custom_theme(solid).unwrap();
+        assert_eq!((new.selected, new.custom), (AppTheme::Custom, solid));
+        let access = r#"{"tier":"SUPPORTER","entitlements":["GOLD_THEME"]}"#;
+        local.db.set_setting("membership.access", access).unwrap();
+        let member = ThemeProfile::load(&local.db, 1).unwrap();
         assert_eq!(
-            ThemeProfile::load(&local.db, 1).unwrap().selected,
-            AppTheme::White
+            (member.selected, member.options[0]),
+            (AppTheme::Gold, AppTheme::Gold)
         );
-    }
-}
-
-impl Data {
-    pub(crate) async fn download_watch_progress(&self, account: &Accounts, user: &User) -> Result<usize> {
-        if user.is_anonymous || account.current_user().await.as_ref() != Some(user) {
-            return Err("Sign in to a registered account before downloading playback progress.".into());
-        }
-        let baseline = self.db.watch_progress_payload(self.profile).map_err(err)?;
-        let rows = tokio::time::timeout(
-            Duration::from_secs(30),
-            account.pull_watch_progress_for(user, self.profile),
-        )
-        .await
-        .map_err(|_| "The download timed out. Nothing was changed.")?
-        .map_err(|_| "Playback progress could not be downloaded. Nothing was changed.")?;
-        account
-            .with_account_data(user, |_| {
-                self.add_cloud_watch_progress(baseline.as_deref(), &rows)
-            })
-            .await
-            .map_err(|_| "Your account changed. Nothing was added.")?
-    }
-
-    fn add_cloud_watch_progress(
-        &self,
-        baseline: Option<&str>,
-        rows: &[nuvio_core::watch_progress::ProgressSyncRecord],
-    ) -> Result<usize> {
-        use nuvio_trackers::state::{WatchProgressState, record_to_entry};
-        self.db
-            .update_watch_progress(self.profile, |current| {
-                if current != baseline {
-                    return (
-                        None,
-                        Err("Playback progress changed during the download. Try again.".into()),
-                    );
-                }
-                if current.is_some_and(|raw| serde_json::from_str::<serde_json::Value>(raw).is_err()) {
-                    return (
-                        None,
-                        Err("The existing playback history could not be read. Nothing was added.".into()),
-                    );
-                }
-                let mut state = WatchProgressState::decode(current);
-                let mut identities = std::collections::BTreeSet::new();
-                let mut videos = std::collections::BTreeSet::new();
-                for entry in state.entries() {
-                    identities.insert((entry.parent_meta_id, entry.season_number, entry.episode_number));
-                    videos.insert(entry.video_id);
-                }
-                let mut supported: Vec<_> = rows.iter().filter(|row| public_progress(row)).collect();
-                supported.sort_by_key(|row| std::cmp::Reverse(row.last_watched));
-                let candidates = supported
-                    .into_iter()
-                    .filter(|row| {
-                        state.entry(&row.resolved_progress_key()).is_none()
-                            && !state.is_dirty(&row.resolved_progress_key())
-                            && !videos.contains(&row.video_id)
-                            && identities.insert((row.content_id.clone(), row.season, row.episode))
-                    })
-                    .map(|row| record_to_entry(row, None))
-                    .collect::<Vec<_>>();
-                let previous_count = state.entries().len();
-                let mut added = 0;
-                // Resolve against actual local aliases before accepting a new record;
-                // the shared external-progress method alone could overwrite an existing local row.
-                for entry in candidates {
-                    let entry = state.resolve_identity(entry);
-                    if state.entry(&entry.resolved_progress_key()).is_none()
-                        && state.apply_external_progress(vec![entry])
-                    {
-                        added += 1;
-                    }
-                }
-                if state.entries().len() != previous_count + added {
-                    return (
-                        None,
-                        Err(
-                            "The imported playback entries conflicted with local history. Nothing was added."
-                                .into(),
-                        ),
-                    );
-                }
-                ((added > 0).then(|| state.encode()), Ok(added))
-            })
-            .map_err(err)?
-    }
-}
-
-fn public_progress(record: &nuvio_core::watch_progress::ProgressSyncRecord) -> bool {
-    use nuvio_core::watch_progress::build_watch_progress_key;
-    let Some(digits) = record.content_id.strip_prefix("tt") else {
-        return false;
-    };
-    (7..=12).contains(&digits.len())
-        && digits.bytes().all(|c| c.is_ascii_digit())
-        && record.position > 0
-        && record.duration >= record.position
-        && record.duration <= 7 * 24 * 60 * 60 * 1000
-        && (1..=4_102_444_800_000).contains(&record.last_watched)
-        && match (record.content_type.as_str(), record.season, record.episode) {
-            ("movie", None, None) => record.video_id == record.content_id,
-            ("series", Some(s), Some(e)) if (0..=999).contains(&s) && (1..=9999).contains(&e) => {
-                record.video_id == format!("{}:{s}:{e}", record.content_id)
-            }
-            _ => false,
-        }
-        && record.resolved_progress_key()
-            == build_watch_progress_key(&record.content_id, record.season, record.episode)
-}
-
-#[cfg(test)]
-mod manual_progress_download_tests {
-    use nuvio_core::watch_progress::ProgressSyncRecord;
-    use nuvio_storage::Database;
-    use nuvio_trackers::state::{WatchProgressState, record_to_entry};
-    use std::sync::Arc;
-
-    fn movie(id: &str, position: i64) -> ProgressSyncRecord {
-        ProgressSyncRecord {
-            content_id: id.into(),
-            content_type: "movie".into(),
-            video_id: id.into(),
-            duration: 300_000,
-            position,
-            last_watched: 1_730_000_000_000,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn manual_cloud_progress_is_additive_stale_safe_and_profile_scoped() {
-        let db = Database::open_in_memory().unwrap();
-        let data = super::super::library::test_profile_data(Arc::new(db.session_handle()), 2).unwrap();
-        let sibling = super::super::library::test_profile_data(Arc::new(db.session_handle()), 3).unwrap();
-        let saved = movie("tt1234567", 12_000);
-        let mut state = WatchProgressState::default();
-        state.apply_playback(record_to_entry(&saved, None), false);
-        db.update_watch_progress(2, |_| (Some(state.encode()), ()))
-            .unwrap();
-        let mut newer = saved;
-        newer.last_watched += 1;
-        newer.position *= 2;
-        let mut private = movie("tt9999999", 20_000);
-        private.video_id = "https://private.invalid/video?token=fixture".into();
-        let mut opaque = movie("tt9999998", 20_000);
-        opaque.progress_key = "private-key".into();
-        let new = movie("tt1234568", 35_000);
-        let rows = [newer, new.clone(), new, private, opaque];
-        assert!(data.add_cloud_watch_progress(None, &rows).is_err());
-        let baseline = db.watch_progress_payload(2).unwrap();
-        assert_eq!(
-            data.add_cloud_watch_progress(baseline.as_deref(), &rows).unwrap(),
-            1
-        );
-        assert!(sibling.progress().unwrap().entries().is_empty());
-        let actual = data.progress().unwrap();
-        assert_eq!(actual.entry("tt1234567").unwrap().last_position_ms, 12_000);
-        assert_eq!(actual.entry("tt1234568").unwrap().last_position_ms, 35_000);
-        assert_eq!(actual.dirty_keys(), state.dirty_keys());
-        let next = db.watch_progress_payload(2).unwrap();
-        assert_eq!(data.add_cloud_watch_progress(next.as_deref(), &rows).unwrap(), 0);
-        assert_eq!(next, db.watch_progress_payload(2).unwrap());
-        db.replace_session("{}", true).unwrap();
-        assert!(data.add_cloud_watch_progress(None, &rows).is_err());
+        assert!(!member.options.contains(&AppTheme::Jade));
+        let new = other.set_native_custom_theme(custom).unwrap();
+        assert_eq!(new.palette.accent_gradient.len(), 3);
     }
 }
 
@@ -1256,7 +772,7 @@ fn home_hero_preferences(raw: serde_json::Value) -> Result<HomeCatalogSettings> 
 fn eligible_hero_catalogs(catalogs: &[Catalog]) -> Vec<String> {
     let mut counts = std::collections::BTreeMap::new();
     let mut keys = Vec::new();
-    for catalog in catalogs.iter().filter(|cat| !cat.entry.has_required_extra()) {
+    for catalog in catalogs.iter().filter(|cat| cat.entry.shows_on_home()) {
         let key = catalog_key(catalog);
         *counts.entry(key.clone()).or_insert(0_u32) += 1;
         keys.push(key);
@@ -1300,7 +816,7 @@ impl Data {
         use nuvio_core::home_catalog::HERO_SOURCE_SELECTION_LIMIT;
         use nuvio_storage::StorageError;
         use serde_json::{Value, json};
-        let keys = eligible_hero_catalogs(&self.catalogs()?);
+        let keys = eligible_hero_catalogs(&self.home_sources()?);
         if !keys.iter().any(|id| id == key) {
             return Err("This catalog is not available as a Home hero source.".into());
         }

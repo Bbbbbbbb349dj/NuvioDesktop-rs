@@ -1,147 +1,180 @@
-//! Read-only presentation. Never used as an entitlement source for an action or local cache.
-use crate::services::{Data, Result, now};
-use nuvio_core::release_date::parse_zoned_iso_date_time_to_epoch_ms;
+//! The supporter membership of the account (`membership.rs`, `SupportersContributorsPage.svelte`):
+//! what it includes, which is remembered between starts, and who supports the app.
+use super::{Data, Result, err, profiles};
+use nuvio_net::{HttpClient, NetConfig};
+use nuvio_storage::Database;
 use nuvio_sync::{
     Accounts,
-    membership::{CosmeticEntitlement, MemberAccess, MemberTier, MembershipOverview},
+    membership::{MemberAccess, MembershipOverview},
 };
+use serde_json::Value;
+use std::time::Duration;
 
-#[derive(Default, Debug, PartialEq, Eq)]
-pub(crate) enum Summary {
-    #[default]
-    Unchecked,
-    SignIn,
-    Unavailable,
-    Inactive,
-    Expired,
-    Active {
-        tier: MemberTier,
-        cosmetics: Vec<CosmeticEntitlement>,
-        expires_at: Option<i64>,
-    },
+/// It goes with everything else of the account when the user signs out.
+const ACCESS: &str = "membership.access";
+const RETRIES: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+/// `SUPPORTERS_WALL_URL`.
+const WALL: &str = "https://nuvio.tv/api/supporters/wall";
+
+/// What the membership included when the account was last asked.
+pub(super) fn known(db: &Database) -> MemberAccess {
+    let saved = db.get_setting(ACCESS).ok().flatten();
+    let known = saved.and_then(|saved| serde_json::from_str(&saved).ok());
+    known.unwrap_or_default()
 }
 
-impl Summary {
-    pub(crate) fn has_expired(&self, timestamp: i64) -> bool {
-        matches!(self, Self::Active {expires_at: Some(end), ..} if *end <= timestamp)
-    }
-
-    fn from_remote(access: MemberAccess, overview: &MembershipOverview, timestamp: i64) -> Self {
-        if overview.status == "expired" {
-            return Self::Expired;
-        }
-        if !overview.active {
-            return Self::Inactive;
-        }
-        let Some(tier) = overview.tier.filter(|tier| Some(*tier) == access.tier) else {
-            return Self::Unavailable;
-        };
-        let expiry = |value: Option<&str>| {
-            value
-                .map(|s| parse_zoned_iso_date_time_to_epoch_ms(s.trim()).ok_or(()))
-                .transpose()
-        };
-        let ends = (|| {
-            if overview.has_lifetime_grant || overview.has_active_grant && overview.grant_is_lifetime {
-                return Ok(None);
-            }
-            let subscription = if overview.subscription_active {
-                expiry(overview.current_period_end.as_deref())?
-            } else {
-                None
-            };
-            let grant = if overview.has_active_grant {
-                expiry(overview.grant_expires_at.as_deref())?
-            } else {
-                None
-            };
-            // For an otherwise active membership with no declared active path, an expired
-            // server date must not be interpreted as a continuing entitlement.
-            if !overview.subscription_active && !overview.has_active_grant {
-                return expiry(
-                    overview
-                        .current_period_end
-                        .as_deref()
-                        .or(overview.grant_expires_at.as_deref()),
-                );
-            }
-            let unlimited = (overview.subscription_active && subscription.is_none())
-                || (overview.has_active_grant && grant.is_none());
-            Ok(if unlimited {
-                None
-            } else {
-                subscription.into_iter().chain(grant).max()
-            })
-        })();
-        let Ok(expires_at) = ends else {
-            return Self::Unavailable;
-        };
-        if expires_at.is_some_and(|end| end <= timestamp) {
-            return Self::Expired;
-        }
-        Self::Active {
-            tier,
-            cosmetics: access.entitlements,
-            expires_at,
-        }
-    }
-}
 impl Data {
-    /// Confirm the same registered account and selected profile on both sides of the request.
-    pub(crate) async fn membership_status(&self, accounts: &Accounts) -> Result<Summary> {
-        let Some(user) = accounts.current_user().await.filter(|user| !user.is_anonymous) else {
-            return Ok(Summary::SignIn);
-        };
-        let check = || async {
-            let profile = accounts.profile_state().await.ok();
-            accounts.current_user().await.as_ref() == Some(&user)
-                && profile.is_some_and(|p| p.active_profile_index == self.profile)
-                && self.db.get_setting("membership.scope_probe").is_ok()
-        };
-        if !check().await {
-            return Ok(Summary::Unavailable);
-        }
-        let Ok((access, overview)) = accounts.membership_snapshot_for(&user.id).await else {
-            return Ok(Summary::Unavailable);
-        };
-        if !check().await {
-            return Ok(Summary::Unavailable);
-        }
-        Ok(Summary::from_remote(access, &overview, now()))
+    pub(crate) fn member_access(&self) -> MemberAccess {
+        known(&self.db)
     }
+    /// Asks the account what the membership includes. Returns whether that is new; without an
+    /// answer what was known stays.
+    pub(crate) async fn verify_membership(&self, accounts: &Accounts, again: bool) -> bool {
+        if accounts.current_user().await.is_none_or(|user| user.is_anonymous) {
+            return false;
+        }
+        let mut waits = RETRIES.iter();
+        let access = loop {
+            if let Some(access) = profiles::access(accounts, again).await {
+                break access;
+            }
+            match waits.next() {
+                Some(wait) => tokio::time::sleep(*wait).await,
+                None => return false,
+            }
+        };
+        if access == known(&self.db) {
+            return false;
+        }
+        let saved = serde_json::to_string(&access).map(|access| self.db.set_setting(ACCESS, &access));
+        matches!(saved, Ok(Ok(())))
+    }
+    /// What the page says about the membership. A guest has none, and nobody is asked.
+    pub(crate) async fn membership_overview(&self, accounts: &Accounts) -> Result<MembershipOverview> {
+        let user = accounts.current_user().await;
+        let Some(user) = user.filter(|user| !user.is_anonymous) else {
+            return Ok(MembershipOverview::default());
+        };
+        accounts
+            .as_user(&user, accounts.get_membership_overview())
+            .await
+            .map_err(err)
+    }
+}
+
+/// `CommunitySupporter`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Supporter {
+    pub(crate) name: String,
+    pub(crate) picture: Option<String>,
+    /// `SUPPORTER_PLUS` reads as "Supporter Plus".
+    pub(crate) level: String,
+    /// The day it began, as the wall writes it.
+    pub(crate) since: Option<String>,
+}
+/// The people on the supporters wall. The error is the name of a text.
+pub(crate) async fn supporters() -> std::result::Result<Vec<Supporter>, &'static str> {
+    supporters_at(WALL).await
+}
+async fn supporters_at(address: &str) -> std::result::Result<Vec<Supporter>, &'static str> {
+    const FAILED: &str = "community_error_supporters_request_failed";
+    let http = HttpClient::new(NetConfig::default()).map_err(|_| FAILED)?;
+    let wall = http.get_text(address, &[], true).await.map_err(|_| FAILED)?;
+    Ok(on_the_wall(&serde_json::from_str(&wall).map_err(|_| FAILED)?))
+}
+fn on_the_wall(wall: &Value) -> Vec<Supporter> {
+    let members = wall.pointer("/top/members").and_then(Value::as_array);
+    let one = |member: &Value| {
+        let text = |field: &str| {
+            let text = member.get(field).and_then(Value::as_str).map(str::trim);
+            text.filter(|text| !text.is_empty()).map(str::to_owned)
+        };
+        Some(Supporter {
+            name: text("displayName")?,
+            picture: text("avatarUrl"),
+            level: level(&text("membershipLevel").unwrap_or_else(|| "SUPPORTER".into())),
+            since: text("supporterSince"),
+        })
+    };
+    members.into_iter().flatten().filter_map(one).collect()
+}
+/// `formatMembershipLevel`.
+fn level(raw: &str) -> String {
+    let words = raw.split('_').filter(|word| !word.trim().is_empty()).map(|word| {
+        let word = word.to_lowercase();
+        let mut letters = word.chars();
+        let first = letters
+            .next()
+            .map(|first| first.to_uppercase().collect::<String>());
+        first.unwrap_or_default() + letters.as_str()
+    });
+    words.collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nuvio_sync::membership::{CosmeticEntitlement, MemberTier};
+    use serde_json::json;
+
     #[test]
-    fn membership_presentation_never_lists_cosmetics_for_missing_expired_or_mismatched_response() {
+    fn what_was_known_is_kept_until_the_account_is_left() {
+        let db = Database::open_in_memory().unwrap();
+        assert_eq!(known(&db), MemberAccess::none());
         let access = MemberAccess {
             tier: Some(MemberTier::Supporter),
             entitlements: vec![CosmeticEntitlement::GoldTheme],
         };
-        let base = MembershipOverview {
-            status: "active".into(),
-            active: true,
-            tier: Some(MemberTier::Supporter),
-            subscription_active: true,
-            current_period_end: Some("2026-01-01T00:00:00Z".into()),
-            ..Default::default()
-        };
-        let end = parse_zoned_iso_date_time_to_epoch_ms("2026-01-01T00:00:00Z").unwrap();
-        let active = Summary::from_remote(access.clone(), &base, end - 1);
-        assert!(
-            matches!(active,Summary::Active{ref cosmetics,..} if cosmetics==&[CosmeticEntitlement::GoldTheme])
-        );
-        assert!(active.has_expired(end));
-        assert_eq!(Summary::from_remote(access.clone(), &base, end), Summary::Expired);
+        let saved = serde_json::to_string(&access).unwrap();
+        db.set_setting(ACCESS, &saved).unwrap();
+        assert_eq!(known(&db), access);
+        db.set_setting(ACCESS, "{").unwrap();
+        assert_eq!(known(&db), MemberAccess::none());
+        db.set_setting(ACCESS, &saved).unwrap();
+        db.replace_session("{}", true).unwrap();
+        assert_eq!(known(&db), MemberAccess::none());
+    }
+
+    #[test]
+    fn the_wall_shows_who_has_a_name() {
+        let wall = json!({"top": {"members": [
+            {"displayName": " Ana ", "membershipLevel": "SUPPORTER_PLUS", "supporterSince": "2026-02-03"},
+            {"displayName": "", "membershipLevel": "SUPPORTER"},
+            {"displayName": "Rui", "avatarUrl": "https://pictures.invalid/r.png"}
+        ]}});
+        let people = on_the_wall(&wall);
+        assert_eq!(people.len(), 2);
         assert_eq!(
-            Summary::from_remote(MemberAccess::none(), &base, end - 1),
-            Summary::Unavailable
+            (people[0].name.as_str(), people[0].level.as_str()),
+            ("Ana", "Supporter Plus")
         );
-        assert_eq!(
-            Summary::from_remote(access, &MembershipOverview::default(), end - 1),
-            Summary::Inactive
-        );
+        assert_eq!((people[1].level.as_str(), &people[1].since), ("Supporter", &None));
+        assert!(on_the_wall(&json!([])).is_empty());
+    }
+
+    #[tokio::test]
+    async fn nobody_is_asked_about_a_guest() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let folder = std::env::temp_dir().join(format!("nuvio-gpui-guest-{}", uuid::Uuid::new_v4()));
+        let keys = nuvio_storage::secrets::SecretProtection::required(Some(std::sync::Arc::new(
+            nuvio_storage::secrets::AesGcmCipher::new(&[0x35; 32]),
+        )));
+        let accounts = Accounts::open_with_protection(&folder, &address, "fixture", keys).unwrap();
+        assert!(accounts.sign_in_anonymously().await.unwrap().is_anonymous);
+        let db = std::sync::Arc::new(Database::open_in_memory().unwrap());
+        let data = Data::new(db, 1, 1).unwrap();
+        assert!(!data.verify_membership(&accounts, true).await);
+        let overview = data.membership_overview(&accounts).await.unwrap();
+        assert_eq!(overview, MembershipOverview::default());
+        let asked = listener.accept().unwrap_err();
+        assert_eq!(asked.kind(), std::io::ErrorKind::WouldBlock);
+        drop(accounts);
+        let _ = std::fs::remove_dir_all(folder);
     }
 }

@@ -109,12 +109,46 @@ impl ContinueWatchingPreferences {
                 stored.normalize();
                 stored
             })
-            .unwrap_or_default()
+            .unwrap_or_else(|_| Self::from_readable(payload))
+    }
+
+    /// The fields that can be read, when one of them holds something only a later version knows. All
+    /// of them at their defaults would go back to the account with the next change.
+    fn from_readable(payload: &str) -> Self {
+        let Ok(serde_json::Value::Object(stored)) = serde_json::from_str(payload) else {
+            return Self::default();
+        };
+        let mut read = Self::default();
+        for (key, value) in stored {
+            let mut fields = serde_json::to_value(&read).expect("preferences serialize");
+            fields[key] = value;
+            if let Ok(more) = serde_json::from_value(fields) {
+                read = more;
+            }
+        }
+        read.normalize();
+        read
     }
 
     /// `persist`.
     pub fn to_payload(&self) -> String {
         serde_json::to_string(self).expect("preferences serialize")
+    }
+
+    /// `persist` over what was stored: what this version cannot read there stays, unless it was
+    /// changed here.
+    pub fn to_payload_over(&self, stored: Option<&str>) -> String {
+        let Some(Ok(serde_json::Value::Object(mut fields))) = stored.map(serde_json::from_str) else {
+            return self.to_payload();
+        };
+        let before = serde_json::to_value(Self::from_payload(stored)).expect("preferences serialize");
+        let now = serde_json::to_value(self).expect("preferences serialize");
+        for (key, value) in now.as_object().into_iter().flatten() {
+            if before.get(key) != Some(value) || !fields.contains_key(key) {
+                fields.insert(key.clone(), value.clone());
+            }
+        }
+        serde_json::Value::Object(fields).to_string()
     }
 
     fn normalize(&mut self) {

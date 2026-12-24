@@ -72,6 +72,7 @@ fn decide(
         true,
         false,
         allow_rewatch,
+        None,
     )
 }
 
@@ -94,6 +95,39 @@ fn resume_prompt_next_episode_needs_no_artwork() {
     assert!(next_released_episode(&meta, 1, 3, TODAY, NOW).is_none());
 }
 
+// Upstream PR #3008 (`decideSeriesPrimaryAction_prefers_resume_when_watchedRecord_is_behind`).
+#[test]
+fn a_completion_behind_the_resume_keeps_it_in_furthest_mode_only() {
+    let videos = (1..=5)
+        .map(|episode| video(&format!("ep{episode}"), 2, episode, Some("2026-03-01")))
+        .collect();
+    let meta = show(videos);
+    let resume = [progress(2, 4, 100, 15_000, false)];
+    let decide = |watched: &[WatchedItem], prefer_furthest: bool| {
+        series_primary_action(
+            &meta,
+            &resume,
+            watched,
+            |_| false,
+            TODAY,
+            NOW,
+            prefer_furthest,
+            false,
+            false,
+            None,
+        )
+        .expect("action")
+    };
+    let kept = decide(&[mark(2, 2, 300)], true);
+    assert_eq!(kept.label, "Resume S2 E4");
+    assert_eq!(kept.resume_position_ms, Some(15_000));
+    // Recency mode: any newer completion retires the resume.
+    let recency = decide(&[mark(2, 2, 300)], false);
+    assert_eq!(recency.label, "Next Up \u{2022} S2 E3");
+    // The same episode, newer, retires it in furthest mode too.
+    assert_eq!(decide(&[mark(2, 4, 300)], true).label, "Next Up \u{2022} S2 E5");
+}
+
 #[test]
 fn restarts_completed_series_from_first_episode() {
     let meta = MetaDetails {
@@ -102,7 +136,7 @@ fn restarts_completed_series_from_first_episode() {
     };
     let action = decide(&meta, &[progress(1, 3, 100, 0, true)], &[], true).unwrap();
     assert_eq!(action.video_id, "show:1:1");
-    assert_eq!(action.label, "Play S1 E1");
+    assert_eq!(action.label, "Watch again S1 E1");
     assert_eq!(action.resume_position_ms, None);
 }
 
@@ -229,6 +263,7 @@ fn watched_keys_count_as_marks_and_excluded_seasons_are_skipped() {
         true,
         false,
         false,
+        None,
     )
     .unwrap();
     assert_eq!(action.video_id, "show:1:2");
@@ -236,4 +271,79 @@ fn watched_keys_count_as_marks_and_excluded_seasons_are_skipped() {
     let mut excluded = progress(1, 2, 100, 0, true);
     excluded.excluded_next_up_seasons.insert(2);
     assert_eq!(decide(&meta, &[excluded], &[], false), None);
+}
+
+fn run_at(season: i32, episode: i32, marked_at: i64) -> RewatchRunPosition {
+    RewatchRunPosition {
+        content_id: "show".into(),
+        season_number: season,
+        episode_number: episode,
+        marked_at_epoch_ms: marked_at,
+        ..RewatchRunPosition::default()
+    }
+}
+
+// `RewatchPlayActionTest`.
+#[test]
+fn a_run_follows_the_canonical_marks_newer_than_itself() {
+    let next = Some((1, 8));
+    let action = |mark, marked_at| rewatch_play_action(1_000, next, Some(((1, mark), marked_at)));
+    assert_eq!(action(8, 2_000), RewatchPlayAction::Advance);
+    assert_eq!(action(9, 2_000), RewatchPlayAction::Reject);
+    assert_eq!(action(10, 500), RewatchPlayAction::Keep);
+    assert_eq!(action(5, 2_000), RewatchPlayAction::Keep);
+    assert_eq!(
+        rewatch_play_action(0, next, Some(((1, 10), 2_000))),
+        RewatchPlayAction::Keep
+    );
+    assert_eq!(
+        rewatch_play_action(1_000, None, Some(((1, 5), 2_000))),
+        RewatchPlayAction::Reject
+    );
+}
+
+#[test]
+fn the_play_action_follows_an_open_run() {
+    let mut videos = three();
+    videos.push(video("ep4", 1, 4, Some("2026-04-15")));
+    let meta = show(videos);
+    let watched: Vec<WatchedItem> = (1..=3).map(|episode| mark(1, episode, 100)).collect();
+    let decide =
+        |entries: &[WatchProgressEntry], watched: &[WatchedItem], run: Option<RewatchRunPosition>| {
+            series_primary_action(
+                &meta,
+                entries,
+                watched,
+                |_| false,
+                TODAY,
+                NOW,
+                true,
+                false,
+                true,
+                run.as_ref(),
+            )
+            .unwrap()
+        };
+    // Watched to its end: from the first episode again.
+    let again = decide(&[], &watched, None);
+    assert_eq!(again.kind, SeriesPrimaryActionKind::WatchAgain);
+    assert_eq!(again.label, "Watch again S1 E1");
+    // An open run at S01E01 goes on with S01E02, from its saved position when it has one.
+    let step = decide(&[], &watched, Some(run_at(1, 1, 1_000)));
+    assert_eq!(
+        (step.kind, step.video_id.as_str()),
+        (SeriesPrimaryActionKind::UpNext, "show:1:2")
+    );
+    let paused = decide(
+        &[progress(1, 2, 300, 1_500, false)],
+        &[],
+        Some(run_at(1, 1, 1_000)),
+    );
+    assert_eq!(paused.label, "Resume S1 E2");
+    assert_eq!(paused.resume_position_ms, Some(1_500));
+    // A newer mark of the step moves on by one; a run past the last aired episode decides nothing.
+    let moved = decide(&[], &[mark(1, 2, 2_000)], Some(run_at(1, 1, 1_000)));
+    assert_eq!(moved.video_id, "show:1:3");
+    let ended = decide(&[], &watched, Some(run_at(1, 3, 1_000)));
+    assert_eq!(ended.kind, SeriesPrimaryActionKind::WatchAgain);
 }

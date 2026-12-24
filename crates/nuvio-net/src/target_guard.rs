@@ -218,7 +218,8 @@ impl Resolve for GuardedResolver {
             .await
             .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?
             .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?;
-            let addrs: Addrs = Box::new(resolved.into_iter());
+            // `DesktopIPv4FirstDns`, as on every other client.
+            let addrs: Addrs = Box::new(crate::ipv4_first::ipv4_first(resolved).into_iter());
             Ok(addrs)
         })
     }

@@ -63,6 +63,24 @@ pub fn extract_imdb_id(raw: &str) -> Option<String> {
     None
 }
 
+/// `extractParentalGuideTmdbId`: a bare number, `tmdb:<id>[:…]`, or the token after `tmdb`.
+pub fn extract_tmdb_id(raw: &str) -> Option<i64> {
+    let normalized = raw.trim();
+    if normalized.is_empty() {
+        return None;
+    }
+    if normalized.bytes().all(|byte| byte.is_ascii_digit()) {
+        return normalized.parse().ok();
+    }
+    let tokens: Vec<&str> = normalized.split([':', '/', '|']).collect();
+    // `indexOfFirst` is -1 without a `tmdb` token, so the first token is tried then.
+    let index = tokens
+        .iter()
+        .position(|token| token.eq_ignore_ascii_case("tmdb"))
+        .map_or(0, |index| index + 1);
+    tokens.get(index)?.parse().ok()
+}
+
 fn resolve_severity(category: Option<&ParentsGuideCategory>) -> Option<String> {
     let breakdowns = &category?.severity_breakdowns;
     let none_votes = breakdowns
@@ -95,19 +113,19 @@ pub fn build_parental_warnings(guide: &ParentalGuideResult) -> Vec<ParentalWarni
     };
     let mut items: Vec<(&str, &str)> = Vec::new();
     if let Some(s) = guide.nudity.as_deref() {
-        items.push(("Sex & Nudity", s));
+        items.push(("Nudity", s));
     }
     if let Some(s) = guide.violence.as_deref() {
-        items.push(("Violence & Gore", s));
+        items.push(("Violence", s));
     }
     if let Some(s) = guide.profanity.as_deref() {
         items.push(("Profanity", s));
     }
     if let Some(s) = guide.alcohol.as_deref() {
-        items.push(("Alcohol & Drugs", s));
+        items.push(("Alcohol/Drugs", s));
     }
     if let Some(s) = guide.frightening.as_deref() {
-        items.push(("Frightening Scenes", s));
+        items.push(("Frightening", s));
     }
     items.sort_by_key(|(_, sev)| severity_rank(sev));
     items
@@ -169,6 +187,11 @@ mod tests {
     #[test]
     fn extracts_imdb_and_orders_warnings_by_severity() {
         assert_eq!(extract_imdb_id("tt0903747:1:2").as_deref(), Some("tt0903747"));
+        assert_eq!(extract_tmdb_id("TMDB:1396:1:2"), Some(1396));
+        assert_eq!(extract_tmdb_id(" 1396 "), Some(1396));
+        assert_eq!(extract_tmdb_id("tv/tmdb/1396"), Some(1396));
+        assert_eq!(extract_tmdb_id("kitsu:7:5"), None);
+        assert_eq!(extract_tmdb_id(""), None);
         let warnings = build_parental_warnings(&ParentalGuideResult {
             nudity: Some("mild".into()),
             violence: Some("severe".into()),
@@ -177,7 +200,7 @@ mod tests {
             frightening: None,
         });
         assert_eq!(warnings.len(), 3);
-        assert_eq!(warnings[0].label, "Violence & Gore");
+        assert_eq!(warnings[0].label, "Violence");
         assert_eq!(warnings[0].severity, "Severe");
         assert_eq!(warnings[1].severity, "Moderate");
         assert_eq!(warnings[2].severity, "Mild");
@@ -210,7 +233,7 @@ mod tests {
             .unwrap();
         // SEXUAL_CONTENT has more NONE votes than MILD votes, so it is filtered out.
         assert_eq!(warnings.len(), 1);
-        assert_eq!(warnings[0].label, "Violence & Gore");
+        assert_eq!(warnings[0].label, "Violence");
         assert_eq!(warnings[0].severity, "Severe");
         server.await.unwrap();
     }

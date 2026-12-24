@@ -333,6 +333,27 @@ fn token_acceptable_for_realtime(token: &str) -> bool {
     exp >= now
 }
 
+/// Opens the socket with the app's User-Agent, which `SupabaseProvider` adds to every request
+/// of the client that Realtime connects with (upstream PR #1517).
+async fn connect_socket(
+    url: &str,
+) -> Result<
+    (
+        tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+        tokio_tungstenite::tungstenite::handshake::client::Response,
+    ),
+    tokio_tungstenite::tungstenite::Error,
+> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::header::{HeaderValue, USER_AGENT};
+
+    let mut request = url.into_client_request()?;
+    if let Ok(agent) = HeaderValue::from_str(&nuvio_core::app_user_agent::app_user_agent()) {
+        request.headers_mut().insert(USER_AGENT, agent);
+    }
+    connect_async(request).await
+}
+
 async fn send_json(
     socket: &mut tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
     value: Value,
@@ -528,7 +549,7 @@ async fn run_channel(
     // PartyChannel collects the StateFlow immediately: initial UNSUBSCRIBED -> false.
     let _ = events_tx.send(PartyRealtimeEvent::Connected(false));
     'connection: loop {
-        match connect_async(url.as_str()).await {
+        match connect_socket(url.as_str()).await {
             Ok((mut socket, _)) => {
                 // RealtimeSocketFactory.create replays an unanswered heartbeat on the new socket.
                 if let Some(heartbeat_ref) = unanswered_heartbeat.clone() {
@@ -777,8 +798,14 @@ mod tests {
         let (stream, _) = listener.accept().await.unwrap();
         let mut query = HashMap::new();
         let mut path = String::new();
+        let mut agent = None;
         let socket = accept_hdr_async(stream, |request: &Request, response: Response| {
             path = request.uri().path().to_owned();
+            agent = request
+                .headers()
+                .get("user-agent")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
             if let Some(raw_query) = request.uri().query() {
                 for (key, value) in reqwest::Url::parse(&format!("http://fixture/?{raw_query}"))
                     .unwrap()
@@ -792,6 +819,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(path, "/realtime/v1/websocket");
+        assert_eq!(agent, Some(nuvio_core::app_user_agent::app_user_agent()));
         (socket, query)
     }
 

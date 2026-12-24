@@ -1,4 +1,5 @@
 use super::*;
+use nuvio_core::{PlayerPlaybackSnapshot, library::LibraryItem};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::thread;
@@ -30,7 +31,7 @@ fn searches_match_the_existing_clients_privacy_setting_and_are_profile_scoped() 
     a.remember_search("x").unwrap();
     assert_eq!(a.search_history().unwrap(), ["title"]);
     assert!(b.search_history().unwrap().is_empty());
-    a.set_recent(false).unwrap();
+    a.set("recent_searches_enabled", false);
     a.remember_search("private").unwrap();
     assert!(a.search_history().unwrap().is_empty());
     assert!(b.recent_enabled().unwrap());
@@ -38,7 +39,7 @@ fn searches_match_the_existing_clients_privacy_setting_and_are_profile_scoped() 
         b.own_addons().unwrap_err(),
         "Manage inherited addons from the primary profile."
     );
-    a.set_recent(true).unwrap();
+    a.set("recent_searches_enabled", true);
     assert_eq!(a.search_history().unwrap(), ["title"]);
 }
 #[tokio::test]
@@ -80,14 +81,15 @@ async fn real_http_catalog_to_player_identity_to_sqlite_resume() {
     let url = format!("{base}/manifest.json");
     let manifest = d.client.fetch_manifest(&url, true).await.unwrap();
     d.addons().install_inspected(manifest, true).unwrap();
-    let b = d.browse("").await.unwrap();
-    assert_eq!(b.failed, 0);
-    let card = &b.rails[0].items[0];
+    let rows = d.browse().await.unwrap();
+    let card = &rows[0].items[0];
     let m = d.meta(&card.kind, &card.id).await.unwrap();
     assert_eq!(m.name, "Fixture movie");
-    assert!(d.toggle_save(&m).unwrap());
+    let saved = tracking::library::Change::Save(Box::new(LibraryItem::from_details(&m, 0)));
+    let saved = d.change_library(saved, &[]).await.ok().unwrap();
+    assert_eq!((saved.saved, saved.status), (Some(true), Some("plantowatch")));
     assert_eq!(d.library().unwrap()[0].id, m.id);
-    let (streams, failed) = d.streams(&m, &m.id).await.unwrap();
+    let (streams, failed) = d.streams(&Arc::new(m.clone()), &m.id).await.unwrap();
     assert_eq!(failed, 0);
     assert_eq!(
         network_source(&streams[0]),
@@ -102,18 +104,76 @@ async fn real_http_catalog_to_player_identity_to_sqlite_resume() {
         title: m.name.clone(),
         ..Default::default()
     };
+    let at = |playback| tracking::Look {
+        playback,
+        ..Default::default()
+    };
     d.record(
         &s,
-        &PlayerPlaybackSnapshot {
+        &at(PlayerPlaybackSnapshot {
             position_ms: 90_000,
             duration_ms: 300_000,
+            has_played: true,
             ..Default::default()
-        },
+        }),
     )
     .unwrap();
     assert_eq!(d.resume(&s).unwrap().position_ms, Some(90_000));
+    let seen = |d: &Data| {
+        nuvio_trackers::WatchedState::decode(d.db.watched_payload(d.profile).unwrap().as_deref())
+            .is_watched(&m.id, &m.kind, None, None)
+    };
+    assert!(!seen(&d));
+    let ended = PlayerPlaybackSnapshot {
+        position_ms: 300_000,
+        duration_ms: 300_000,
+        ended: true,
+        has_played: true,
+        ..Default::default()
+    };
+    d.record(&s, &at(ended)).unwrap();
+    assert!(seen(&d));
     let other = Data::new(d.db.clone(), 2, 1).unwrap();
+    assert!(!seen(&other));
     assert_eq!(other.resume(&s).unwrap().position_ms, None);
-    assert!(other.record(&s, &PlayerPlaybackSnapshot::default()).is_err());
+    assert!(other.record(&s, &at(Default::default())).is_err());
     server.join().unwrap();
+}
+
+#[test]
+fn opening_waits_for_an_app_that_is_still_closing() {
+    let root = tempfile::tempdir().unwrap();
+    // Nothing to wait for without an account.
+    wait_for_previous(root.path());
+    let held = std::fs::File::create(root.path().join("account.lock")).unwrap();
+    held.try_lock().unwrap();
+    let closing = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(held);
+    });
+    let start = std::time::Instant::now();
+    wait_for_previous(root.path());
+    assert!(start.elapsed() >= std::time::Duration::from_millis(150));
+    assert!(start.elapsed() < std::time::Duration::from_secs(4));
+    closing.join().unwrap();
+}
+
+#[test]
+fn the_profiles_of_an_account_share_their_pictures() {
+    let account = tempfile::tempdir().unwrap();
+    let folder = |name: &str| account.path().join(name);
+    for (name, picture) in [("profile-1", "one"), ("profile-2", "two"), ("profiles", "faces")] {
+        std::fs::create_dir(folder(name)).unwrap();
+        std::fs::write(folder(name).join("a.img"), picture).unwrap();
+    }
+    let shared = pictures(account.path(), 2);
+    assert_eq!(std::fs::read_to_string(shared.join("a.img")).unwrap(), "two");
+    assert_eq!(pictures(account.path(), 1), shared);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while folder("profile-1").exists() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!folder("profile-1").exists() && !folder("profile-2").exists());
+    assert_eq!(std::fs::read_to_string(shared.join("a.img")).unwrap(), "two");
+    assert!(folder("profiles").join("a.img").exists());
 }

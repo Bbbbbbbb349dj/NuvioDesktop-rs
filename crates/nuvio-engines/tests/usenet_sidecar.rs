@@ -213,7 +213,7 @@ fn a_release_opens_as_an_engine_session_and_its_failures_are_remembered() {
             body["headers"]["User-Agent"]
                 .as_str()
                 .unwrap()
-                .starts_with("Nuvio/")
+                .starts_with("NuvioDesktop/")
         );
         assert_eq!(body["config"]["profile"], "balanced");
 

@@ -5,7 +5,36 @@ use std::{
     env, fs,
     path::PathBuf,
 };
+/// The icon of the program and of its windows, and what Windows shows about the file.
+fn windows_resources() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let icon = "assets/icons/icon.ico";
+    println!("cargo:rerun-if-changed={icon}");
+    let mut resources = winresource::WindowsResource::new();
+    // GPUI looks for number 1.
+    resources
+        .set_icon_with_id(icon, "1")
+        .set("ProductName", "Nuvio GPUI")
+        .set("FileDescription", "Nuvio GPUI");
+    if let Err(error) = resources.compile() {
+        println!("cargo:warning=The program has no icon: {error}");
+    }
+}
+
+/// The program brings the C++ runtime along when it is built for others. Windows has the rest of what it
+/// needs, but `vcruntime140.dll` only comes with other programs.
+fn windows_runtime() {
+    let is = |name: &str, value: &str| env::var(name).as_deref() == Ok(value);
+    if is("CARGO_CFG_TARGET_ENV", "msvc") && is("PROFILE", "release") {
+        static_vcruntime::metabuild();
+    }
+}
+
 fn main() {
+    windows_resources();
+    windows_runtime();
     // Build scripts can be reused by Cargo across worktrees. Read resources from the
     // crate being built at execution time, not the crate which compiled this helper.
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"));
@@ -27,7 +56,12 @@ fn main() {
         let code = path.file_stem().unwrap().to_str().unwrap();
         let data: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         for key in &keys {
-            if let Some(value) = data.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            // `key.one` and `key.other` are the two forms of a text that depends on a number.
+            let entry = match key.split_once('.') {
+                Some((key, form)) => data.get(key).and_then(|forms| forms.get(form)),
+                None => data.get(key),
+            };
+            if let Some(value) = entry.and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
                 rows.insert((code.to_string(), key.to_string()), value.to_string());
             } else if code == "en" {
                 panic!("unknown English native translation key {key}");

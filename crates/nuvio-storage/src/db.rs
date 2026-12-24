@@ -139,6 +139,9 @@ const MIGRATIONS: &[&str] = &[
         profile_id INTEGER PRIMARY KEY,
         payload TEXT NOT NULL
     );",
+    // v6: `StoredLibraryPayload.snapshotVersion`: a library pulled before statuses is pulled in
+    // full once more (upstream PR #3021).
+    "ALTER TABLE library_sync ADD COLUMN snapshot_version INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// The tables holding one JSON payload per profile.
@@ -190,6 +193,48 @@ impl std::fmt::Debug for Database {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Database").finish_non_exhaustive()
     }
+}
+
+/// The addons of a profile in their order.
+fn read_addons(conn: &Connection, profile_id: i32) -> Result<Vec<StoredAddon>, StorageError> {
+    let mut statement = conn.prepare(
+        "SELECT manifest_url, user_set_name, enabled, manifest_json FROM addons
+         WHERE profile_id = ?1 ORDER BY sort_order ASC",
+    )?;
+    let rows = statement.query_map(params![profile_id], |row| {
+        let manifest_json: Option<String> = row.get(3)?;
+        Ok(StoredAddon {
+            manifest_url: row.get(0)?,
+            user_set_name: row.get(1)?,
+            enabled: row.get::<_, i64>(2)? != 0,
+            manifest: manifest_json.and_then(|json| serde_json::from_str(&json).ok()),
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+fn write_addons(conn: &Connection, profile_id: i32, addons: &[StoredAddon]) -> Result<(), StorageError> {
+    conn.execute("DELETE FROM addons WHERE profile_id = ?1", params![profile_id])?;
+    let mut insert = conn.prepare(
+        "INSERT OR REPLACE INTO addons
+         (profile_id, manifest_url, user_set_name, enabled, sort_order, manifest_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    for (order, addon) in addons.iter().enumerate() {
+        let manifest_json = addon
+            .manifest
+            .as_ref()
+            .and_then(|manifest| serde_json::to_string(manifest).ok());
+        insert.execute(params![
+            profile_id,
+            addon.manifest_url,
+            addon.user_set_name,
+            i64::from(addon.enabled),
+            order as i64,
+            manifest_json,
+        ])?;
+    }
+    Ok(())
 }
 
 impl Database {
@@ -300,6 +345,14 @@ impl Database {
         })?;
         log::info!("sealed {count} stored provider credential(s)");
         Ok(count)
+    }
+
+    /// Another handle that can do what this one can.
+    pub fn same_handle(&self) -> Self {
+        Self {
+            scope: self.scope,
+            ..self.session_handle()
+        }
     }
 
     pub fn session_handle(&self) -> Self {
@@ -413,50 +466,35 @@ impl Database {
 
     pub fn load_addons(&self, profile_id: i32) -> Result<Vec<StoredAddon>, StorageError> {
         let conn = self.lock()?;
-        let mut statement = conn.prepare(
-            "SELECT manifest_url, user_set_name, enabled, manifest_json FROM addons
-             WHERE profile_id = ?1 ORDER BY sort_order ASC",
-        )?;
-        let rows = statement.query_map(params![profile_id], |row| {
-            let manifest_json: Option<String> = row.get(3)?;
-            Ok(StoredAddon {
-                manifest_url: row.get(0)?,
-                user_set_name: row.get(1)?,
-                enabled: row.get::<_, i64>(2)? != 0,
-                manifest: manifest_json.and_then(|json| serde_json::from_str(&json).ok()),
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        read_addons(&conn, profile_id)
     }
 
     /// Replaces the profile's addon list, preserving the given order.
     pub fn save_addons(&self, profile_id: i32, addons: &[StoredAddon]) -> Result<(), StorageError> {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
-        tx.execute("DELETE FROM addons WHERE profile_id = ?1", params![profile_id])?;
-        {
-            let mut insert = tx.prepare(
-                "INSERT OR REPLACE INTO addons
-                 (profile_id, manifest_url, user_set_name, enabled, sort_order, manifest_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            )?;
-            for (order, addon) in addons.iter().enumerate() {
-                let manifest_json = addon
-                    .manifest
-                    .as_ref()
-                    .and_then(|manifest| serde_json::to_string(manifest).ok());
-                insert.execute(params![
-                    profile_id,
-                    addon.manifest_url,
-                    addon.user_set_name,
-                    i64::from(addon.enabled),
-                    order as i64,
-                    manifest_json,
-                ])?;
-            }
-        }
+        write_addons(&tx, profile_id, addons)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Changes the profile's addon list in one step, so that no other change is lost in between.
+    /// Nothing is written when `update` leaves the list as it was.
+    pub fn update_addons<T>(
+        &self,
+        profile_id: i32,
+        update: impl FnOnce(&mut Vec<StoredAddon>) -> T,
+    ) -> Result<T, StorageError> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let before = read_addons(&tx, profile_id)?;
+        let mut addons = before.clone();
+        let done = update(&mut addons);
+        if addons != before {
+            write_addons(&tx, profile_id, &addons)?;
+            tx.commit()?;
+        }
+        Ok(done)
     }
 
     /// Atomically revalidates the confirmed addon and deletes only that profile's row.
@@ -542,11 +580,14 @@ impl Database {
         saved_lookup::read(&connection, profile_id, kind, id)
     }
 
-    /// Saves an item and marks it for the next library push (`LibraryLocalState.upsert`).
+    /// Saves an item and marks it for the next library push (`LibraryLocalState.upsert`): a write
+    /// without a status keeps the saved item's, a new one is dated (`withLocalStatus`).
     pub fn upsert_library_item(&self, profile_id: i32, item: &LibraryItem) -> Result<(), StorageError> {
-        let payload = serde_json::to_string(item).map_err(|e| StorageError::Serde(e.to_string()))?;
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
+        let existing = crate::library_sync::load_item(&tx, profile_id, &item.key())?;
+        let item = item.clone().with_local_status(existing.as_ref());
+        let payload = serde_json::to_string(&item).map_err(|e| StorageError::Serde(e.to_string()))?;
         tx.execute(
             "INSERT OR REPLACE INTO library_items
              (profile_id, item_key, kind, item_id, name, saved_at, payload)
@@ -650,6 +691,12 @@ impl Database {
         Ok(())
     }
 
+    /// Rows written, changed or deleted through this database since it was opened. A caller that
+    /// watches for changes reads its data again only when this moved.
+    pub fn change_count(&self) -> Result<u64, StorageError> {
+        Ok(self.lock()?.total_changes())
+    }
+
     // ---- key/value settings ----
 
     /// A secret row ([`secrets::is_secret_setting_key`]) is opened transparently. One that
@@ -666,6 +713,7 @@ impl Database {
             return Ok(None);
         };
         if !secrets::is_secret_setting_key(key) {
+            secrets::observed(key, &stored);
             return Ok(Some(stored));
         }
         let cipher = self.cipher();
@@ -682,7 +730,10 @@ impl Database {
             None => Err("no data key is available".to_string()),
         };
         match opened {
-            Ok(value) => Ok(Some(value)),
+            Ok(value) => {
+                secrets::observed(key, &value);
+                Ok(Some(value))
+            }
             Err(reason) => {
                 log::warn!("stored credential {key} cannot be read ({reason}); treating it as signed out");
                 Ok(None)
@@ -693,6 +744,7 @@ impl Database {
     /// With desktop protection enabled, a secret write requires a usable key. A failed
     /// secret store must never overwrite a sealed or legacy credential with plaintext.
     pub fn set_setting(&self, key: &str, value: &str) -> Result<(), StorageError> {
+        secrets::observed(key, value);
         let stored = match (secrets::is_secret_setting_key(key), self.cipher()) {
             (true, Some(cipher)) => secrets::seal_value(cipher.as_ref(), key, value)
                 .map_err(|error| StorageError::Io(error.to_string()))?,
@@ -1306,6 +1358,17 @@ mod tests {
     }
 
     #[test]
+    fn the_change_count_moves_with_writes_only() {
+        let db = Database::open_in_memory().unwrap();
+        let handle = db.session_handle();
+        let before = db.change_count().unwrap();
+        db.get_setting("theme").unwrap();
+        assert_eq!(db.change_count().unwrap(), before);
+        handle.set_setting("theme", "value").unwrap();
+        assert!(db.change_count().unwrap() > before);
+    }
+
+    #[test]
     fn watch_progress_payloads_are_per_profile_and_cleared_with_the_account() {
         let db = Database::open_in_memory().unwrap();
         let stored = db
@@ -1505,6 +1568,20 @@ mod tests {
         db.save_addons(1, &loaded[1..]).unwrap();
         assert_eq!(db.load_addons(1).unwrap().len(), 1);
         assert_eq!(db.load_addons(2).unwrap().len(), 1);
+        let before = db.change_count().unwrap();
+        assert_eq!(db.update_addons(1, |addons| addons.len()).unwrap(), 1);
+        assert_eq!(
+            db.change_count().unwrap(),
+            before,
+            "an unchanged list is not written"
+        );
+        db.update_addons(1, |addons| {
+            addons.insert(0, addon("https://d.invalid/manifest.json", true))
+        })
+        .unwrap();
+        let loaded = db.load_addons(1).unwrap();
+        assert_eq!(loaded[0].manifest_url, "https://d.invalid/manifest.json");
+        assert_eq!(loaded.len(), 2);
     }
 
     #[test]

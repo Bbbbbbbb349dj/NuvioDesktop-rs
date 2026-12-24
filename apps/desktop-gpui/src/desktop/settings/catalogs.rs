@@ -1,17 +1,16 @@
 //! The release's distinct Catalogs settings surface. All commits use the exact
 //! rendered, profile-bound snapshot. Drag payloads never contain URLs or secrets.
+use super::Reach;
 use super::activate_key;
-use crate::desktop::{
-    Desktop, Field, Page, Player, shell,
-    view::{button, col, input, muted, row},
-};
+use super::dialog::{self, words};
+use crate::desktop::{Desktop, Field, Page, Player, shell, view::row};
 use crate::locale::tr;
 use crate::locale_format::{Arg, text};
 use crate::services::catalog_settings::{Edit, Row, Snapshot};
 use futures::FutureExt;
 use gpui::{
-    Div, FontWeight, KeyDownEvent, Render, Role, SharedString, Stateful, Toggled, Window, div, prelude::*,
-    px, rgb,
+    Div, FontWeight, KeyDownEvent, Render, Role, SharedString, Stateful, Window, div, prelude::*, px, rgb,
+    rgba,
 };
 use std::{rc::Rc, sync::Arc, time::Duration};
 
@@ -121,84 +120,17 @@ fn status(entry: &Row, cx: &gpui::App) -> String {
     label.map_or_else(|| visible.to_owned(), |label| format!("{visible} • {label}"))
 }
 
-fn card(app: &Desktop) -> Div {
-    col()
-        .gap_0()
-        .rounded(px(12.))
-        .bg(rgb(shell::colors(app).background_card.to_rgb_u32()))
-}
-
-fn action(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
-    cx: &gpui::Context<Player>,
-    handler: impl Fn(&mut Player, &mut gpui::Context<Player>) + 'static,
-) -> Stateful<Div> {
-    let handler = Rc::new(handler);
-    let key = handler.clone();
-    button(id, label, cx, move |v, cx| handler(v, cx)).on_key_down(cx.listener(
-        move |v, event: &KeyDownEvent, _, cx| {
-            if activate_key(event) {
-                cx.stop_propagation();
-                key(v, cx);
-            }
-        },
-    ))
-}
-
 fn switch(
-    id: impl Into<gpui::ElementId>,
+    id: impl Into<SharedString>,
     label: String,
     on: bool,
     app: &Desktop,
     cx: &gpui::Context<Player>,
     handler: impl Fn(&mut Player, &mut gpui::Context<Player>) + 'static,
 ) -> Stateful<Div> {
-    let palette = shell::colors(app);
-    let muted_color = rgb(nuvio_core::theme::TEXT_MUTED.to_rgb_u32());
-    let rtl = crate::locale::is_rtl(cx);
-    let handler = Rc::new(handler);
-    let key_handler = handler.clone();
     #[cfg(test)]
     let probe_key = format!("switch:{label}");
-    let control = row()
-        .id(id)
-        .role(Role::Switch)
-        .aria_label(label)
-        .aria_toggled(if on { Toggled::True } else { Toggled::False })
-        .tab_index(0)
-        .cursor_pointer()
-        .flex_none()
-        .w(px(52.))
-        .h(px(32.))
-        .gap_0()
-        .rounded_full()
-        .px(px(if on { 4. } else { 8. }))
-        .when(on != rtl, |r| r.justify_end())
-        .when(on == rtl, |r| r.justify_start())
-        .bg(if on {
-            rgb(palette.secondary.to_rgb_u32())
-        } else {
-            rgb(0x242829)
-        })
-        .focus(|r| r.border_1().border_color(rgb(0xf5f5f5)))
-        .child(
-            div()
-                .size(px(if on { 24. } else { 16. }))
-                .rounded_full()
-                .bg(if on {
-                    rgb(palette.on_secondary.to_rgb_u32())
-                } else {
-                    muted_color
-                }),
-        )
-        .on_click(cx.listener(move |v, _, _, cx| handler(v, cx)))
-        .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
-            if activate_key(e) {
-                cx.stop_propagation();
-                key_handler(v, cx);
-            }
-        }));
+    let control = super::pieces::lone_switch(id, label, on, app, cx, handler);
     #[cfg(test)]
     let control = probe(control, probe_key);
     control
@@ -285,17 +217,6 @@ impl Render for DragPreview {
     }
 }
 
-fn handle_glyph() -> Div {
-    let line = || {
-        div()
-            .w(px(18.))
-            .h(px(2.))
-            .rounded(px(1.))
-            .bg(rgb(nuvio_core::theme::TEXT_MUTED.to_rgb_u32()))
-    };
-    col().gap(px(4.)).child(line()).child(line()).child(line())
-}
-
 fn movable(snapshot: &Snapshot, key: &str) -> bool {
     snapshot.projection.rows.iter().any(|r| {
         r.definition.key == key
@@ -337,16 +258,19 @@ fn drag_handle(entry: &Row, snapshot: &Snapshot, cx: &gpui::Context<Player>) -> 
         .role(Role::Button)
         .aria_label(label)
         .aria_description("Use Up or Down to reorder.")
-        .tab_index(0)
+        .reach(cx)
         .cursor_move()
         .size(px(48.))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(6.))
-        .focus(|r| r.border_1().border_color(rgb(0xf5f5f5)))
-        .child(handle_glyph())
+        .rounded_full()
+        .border_2()
+        .border_color(rgba(0))
+        .hover(|s| s.bg(rgba(dialog::MUTED << 8 | 20)))
+        .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
+        .child(glyph("material:dragHandle"))
         .on_drag(drag, move |drag: &Drag, _, window, cx| {
             let _ = weak.update(cx, |v, cx| v.begin_catalog_drag(drag, window, cx));
             cx.new(|_| DragPreview(drag.title.clone()))
@@ -375,6 +299,10 @@ fn drag_handle(entry: &Row, snapshot: &Snapshot, cx: &gpui::Context<Player>) -> 
     control
 }
 
+fn glyph(path: &'static str) -> gpui::Svg {
+    let glyph = gpui::svg().path(path).size(px(24.));
+    glyph.text_color(rgb(dialog::MUTED))
+}
 fn pin(entry: &Row, cx: &gpui::Context<Player>) -> Stateful<Div> {
     let message = tr(
         cx,
@@ -388,23 +316,17 @@ fn pin(entry: &Row, cx: &gpui::Context<Player>) -> Stateful<Div> {
         )))
         .role(Role::Button)
         .aria_label(tr(cx, "settings_homescreen_pinned", "Pinned"))
-        .tab_index(0)
+        .reach(cx)
         .size(px(48.))
         .flex_none()
         .flex()
-        .flex_col()
         .items_center()
         .justify_center()
-        .gap_0()
-        .child(
-            div()
-                .w(px(12.))
-                .h(px(9.))
-                .rounded_t(px(6.))
-                .border_2()
-                .border_color(rgb(0x969696)),
-        )
-        .child(div().w(px(18.)).h(px(12.)).rounded(px(2.)).bg(rgb(0x969696)))
+        .rounded_full()
+        .border_2()
+        .border_color(rgba(0))
+        .focus_visible(|s| s.border_color(rgb(dialog::TEXT)))
+        .child(glyph("material:lock"))
         .on_click(cx.listener(move |v, _, _, cx| {
             v.app().notice = Some(message.into());
             cx.notify();
@@ -436,11 +358,26 @@ fn catalog_row(entry: &Row, snapshot: &Snapshot, app: &Desktop, cx: &gpui::Conte
     } else {
         display_title(entry, cx)
     };
-    let mut leading = col().flex_1().min_w_0().gap(px(4.));
+    let ink = rgb(dialog::MUTED);
+    let lines = |frame: Stateful<Div>| {
+        frame
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .min_w_0()
+            .child(
+                words(15., 22.)
+                    .line_clamp(2)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title.clone()),
+            )
+            .child(words(14., 20.).text_color(ink).child(subtitle(entry, cx)))
+            .child(words(12., 16.).text_color(ink).child(status(entry, cx)))
+    };
+    let mut leading = div().flex_1().min_w_0().pr(px(12.));
     if entry.definition.collection() {
-        leading = leading.child(div().font_weight(FontWeight::SEMIBOLD).child(title.clone()));
-        leading = leading.child(muted(subtitle(entry, cx)).text_size(px(14.5)));
-        leading = leading.child(muted(status(entry, cx)).text_size(px(12.)));
+        let id = SharedString::from(format!("catalog-title:{key}"));
+        leading = leading.child(lines(div().id(id)));
     } else {
         let edit_key = key.clone();
         let initial = entry.custom_title.clone();
@@ -457,16 +394,10 @@ fn catalog_row(entry: &Row, snapshot: &Snapshot, app: &Desktop, cx: &gpui::Conte
                 "{}: {title}",
                 tr(cx, "settings_homescreen_display_name", "Display Name")
             ))
-            .tab_index(0)
+            .reach(cx)
             .cursor_pointer()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .min_w_0()
-            .focus(|r| r.border_1().border_color(rgb(0xf5f5f5)))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title.clone()))
-            .child(muted(subtitle(entry, cx)).text_size(px(14.5)))
-            .child(muted(status(entry, cx)).text_size(px(12.)))
+            .rounded(px(12.))
+            .focus_visible(|s| s.bg(rgba(0xffffff14)))
             .on_click(cx.listener(move |v, _, _, cx| click(v, cx)))
             .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
                 if activate_key(e) {
@@ -474,6 +405,7 @@ fn catalog_row(entry: &Row, snapshot: &Snapshot, app: &Desktop, cx: &gpui::Conte
                     keyboard(v, cx);
                 }
             }));
+        let title_control = lines(title_control);
         #[cfg(test)]
         let title_control = probe(title_control, format!("title:{key}"));
         leading = leading.child(title_control);
@@ -503,11 +435,16 @@ fn catalog_row(entry: &Row, snapshot: &Snapshot, app: &Desktop, cx: &gpui::Conte
     } else if movable(snapshot, &key) {
         controls = controls.child(drag_handle(entry, snapshot, cx));
     }
-    let mut surface = col()
+    let mut surface = div()
         .id(SharedString::from(format!("catalog-row:{key}")))
-        .px(px(16.))
+        .px(px(18.))
         .py(px(16.))
+        .flex()
+        .flex_col()
         .gap(px(12.))
+        .border_2()
+        .border_dashed()
+        .border_color(rgba(0))
         .child(
             row()
                 .items_start()
@@ -518,24 +455,18 @@ fn catalog_row(entry: &Row, snapshot: &Snapshot, app: &Desktop, cx: &gpui::Conte
         );
     if expanded {
         let placeholder = default_title(entry, cx);
-        surface = surface.child(
-            col()
-                .gap(px(6.))
-                .child(muted(tr(cx, "settings_homescreen_display_name", "Display Name")).text_size(px(13.)))
-                .child(
-                    input(
-                        Field::HomeDisplayName,
-                        "catalog-display-name",
-                        &placeholder,
-                        app,
-                        cx,
-                    )
-                    .max_w_full(),
-                ),
-        );
+        let label = tr(cx, "settings_homescreen_display_name", "Display Name");
+        surface = surface.child(super::controls::outlined(
+            Field::HomeDisplayName,
+            "catalog-display-name",
+            label,
+            &placeholder,
+            app,
+            cx,
+        ));
     }
     if !entry.definition.pinned {
-        surface = drop_target(surface, snapshot, key, cx);
+        surface = drop_target(surface, snapshot, key, app, cx);
     }
     #[cfg(test)]
     let surface = probe(surface, probe_key);
@@ -546,6 +477,7 @@ fn drop_target(
     surface: Stateful<Div>,
     snapshot: &Snapshot,
     target: String,
+    app: &Desktop,
     cx: &gpui::Context<Player>,
 ) -> Stateful<Div> {
     let current = snapshot.clone();
@@ -553,6 +485,7 @@ fn drop_target(
     let predicate_snapshot = snapshot.clone();
     let highlight_target = target.clone();
     let highlight_snapshot = snapshot.clone();
+    let accent = rgb(shell::colors(app).secondary.to_rgb_u32());
     surface
         .can_drop(move |value, _, _| {
             value
@@ -561,7 +494,7 @@ fn drop_target(
         })
         .drag_over::<Drag>(move |s, drag, _, _| {
             if can_drop(&highlight_snapshot, drag, &highlight_target) {
-                s.bg(rgb(0x303030))
+                s.border_color(accent)
             } else {
                 s
             }
@@ -580,41 +513,64 @@ fn drop_target(
             }
         }))
 }
-fn compact_block(rows: &[Row], snapshot: &Snapshot, cx: &gpui::Context<Player>) -> Stateful<Div> {
+fn compact_block(
+    rows: &[Row],
+    snapshot: &Snapshot,
+    app: &Desktop,
+    cx: &gpui::Context<Player>,
+) -> Stateful<Div> {
     let first = &rows[0].definition;
     let key = first.key.clone();
-    let control = col()
+    let control = div()
         .id(SharedString::from(format!("catalog-block:{key}")))
-        .px(px(16.))
+        .px(px(18.))
         .py(px(16.))
+        .flex()
+        .flex_col()
         .gap(px(4.))
+        .border_2()
+        .border_dashed()
+        .border_color(rgba(0))
         .child(
-            div()
+            words(15., 22.)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(first.addon_name.clone()),
         )
         .child(
-            muted(text(
-                cx,
-                "settings_homescreen_addon_catalog_count",
-                "%1$d catalogs",
-                &[count(rows.len())],
-            ))
-            .text_size(px(14.5)),
+            words(14., 20.)
+                .text_color(rgb(dialog::MUTED))
+                .child(crate::locale_format::plural(
+                    cx,
+                    [
+                        "settings_homescreen_addon_catalog_count.one",
+                        "settings_homescreen_addon_catalog_count.other",
+                    ],
+                    ["%1$d catalog", "%1$d catalogs"],
+                    rows.len() as i32,
+                )),
         );
-    let control = drop_target(control, snapshot, key.clone(), cx);
+    let control = drop_target(control, snapshot, key.clone(), app, cx);
     #[cfg(test)]
     let control = probe(control, format!("block:{key}"));
     control
 }
-pub(in crate::desktop) fn screen(mut p: Div, app: &Desktop, cx: &gpui::Context<Player>) -> Div {
-    let Some(snapshot) = app.native_settings.catalogs.as_ref() else {
-        return p;
-    };
-    if !app.data.as_ref().is_some_and(|d| snapshot.bound(d)) {
-        return p.child(muted("Reopen Catalogs for the active profile."));
-    }
-    let rows = &snapshot.projection.rows;
+/// Whether a page has the list of the catalogs on it.
+pub(super) fn on(page: &str) -> bool {
+    matches!(page, ROUTE | "Home Layout")
+}
+fn shown(app: &Desktop) -> Option<&Snapshot> {
+    let snapshot = app.native_settings.catalogs.as_ref()?;
+    let data = app.data.as_ref()?;
+    snapshot.bound(data).then_some(snapshot)
+}
+
+pub(in crate::desktop) fn screen(p: Div, app: &Desktop, cx: &gpui::Context<Player>) -> Div {
+    listed(p.children(counted(app, cx)), app, cx)
+}
+
+/// How many of the catalogs are shown.
+pub(super) fn counted(app: &Desktop, cx: &gpui::Context<Player>) -> Option<Div> {
+    let rows = &shown(app)?.projection.rows;
     let enabled = rows.iter().filter(|r| r.enabled).count();
     let hero = rows.iter().filter(|r| r.hero).count();
     let summary = text(
@@ -623,62 +579,46 @@ pub(in crate::desktop) fn screen(mut p: Div, app: &Desktop, cx: &gpui::Context<P
         "%1$d of %2$d visible • %3$d hero sources",
         &[count(enabled), count(rows.len()), count(hero)],
     );
-    p = p.gap(px(18.)).child(
-        card(app)
-            .px(px(16.))
-            .py(px(16.))
-            .gap(px(6.))
-            .child(
-                div()
-                    .text_size(px(18.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr(
-                        cx,
-                        "settings_homescreen_keep_home_focused",
-                        "Keep Home focused",
-                    )),
-            )
-            .child(muted(summary).text_size(px(14.5)))
-            .child(
-                muted(tr(
-                    cx,
-                    "settings_homescreen_summary_hint",
-                    "Choose which catalogs appear on Home and in the hero.",
-                ))
-                .text_size(px(12.)),
-            ),
-    );
+    Some(super::pieces::summary(
+        tr(cx, "settings_homescreen_keep_home_focused", "Keep Home focused"),
+        summary,
+        tr(
+            cx,
+            "settings_homescreen_summary_hint",
+            "Choose which catalogs appear on Home and in the hero.",
+        ),
+        app,
+    ))
+}
+
+/// The catalogs and collections in their order.
+pub(super) fn listed(p: Div, app: &Desktop, cx: &gpui::Context<Player>) -> Div {
+    let Some(snapshot) = shown(app) else { return p };
+    let rows = &snapshot.projection.rows;
     if rows.is_empty() {
         if snapshot.pending() {
-            return p.child(muted("Loading enabled catalogs…"));
+            return p;
         }
         if snapshot.unavailable() {
-            return p.child(
-                card(app)
-                    .p_4()
-                    .gap_2()
-                    .child(tr(
-                        cx,
-                        "settings_homescreen_load_failed_title",
-                        "Catalogs could not be loaded",
-                    ))
-                    .child(muted("Review the enabled addon in Addons and refresh it there."))
-                    .child(action("catalog-manage-addons", "Addons", cx, |v, cx| {
-                        v.section(crate::desktop::Section::Addons, cx)
-                    })),
-            );
-        }
-        return p.child(
-            card(app)
-                .p_4()
-                .gap_2()
-                .child(tr(cx, "settings_homescreen_empty_title", "No catalogs available"))
-                .child(muted(tr(
+            return p.child(super::pieces::nothing(
+                tr(
                     cx,
-                    "settings_homescreen_empty_message",
-                    "Install an addon with a catalog to show it on Home.",
-                ))),
-        );
+                    "settings_homescreen_load_failed_title",
+                    "Catalogs could not be loaded",
+                ),
+                "Review the enabled addon in Addons and refresh it there.",
+                app,
+            ));
+        }
+        return p.child(super::pieces::nothing(
+            tr(cx, "settings_homescreen_empty_title", "No catalogs available"),
+            tr(
+                cx,
+                "settings_homescreen_empty_message",
+                "Install an addon with a catalog to show it on Home.",
+            ),
+            app,
+        ));
     }
     let collections = rows.iter().filter(|r| r.definition.collection()).count();
     let title = if collections == rows.len() {
@@ -693,54 +633,30 @@ pub(in crate::desktop) fn screen(mut p: Div, app: &Desktop, cx: &gpui::Context<P
         tr(cx, "settings_homescreen_section_catalogs", "Catalogs")
     };
     let reset = snapshot.clone();
-    p = p.child(
-        row()
-            .justify_between()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(action(
-                "catalog-reset",
-                tr(cx, "action_reset", "Reset"),
-                cx,
-                move |v, cx| v.edit_catalog_settings(reset.clone(), Edit::Reset, cx),
-            )),
-    );
-    let follow = snapshot.projection.follow;
-    let follow_snapshot = snapshot.clone();
-    let follow_title = tr(
+    let reset = super::pieces::action(
+        "catalog-reset",
+        tr(cx, "action_reset", "Reset"),
+        app,
         cx,
-        "settings_homescreen_follow_addons_order",
-        "Follow addons order",
+        move |v, cx| v.edit_catalog_settings(reset.clone(), Edit::Reset, cx),
     );
-    p = p.child(
-        card(app).px(px(16.)).py(px(16.)).child(
-            row()
-                .justify_between()
-                .child(
-                    col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(4.))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(follow_title))
-                        .child(
-                            muted(tr(
-                                cx,
-                                "settings_homescreen_follow_addons_order_description",
-                                "Keep catalogs in installed addon order.",
-                            ))
-                            .text_size(px(14.5)),
-                        ),
-                )
-                .child(switch(
-                    "catalog-follow",
-                    follow_title.into(),
-                    follow,
-                    app,
-                    cx,
-                    move |v, cx| v.edit_catalog_settings(follow_snapshot.clone(), Edit::Follow(!follow), cx),
-                )),
+    let follow_snapshot = snapshot.clone();
+    let follow = super::controls::Row::switch(
+        "catalog-follow",
+        tr(
+            cx,
+            "settings_homescreen_follow_addons_order",
+            "Follow addons order",
         ),
+        tr(
+            cx,
+            "settings_homescreen_follow_addons_order_description",
+            "Keep catalogs in installed addon order.",
+        ),
+        snapshot.projection.follow,
+        move |on, v, cx| v.edit_catalog_settings(follow_snapshot.clone(), Edit::Follow(on), cx),
     );
-    let mut list = card(app);
+    let mut list = super::controls::group(app);
     let compact = app
         .native_settings
         .catalog_drag
@@ -749,20 +665,22 @@ pub(in crate::desktop) fn screen(mut p: Div, app: &Desktop, cx: &gpui::Context<P
     let mut i = 0;
     while i < rows.len() {
         if i > 0 {
-            list = list.child(div().h(px(1.)).flex_none().bg(rgb(0x303030)));
+            list = list.child(super::controls::divider());
         }
         if compact && let Some(owner) = rows[i].definition.addon_group {
             let end = (i + 1..rows.len())
                 .find(|&j| rows[j].definition.addon_group != Some(owner))
                 .unwrap_or(rows.len());
-            list = list.child(compact_block(&rows[i..end], snapshot, cx));
+            list = list.child(compact_block(&rows[i..end], snapshot, app, cx));
             i = end;
         } else {
             list = list.child(catalog_row(&rows[i], snapshot, app, cx));
             i += 1;
         }
     }
-    p.child(list)
+    let follow = super::controls::card(vec![follow], app, cx);
+    p.child(super::pieces::headed(title, Some(reset)).child(follow))
+        .child(list)
 }
 
 pub(in crate::desktop) fn load(view: &mut Player, cx: &mut gpui::Context<Player>) {
@@ -796,7 +714,7 @@ pub(in crate::desktop) fn load(view: &mut Player, cx: &mut gpui::Context<Player>
         cx,
         |v, snapshot, cx| {
             let a = v.app();
-            if matches!(&a.page,Page::Setting(page)if page==ROUTE)
+            if matches!(&a.page, Page::Setting(page) if on(page))
                 && a.data.as_ref().is_some_and(|d| snapshot.bound(d))
             {
                 a.native_settings.catalog_writer = Some(WriteLane::new(snapshot.clone()));
@@ -810,7 +728,7 @@ pub(in crate::desktop) fn load(view: &mut Player, cx: &mut gpui::Context<Player>
 
 fn current(a: &Desktop, expected: &Snapshot) -> bool {
     !a.loading
-        && matches!(&a.page,Page::Setting(page)if page==ROUTE)
+        && matches!(&a.page, Page::Setting(page) if on(page))
         && a.data.as_ref().is_some_and(|d| expected.bound(d))
         && a.native_settings
             .catalogs
@@ -897,7 +815,7 @@ impl Player {
             return false;
         }
         if !cx.has_active_drag()
-            || !matches!(&app.page,Page::Setting(page)if page==ROUTE)
+            || !matches!(&app.page, Page::Setting(page) if on(page))
             || !app.native_settings.catalogs.as_ref().is_some_and(|s| {
                 s.matches_revision(&drag.revision) && app.data.as_ref().is_some_and(|d| s.bound(d))
             })

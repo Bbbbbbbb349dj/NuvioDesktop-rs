@@ -1,49 +1,63 @@
 //! Native application adapter. Reuses the existing SQLite databases.
 //! Production never uses a test fixture or the Compose data folder.
 pub(crate) mod addon_config;
+pub(crate) mod addon_manifests;
+pub(crate) mod backend;
+pub(crate) mod badge_packs;
 pub(crate) mod calendar;
 pub(crate) mod catalog_settings;
 pub(crate) mod cloud_library;
 pub(crate) mod comments;
 pub(crate) mod continue_watching;
+pub(crate) mod debrid;
 pub(crate) mod details;
+pub(crate) mod downloads;
 pub(crate) mod engine;
+pub(crate) mod episode_ratings;
 pub(crate) mod external_player;
-pub(crate) mod hero_preview;
+pub(crate) mod fresh_link;
 pub(crate) mod home;
+pub(crate) mod last_link;
 pub(crate) mod library;
-pub(crate) mod library_events;
 pub(crate) mod media_servers;
 pub(crate) mod membership;
 pub(crate) mod meta_layout;
-pub(crate) mod party;
+pub(crate) mod older_app;
+pub(crate) mod own_posters;
 pub(crate) mod people;
-pub(crate) mod plugin_inventory;
+pub(crate) mod plugins;
 pub(crate) mod poster;
+pub(crate) mod profiles;
+pub(crate) mod ratings;
 pub(crate) mod resume_launch;
-pub(crate) mod saved_movie_watch;
+pub(crate) mod search;
+pub(crate) mod setting_values;
 pub(crate) mod settings;
+pub(crate) mod shuffle;
 pub(crate) mod stream_policy;
-pub(crate) mod tracking_cache;
-pub(crate) mod tracking_playback;
+pub(crate) mod stream_search;
+pub(crate) mod subtitle_fonts;
+pub(crate) mod subtitles;
+pub(crate) mod sync;
+mod titles;
+pub(crate) mod tracking;
+pub(crate) mod trailer;
 pub(crate) mod usenet;
 use futures::{StreamExt, stream};
 use nuvio_addons::{AddonClient, AddonRepository, CatalogRequest};
 use nuvio_core::{
-    PlayerPlaybackSnapshot,
     addons::{AddonCatalog, AddonManifest, ManagedAddon},
-    library::LibraryItem,
     meta::{MetaDetails, MetaPreview},
     paths::{HostOs, app_dir},
     streams::StreamItem,
 };
 use nuvio_net::{HttpClient, NetConfig};
 use nuvio_storage::Database;
-use nuvio_sync::{Accounts, ProfileState, Server};
+use nuvio_sync::{Accounts, AuthError, ProfileState, Server};
 use nuvio_trackers::progress::resolve_stream_resume_state;
-use nuvio_trackers::{StreamResumeState, WatchProgressPlaybackSession, WatchProgressState};
+use nuvio_trackers::{StreamResumeState, WatchProgressPlaybackSession, WatchProgressState, WatchedState};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -51,7 +65,8 @@ pub type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
-const CONTROLLER_PREF: &str = "gpui_physical_controller_enabled";
+/// The release's key: the gamepad works until it is turned off.
+const CONTROLLER_PREF: &str = "controller_input_enabled";
 pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -69,10 +84,32 @@ pub(crate) fn app_data_root() -> Result<std::path::PathBuf> {
     .ok_or("Cannot locate your application data folder.")?;
     Ok(app_dir(&base, os))
 }
+/// An app that was just closed can still be sending its last changes (`settle_accounts`), and holds
+/// the account's files until then.
+fn wait_for_previous(root: &Path) {
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+    let Ok(lock) = std::fs::File::options()
+        .write(true)
+        .open(root.join("account.lock"))
+    else {
+        return;
+    };
+    let start = std::time::Instant::now();
+    while matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)) && start.elapsed() < LIMIT {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+/// Where libmpv keeps its compiled shaders (`mpv_shader_cache_dir` in the release).
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) fn shader_cache() -> Option<String> {
+    let folder = app_dir(&dirs::cache_dir()?, HostOs::current()).join("Cache/mpv-shaders");
+    std::fs::create_dir_all(&folder).ok()?;
+    folder.into_os_string().into_string().ok()
+}
 #[derive(Clone)]
 pub enum Host {
     Local(Arc<Database>),
-    Cloud(Arc<Accounts>),
+    Cloud(Arc<Accounts>, Arc<backend::Servers>),
 }
 impl Host {
     pub fn open() -> Result<Self> {
@@ -84,6 +121,7 @@ impl Host {
             option_env!("SUPABASE_URL").unwrap_or(""),
             option_env!("SUPABASE_ANON_KEY").unwrap_or(""),
             protection,
+            cache,
         )
     }
     #[cfg(all(test, feature = "offscreen-fixtures"))]
@@ -98,7 +136,7 @@ impl Host {
             })
         })
         .map_err(err)?;
-        Self::configured_with_protection(root, url, key, protection)
+        Self::configured_with_protection(root, url, key, protection, None)
     }
 
     fn configured_with_protection(
@@ -106,7 +144,9 @@ impl Host {
         url: &str,
         key: &str,
         protection: nuvio_storage::secrets::SecretProtection,
+        cache: Option<std::path::PathBuf>,
     ) -> Result<Self> {
+        wait_for_previous(root);
         match (url.is_empty(), key.is_empty()) {
             (true, true) => Ok(Self::Local(Arc::new(
                 Database::open_with_protection(&root.join("nuvio.db"), protection).map_err(err)?,
@@ -117,51 +157,69 @@ impl Host {
                     .map_err(err)?;
                 let prefs = Database::open_with_protection(&root.join("server.db"), protection.clone())
                     .map_err(err)?;
-                let selected = if nuvio_core::app_feature_policy::DESKTOP.custom_server_connections_enabled {
-                    prefs
-                        .get_setting("custom_server")
-                        .map_err(err)?
-                        .and_then(|v| serde_json::from_str::<Server>(&v).ok())
-                } else {
-                    None
-                };
-                let server = selected.as_ref().unwrap_or(&official);
+                let servers = backend::Servers::open(official, prefs, root, cache)?;
+                let (server, custom) = servers.selected();
                 let mut accounts = server.open_with_protection(root, protection).map_err(err)?;
-                accounts.configure_device_link(server.supports_link(), selected.is_some());
-                Ok(Self::Cloud(Arc::new(accounts)))
+                accounts.configure_device_link(server.supports_link(), custom);
+                if option_env!("NUVIO_KEEP_ACCOUNT_COPY").is_some() {
+                    accounts.keep_copies_in(root.join("account-copy"));
+                }
+                Ok(Self::Cloud(Arc::new(accounts), Arc::new(servers)))
             }
             _ => Err("The account service configuration is incomplete.".into()),
         }
     }
-    pub async fn restore(&self) -> Result<bool> {
-        match self {
-            Self::Local(_) => Ok(true),
-            Self::Cloud(a) => {
-                a.refresh_if_due().await.map_err(err)?;
-                Ok(a.current_user().await.is_some())
-            }
+    /// The profiles of whoever is signed in, if anyone is. When the account service does not answer
+    /// it goes on with what it knows, as the release does: each request renews the session once the
+    /// service is there again.
+    pub async fn restore(&self) -> Result<Option<ProfileState>> {
+        let Self::Cloud(a, _) = self else {
+            return Ok(Some(ProfileState::default()));
+        };
+        let renewed = a.refresh_if_due().await;
+        if a.current_user().await.is_none() {
+            return match renewed {
+                Ok(_) | Err(AuthError::Expired) => Ok(None),
+                Err(why) => Err(err(why)),
+            };
         }
+        let Err(why) = renewed else {
+            return self.profiles().await.map(Some);
+        };
+        let known = a.profile_state().await.map_err(err)?;
+        if known.profiles.is_empty() {
+            return Err(err(why));
+        }
+        log::warn!("starting without the account service: {why}");
+        Ok(Some(known))
     }
     pub async fn profiles(&self) -> Result<ProfileState> {
         match self {
             Self::Local(_) => Ok(ProfileState::default()),
-            Self::Cloud(a) => a.pull_profiles().await.map_err(err),
+            Self::Cloud(a, _) => a.pull_profiles().await.map_err(err),
         }
     }
     pub async fn select(&self, index: i32, pin: &str) -> Result<Data> {
         let (db, addon, plugin_profile) = match self {
             Self::Local(db) if index == 1 => (db.clone(), 1, 1),
             Self::Local(_) => return Err("Invalid local profile.".into()),
-            Self::Cloud(a) => {
+            Self::Cloud(a, _) => {
                 let state = a.profile_state().await.map_err(err)?;
                 let profile = state
                     .profiles
                     .iter()
                     .find(|p| p.profile_index == index)
                     .ok_or("Profile no longer available.")?;
+                // Without an answer since the app was opened there is hardly one now, and the profile
+                // itself says whether it was locked.
+                let patience = match a.access_token().await {
+                    Some(_) => std::time::Duration::from_secs(60),
+                    None => std::time::Duration::from_secs(3),
+                };
+                let locks = tokio::time::timeout(patience, a.pull_profile_locks()).await;
                 let locked = profile.pin_enabled
-                    || a.pull_profile_locks()
-                        .await
+                    || locks
+                        .unwrap_or_default()
                         .iter()
                         .any(|p| p.profile_index == index && p.pin_enabled);
                 if locked && (pin.is_empty() || !a.verify_pin(index, pin).await.map_err(err)?.unlocked) {
@@ -191,7 +249,7 @@ impl Host {
         };
         let cache = dirs::cache_dir().ok_or("Cannot locate the application cache.")?;
         let mut dir = app_dir(&cache, HostOs::current()).join("images");
-        if matches!(self, Self::Cloud(_)) {
+        if matches!(self, Self::Cloud(..)) {
             let id = db
                 .get_or_init_setting("account.cache_id", |old| {
                     old.and_then(|id| uuid::Uuid::parse_str(id).ok())
@@ -201,18 +259,19 @@ impl Host {
                 .map_err(err)?;
             dir = dir.join(id);
         }
-        let dir = dir.join(format!("profile-{index}"));
+        let dir = pictures(&dir, index);
         let mut data = Data::new(db, index, addon)?;
         data.plugin_profile = plugin_profile;
         let database = Arc::downgrade(&data.db);
         let guard = nuvio_net::target_guard::LocalTargetGuard::with_source(Arc::new(move || {
-            database
-                .upgrade()
-                .and_then(|db| db.load_addons(addon).ok())
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|a| a.enabled)
+            let Some(db) = database.upgrade() else {
+                return Vec::new();
+            };
+            let addons = db.load_addons(addon).unwrap_or_default();
+            let addons = addons.into_iter().filter(|a| a.enabled);
+            addons
                 .map(|a| a.manifest_url)
+                .chain(media_servers::home::addresses(&db, index))
                 .collect()
         }));
         data.images = Some(
@@ -227,11 +286,39 @@ impl Host {
         Ok(data)
     }
 }
+/// Where the pictures of an account are. Its profiles see mostly the same ones and share them, as in the
+/// release. Earlier versions had a folder for each: that of this profile stays, and the others go.
+fn pictures(account: &Path, profile: i32) -> PathBuf {
+    let shared = account.join("shared");
+    if !shared.exists() {
+        let _ = std::fs::rename(account.join(format!("profile-{profile}")), &shared);
+    }
+    let old: Vec<_> = std::fs::read_dir(account)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    let old = old.into_iter().filter(|entry| {
+        let name = entry.file_name();
+        let number = name.to_str().and_then(|name| name.strip_prefix("profile-"));
+        number.is_some_and(|number| number.parse::<i32>().is_ok())
+    });
+    let old: Vec<_> = old.map(|entry| entry.path()).collect();
+    if !old.is_empty() {
+        std::thread::spawn(move || {
+            for folder in old {
+                let _ = std::fs::remove_dir_all(folder);
+            }
+        });
+    }
+    shared
+}
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Appearance {
     pub layout: nuvio_core::settings::DesktopNavigationLayout,
     pub style: nuvio_core::settings::NavBarStyle,
     pub amoled: bool,
+    pub glow: bool,
 }
 impl Appearance {
     fn load(db: &Database, profile: i32) -> Result<Self> {
@@ -244,6 +331,7 @@ impl Appearance {
                 read("desktop_navigation_layout")?.as_deref(),
             ),
             style: nuvio_core::settings::NavBarStyle::from_key(read("nav_bar_style")?.as_deref()),
+            glow: read("nav_bar_glow_enabled")?.as_deref() != Some("false"),
             amoled: read("theme.amoled")?.as_deref() == Some("true"),
         })
     }
@@ -261,14 +349,52 @@ pub struct Data {
     pub profile: i32,
     addon_profile: i32,
     plugin_profile: i32,
+    unread: addon_manifests::Failed,
     pub client: AddonClient,
     pub images: Option<nuvio_net::ImageCache>,
     poster_membership: Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
+    poster_watched: Arc<std::sync::RwLock<poster::WatchedPosters>>,
+    pub(crate) card_depth: poster::CardDepth,
+    pub(crate) own_posters: own_posters::OwnPosters,
+    debrid: debrid::Debrid,
+    searches: stream_search::Sessions,
+    tracking: Arc<tracking::Slot>,
+    title_visit: shuffle::Visit,
+    titles: Arc<titles::Titles>,
 }
 #[derive(Clone)]
 pub struct Catalog {
-    pub manifest: AddonManifest,
+    /// Shared by the catalogs of an addon, which can have dozens.
+    pub manifest: Arc<AddonManifest>,
     pub entry: AddonCatalog,
+}
+impl Catalog {
+    /// A catalog that no addon has, for titles the app lists itself.
+    pub(crate) fn named(source: &str, provider: &str, id: &str, name: String) -> Self {
+        Self {
+            manifest: Arc::new(AddonManifest {
+                id: source.into(),
+                name: provider.into(),
+                description: String::new(),
+                version: String::new(),
+                logo_url: None,
+                resources: Vec::new(),
+                types: Vec::new(),
+                id_prefixes: Vec::new(),
+                catalogs: Vec::new(),
+                behavior_hints: Default::default(),
+                transport_url: source.into(),
+            }),
+            entry: AddonCatalog {
+                kind: String::new(),
+                id: id.into(),
+                name,
+                extra: Vec::new(),
+                extra_required: Vec::new(),
+                show_in_home: None,
+            },
+        }
+    }
 }
 #[derive(Clone)]
 pub struct Rail {
@@ -279,10 +405,18 @@ pub struct Rail {
     pub more: bool,
     pub skip: u32,
 }
-pub struct Browse {
-    pub rails: Vec<Rail>,
-    pub failed: usize,
+impl Rail {
+    /// Adds the next page, without the titles already here.
+    pub(crate) fn append(&mut self, page: Rail) {
+        let mut seen: std::collections::HashSet<_> = self.items.iter().map(MetaPreview::stable_key).collect();
+        self.items
+            .extend(page.items.into_iter().filter(|m| seen.insert(m.stable_key())));
+        self.more = page.more && page.skip > self.skip;
+        self.skip = page.skip;
+    }
 }
+/// `CATALOG_PAGE_SIZE`.
+const CATALOG_PAGE: usize = 100;
 impl Data {
     fn new(db: Arc<Database>, profile: i32, addon_profile: i32) -> Result<Self> {
         Ok(Self {
@@ -291,7 +425,7 @@ impl Data {
                 .get_setting(&nuvio_storage::profile_setting_key(CONTROLLER_PREF, profile))
                 .map_err(err)?
                 .as_deref()
-                == Some("true"),
+                != Some("false"),
             meta_screen: nuvio_core::meta_screen::MetaScreenSettings::decode(
                 db.get_setting(&nuvio_storage::profile_setting_key(
                     nuvio_core::meta_screen::STORAGE_KEY,
@@ -309,14 +443,42 @@ impl Data {
             appearance: Appearance::load(&db, profile)?,
             theme: settings::ThemeProfile::load(&db, profile)?,
             poster_membership: Arc::new(std::sync::RwLock::new(
-                db.load_library_membership(profile).unwrap_or_default(),
+                // Until the services are open, the titles of Nuvio's own library.
+                db.load_library_membership(profile)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|key| key.replacen(':', "|", 1).to_lowercase())
+                    .collect(),
             )),
+            poster_watched: Default::default(),
+            card_depth: poster::CardDepth::load(&db, profile),
+            own_posters: own_posters::OwnPosters::load(&db, profile),
             db,
             images: None,
             profile,
             addon_profile,
             plugin_profile: profile,
+            unread: Default::default(),
             client: AddonClient::new(HttpClient::new(NetConfig::default()).map_err(err)?),
+            debrid: debrid::Debrid::new().map_err(err)?,
+            searches: Default::default(),
+            tracking: Default::default(),
+            title_visit: Default::default(),
+            titles: Default::default(),
+        })
+    }
+    /// The same open profile with its saved preferences read again.
+    pub(crate) fn reloaded(&self) -> Result<Self> {
+        let fresh = Self::new(self.db.clone(), self.profile, self.addon_profile)?;
+        Ok(Self {
+            controller_enabled: fresh.controller_enabled,
+            meta_screen: fresh.meta_screen,
+            poster: fresh.poster,
+            card_depth: fresh.card_depth,
+            own_posters: fresh.own_posters,
+            theme: fresh.theme,
+            appearance: fresh.appearance,
+            ..self.clone()
         })
     }
     pub(crate) fn set_controller_enabled(&self, enabled: bool) -> Result<bool> {
@@ -358,18 +520,44 @@ impl Data {
     pub fn catalogs(&self) -> Result<Vec<Catalog>> {
         Ok(self
             .addons()
-            .active_manifests()
+            .active_addons()
             .map_err(err)?
             .into_iter()
-            .flat_map(|m| {
-                m.catalogs.clone().into_iter().map(move |e| Catalog {
-                    manifest: m.clone(),
-                    entry: e,
+            .filter_map(|addon| {
+                // The user may have given the addon a name.
+                let name = addon.display_title();
+                Some(AddonManifest {
+                    name,
+                    ..addon.manifest?
+                })
+            })
+            .flat_map(|manifest| {
+                let manifest = Arc::new(manifest);
+                let entries = manifest.catalogs.clone().into_iter();
+                entries.map(move |entry| Catalog {
+                    manifest: manifest.clone(),
+                    entry,
                 })
             })
             .collect())
     }
+    /// Every catalog Home can show, those of media servers included.
+    pub(crate) fn home_sources(&self) -> Result<Vec<Catalog>> {
+        let mut catalogs = self.catalogs()?;
+        catalogs.append(&mut self.server_catalogs()?);
+        Ok(catalogs)
+    }
     pub async fn page(&self, cat: Catalog, query: &str, genre: Option<String>, skip: u32) -> Result<Rail> {
+        if media_servers::home::connection(&cat).is_some() {
+            return self.server_page(cat, skip).await;
+        }
+        // A catalog whose genre is required is requested with the genre its manifest names.
+        let genre = genre.or_else(|| {
+            query
+                .is_empty()
+                .then(|| cat.entry.required_genre_default())
+                .flatten()
+        });
         let req = CatalogRequest {
             genre: genre.clone(),
             search: (!query.is_empty()).then(|| query.to_string()),
@@ -380,7 +568,9 @@ impl Data {
             .fetch_catalog(&cat.manifest, &cat.entry, &req, None)
             .await
             .map_err(|_| "Catalog unavailable.")?;
-        let more = cat.entry.supports_extra("skip") && p.raw_item_count > 0;
+        // A full page has more behind it, whether or not the addon says so.
+        let pages = cat.entry.supports_extra("skip") || p.raw_item_count >= CATALOG_PAGE;
+        let more = pages && p.raw_item_count > 0;
         Ok(Rail {
             query: query.to_owned(),
             genre,
@@ -390,33 +580,20 @@ impl Data {
             more,
         })
     }
-    pub async fn browse(&self, query: &str) -> Result<Browse> {
-        let catalogs = self.catalogs()?;
-        let catalogs = if query.is_empty() {
-            self.home_catalogs(catalogs)?
-        } else {
-            catalogs
-        };
-        let catalogs = catalogs.into_iter().filter(|c| {
-            if query.is_empty() {
-                !c.entry.has_required_extra()
-            } else {
-                c.entry.supports_extra("search")
-                    && !c
-                        .entry
-                        .extra
-                        .iter()
-                        .any(|e| e.is_required && e.name != "search" && e.name != "skip")
-            }
-        });
-        let pages: Vec<_> = stream::iter(catalogs.map(|c| self.page(c, query, None, 0)))
-            .buffered(4)
-            .collect()
-            .await;
-        let failed = pages.iter().filter(|p| p.is_err()).count();
-        Ok(Browse {
-            rails: pages.into_iter().flatten().collect(),
-            failed,
+    /// Every row Home has, at once.
+    #[cfg_attr(not(test), allow(dead_code, reason = "Home loads its rows one by one"))]
+    pub async fn browse(&self) -> Result<Vec<Rail>> {
+        let catalogs = self.home_catalogs(self.catalogs()?)?;
+        let shown = catalogs.into_iter().filter(|c| c.entry.shows_on_home());
+        let pages = stream::iter(shown.map(|c| self.page(c, "", None, 0))).buffered(4);
+        pages.collect::<Vec<_>>().await.into_iter().collect()
+    }
+    /// Whether an addon in use has details of titles like this one.
+    pub(crate) fn explains(&self, kind: &str, id: &str) -> bool {
+        self.addons().active_manifests().is_ok_and(|addons| {
+            addons
+                .iter()
+                .any(|addon| addon.supports_resource("meta", kind, id))
         })
     }
     pub async fn meta(&self, kind: &str, id: &str) -> Result<MetaDetails> {
@@ -429,7 +606,7 @@ impl Data {
                 .entries()
                 .iter()
                 .any(|entry| entry.parent_meta_id == id && entry.parent_meta_type == kind);
-            if !saved && !previous {
+            if !saved && !previous && !self.engines.servers.lists(id) {
                 return Err("Open the item from its media server library first.".into());
             }
             return self
@@ -437,11 +614,30 @@ impl Data {
                 .await;
         }
 
+        let addons = self.addons().active_manifests().map_err(err)?;
+        let sources: Vec<_> = addons.iter().map(|addon| &addon.transport_url).collect();
+        let metadata = self
+            .metadata_preferences()
+            .map(|settings| format!("{settings:?}"));
+        let stamp = titles::Titles::stamp((sources, metadata.ok()));
+        if let Some(known) = self.titles.get(kind, id, stamp) {
+            return Ok(known);
+        }
+        let turn = self.titles.turn(kind, id);
+        let _turn = turn.lock().await;
+        if let Some(known) = self.titles.get(kind, id, stamp) {
+            return Ok(known);
+        }
+        let details = self.read_title(&addons, kind, id).await?;
+        self.titles.keep(kind, id, stamp, &details);
+        Ok(details)
+    }
+    async fn read_title(&self, addons: &[AddonManifest], kind: &str, id: &str) -> Result<MetaDetails> {
         let lookup = self.metadata_lookup_id(kind, id).await;
-        for m in self.addons().active_manifests().map_err(err)? {
+        for m in addons {
             for query in std::iter::once(lookup.as_str()).chain((lookup != id).then_some(id)) {
                 if m.supports_resource("meta", kind, query)
-                    && let Ok(meta) = self.client.fetch_meta(&m, kind, query, None).await
+                    && let Ok(meta) = self.client.fetch_meta(m, kind, query, None).await
                 {
                     return Ok(self.enrich_metadata(meta, id).await);
                 }
@@ -451,83 +647,6 @@ impl Data {
             .await
             .ok_or_else(|| "No enabled source returned details for this title.".into())
     }
-    pub async fn streams(&self, m: &MetaDetails, v: &str) -> Result<(Vec<StreamItem>, usize)> {
-        let (rows, failed, _) = self.streams_with_stats(m, v).await?;
-        Ok((rows, failed))
-    }
-
-    /// The count describes requests actually eligible for this title, not all installed addons.
-    pub(crate) async fn streams_with_stats(
-        &self,
-        m: &MetaDetails,
-        v: &str,
-    ) -> Result<(Vec<StreamItem>, usize, usize)> {
-        if nuvio_engines::servers::models::ServerItemRef::is_server_id(Some(&m.id))
-            || nuvio_engines::servers::models::ServerItemRef::is_server_id(Some(v))
-        {
-            // A private server id is never sent as lookup input to remote addons.
-            return self.media_server_streams(m, v).await.map(|rows| (rows, 0, 1));
-        }
-
-        let mut rows = m
-            .videos
-            .iter()
-            .find(|x| x.id == v)
-            .map(|a| a.streams.clone())
-            .unwrap_or_default();
-        let kind = &m.kind;
-        let manifests = self.addons().active_manifests().map_err(err)?;
-        let mut requests = Vec::new();
-        for m in &manifests {
-            if m.supports_resource("stream", kind, v) {
-                requests.push(self.client.fetch_streams(m, kind, v, None))
-            }
-        }
-        let attempted = requests.len();
-        let results: Vec<_> = stream::iter(requests).buffered(4).collect().await;
-        let failed = results.iter().filter(|r| r.is_err()).count();
-        rows.extend(results.into_iter().flatten().flatten());
-        Ok((rows, failed, attempted))
-    }
-    pub fn library(&self) -> Result<Vec<LibraryItem>> {
-        let items = self.db.load_library(self.profile).map_err(err)?;
-        if let Ok(mut membership) = self.poster_membership.write() {
-            *membership = items.iter().map(LibraryItem::key).collect();
-        }
-        Ok(items)
-    }
-
-    pub(crate) fn poster_in_library(&self, key: &str) -> bool {
-        self.poster_membership
-            .read()
-            .is_ok_and(|membership| membership.contains(key))
-    }
-
-    pub(crate) fn set_poster_membership(&self, kind: &str, id: &str, saved: bool) {
-        if let Ok(mut keys) = self.poster_membership.write() {
-            let key = format!("{kind}:{id}");
-            if saved {
-                keys.insert(key);
-            } else {
-                keys.remove(&key);
-            }
-        }
-    }
-    pub fn toggle_save(&self, m: &MetaDetails) -> Result<bool> {
-        if self.db.is_in_library(self.profile, &m.kind, &m.id).map_err(err)? {
-            self.db
-                .remove_library_item(self.profile, &m.kind, &m.id)
-                .map_err(err)?;
-            self.set_poster_membership(&m.kind, &m.id, false);
-            Ok(false)
-        } else {
-            self.db
-                .upsert_library_item(self.profile, &LibraryItem::from_details(m, now()))
-                .map_err(err)?;
-            self.set_poster_membership(&m.kind, &m.id, true);
-            Ok(true)
-        }
-    }
     pub fn progress(&self) -> Result<WatchProgressState> {
         self.db
             .watch_progress_payload(self.profile)
@@ -535,7 +654,8 @@ impl Data {
             .map_err(err)
     }
     pub fn resume(&self, s: &WatchProgressPlaybackSession) -> Result<StreamResumeState> {
-        let p = self.progress()?.progress_for_video(
+        let p = nuvio_trackers::identity::resolve_progress_for_video(
+            &self.shown_progress()?,
             &s.video_id,
             Some(&s.parent_meta_id),
             s.season_number,
@@ -543,23 +663,39 @@ impl Data {
         );
         Ok(resolve_stream_resume_state(p.as_ref(), None, None, false))
     }
-    pub fn record(&self, s: &WatchProgressPlaybackSession, p: &PlayerPlaybackSnapshot) -> Result<()> {
+    /// Where this is taken up again: a media server may know a later place than this profile.
+    pub(crate) async fn resume_with_server(
+        &self,
+        s: &WatchProgressPlaybackSession,
+        row: &StreamItem,
+    ) -> Result<StreamResumeState> {
+        let mut resume = self.resume(s)?;
+        if media_servers::Access::recognizes(row) {
+            let saved = nuvio_trackers::identity::resolve_progress_for_video(
+                &self.shown_progress()?,
+                &s.video_id,
+                Some(&s.parent_meta_id),
+                s.season_number,
+                s.episode_number,
+            );
+            let saved = saved.map(|entry| entry.last_updated_epoch_ms);
+            let newer = self.newer_server_position(row, &s.parent_meta_id, &s.video_id, saved);
+            if let Some(position) = newer.await {
+                (resume.position_ms, resume.progress_fraction) = (Some(position), None);
+            }
+        }
+        Ok(resume)
+    }
+    /// Keeps where a playback is, in the profile and in the service that has its progress
+    /// (`record_playback`).
+    pub(crate) fn record(&self, s: &WatchProgressPlaybackSession, look: &tracking::Look) -> Result<()> {
         if s.profile_id != self.profile {
             return Err("Profile changed.".into());
         }
-        let Some(row) = s.entry_at(p.position_ms, p.duration_ms, p.ended, now()) else {
-            return Ok(());
-        };
-        self.db
-            .update_watch_progress(self.profile, |prev| {
-                let mut state = WatchProgressState::decode(prev);
-                let before = state.encode();
-                let row = state.resolve_identity(row.clone());
-                state.apply_playback(row, false);
-                let after = state.encode();
-                ((before != after).then_some(after), ())
-            })
-            .map_err(err)
+        self.db.watch_progress_payload(self.profile).map_err(err)?;
+        self.tracking()
+            .record_playback(s, &look.playback, true, look.content_end);
+        Ok(())
     }
     pub fn recent_enabled(&self) -> Result<bool> {
         let key = nuvio_storage::profile_setting_key("recent_searches_enabled", self.profile);
@@ -568,13 +704,6 @@ impl Data {
             .get_setting(&key)
             .map_err(err)?
             .is_some_and(|s| s.trim().eq_ignore_ascii_case("false")))
-    }
-    pub fn set_recent(&self, enabled: bool) -> Result<bool> {
-        let key = nuvio_storage::profile_setting_key("recent_searches_enabled", self.profile);
-        self.db
-            .set_setting(&key, if enabled { "true" } else { "false" })
-            .map_err(err)?;
-        Ok(enabled)
     }
     pub fn search_history(&self) -> Result<Vec<String>> {
         if !self.recent_enabled()? {

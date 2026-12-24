@@ -66,14 +66,24 @@ impl Locale {
         Ok(next)
     }
     fn text(&self, key: &str) -> Option<&'static str> {
-        lookup(self.effective, key)
-            .or_else(|| match self.effective {
-                "pt-BR" => lookup("pt", key),
-                "zh-Hant" => lookup("zh", key),
-                _ => None,
-            })
-            .or_else(|| lookup("en", key))
+        text_in(self.effective, key)
     }
+}
+fn text_in(code: &str, key: &str) -> Option<&'static str> {
+    lookup(code, key)
+        .or_else(|| match code {
+            "pt-BR" => lookup("pt", key),
+            "zh-Hant" => lookup("zh", key),
+            _ => None,
+        })
+        .or_else(|| lookup("en", key))
+}
+/// The language of the interface, for what is written away from it.
+static SPOKEN: std::sync::RwLock<&str> = std::sync::RwLock::new("en");
+/// A release resource without the interface at hand.
+pub(crate) fn spoken(key: &str) -> Option<&'static str> {
+    let code = *SPOKEN.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+    text_in(code, key)
 }
 /// The shipped AppLanguage direction set. Device mode uses the already resolved
 /// supported locale; unsupported device languages retain the English LTR fallback.
@@ -84,6 +94,11 @@ fn is_rtl_language(code: &str) -> bool {
 pub(crate) fn is_rtl(cx: &App) -> bool {
     cx.try_global::<Locale>()
         .is_some_and(|locale| is_rtl_language(locale.effective))
+}
+
+/// The language the interface is shown in.
+pub(crate) fn code(cx: &App) -> &'static str {
+    cx.try_global::<Locale>().map_or("en", |locale| locale.effective)
 }
 
 pub(crate) fn tr(cx: &App, key: &str, fallback: &'static str) -> &'static str {
@@ -99,6 +114,10 @@ pub(crate) fn resource(cx: &App, key: &str, fallback: &'static str) -> &'static 
         .unwrap_or(fallback)
 }
 pub(crate) fn initialize(cx: &mut App) {
+    cx.observe_global::<Locale>(|cx| {
+        *SPOKEN.write().unwrap_or_else(std::sync::PoisonError::into_inner) = code(cx);
+    })
+    .detach();
     let loading = cx.background_spawn(async {
         crate::services::app_data_root().ok().map(|r| {
             Locale::load(
@@ -141,6 +160,46 @@ mod tests {
         ));
         base.save("device").unwrap();
         assert!(!is_rtl_language(Locale::load(path, "fa-IR".into()).effective));
+    }
+
+    /// A text that is missing from `locales.keys` would stay in English in every language.
+    #[test]
+    fn every_text_the_app_names_is_shipped() {
+        fn sources(dir: &std::path::Path, found: &mut String) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, found);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    found.push_str(&std::fs::read_to_string(path).unwrap());
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let english = root.join("../../assets/i18n/en.json");
+        let english: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(english).unwrap()).unwrap();
+        let mut source = String::new();
+        sources(&root.join("src"), &mut source);
+        // What the shared code says names its texts as well (`nuvio_core::ui_text`).
+        let mut shared = Vec::new();
+        for entry in std::fs::read_dir(root.join("../../crates")).unwrap() {
+            let mut code = String::new();
+            sources(&entry.unwrap().path().join("src"), &mut code);
+            shared.push(code);
+        }
+        for name in ["usenet_platform.rs", "servers.rs", "party.rs"] {
+            let file = root.join("shared/src").join(name);
+            shared.push(std::fs::read_to_string(file).unwrap());
+        }
+        source.extend(shared);
+        let missing: std::collections::BTreeSet<_> = source
+            .split('"')
+            .filter(|word| word.contains('_'))
+            .filter(|word| english.contains_key(word.split('.').next().unwrap_or_default()))
+            .filter(|word| lookup("en", word).is_none())
+            .collect();
+        assert!(missing.is_empty(), "{missing:?}");
     }
 
     #[test]

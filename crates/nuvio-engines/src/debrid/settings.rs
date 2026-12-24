@@ -15,8 +15,41 @@ pub const DEBRID_PREPARE_INSTANT_PLAYBACK_MAX_LIMIT: i32 = 5;
 
 /// `DebridStreamFormatterDefaults`.
 pub mod formatter_defaults {
-    pub const NAME_TEMPLATE: &str = "{stream.resolution::exists[\"{stream.resolution} \"||\"\"]}{service.shortName::exists[\"{service.shortName}\"||\"Cloud\"]} Instant";
+    /// The default name. "Instant" comes from a debrid service's cache, so built-in Usenet and media
+    /// server results (`stream.type` usenet or server) show their service alone; any other result
+    /// shows exactly what [`PREVIOUS_NAME_TEMPLATE`] did.
+    pub const NAME_TEMPLATE: &str = "{stream.resolution::exists[\"{stream.resolution} \"||\"\"]}{service.shortName::exists[\"{service.shortName}\"||\"Cloud\"]}{stream.type::=usenet::or::stream.type::=server[\"\"||\" Instant\"]}";
+    /// The default name before it told built-in Usenet and media server results apart; read as
+    /// [`NAME_TEMPLATE`].
+    pub const PREVIOUS_NAME_TEMPLATE: &str = "{stream.resolution::exists[\"{stream.resolution} \"||\"\"]}{service.shortName::exists[\"{service.shortName}\"||\"Cloud\"]} Instant";
     pub const DESCRIPTION_TEMPLATE: &str = "";
+    /// A preset: the video on the name, then one line for each kind of detail. The arrow leads only
+    /// a name with something after it: one with nothing known renders blank and keeps its usual text.
+    pub const DETAILED_NAME_TEMPLATE: &str = concat!(
+        "{stream.resolution::=2160p::or::stream.resolution::=1440p::or::stream.resolution::=1080p::or::stream.resolution::=720p",
+        "::or::stream.quality::exists::or::stream.visualTags::exists::or::stream.tier::exists[\"▶ \"||\"\"]}",
+        "{stream.resolution::=2160p[\"4K\"||\"\"]}{stream.resolution::=1440p[\"QHD\"||\"\"]}",
+        "{stream.resolution::=1080p[\"FHD\"||\"\"]}{stream.resolution::=720p[\"HD\"||\"\"]}",
+        "{stream.quality::exists[\" {stream.quality}\"||\"\"]}{stream.visualTags::exists[\" {stream.visualTags::join(' ')}\"||\"\"]}",
+        "{stream.tier::exists[\" {stream.tier}\"||\"\"]}",
+    );
+    pub const DETAILED_DESCRIPTION_TEMPLATE: &str = concat!(
+        "{stream.title::exists[\"🎬 {stream.title}\"||\"\"]}{stream.year::exists[\" ({stream.year})\"||\"\"]}",
+        "{stream.seasonEpisode::exists[\" {stream.seasonEpisode::join(' ')}\"||\"\"]}{stream.edition::exists[\" · {stream.edition}\"||\"\"]}",
+        "\n",
+        "{stream.quality::exists[\"📀 {stream.quality}\"||\"\"]}{stream.encode::exists[\" · {stream.encode}\"||\"\"]}",
+        "{stream.network::exists[\" · 📺 {stream.network}\"||\"\"]}",
+        "\n",
+        "{stream.audioTags::exists[\"🔊 {stream.audioTags::join(' ')}\"||\"\"]}",
+        "{stream.audioChannels::exists[\" {stream.audioChannels::join(' ')}\"||\"\"]}",
+        "{stream.languageEmojis::exists[\" 🌐 {stream.languageEmojis::join(' ')}\"||\"\"]}",
+        "\n",
+        "{stream.size::>0[\"📦 {stream.size::bytes}\"||\"\"]}{stream.bitrate::exists[\" · {stream.bitrate}\"||\"\"]}",
+        "{stream.age::exists[\" · ⏳ {stream.age}\"||\"\"]}",
+        "\n",
+        "{service.shortName::exists[\"⚡ {service.shortName}\"||\"\"]}{stream.indexer::exists[\" · 🔎 {stream.indexer}\"||\"\"]}",
+        "{stream.releaseGroup::exists[\" · 🏷️ {stream.releaseGroup}\"||\"\"]}",
+    );
     pub const LEGACY_NAME_TEMPLATE: &str = "{stream.resolution::=2160p[\"4K \"||\"\"]}{stream.resolution::=1440p[\"QHD \"||\"\"]}{stream.resolution::=1080p[\"FHD \"||\"\"]}{stream.resolution::=720p[\"HD \"||\"\"]}{service.shortName::exists[\"{service.shortName} \"||\"Debrid \"]}{service.cached::istrue[\"Ready\"||\"Not Ready\"]}";
     pub const LEGACY_DESCRIPTION_TEMPLATE: &str = "{stream.title::exists[\"{stream.title::title} \"||\"\"]}{stream.year::exists[\"({stream.year})\"||\"\"]}\n{stream.quality::exists[\"{stream.quality} \"||\"\"]}{stream.visualTags::exists[\"{stream.visualTags::join(' | ')} \"||\"\"]}{stream.encode::exists[\"{stream.encode} \"||\"\"]}\n{stream.audioTags::exists[\"{stream.audioTags::join(' | ')}\"||\"\"]}{stream.audioTags::exists::and::stream.audioChannels::exists[\" | \"||\"\"]}{stream.audioChannels::exists[\"{stream.audioChannels::join(' | ')}\"||\"\"]}\n{stream.size::>0[\"{stream.size::bytes} \"||\"\"]}{stream.releaseGroup::exists[\"{stream.releaseGroup} \"||\"\"]}{stream.indexer::exists[\"{stream.indexer}\"||\"\"]}\n{service.cached::istrue[\"Ready\"||\"Not Ready\"]}{service.shortName::exists[\" ({service.shortName})\"||\"\"]}{stream.filename::exists[\"\n{stream.filename}\"||\"\"]}";
 }
@@ -960,6 +993,9 @@ pub struct DebridSettings {
     pub stream_preferences: DebridStreamPreferences,
     pub stream_name_template: String,
     pub stream_description_template: String,
+    /// On: media server results are shown with the stream templates too, instead of their usual
+    /// details.
+    pub format_server_results: bool,
 }
 
 impl Default for DebridSettings {
@@ -979,6 +1015,7 @@ impl Default for DebridSettings {
             stream_preferences: DebridStreamPreferences::default(),
             stream_name_template: formatter_defaults::NAME_TEMPLATE.into(),
             stream_description_template: formatter_defaults::DESCRIPTION_TEMPLATE.into(),
+            format_server_results: false,
         }
     }
 }
@@ -1098,6 +1135,7 @@ pub mod keys {
     pub const STREAM_PREFERENCES: &str = "debrid_stream_preferences";
     pub const STREAM_NAME_TEMPLATE: &str = "debrid_stream_name_template";
     pub const STREAM_DESCRIPTION_TEMPLATE: &str = "debrid_stream_description_template";
+    pub const FORMAT_SERVER_RESULTS: &str = "debrid_format_server_results";
     pub const PENDING_DEVICE_AUTHORIZATION_PREFIX: &str = "debrid_pending_device_authorization_";
 
     fn normalized_id(provider_id: &str) -> String {
@@ -1182,6 +1220,8 @@ fn normalize_stream_template(value: &str, kind: TemplateKind) -> String {
         || (kind == TemplateKind::Description && trimmed == formatter_defaults::LEGACY_DESCRIPTION_TEMPLATE)
     {
         String::new()
+    } else if kind == TemplateKind::Name && trimmed == formatter_defaults::PREVIOUS_NAME_TEMPLATE {
+        formatter_defaults::NAME_TEMPLATE.into()
     } else {
         value.to_string()
     }
@@ -1272,6 +1312,7 @@ impl<'a> DebridSettingsRepository<'a> {
                 .unwrap_or_else(|| formatter_defaults::DESCRIPTION_TEMPLATE.into()),
             TemplateKind::Description,
         );
+        s.format_server_results = load_bool(store, keys::FORMAT_SERVER_RESULTS).unwrap_or(false);
         repository
     }
 
@@ -1440,6 +1481,15 @@ impl<'a> DebridSettingsRepository<'a> {
     }
 
     /// `setStreamTemplates` (always saves both).
+    pub fn set_format_server_results(&mut self, value: bool) -> bool {
+        if self.settings.format_server_results == value {
+            return false;
+        }
+        self.settings.format_server_results = value;
+        save_bool(self.store, keys::FORMAT_SERVER_RESULTS, value);
+        true
+    }
+
     pub fn set_stream_templates(&mut self, name_template: &str, description_template: &str) {
         self.settings.stream_name_template = normalize_stream_template(name_template, TemplateKind::Name);
         self.settings.stream_description_template =
@@ -1628,6 +1678,82 @@ mod tests {
             vec!["a"]
         );
         assert!(!repository.set_stream_preferences(&prefs));
+    }
+
+    #[test]
+    fn the_previous_default_name_is_read_as_the_current_one() {
+        let store = MemoryStore::default();
+        store.set(
+            keys::STREAM_NAME_TEMPLATE,
+            formatter_defaults::PREVIOUS_NAME_TEMPLATE,
+        );
+        let repository = DebridSettingsRepository::load(&store);
+        assert_eq!(
+            repository.settings().stream_name_template,
+            formatter_defaults::NAME_TEMPLATE
+        );
+    }
+
+    #[test]
+    fn the_default_name_shows_any_other_result_exactly_as_before() {
+        use crate::debrid::presentation::render_templates;
+        use crate::debrid::template::{TemplateValue, TemplateValues};
+
+        let defaults = DebridSettings::default();
+        let previous = DebridSettings {
+            stream_name_template: formatter_defaults::PREVIOUS_NAME_TEMPLATE.into(),
+            ..DebridSettings::default()
+        };
+        let text = |value: Option<&str>| TemplateValue::from(value.map(str::to_owned));
+        let values = |kind: Option<&str>, service: Option<&str>, resolution: Option<&str>| {
+            TemplateValues::from([
+                ("stream.resolution", text(resolution)),
+                ("stream.type", text(kind)),
+                ("service.shortName", text(service)),
+            ])
+        };
+        for case in [
+            values(Some("debrid"), Some("TB"), Some("1080p")),
+            values(Some("debrid"), None, Some("1080p")),
+            values(Some("p2p"), None, None),
+            values(Some(""), Some("PM"), Some("1080p")),
+            values(None, Some("AD"), Some("1080p")),
+        ] {
+            assert_eq!(
+                render_templates(&defaults, &case),
+                render_templates(&previous, &case),
+                "{case:?}"
+            );
+        }
+        let name = |case: TemplateValues| render_templates(&defaults, &case).0;
+        assert_eq!(
+            name(values(Some("debrid"), Some("TB"), Some("1080p"))),
+            "1080p TB Instant"
+        );
+        assert_eq!(
+            name(values(Some("usenet"), Some("Usenet"), Some("1080p"))),
+            "1080p Usenet"
+        );
+        assert_eq!(
+            name(values(Some("server"), Some("Plex"), Some("1080p"))),
+            "1080p Plex"
+        );
+        assert_eq!(name(values(Some("usenet"), Some("Usenet"), None)), "Usenet");
+    }
+
+    #[test]
+    fn media_server_formatting_is_off_until_switched_on() {
+        let store = MemoryStore::default();
+        let mut repository = DebridSettingsRepository::load(&store);
+        assert!(!repository.settings().format_server_results);
+        assert!(!repository.set_format_server_results(false));
+        assert!(repository.set_format_server_results(true));
+        assert_eq!(store.get(keys::FORMAT_SERVER_RESULTS).as_deref(), Some("true"));
+        assert!(
+            DebridSettingsRepository::load(&store)
+                .settings()
+                .format_server_results
+        );
     }
 
     #[test]

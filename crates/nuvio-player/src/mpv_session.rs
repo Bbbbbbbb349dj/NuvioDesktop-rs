@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use nuvio_core::media_source::is_allowed_player_source_in;
 use nuvio_core::player::events;
 use nuvio_core::{
-    DecoderPriority, MpvTrack, PlayerError, PlayerEvent, PlayerInitConfig, PlayerPlaybackSnapshot,
-    ResizeMode, SubtitleAppearance, SubtitleStyle,
+    DecoderPriority, MpvTrack, PLAYBACK_END_TOLERANCE_MS, PlayerError, PlayerEvent, PlayerInitConfig,
+    PlayerPlaybackSnapshot, ResizeMode, SubtitleAppearance, SubtitleStyle, reached_position_ms,
 };
 
 use crate::mpv_ffi::{
@@ -227,6 +227,24 @@ fn loadfile_args_for_version(
     args
 }
 
+/// The same with sound from another address (`NativeMpvSurfacePlayer.loadCommand`). Its length in
+/// bytes comes before it, so that nothing in it is taken for the next option.
+fn with_sound(mut args: Vec<String>, audio_url: &str, has_index: bool) -> Vec<String> {
+    let sound = format!("audio-files-append=%{}%{audio_url}", audio_url.len());
+    if args.len() > 2 {
+        let options = args.last_mut().expect("the options come last");
+        options.push(',');
+        options.push_str(&sound);
+        return args;
+    }
+    args.push("replace".into());
+    if has_index {
+        args.push("-1".into());
+    }
+    args.push(sound);
+    args
+}
+
 // Ubuntu 24.04 still ships mpv 0.37. The playlist insertion index moved the per-file
 // options argument one place to the right in 0.38, independently of the libmpv ABI.
 #[cfg(target_os = "linux")]
@@ -251,19 +269,24 @@ fn load_file(
     source: &str,
     start: Option<f64>,
     start_fraction: Option<f32>,
+    audio_url: Option<&str>,
 ) -> Result<(), PlayerError> {
     #[cfg(target_os = "linux")]
     let has_index = {
-        let resumes = start.is_some_and(|value| value > 0.0)
-            || start_fraction.is_some_and(|fraction| fraction > 0.0 && fraction < 1.0);
-        !resumes
+        let options = start.is_some_and(|value| value > 0.0)
+            || start_fraction.is_some_and(|fraction| fraction > 0.0 && fraction < 1.0)
+            || audio_url.is_some();
+        !options
             || handle
                 .get_string("mpv-version")
                 .is_none_or(|s| loadfile_has_index(&s))
     };
     #[cfg(not(target_os = "linux"))]
     let has_index = true;
-    let args = loadfile_args_for_version(source, start, start_fraction, has_index);
+    let mut args = loadfile_args_for_version(source, start, start_fraction, has_index);
+    if let Some(audio_url) = audio_url {
+        args = with_sound(args, audio_url, has_index);
+    }
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     handle.check("mpv loadfile", handle.command(&arg_refs))
 }
@@ -325,6 +348,70 @@ pub fn compute_is_loading(
 ) -> bool {
     let file_ready = duration > 0.0 || track_count > 0;
     !file_ready || (core_idle && !paused && !ended) || paused_for_cache
+}
+
+/// How long a seek may take to reach mpv's playback loop: until then mpv can still show the old
+/// position.
+const SEEK_SETTLE: Duration = Duration::from_secs(1);
+
+/// How near the duration mpv's position is the end itself.
+const VERY_END_MS: i64 = 500;
+
+/// Where a file has played, to tell its real end from a read that failed for good (REV-05). mpv
+/// reports the end of the file for both, and after a seek that never landed it gives the duration as
+/// the position.
+#[derive(Debug, Default)]
+struct PlayedPosition {
+    has_played: bool,
+    /// The last position played, or the start of a file that has not played yet.
+    position_ms: i64,
+    /// The last seek, until it shows a frame.
+    seek: Option<(i64, Instant)>,
+}
+
+impl PlayedPosition {
+    fn starting_at(position_ms: i64) -> Self {
+        Self {
+            position_ms,
+            ..Self::default()
+        }
+    }
+
+    fn seek_to(&mut self, target_ms: i64, now: Instant) {
+        self.seek = Some((target_ms, now));
+        if !self.has_played {
+            // It only moves the start.
+            self.position_ms = target_ms;
+        }
+    }
+
+    /// A frame is on screen at `position_ms`. Right after a seek that can still be the old place.
+    fn showing_at(&mut self, position_ms: i64, now: Instant) {
+        if let Some((target, at)) = self.seek {
+            let is_old_place = (position_ms - self.position_ms).abs() < (position_ms - target).abs();
+            if is_old_place && now.duration_since(at) < SEEK_SETTLE {
+                return;
+            }
+        }
+        self.seek = None;
+        self.position_ms = position_ms;
+    }
+
+    /// Where the playback has got to while the last seek has shown nothing.
+    fn unlanded_seek_from_ms(&self) -> Option<i64> {
+        self.seek.map(|(target, _)| target.min(self.position_ms))
+    }
+
+    /// The position of a file that reports its end: the reported one only near the real end.
+    fn end_position_ms(&self, reported_ms: i64, duration_ms: i64) -> i64 {
+        let target = self.seek.map(|(target, _)| target);
+        let reached = reached_position_ms(self.position_ms, target, duration_ms);
+        if duration_ms - reached <= PLAYBACK_END_TOLERANCE_MS {
+            reported_ms
+        } else {
+            reached
+        }
+    }
 }
 
 /// ASS/SSA override decision (`syncSubtitleTrackOverrideLocked`).
@@ -427,6 +514,58 @@ impl SoftwareRenderer {
     }
 }
 
+/// Thread-bound libmpv OpenGL surface, for a host that draws into textures of its own. Draw and drop
+/// it with the same context current.
+#[cfg(target_os = "linux")]
+pub struct OpenGlRenderer {
+    context: crate::mpv_ffi::render::Context,
+    // libmpv keeps the pointer it was given.
+    _device: Box<crate::mpv_ffi::DrmParams>,
+}
+
+/// How libmpv finds an OpenGL function by its name.
+#[cfg(target_os = "linux")]
+pub type OpenGlResolver =
+    unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char) -> *mut std::ffi::c_void;
+
+#[cfg(target_os = "linux")]
+impl OpenGlRenderer {
+    /// Attach to a prepared session. `render_node` is the graphics card that the context is on, for
+    /// hardware decoding.
+    ///
+    /// # Safety
+    ///
+    /// An OpenGL context is current on this thread for every call, the drop included. `resolve` gives
+    /// its functions, and `render_node` stays open for as long as the renderer.
+    pub unsafe fn attach(
+        session: &MpvSession,
+        wake: tokio::sync::mpsc::Sender<()>,
+        resolve: OpenGlResolver,
+        render_node: std::os::fd::BorrowedFd<'_>,
+    ) -> Result<Self, PlayerError> {
+        use crate::mpv_ffi::{DrmParams, RenderDisplay, render::Context};
+        use std::os::fd::AsRawFd;
+        let mut device = Box::new(DrmParams::render_node(render_node.as_raw_fd()));
+        let pointer = std::ptr::NonNull::from(&mut *device).cast();
+        let display = Some((RenderDisplay::Drm, pointer));
+        let context = Context::opengl(session.render_handle()?, wake, resolve, display)?;
+        Ok(Self {
+            context,
+            _device: device,
+        })
+    }
+
+    /// Acknowledge a redraw without drawing.
+    pub fn skip(&self) -> Result<(), PlayerError> {
+        self.context.skip()
+    }
+
+    /// Draw into a framebuffer whose first row is the picture's.
+    pub fn draw(&self, framebuffer: i32, size: [i32; 2], internal_format: i32) -> Result<(), PlayerError> {
+        self.context.draw_gl_as(framebuffer, size, internal_format, false)
+    }
+}
+
 /// One libmpv playback session.
 pub struct MpvSession {
     // The Linux render context must keep its mpv_handle alive even if the host times out
@@ -438,14 +577,74 @@ pub struct MpvSession {
     applied_video_filter: Mutex<String>,
     subtitle: Mutex<SubtitleState>,
     audio_error_seen: AtomicBool,
+    played: Mutex<PlayedPosition>,
+    tracks: Mutex<TrackList>,
     /// `PlayerInitConfig::trusted_unc_roots` (fix review RSEC-01).
     trusted_unc_roots: Vec<String>,
+}
+
+/// What `track-list` said last, and the tracks in it.
+#[derive(Default)]
+struct TrackList {
+    said: String,
+    audio: Vec<MpvTrack>,
+    subtitles: Vec<MpvTrack>,
+}
+
+/// A track as mpv lists it. It leaves out what it does not know.
+#[derive(Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+struct ListedTrack {
+    #[serde(rename = "type")]
+    kind: String,
+    id: i64,
+    title: String,
+    lang: String,
+    codec: String,
+    decoder_desc: String,
+    demux_channels: String,
+    demux_channel_count: i64,
+    selected: bool,
+    forced: bool,
+    external: bool,
+}
+
+/// The tracks of one kind, in their order.
+fn labelled(kind: &str, listed: &[ListedTrack]) -> Vec<MpvTrack> {
+    let mine = listed.iter().filter(|track| track.kind == kind);
+    let track = |(index, track): (i32, &ListedTrack)| {
+        let (language, codec) = (track.lang.trim(), track.codec.trim());
+        MpvTrack {
+            index,
+            id: track.id.to_string(),
+            label: format_track_title(
+                kind,
+                index,
+                track.title.trim(),
+                language,
+                codec,
+                track.decoder_desc.trim(),
+                track.demux_channels.trim(),
+                track.demux_channel_count,
+            ),
+            language: language.to_owned(),
+            codec: codec.to_owned(),
+            selected: track.selected,
+            forced: track.forced,
+            external: track.external,
+        }
+    };
+    (0..).zip(mine).map(track).collect()
 }
 
 impl std::fmt::Debug for MpvSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MpvSession").finish_non_exhaustive()
     }
+}
+
+fn seconds_to_ms(seconds: f64) -> i64 {
+    (seconds * 1000.0).round() as i64
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -474,6 +673,17 @@ impl MpvSession {
         profile: &MpvOptionsProfile,
     ) -> Result<Self, PlayerError> {
         Self::prepare(api, None, cfg, profile, true)
+    }
+
+    /// Create an idle player that draws into a window of the host's (`wid`), for a host that has
+    /// more to set before `start_prepared`.
+    pub fn prepare_window(
+        api: &'static MpvApi,
+        wid: i64,
+        cfg: &PlayerInitConfig,
+        profile: &MpvOptionsProfile,
+    ) -> Result<Self, PlayerError> {
+        Self::prepare(api, Some(wid), cfg, profile, false)
     }
 
     fn prepare(
@@ -531,6 +741,10 @@ impl MpvSession {
             ),
             subtitle: Mutex::new(SubtitleState::default()),
             audio_error_seen: AtomicBool::new(false),
+            played: Mutex::new(PlayedPosition::starting_at(seconds_to_ms(
+                cfg.start_seconds().unwrap_or(0.0),
+            ))),
+            tracks: Mutex::default(),
             trusted_unc_roots: cfg.trusted_unc_roots.clone(),
         })
     }
@@ -549,7 +763,15 @@ impl MpvSession {
                         message: handle.api().error_text(MPV_ERROR_LOADING_FAILED),
                     });
                 }
-                load_file(handle, &cfg.source_url, cfg.start_seconds(), cfg.start_fraction())?;
+                let trusted = |url: &&str| is_allowed_player_source_in(url, &self.trusted_unc_roots);
+                let sound = cfg.audio_url.as_deref().filter(trusted);
+                load_file(
+                    handle,
+                    &cfg.source_url,
+                    cfg.start_seconds(),
+                    cfg.start_fraction(),
+                    sound,
+                )?;
             }
             let _ = handle.set_property_flag("pause", !cfg.play_when_ready);
             Ok(())
@@ -732,7 +954,7 @@ impl MpvSession {
     }
 
     /// Async mpv command (macOS speed-change audio flush, player_bridge.mm:2243).
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn command_async(&self, args: &[&str]) {
         self.with(|handle| {
             let _ = handle.command_async(0, args);
@@ -754,11 +976,24 @@ impl MpvSession {
     }
 
     pub fn seek_to_ms(&self, position_ms: i64) {
+        let position_ms = position_ms.max(0);
+        lock(&self.played).seek_to(position_ms, Instant::now());
         let seconds = format!("{:.6}", position_ms as f64 / 1000.0);
         self.command(&["seek", &seconds, "absolute+exact"]);
     }
 
     pub fn seek_by_ms(&self, offset_ms: i64) {
+        if self.is_ended() {
+            // mpv would step from the position it claims, which can be the end of a file it lost.
+            return self.seek_to_ms(self.playback_position().0 + offset_ms);
+        }
+        let position_ms = self.position_ms();
+        {
+            // Steps in quick succession add up, in mpv as here.
+            let mut played = lock(&self.played);
+            let from_ms = played.seek.map_or(position_ms, |(target, _)| target);
+            played.seek_to((from_ms + offset_ms).max(0), Instant::now());
+        }
         let seconds = format!("{:.6}", offset_ms as f64 / 1000.0);
         self.command(&["seek", &seconds, "relative+exact"]);
     }
@@ -815,11 +1050,40 @@ impl MpvSession {
     }
 
     pub fn duration_ms(&self) -> i64 {
-        (self.f64_or("duration", 0.0) * 1000.0).round() as i64
+        seconds_to_ms(self.f64_or("duration", 0.0))
     }
 
+    /// mpv's own position.
     pub fn position_ms(&self) -> i64 {
-        (self.f64_or("time-pos", 0.0) * 1000.0).round() as i64
+        seconds_to_ms(self.f64_or("time-pos", 0.0))
+    }
+
+    /// Records where the file plays, and gives its position and whether it ended. At an end that is
+    /// where the playback got to. Both come from one reading: mpv's position of an ended file must
+    /// never pass for a played one.
+    fn playback_position(&self) -> (i64, bool) {
+        let position_ms = self.position_ms();
+        // In this order: a seek is over when it shows a frame or finds none, and then the file ended. An
+        // end that came after the position was read has not moved it yet.
+        let is_seeking = self.flag_or("seeking", true);
+        let is_ended = self.is_ended();
+        let mut played = lock(&self.played);
+        if is_ended {
+            return (played.end_position_ms(position_ms, self.duration_ms()), true);
+        }
+        if !is_seeking {
+            played.showing_at(position_ms, Instant::now());
+        }
+        if !self.flag_or("core-idle", true) {
+            played.has_played = true;
+            return (position_ms, false);
+        }
+        // mpv can be at the end of a file it lost before it says that the file ended.
+        let duration_ms = self.duration_ms();
+        if duration_ms > 0 && duration_ms - position_ms <= VERY_END_MS {
+            return (played.end_position_ms(position_ms, duration_ms), false);
+        }
+        (position_ms, false)
     }
 
     pub fn buffered_position_ms(&self) -> i64 {
@@ -846,61 +1110,73 @@ impl MpvSession {
 
     /// Tracks of `kind` (`"audio"` or `"sub"`), labelled like the native bridge.
     pub fn tracks(&self, kind: &str) -> Vec<MpvTrack> {
-        let count = self.i64_or("track-list/count", 0);
-        let mut tracks = Vec::new();
-        let mut logical = 0i32;
-        for index in 0..count.max(0) {
-            let prefix = format!("track-list/{index}");
-            if self.string_or(&format!("{prefix}/type"), "") != kind {
-                continue;
-            }
-            let field = |name: &str| self.string_or(&format!("{prefix}/{name}"), "").trim().to_string();
-            let id = self.i64_or(&format!("{prefix}/id"), i64::from(logical) + 1);
-            let title = field("title");
-            let language = field("lang");
-            let codec = field("codec");
-            let decoder = field("decoder-desc");
-            let channels = field("demux-channels");
-            let channel_count = self.i64_or(&format!("{prefix}/demux-channel-count"), 0);
-            tracks.push(MpvTrack {
-                index: logical,
-                id: id.to_string(),
-                label: format_track_title(
-                    kind,
-                    logical,
-                    &title,
-                    &language,
-                    &codec,
-                    &decoder,
-                    &channels,
-                    channel_count,
-                ),
-                language,
-                codec,
-                selected: self.flag_or(&format!("{prefix}/selected"), false),
-                forced: self.flag_or(&format!("{prefix}/forced"), false),
-                external: self.flag_or(&format!("{prefix}/external"), false),
-            });
-            logical += 1;
+        let (audio, subtitles) = self.all_tracks();
+        if kind == "audio" { audio } else { subtitles }
+    }
+
+    /// The audio and the subtitle tracks. Hosts ask four times a second, and each property waits for
+    /// the player: the whole list is one of them, and is only taken apart when it says something new.
+    fn all_tracks(&self) -> (Vec<MpvTrack>, Vec<MpvTrack>) {
+        let said = self.string_or("track-list", "");
+        let mut known = lock(&self.tracks);
+        if known.said != said {
+            let listed = serde_json::from_str(&said).unwrap_or_else(|_| self.listed_tracks());
+            *known = TrackList {
+                audio: labelled("audio", &listed),
+                subtitles: labelled("sub", &listed),
+                said,
+            };
         }
-        tracks
+        (known.audio.clone(), known.subtitles.clone())
+    }
+
+    /// The list one property at a time, for when it cannot be read as a whole.
+    fn listed_tracks(&self) -> Vec<ListedTrack> {
+        let count = self.i64_or("track-list/count", 0);
+        let track = |index: i64| {
+            let text = |name: &str| self.string_or(&format!("track-list/{index}/{name}"), "");
+            let number = |name: &str| self.i64_or(&format!("track-list/{index}/{name}"), 0);
+            let flag = |name: &str| self.flag_or(&format!("track-list/{index}/{name}"), false);
+            ListedTrack {
+                kind: text("type"),
+                id: number("id"),
+                title: text("title"),
+                lang: text("lang"),
+                codec: text("codec"),
+                decoder_desc: text("decoder-desc"),
+                demux_channels: text("demux-channels"),
+                demux_channel_count: number("demux-channel-count"),
+                selected: flag("selected"),
+                forced: flag("forced"),
+                external: flag("external"),
+            }
+        };
+        (0..count.max(0)).map(track).collect()
     }
 
     pub fn snapshot(&self) -> PlayerPlaybackSnapshot {
         if !self.is_alive() {
             return PlayerPlaybackSnapshot::default();
         }
+        let (position_ms, ended) = self.playback_position();
+        let (has_played, unlanded_seek_from_ms) = {
+            let played = lock(&self.played);
+            (played.has_played, played.unlanded_seek_from_ms())
+        };
+        let (audio_tracks, subtitle_tracks) = self.all_tracks();
         PlayerPlaybackSnapshot {
             duration_ms: self.duration_ms(),
-            position_ms: self.position_ms(),
+            position_ms,
+            has_played,
+            unlanded_seek_from_ms: unlanded_seek_from_ms.filter(|_| !ended),
             buffered_position_ms: self.buffered_position_ms(),
             volume_level: self.volume(),
             paused: self.is_paused(),
             loading: self.is_loading(),
-            ended: self.is_ended(),
+            ended,
             speed: self.speed() as f32,
-            audio_tracks: self.tracks("audio"),
-            subtitle_tracks: self.tracks("sub"),
+            audio_tracks,
+            subtitle_tracks,
         }
     }
 
@@ -931,6 +1207,14 @@ impl MpvSession {
         });
     }
 
+    /// What the next [`Self::load_source`] sends with its requests.
+    pub fn set_headers(&self, lines: &[String]) {
+        let lines = escape_header_lines(lines);
+        self.with(|handle| {
+            let _ = handle.set_property_string("http-header-fields", &lines);
+        });
+    }
+
     /// `loadfile` for a player that opened without a source, at `start_ms` or else at
     /// `start_fraction` of the duration.
     pub fn load_source(&self, url: &str, start_ms: i64, start_fraction: Option<f32>) {
@@ -938,8 +1222,9 @@ impl MpvSession {
             log::warn!("mpv source refused: not http(s) or a local path");
             return;
         }
+        *lock(&self.played) = PlayedPosition::starting_at(start_ms.max(0));
         let start = (start_ms > 0).then(|| start_ms as f64 / 1000.0);
-        if let Some(Err(error)) = self.with(|handle| load_file(handle, url, start, start_fraction)) {
+        if let Some(Err(error)) = self.with(|handle| load_file(handle, url, start, start_fraction, None)) {
             log::warn!("{error}");
         }
     }
@@ -1119,6 +1404,44 @@ mod tests {
             source_url: "https://example.invalid/movie.mkv".into(),
             ..PlayerInitConfig::default()
         }
+    }
+
+    #[test]
+    fn sound_from_another_address_is_an_option_of_the_file() {
+        let sound = "https://a.invalid/s?x=1,2;3";
+        let option = "audio-files-append=%27%https://a.invalid/s?x=1,2;3";
+        let load = |start, has_index| {
+            let args = loadfile_args_for_version("v.mp4", start, None, has_index);
+            with_sound(args, sound, has_index)
+        };
+        assert_eq!(load(None, true), ["loadfile", "v.mp4", "replace", "-1", option]);
+        assert_eq!(load(None, false), ["loadfile", "v.mp4", "replace", option]);
+        let both = format!("start=2.000,{option}");
+        assert_eq!(
+            load(Some(2.), true),
+            ["loadfile", "v.mp4", "replace", "-1", both.as_str()]
+        );
+    }
+
+    #[test]
+    fn a_track_list_is_read_as_a_whole() {
+        let listed: Vec<ListedTrack> = serde_json::from_str(
+            r#"[{"id":1,"type":"video","codec":"h264","demux-fps":30.000000,"metadata":{"DURATION":"1"}},
+                {"id":1,"type":"audio","title":" Commentary ","lang":"eng","codec":"ac3","selected":true,
+                 "decoder-desc":"ATSC A/52A (AC-3)","demux-channels":"5.1(side)","demux-channel-count":6},
+                {"id":1,"type":"sub","codec":"subrip","external":false},
+                {"id":2,"type":"sub","lang":"por","codec":"ass","forced":true,"external":true}]"#,
+        )
+        .unwrap();
+        let [audio] = &labelled("audio", &listed)[..] else {
+            panic!("one audio track");
+        };
+        assert_eq!((audio.index, audio.id.as_str(), audio.selected), (0, "1", true));
+        assert_eq!(audio.label, "Commentary (5.1(side), AC-3)");
+        let subtitles = labelled("sub", &listed);
+        assert_eq!(subtitles[0].label, "Subtitle 1");
+        assert_eq!((subtitles[1].index, subtitles[1].id.as_str()), (1, "2"));
+        assert!(subtitles[1].forced && subtitles[1].external && !subtitles[1].selected);
     }
 
     #[test]
@@ -1317,6 +1640,61 @@ mod tests {
             resize_mode_properties(ResizeMode::Stretch)[0],
             ("keepaspect", "no")
         );
+    }
+
+    /// REV-05: an end is judged by what was played, or by the seek that was to follow it.
+    #[test]
+    fn an_end_is_where_the_file_played_or_was_sent() {
+        const DURATION: i64 = 600_000;
+        let opened = Instant::now();
+        let at = |ms: u64| opened + Duration::from_millis(ms);
+        let mut played = PlayedPosition::starting_at(120_000);
+        assert_eq!(played.end_position_ms(DURATION, DURATION), 120_000);
+        played.showing_at(121_000, at(1_000));
+        played.has_played = true;
+        assert_eq!(played.end_position_ms(DURATION, DURATION), 121_000);
+
+        // Skipping ahead on a dead link reaches nothing, however far or often: only the last seconds
+        // may end before a position is read there.
+        for (step, target) in [300_000, 510_000, 570_000, 594_999].into_iter().enumerate() {
+            played.seek_to(target, at(2_000 + step as u64));
+            assert_eq!(played.end_position_ms(DURATION, DURATION), 121_000, "{target}");
+            assert_eq!(played.unlanded_seek_from_ms(), Some(121_000), "{target}");
+        }
+        played.seek_to(595_000, at(2_010));
+        assert_eq!(played.end_position_ms(DURATION, DURATION), DURATION);
+        // Before the end is reported, not even those.
+        assert_eq!(played.unlanded_seek_from_ms(), Some(121_000));
+        // Going back, the target is where it is, also when read just before the seek ran.
+        played.seek_to(60_000, at(2_020));
+        played.showing_at(121_100, at(2_050));
+        assert_eq!(played.end_position_ms(DURATION, DURATION), 60_000);
+
+        // A seek that lands is over at once, and the file plays on from there.
+        played.seek_to(300_000, at(2_100));
+        played.showing_at(121_200, at(2_150));
+        assert_eq!(played.unlanded_seek_from_ms(), Some(121_000));
+        played.showing_at(300_040, at(2_300));
+        assert_eq!(played.unlanded_seek_from_ms(), None);
+        assert_eq!(played.end_position_ms(DURATION, DURATION), 300_040);
+        // One that lands far from its target took a moment.
+        played.seek_to(500_000, at(3_000));
+        played.showing_at(310_000, at(4_500));
+        assert_eq!(played.end_position_ms(DURATION, DURATION), 310_000);
+
+        // The real end keeps the position mpv gives.
+        played.showing_at(599_000, at(300_000));
+        assert_eq!(played.end_position_ms(600_021, DURATION), 600_021);
+        // So does a seek onto the last seconds that ends at once.
+        played.seek_to(10_000, at(301_000));
+        played.seek_to(598_000, at(302_000));
+        assert_eq!(played.end_position_ms(600_021, DURATION), 600_021);
+
+        // Before it plays, a seek only moves the start.
+        let mut resumed = PlayedPosition::starting_at(540_000);
+        resumed.seek_to(570_000, at(0));
+        assert_eq!(resumed.end_position_ms(DURATION, DURATION), 570_000);
+        assert!(!resumed.has_played);
     }
 
     #[test]

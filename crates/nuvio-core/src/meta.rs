@@ -190,9 +190,11 @@ pub struct MetaVideo {
 pub const SPECIALS_SEASON_NUMBER: i32 = 0;
 
 impl MetaDetails {
-    /// Seasons present in `videos`, sorted, with specials (season 0) last as in the app.
+    /// Seasons present in `videos`, sorted, with specials (season 0) last as in the app. What has
+    /// neither a season nor a number, such as a trailer, is no episode
+    /// (`numberedEpisodesInViewingOrder`).
     pub fn seasons(&self) -> Vec<i32> {
-        let mut seasons: Vec<i32> = self.videos.iter().filter_map(|v| v.season).collect();
+        let mut seasons: Vec<i32> = self.videos.iter().filter_map(MetaVideo::shown_season).collect();
         seasons.sort_unstable();
         seasons.dedup();
         if let Some(position) = seasons.iter().position(|s| *s == SPECIALS_SEASON_NUMBER) {
@@ -203,9 +205,33 @@ impl MetaDetails {
     }
 
     pub fn episodes_of(&self, season: i32) -> Vec<&MetaVideo> {
-        let mut episodes: Vec<&MetaVideo> = self.videos.iter().filter(|v| v.season == Some(season)).collect();
-        episodes.sort_by_key(|v| v.episode.unwrap_or(i32::MAX));
+        let mut episodes: Vec<&MetaVideo> = self
+            .videos
+            .iter()
+            .filter(|v| v.shown_season() == Some(season))
+            .collect();
+        // `metaVideoSeasonEpisodeComparator`.
+        episodes.sort_by(|a, b| {
+            let key = |v: &MetaVideo| v.episode.unwrap_or(i32::MAX);
+            key(a)
+                .cmp(&key(b))
+                .then_with(|| {
+                    a.released
+                        .as_deref()
+                        .unwrap_or("")
+                        .cmp(b.released.as_deref().unwrap_or(""))
+                })
+                .then_with(|| a.title.cmp(&b.title))
+        });
         episodes
+    }
+}
+
+impl MetaVideo {
+    /// The season an episode is listed under (`normalizeSeasonNumber`).
+    pub fn shown_season(&self) -> Option<i32> {
+        (self.season.is_some() || self.episode.is_some())
+            .then(|| self.season.unwrap_or_default().max(SPECIALS_SEASON_NUMBER))
     }
 }
 

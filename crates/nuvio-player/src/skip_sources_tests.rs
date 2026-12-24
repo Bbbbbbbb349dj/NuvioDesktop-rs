@@ -292,6 +292,56 @@ fn unknown_titles_few_chapters_and_out_of_range_durations_produce_nothing() {
     assert!(find(&long, "intro").is_none());
 }
 
+// PR #3104 cases of `ChapterSkipIntervalsTest`.
+#[test]
+fn numbered_openings_and_endings_with_song_titles_match() {
+    let intervals = chapter_skip_intervals(
+        &chapters(&[
+            (0, "Opening 4 - \"Bon Voyage!\" por Bon-Bon Blanco"),
+            (111_000, "Parte A"),
+            (619_000, "Parte B"),
+            (1_315_000, "Ending 13 - \"Dream ship\" por Aiko Ikuta"),
+            (1_386_000, "Adelanto"),
+        ]),
+        DURATION_MS,
+    );
+    assert_eq!(find(&intervals, "intro").unwrap().start_time, 0.0);
+    assert_eq!(find(&intervals, "outro").unwrap().start_time, 1_315.0);
+    let colon = chapter_skip_intervals(
+        &chapters(&[
+            (0, "Prologue"),
+            (90_000, "OP: Cruel Angel's Thesis"),
+            (180_000, "Episode"),
+        ]),
+        DURATION_MS,
+    );
+    assert!(find(&colon, "intro").is_some());
+    assert!(
+        chapter_skip_intervals(
+            &chapters(&[
+                (0, "Opening Night"),
+                (90_000, "Ending Of The War"),
+                (180_000, "Episode")
+            ]),
+            DURATION_MS
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn end_credits_may_run_longer_than_an_ending() {
+    let movie = chapter_skip_intervals(
+        &chapters(&[(0, "Opening Titles"), (5_873_000, "End Credits")]),
+        6_191_000,
+    );
+    assert_eq!(find(&movie, "outro").unwrap().start_time, 5_873.0);
+    let too_long = chapter_skip_intervals(&chapters(&[(0, "Movie"), (5_000_000, "End Credits")]), 6_000_000);
+    assert!(find(&too_long, "outro").is_none());
+    let ed = chapter_skip_intervals(&chapters(&[(0, "Episode"), (1_100_000, "ED")]), DURATION_MS);
+    assert!(find(&ed, "outro").is_none());
+}
+
 #[test]
 fn case_insensitive_matching_and_suffixes() {
     let intervals = chapter_skip_intervals(

@@ -115,6 +115,19 @@ impl Accounts {
             .expires
             .map(|deadline| deadline.saturating_duration_since(Instant::now()))
     }
+    /// Whether the saved session is a registered account (what `cloud_database` needs), read
+    /// without the session lock: a token refresh holds that lock across the network, and Home's
+    /// cached Continue Watching rows must not wait on it (`AuthRepository.state` is a state flow
+    /// upstream, read without suspending).
+    pub fn has_registered_session(&self) -> bool {
+        self.registered_session.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn note_registered_session(&self, saved: &SavedSession) {
+        self.registered_session
+            .store(saved.remote(), std::sync::atomic::Ordering::Release);
+    }
+
     pub async fn current_user(&self) -> Option<User> {
         let state = self.state.lock().await;
         state
@@ -149,6 +162,7 @@ impl Accounts {
         };
         saved.save(&self.database, true)?;
         state.saved = saved;
+        self.note_registered_session(&state.saved);
         state.saved.guest().ok_or(AuthError::Storage)
     }
 
@@ -283,6 +297,7 @@ impl Accounts {
             saved,
             ..State::default()
         };
+        self.note_registered_session(&state.saved);
         let local = state.saved.save(&self.database, true);
         if ended {
             self.mark_session_ended();
@@ -355,6 +370,7 @@ impl Accounts {
                 return Err(error);
             }
             state.saved = saved;
+            self.note_registered_session(&state.saved);
         }
         state.validated = validated;
         state.expires = session

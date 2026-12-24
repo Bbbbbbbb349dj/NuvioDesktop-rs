@@ -3,22 +3,25 @@
 mod frame_delivery;
 #[cfg(any(windows, test))]
 mod runtime_discovery;
-#[path = "track_choices.rs"]
-mod track_choices;
+mod user_agent;
 pub use frame_delivery::Receiver as OutputReceiver;
 use frame_delivery::{Delivery, Policy};
 
 use std::io::Read;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::hud::caption_style::CaptionLook;
 use crate::presentation::{Viewport, frame_extent, frame_extent_with_captions};
+use crate::video_surface::VideoSurface;
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use nuvio_core::{PlayerInitConfig, PlayerPlaybackSnapshot};
+use nuvio_gpui_tracking::{SubtitlePanel, Subtitles};
+use nuvio_player::mpv_errors::{MpvErrorLog, mpv_http_status_code};
 use nuvio_player::mpv_ffi::{self, MPV_END_FILE_REASON_ERROR, MpvEvent};
 use nuvio_player::mpv_session::{MpvOptionsProfile, MpvSession, SoftwareRenderer};
 use nuvio_player::{chapters, next_episode::SkipInterval, skip_sources::chapter_skip_intervals};
@@ -27,21 +30,25 @@ use tokio::sync::{mpsc as signal, watch};
 #[derive(Clone, Copy, Debug)]
 pub enum Command {
     StepAudio(bool),
-    StepSpeed(bool),
     ToggleSubtitleVisibility,
     SubtitleDelayBy(i32),
     ResetSubtitleDelay,
     CaptureSubtitleCue,
+    /// The same lines again, from a subtitle that may have changed.
+    ReloadSubtitleCues,
     ApplySubtitleCue(u64, usize),
     Toggle,
     SetPaused(bool),
     SeekBy(i64),
     SeekTo(i64),
     Volume(f64),
-    AdjustVolume(f64),
     Speed(f64),
     Audio(i32),
     Subtitle(i32),
+    /// One of the add-ons' subtitles, by its place in their list.
+    AddonSubtitle(usize),
+    /// What an alignment ended with.
+    SubtitleDelay(i32),
     AttachCaption,
 }
 
@@ -49,7 +56,7 @@ pub enum Command {
 pub const SPEEDS: [f64; 8] = [0.25, 0.5, 0.75, 1., 1.25, 1.5, 1.75, 2.];
 
 /// Arrow keys wrap through the real selectable rows. Empty lists are inert.
-fn step_index(current: Option<usize>, len: usize, forward: bool) -> Option<usize> {
+pub fn step_index(current: Option<usize>, len: usize, forward: bool) -> Option<usize> {
     if len == 0 {
         return None;
     }
@@ -65,7 +72,8 @@ fn step_index(current: Option<usize>, len: usize, forward: bool) -> Option<usize
 #[derive(Default)]
 struct TrackMemory {
     last_subtitle: Option<i32>,
-    external: Option<tempfile::NamedTempFile>,
+    /// The subtitle that was added here, and its track. The video can have files of its own beside it.
+    external: Option<(tempfile::NamedTempFile, String)>,
     capture: Option<Arc<SubtitleCueCapture>>,
 }
 
@@ -76,6 +84,8 @@ pub struct SubtitleCueCapture {
 }
 
 const MAX_CAPTURE_BYTES: u64 = 256 * 1024;
+/// `SUBTITLE_DELAY_MAX_MS`.
+const DELAY: i32 = 60_000;
 static NEXT_SUBTITLE_CAPTURE: AtomicU64 = AtomicU64::new(1);
 
 fn caption_cues(file: &tempfile::NamedTempFile, at_ms: i64) -> Vec<nuvio_player::subtitle_cues::Cue> {
@@ -111,7 +121,7 @@ impl Command {
         output: &watch::Sender<Output>,
         captions: &CaptionInbox,
         delay_store: Option<&SubtitleDelay>,
-        choice_store: Option<&track_choices::Store>,
+        subtitles: Option<&Subtitles>,
     ) {
         if matches!(
             self,
@@ -121,13 +131,43 @@ impl Command {
                 | Self::ResetSubtitleDelay
                 | Self::ToggleSubtitleVisibility
         ) {
+            if let Some(subtitles) = subtitles.filter(|_| matches!(self, Self::SubtitleDelayBy(_) | Self::ResetSubtitleDelay)) {
+                subtitles.cancel_alignment();
+            }
             memory.capture = None;
             output.send_if_modified(|out| out.subtitle_cue_capture.take().is_some());
         }
         let mut cue_applied = false;
+        let of_kind = |kind: &str, id: i32| {
+            let mut tracks = session.tracks(kind).into_iter();
+            tracks.find(|track| track.id.parse() == Ok(id))
+        };
         match self {
+            Self::CaptureSubtitleCue if subtitles.is_some() => {
+                if let Some(subtitles) = subtitles {
+                    subtitles.read_lines(Some(session.position_ms()));
+                }
+            }
+            Self::ReloadSubtitleCues => {
+                if let Some(subtitles) = subtitles {
+                    subtitles.read_lines(None);
+                }
+            }
+            Self::ApplySubtitleCue(_, index) if subtitles.is_some() => {
+                if let Some(subtitles) = subtitles {
+                    subtitles.apply_line(index);
+                }
+            }
+            Self::AddonSubtitle(index) => {
+                if let Some(subtitles) = subtitles {
+                    subtitles.choose_addon(index);
+                    memory.external = None;
+                    session.set_subtitle_visible(true);
+                }
+            }
+            Self::SubtitleDelay(delay) => session.set_subtitle_delay_ms(delay.clamp(-DELAY, DELAY)),
             Self::CaptureSubtitleCue => {
-                if let Some(file) = &memory.external
+                if let Some((file, _)) = &memory.external
                     && session.flag_or("sub-visibility", true)
                     && session
                         .tracks("sub")
@@ -169,12 +209,11 @@ impl Command {
             Self::SeekBy(ms) => session.seek_by_ms(ms),
             Self::SeekTo(ms) => session.seek_to_ms(ms),
             Self::Volume(level) => session.set_volume(level),
-            Self::AdjustVolume(points) => session.adjust_volume(points),
             Self::Speed(speed) => session.set_speed(speed),
             Self::Audio(id) => {
                 session.select_audio_track(id);
-                if let Some(store) = choice_store {
-                    store.remember_audio(session, id);
+                if let Some(subtitles) = subtitles {
+                    subtitles.remember_audio(of_kind("audio", id).as_ref());
                 }
             }
             Self::Subtitle(id) => {
@@ -183,17 +222,22 @@ impl Command {
                 } else if let Some(selected) = session.tracks("sub").iter().find(|t| t.selected) {
                     memory.last_subtitle = selected.id.parse().ok();
                 }
-                if memory.external.is_some() {
-                    session.clear_external_subtitles(Some(id));
-                    memory.external = None;
-                } else {
-                    session.select_subtitle_track(id);
+                if let Some((_, added)) = memory.external.take() {
+                    if subtitles.is_some() {
+                        session.clear_external_subtitles(Some(id));
+                    } else if added.parse() != Ok(id) {
+                        session.command(&["sub-remove", &added]);
+                    }
+                }
+                match subtitles {
+                    // The title remembers it, and what was added goes.
+                    Some(subtitles) => {
+                        subtitles.choose_built_in(of_kind("sub", id).map_or(-1, |track| track.index));
+                    }
+                    None => session.select_subtitle_track(id),
                 }
                 // Selecting a row must also restore a track hidden with V.
                 session.set_subtitle_visible(true);
-                if let Some(store) = choice_store {
-                    store.remember_subtitle(session, id);
-                }
             }
             Self::AttachCaption => {
                 let chosen = captions.lock().ok().and_then(|mut slot| slot.take());
@@ -201,20 +245,22 @@ impl Command {
                     && let Some(path) = chosen.file.path().to_str()
                 {
                     let previous = session.tracks("sub");
-                    session.command(&["sub-add", path, "select", &chosen.label, &chosen.language]);
-                    let applied = session.tracks("sub").iter().any(|track| {
+                    session.command(&["sub-add", path, "select", &chosen.label]);
+                    let added = session.tracks("sub").into_iter().find(|track| {
                         track.external && track.selected && !previous.iter().any(|old| old.id == track.id)
                     });
-                    if applied {
+                    let applied = added.is_some();
+                    if let Some(added) = added {
+                        let before = memory.external.take().map(|(_, before)| before);
                         for track in previous.iter().filter(|track| track.external) {
-                            session.command(&["sub-remove", &track.id]);
+                            if subtitles.is_some() || before.as_ref() == Some(&track.id) {
+                                session.command(&["sub-remove", &track.id]);
+                            }
                         }
                         session.set_subtitle_visible(true);
-                        memory.external = Some(chosen.file);
+                        memory.external = Some((chosen.file, added.id));
                     }
-                    if let Some(id) = chosen.local_result {
-                        output.send_modify(|out| out.caption_result = Some((id, applied)));
-                    }
+                    output.send_modify(|out| out.caption_result = Some((chosen.result, applied)));
                 }
             }
             Self::StepAudio(forward) => {
@@ -223,17 +269,9 @@ impl Command {
                     && let Ok(id) = tracks[i].id.parse()
                 {
                     session.select_audio_track(id);
-                    if let Some(store) = choice_store {
-                        store.remember_audio(session, id);
+                    if let Some(subtitles) = subtitles {
+                        subtitles.remember_audio(Some(&tracks[i]));
                     }
-                }
-            }
-            Self::StepSpeed(forward) => {
-                let speed = session.speed();
-                if let Some(i) = SPEEDS.iter().position(|&s| (speed - s).abs() < 0.0001)
-                    && let Some(next) = step_index(Some(i), SPEEDS.len(), forward)
-                {
-                    session.set_speed(SPEEDS[next]);
                 }
             }
             Self::ToggleSubtitleVisibility => {
@@ -247,14 +285,19 @@ impl Command {
                         .and_then(|id| tracks.iter().find(|t| t.id.parse() == Ok(id)))
                         .or_else(|| tracks.first());
                     if let Some(id) = track.and_then(|t| t.id.parse().ok()) {
-                        session.select_subtitle_track(id);
+                        match subtitles {
+                            Some(subtitles) => {
+                                subtitles.choose_built_in(track.map_or(-1, |track| track.index));
+                            }
+                            None => session.select_subtitle_track(id),
+                        }
                         session.set_subtitle_visible(true);
                     }
                 }
             }
             Self::SubtitleDelayBy(delta) => {
                 let previous = (session.f64_or("sub-delay", 0.) * 1000.).round() as i32;
-                session.set_subtitle_delay_ms(previous.saturating_add(delta));
+                session.set_subtitle_delay_ms(previous.saturating_add(delta).clamp(-DELAY, DELAY));
             }
             Self::ResetSubtitleDelay => session.set_subtitle_delay_ms(0),
         }
@@ -264,15 +307,21 @@ impl Command {
             || matches!(
                 self,
                 Self::Subtitle(_)
+                    | Self::AddonSubtitle(_)
                     | Self::AttachCaption
                     | Self::ToggleSubtitleVisibility
+                    | Self::SubtitleDelay(_)
                     | Self::SubtitleDelayBy(_)
                     | Self::ResetSubtitleDelay
             )
         {
             let hidden = !session.flag_or("sub-visibility", true);
             let delay_ms = subtitle_delay_ms(session);
-            if (cue_applied || matches!(self, Self::SubtitleDelayBy(_) | Self::ResetSubtitleDelay))
+            if (cue_applied
+                || matches!(
+                    self,
+                    Self::SubtitleDelay(_) | Self::SubtitleDelayBy(_) | Self::ResetSubtitleDelay
+                ))
                 && let Some(store) = delay_store
                 && store.db.set_setting(&store.key, &delay_ms.to_string()).is_err()
             {
@@ -298,13 +347,45 @@ pub struct Output {
     pub subtitles_hidden: bool,
     pub subtitle_delay_ms: i32,
     pub subtitle_cue_capture: Option<Arc<SubtitleCueCapture>>,
+    /// The subtitles to choose from, in the player of a profile.
+    pub subtitles: Option<Arc<SubtitlePanel>>,
     pub caption_result: Option<(u64, bool)>,
     pub frame: Option<Arc<RenderImage>>,
+    /// The video's shape once libmpv fills the window with it. A `VideoSurface` has no `frame`.
+    pub surface: Option<[i32; 2]>,
+    /// `frame` is as large as the window, and stays on the graphics card (`shared_video.rs`).
+    pub shared: bool,
     pub playback: Arc<PlayerPlaybackSnapshot>,
     pub error: Option<&'static str>,
+    /// Why the source ended, when it is the source that failed.
+    pub broken: Option<Arc<Broken>>,
     pub video: Arc<video_diagnostics::VideoDiagnostics>,
+    /// What the badges are matched against.
+    pub media: Arc<nuvio_core::player_media_info::PlayerMediaInfo>,
+    /// It never stands still, and no badge says it.
+    pub video_bitrate: Option<i32>,
     pub skip_intervals: Arc<[SkipInterval]>,
     pub chapters: Arc<[chapters::PlayerChapter]>,
+}
+
+/// What libmpv said of a source it gave up on. No address is in it.
+#[derive(Debug, PartialEq)]
+pub struct Broken {
+    pub code: i32,
+    pub log: Option<String>,
+}
+
+impl Output {
+    /// The video's shape once its first picture is there.
+    pub fn picture(&self) -> Option<[i32; 2]> {
+        if self.shared && self.frame.is_none() {
+            return None;
+        }
+        self.surface.or_else(|| {
+            let size = self.frame.as_ref()?.size(0);
+            Some([size.width.0, size.height.0])
+        })
+    }
 }
 
 type Failure = &'static str;
@@ -346,25 +427,19 @@ const MAX_PENDING: usize = 64;
 struct Caption {
     file: tempfile::NamedTempFile,
     label: String,
-    language: String,
-    local_result: Option<u64>,
+    /// Which attempt the outcome is for.
+    result: u64,
 }
 type CaptionInbox = Arc<Mutex<Option<Caption>>>;
+/// The latest subtitle style asked for: quick changes replace each other.
+type LookInbox = Arc<Mutex<Option<CaptionLook>>>;
 pub struct Connection {
     pending: Overflow,
     captions: CaptionInbox,
     tx: mpsc::SyncSender<Command>,
     viewport: watch::Sender<Option<Viewport>>,
     speed_hold: Arc<AtomicU64>,
-    track_choices_live: Option<Arc<std::sync::atomic::AtomicBool>>,
-}
-
-impl Drop for Connection {
-    fn drop(&mut self) {
-        if let Some(live) = &self.track_choices_live {
-            live.store(false, Ordering::Release);
-        }
-    }
+    look: LookInbox,
 }
 
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
@@ -378,37 +453,26 @@ pub(super) fn fixture_connection() -> (Connection, mpsc::Receiver<Command>) {
             pending: Default::default(),
             captions: Default::default(),
             speed_hold: Default::default(),
-            track_choices_live: None,
+            look: Default::default(),
         },
         rx,
     )
 }
 
 impl Connection {
+    pub(crate) fn set_caption_look(&self, look: CaptionLook) {
+        if let Ok(mut inbox) = self.look.lock() {
+            *inbox = Some(look);
+        }
+    }
+
     pub fn set_speed_hold(&self, speed: Option<f64>) {
         let value = speed.filter(|value| value.is_finite() && (1.0..=4.0).contains(value));
         self.speed_hold
             .store(value.map_or(0, f64::to_bits), Ordering::Release);
     }
 
-    pub fn attach_caption(
-        &self,
-        file: tempfile::NamedTempFile,
-        label: String,
-        language: String,
-    ) -> Result<()> {
-        self.attach_caption_with_result(file, label, language, None)
-    }
     pub fn attach_local_caption(&self, file: tempfile::NamedTempFile, label: String, id: u64) -> Result<()> {
-        self.attach_caption_with_result(file, label, String::new(), Some(id))
-    }
-    fn attach_caption_with_result(
-        &self,
-        file: tempfile::NamedTempFile,
-        label: String,
-        language: String,
-        local_result: Option<u64>,
-    ) -> Result<()> {
         let mut slot = self
             .captions
             .lock()
@@ -420,8 +484,7 @@ impl Connection {
         *slot = Some(Caption {
             file,
             label,
-            language,
-            local_result,
+            result: id,
         });
         Ok(())
     }
@@ -479,8 +542,14 @@ pub struct TrackPreferences {
     use_forced: bool,
     style: Option<CaptionStyles>,
     delay_store: Option<SubtitleDelay>,
-    choice_store: Option<track_choices::Store>,
+    subtitles: Option<StartSubtitles>,
 }
+
+/// Gives the session to the release's own subtitle rules (`nuvio-gpui-tracking`), which choose the
+/// tracks a video starts with and remember the user's own choices. It gets what sets a delay and
+/// what says that the panel changed.
+pub(crate) type StartSubtitles =
+    Box<dyn FnOnce(Arc<MpvSession>, Arc<dyn Fn(i32) + Send + Sync>, Arc<dyn Fn() + Send + Sync>) -> Subtitles + Send>;
 struct SubtitleDelay {
     db: Arc<nuvio_storage::Database>,
     key: String,
@@ -490,10 +559,12 @@ fn subtitle_delay_ms(session: &MpvSession) -> i32 {
     (session.f64_or("sub-delay", 0.) * 1000.).round() as i32
 }
 struct CaptionStyles {
-    plain: nuvio_core::subtitle_style::SubtitleStyleState,
-    ass: nuvio_core::subtitle_style::SubtitleStyleState,
+    look: CaptionLook,
     strip_sdh: bool,
+    /// The last font of the user that was asked for, with the folder mpv reads it from.
+    font: std::cell::RefCell<Option<(String, PreparedFont)>>,
 }
+type PreparedFont = Option<(String, tempfile::TempDir)>;
 impl TrackPreferences {
     fn new(
         audio: String,
@@ -520,8 +591,12 @@ impl TrackPreferences {
             use_forced: true,
             style: None,
             delay_store: None,
-            choice_store: None,
+            subtitles: None,
         }
+    }
+
+    pub(crate) fn caption_look(&self) -> Option<CaptionLook> {
+        self.style.as_ref().map(|style| style.look.clone())
     }
 
     pub fn from_profile(prefs: crate::services::settings::PlaybackPreferences) -> Self {
@@ -533,19 +608,17 @@ impl TrackPreferences {
         );
         tracks.use_forced = prefs.subtitle_use_forced;
         tracks.style = Some(CaptionStyles {
-            plain: prefs.plain_subtitle_style,
-            ass: prefs.ass_subtitle_style,
+            look: CaptionLook {
+                plain: prefs.plain_subtitle_style,
+                ass: prefs.ass_subtitle_style,
+            },
             strip_sdh: prefs.subtitle_strip_sdh,
+            font: Default::default(),
         });
         tracks
     }
-    pub(crate) fn with_title_choices(
-        mut self,
-        db: Arc<nuvio_storage::Database>,
-        profile: i32,
-        title: &str,
-    ) -> Self {
-        self.choice_store = track_choices::Store::new(db, profile, title);
+    pub(crate) fn with_subtitles(mut self, start: StartSubtitles) -> Self {
+        self.subtitles = Some(start);
         self
     }
 
@@ -577,9 +650,18 @@ impl TrackPreferences {
 
     fn style(&self, session: &MpvSession, ass: bool) {
         let Some(style) = &self.style else { return };
-        let configured = if ass { &style.ass } else { &style.plain };
-        let (mut paint, appearance) = nuvio_core::subtitle_style::mpv_style(configured);
+        let configured = if ass { &style.look.ass } else { &style.look.plain };
+        let (mut paint, mut appearance) = nuvio_core::subtitle_style::mpv_style(configured);
         paint.strip_sdh = style.strip_sdh;
+        let id = &configured.appearance.font_id;
+        let mut font = style.font.borrow_mut();
+        if font.as_ref().is_none_or(|(kept, _)| kept != id) {
+            *font = Some((id.clone(), crate::services::subtitle_fonts::prepare(id)));
+        }
+        if let Some((_, Some((family, folder)))) = font.as_ref() {
+            appearance.font.clone_from(family);
+            appearance.fonts_dir = folder.path().to_string_lossy().into_owned();
+        }
         session.apply_subtitle_appearance(&appearance);
         session.apply_subtitle_style(&paint);
     }
@@ -604,26 +686,11 @@ impl TrackPreferences {
                 })
                 .collect::<Vec<_>>()
         };
-        let remembered = self.choice_store.as_ref().and_then(track_choices::Store::read);
         let audio = describe(session.tracks("audio"));
         let audio_tracks = audio.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>();
         let mut selected = audio.iter().position(|(selected, _)| *selected);
-        let saved_audio = remembered.as_ref().and_then(|saved| {
-            let builtin: Vec<_> = session
-                .tracks("audio")
-                .into_iter()
-                .filter(|track| !track.external)
-                .collect();
-            let native = describe(builtin)
-                .into_iter()
-                .map(|(_, track)| track)
-                .collect::<Vec<_>>();
-            track_choices::restore_audio(&native, saved)
-        });
-        let chosen_audio = saved_audio.or_else(|| {
-            find_preferred_audio_track(&audio_tracks, &self.audio_targets)
-                .and_then(|index| audio_tracks[index].id.parse().ok())
-        });
+        let chosen_audio = find_preferred_audio_track(&audio_tracks, &self.audio_targets)
+            .and_then(|index| audio_tracks[index].id.parse().ok());
         if let Some(id) = chosen_audio {
             session.select_audio_track(id);
             selected = audio_tracks
@@ -656,15 +723,9 @@ impl TrackPreferences {
                 self.use_forced,
             )
         };
-        let preferred = remembered
-            .as_ref()
-            .and_then(|saved| track_choices::restore_subtitle(&subtitles, saved))
-            .or_else(|| {
-                plan.and_then(|plan| {
-                    find_preferred_subtitle_track(&subtitles, &plan.targets, plan.mode, audio)
-                })
-                .and_then(|i| subtitles[i].id.parse().ok())
-            })
+        let preferred = plan
+            .and_then(|plan| find_preferred_subtitle_track(&subtitles, &plan.targets, plan.mode, audio))
+            .and_then(|i| subtitles[i].id.parse().ok())
             .unwrap_or(-1);
         session.select_subtitle_track(preferred);
     }
@@ -680,19 +741,53 @@ pub fn open(source_url: String) -> Result<(Connection, OutputReceiver)> {
 }
 
 pub fn open_config(cfg: PlayerInitConfig) -> Result<(Connection, OutputReceiver)> {
-    open_config_with_tracks(cfg, None)
+    open_config_with_tracks(cfg, None, None)
 }
 
 pub fn open_config_with_tracks(
     cfg: PlayerInitConfig,
     tracks: Option<TrackPreferences>,
+    surface: Option<Arc<VideoSurface>>,
 ) -> Result<(Connection, OutputReceiver)> {
-    open_with_delivery(cfg, tracks, Policy::Bounded)
+    open_with_delivery(cfg, tracks, surface, Policy::Bounded)
+}
+
+/// The players whose threads have not ended.
+#[cfg(target_os = "linux")]
+static RUNNING: (Mutex<usize>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
+
+#[cfg(target_os = "linux")]
+struct Running;
+
+#[cfg(target_os = "linux")]
+impl Running {
+    fn new() -> Self {
+        *RUNNING.0.lock().unwrap() += 1;
+        Self
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Running {
+    fn drop(&mut self) {
+        *RUNNING.0.lock().unwrap() -= 1;
+        RUNNING.1.notify_all();
+    }
+}
+
+/// Waits for the players that were closed. At the process's end libEGL unloads its driver, which
+/// a video thread may still be using.
+#[cfg(target_os = "linux")]
+pub fn settle() {
+    let running = RUNNING.0.lock().unwrap();
+    let limit = Duration::from_secs(3);
+    let _ = RUNNING.1.wait_timeout_while(running, limit, |count| *count > 0);
 }
 
 fn open_with_delivery(
     cfg: PlayerInitConfig,
     tracks: Option<TrackPreferences>,
+    surface: Option<Arc<VideoSurface>>,
     policy: Policy,
 ) -> Result<(Connection, OutputReceiver)> {
     let (tx, rx) = mpsc::sync_channel(32);
@@ -702,10 +797,8 @@ fn open_with_delivery(
     let worker_captions = captions.clone();
     let speed_hold = Arc::<AtomicU64>::default();
     let speed_mailbox = speed_hold.clone();
-    let track_choices_live = tracks
-        .as_ref()
-        .and_then(|p| p.choice_store.as_ref())
-        .map(|store| store.active.clone());
+    let look = LookInbox::default();
+    let look_inbox = look.clone();
     let (output, updates) = watch::channel(Output::default());
     let (viewport, sizes) = watch::channel(None);
     let (wake, pending_frame) = signal::channel(1);
@@ -714,18 +807,24 @@ fn open_with_delivery(
         output: updates,
         delivery: delivery.clone(),
     };
+    #[cfg(target_os = "linux")]
+    let running = Running::new();
     thread::Builder::new()
         .name("nuvio-mpv-client".into())
         .spawn(move || {
+            #[cfg(target_os = "linux")]
+            let _running = running;
             if let Err(message) = play(
                 cfg,
                 tracks,
+                surface,
                 rx,
                 worker_pending,
                 sizes,
                 &output,
                 worker_captions,
                 speed_mailbox,
+                look_inbox,
                 delivery,
                 wake,
                 pending_frame,
@@ -741,22 +840,99 @@ fn open_with_delivery(
             pending,
             captions,
             speed_hold,
-            track_choices_live,
+            look,
         },
         consumer,
     ))
 }
 
+/// How many of libmpv's lines are read once a source ended.
+const MOST_LINES: usize = 500;
+fn note(log: &mut MpvErrorLog, event: &MpvEvent) {
+    if let MpvEvent::LogMessage {
+        prefix,
+        text,
+        log_level,
+        ..
+    } = event
+    {
+        log.on_log(prefix, *log_level, text.trim_end());
+    }
+}
+
+/// Draws until the video ends, and then says so. It is over earlier when GPUI cannot use the pictures.
+#[cfg(target_os = "linux")]
+fn show_shared(
+    stage: &mut crate::shared_video::Stage,
+    size: &Mutex<Option<[i32; 2]>>,
+    pending: &mut signal::Receiver<()>,
+    wake: &signal::Sender<()>,
+    delivery: &Delivery,
+    output: &watch::Sender<Output>,
+    diagnostics: bool,
+) -> Result<bool> {
+    let started = Instant::now();
+    let mut metrics = diagnostics.then(crate::render_metrics::RenderMetrics::default);
+    while pending.blocking_recv().is_some() {
+        if stage.refused() {
+            return Ok(false);
+        }
+        let Some([width, height]) = *size.lock().unwrap() else {
+            break;
+        };
+        if width <= 0 || height <= 0 || !delivery.should_draw() {
+            stage.skip()?;
+            continue;
+        }
+        let tick = Instant::now();
+        match stage.draw([width, height]) {
+            Ok(Some(image)) => {
+                if let Some(stats) = &mut metrics {
+                    if stats.frames == 0 {
+                        let after = started.elapsed().as_millis();
+                        eprintln!("First shared picture {width}x{height} after {after} ms");
+                    }
+                    stats.record(0, tick.elapsed());
+                }
+                delivery.published(image.id);
+                output.send_modify(|state| state.frame = Some(image));
+            }
+            // All of them are on their way to the screen, and it has to be drawn all the same.
+            Ok(None) => {
+                thread::sleep(Duration::from_millis(3));
+                let _ = wake.try_send(());
+            }
+            Err(why) => {
+                log::warn!("video goes through the processor: {why}");
+                return Ok(false);
+            }
+        }
+    }
+    if let Some(stats) = metrics {
+        eprintln!(
+            "Shared pictures: frames={} draw-total-ms={} draw-max-us={} draw-buckets={:?}",
+            stats.frames,
+            stats.busy.as_millis(),
+            stats.slowest.as_micros(),
+            stats.buckets
+        );
+    }
+    Ok(true)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn play(
-    cfg: PlayerInitConfig,
-    track_preferences: Option<TrackPreferences>,
+    mut cfg: PlayerInitConfig,
+    mut track_preferences: Option<TrackPreferences>,
+    // Released after the session, which draws into it.
+    surface: Option<Arc<VideoSurface>>,
     commands: mpsc::Receiver<Command>,
     deferred_commands: Overflow,
     mut viewport: watch::Receiver<Option<Viewport>>,
     output: &watch::Sender<Output>,
     captions: CaptionInbox,
     speed_hold: Arc<AtomicU64>,
+    look: LookInbox,
     delivery: Arc<Delivery>,
     wake: signal::Sender<()>,
     mut pending: signal::Receiver<()>,
@@ -795,86 +971,178 @@ fn play(
     // Let integration tests decode and switch audio on hosts without a sound device.
     #[cfg(test)]
     profile.extra_options.push(("ao".into(), "null".into()));
-    // The portable renderer needs CPU-visible frames. mpv can select a
-    // copy-capable hardware decoder, with software fallback on unsupported hosts.
-    let hwdec = if cfg.decoder_priority == nuvio_core::DecoderPriority::Software
-        || std::env::var("NUVIO_GPUI_HWDEC").as_deref() == Ok("no")
-    {
+    let without_hwdec = std::env::var("NUVIO_GPUI_HWDEC").as_deref() == Ok("no");
+    // Frames that go through the processor have to be there. mpv can select a copy-capable
+    // hardware decoder, with software fallback on unsupported hosts.
+    let copying_decoder = if cfg.decoder_priority == nuvio_core::DecoderPriority::Software || without_hwdec {
         "no"
     } else {
         "auto-copy"
     };
-    profile.extra_options.push(("hwdec".into(), hwdec.into()));
-    let session =
-        MpvSession::prepare_render(api, &cfg, &profile).map_err(|_| "Could not initialize libmpv.")?;
+    #[cfg(windows)]
+    if let Some(surface) = &surface {
+        profile.unified_memory_gpu = surface.prepare();
+        profile.shader_cache_dir = crate::services::shader_cache();
+        profile.d3d11_available = true;
+    }
+    #[cfg(target_os = "linux")]
+    let on_card = surface.is_none() && crate::shared_video::wanted();
+    #[cfg(not(target_os = "linux"))]
+    let on_card = false;
+    #[cfg(target_os = "linux")]
+    if on_card {
+        profile.unified_memory_gpu = crate::shared_video::integrated();
+    }
+    if on_card {
+        profile.shader_cache_dir = crate::services::shader_cache();
+        // As the release has them on Linux.
+        profile
+            .extra_options
+            .push(("gpu-hwdec-interop".into(), "auto".into()));
+    }
+    if surface.is_none() && !on_card {
+        profile
+            .extra_options
+            .push(("hwdec".into(), copying_decoder.into()));
+    } else if without_hwdec {
+        profile.extra_options.push(("hwdec".into(), "no".into()));
+    }
+    let mut asked = user_agent::Asked::of(&mut cfg);
+    let session = match &surface {
+        Some(surface) => MpvSession::prepare_window(api, surface.id(), &cfg, &profile),
+        None => MpvSession::prepare_render(api, &cfg, &profile),
+    }
+    .map_err(|_| "Could not initialize libmpv.")?;
+    let session = Arc::new(session);
+    let windowed = surface.is_some();
+    // Whether the renderer's pictures stay on the graphics card.
+    let shared = AtomicBool::new(on_card);
 
     // mpv/render.h: creation, draws and destruction share one thread. Never
     // wait on a synchronous mpv client call from that thread.
     let size = Mutex::new(Some([0, 0]));
-    thread::scope(|scope| {
+    let result = thread::scope(|scope| {
         let (ready, attached) = mpsc::sync_channel(1);
         let target = &size;
-        let client = &session;
+        let client = &*session;
         let callback = wake.clone();
-        let renderer = thread::Builder::new()
-            .name("nuvio-mpv-video".into())
-            .spawn_scoped(scope, move || -> Result<()> {
-                let video = SoftwareRenderer::attach(client, callback)
-                    .map_err(|_| "This libmpv build cannot render software video.")?;
-                if ready.send(()).is_err() {
-                    return Ok(());
+        let sharing = &shared;
+        let draw = move || -> Result<()> {
+            #[allow(unused_mut)]
+            let mut refused = false;
+            #[cfg(target_os = "linux")]
+            if sharing.load(Ordering::Acquire) {
+                if let Ok(mut stage) = crate::shared_video::Stage::new(client, callback.clone()) {
+                    if ready.send(()).is_err() {
+                        return Ok(());
+                    }
+                    if show_shared(
+                        &mut stage,
+                        target,
+                        &mut pending,
+                        &callback,
+                        &delivery,
+                        output,
+                        diagnostics,
+                    )? {
+                        return Ok(());
+                    }
+                    // GPUI cannot use them. If libmpv still had video when its renderer goes, it would
+                    // end the file as failed, unless it has sound. So it lets go of it first. That is
+                    // the only wait for libmpv here, and without "advanced control" it is a safe one.
+                    client.set_string("hwdec", copying_decoder);
+                    client.set_string("vo", "null");
+                    drop(stage);
+                    sharing.store(false, Ordering::Release);
+                    delivery.forget();
+                    output.send_modify(|state| state.frame = None);
+                    refused = true;
+                } else {
+                    sharing.store(false, Ordering::Release);
                 }
-                let mut first = true;
-                let mut metrics = diagnostics.then(crate::render_metrics::RenderMetrics::default);
-                let mut skipped = 0u64;
-                while pending.blocking_recv().is_some() {
-                    let Some([w, h]) = *target.lock().unwrap() else {
-                        break;
-                    };
-                    if w == 0 || h == 0 {
-                        video
-                            .skip()
-                            .map_err(|_| "Could not skip an unconfigured frame.")?;
-                        continue;
-                    }
-                    if !delivery.should_draw() {
-                        video.skip().map_err(|_| "Could not advance an unconsumed frame.")?;
-                        if diagnostics {
-                            skipped = skipped.saturating_add(1);
-                        }
-                        continue;
-                    }
-                    let tick = diagnostics.then(Instant::now);
-                    let mut pixels = RgbaImage::new(w as u32, h as u32);
+            }
+            let _ = sharing;
+            let video = SoftwareRenderer::attach(client, callback)
+                .map_err(|_| "This libmpv build cannot render software video.")?;
+            if refused {
+                #[cfg(target_os = "linux")]
+                client.command_async(&["set", "vo", "libmpv"]);
+            } else if ready.send(()).is_err() {
+                return Ok(());
+            }
+            let mut first = true;
+            let mut metrics = diagnostics.then(crate::render_metrics::RenderMetrics::default);
+            let mut skipped = 0u64;
+            while pending.blocking_recv().is_some() {
+                let Some([w, h]) = *target.lock().unwrap() else {
+                    break;
+                };
+                if w == 0 || h == 0 {
                     video
-                        .draw_rgb([w, h], w as usize * 4, pixels.as_mut())
-                        .map_err(|_| "Video rendering failed.")?;
-                    if first && diagnostics {
-                        eprintln!(
-                            "First software frame {w}x{h} after {} ms",
-                            started.elapsed().as_millis()
-                        );
-                        first = false;
-                    }
-                    // The GPUI atlas expects BGRA, despite image::Frame's RGBA type.
-                    opaque_bgra(pixels.as_mut());
-                    if let (Some(stats), Some(tick)) = (&mut metrics, tick) {
-                        stats.record(pixels.as_raw().len(), tick.elapsed());
-                    }
-                    let image = Arc::new(RenderImage::new([Frame::new(pixels)]));
-                    delivery.published(image.id);
-                    output.send_modify(|state| state.frame = Some(image));
+                        .skip()
+                        .map_err(|_| "Could not skip an unconfigured frame.")?;
+                    continue;
                 }
-                if let Some(stats) = metrics {
-                    eprintln!("CPU surface: frames={} BGRA-bytes={} prepare-total-ms={} prepare-max-us={} prepare-buckets={:?}", stats.frames, stats.bytes, stats.busy.as_millis(), stats.slowest.as_micros(), stats.buckets);
-                    eprintln!("CPU surface unread-backpressure-skips={skipped}");
+                if !delivery.should_draw() {
+                    video
+                        .skip()
+                        .map_err(|_| "Could not advance an unconsumed frame.")?;
+                    if diagnostics {
+                        skipped = skipped.saturating_add(1);
+                    }
+                    continue;
                 }
-                Ok(())
-            })
-            .map_err(|_| "Could not start the render thread.")?;
+                let tick = diagnostics.then(Instant::now);
+                let mut pixels = RgbaImage::new(w as u32, h as u32);
+                video
+                    .draw_rgb([w, h], w as usize * 4, pixels.as_mut())
+                    .map_err(|_| "Video rendering failed.")?;
+                if first && diagnostics {
+                    eprintln!(
+                        "First software frame {w}x{h} after {} ms",
+                        started.elapsed().as_millis()
+                    );
+                    first = false;
+                }
+                // The GPUI atlas expects BGRA, despite image::Frame's RGBA type.
+                opaque_bgra(pixels.as_mut());
+                if let (Some(stats), Some(tick)) = (&mut metrics, tick) {
+                    stats.record(pixels.as_raw().len(), tick.elapsed());
+                }
+                let image = Arc::new(RenderImage::new([Frame::new(pixels)]));
+                delivery.published(image.id);
+                output.send_modify(|state| state.frame = Some(image));
+            }
+            if let Some(stats) = metrics {
+                eprintln!(
+                    "CPU surface: frames={} BGRA-bytes={} prepare-total-ms={} prepare-max-us={} prepare-buckets={:?}",
+                    stats.frames,
+                    stats.bytes,
+                    stats.busy.as_millis(),
+                    stats.slowest.as_micros(),
+                    stats.buckets
+                );
+                eprintln!("CPU surface unread-backpressure-skips={skipped}");
+            }
+            Ok(())
+        };
+        let renderer = if windowed {
+            None
+        } else {
+            let renderer = thread::Builder::new()
+                .name("nuvio-mpv-video".into())
+                .spawn_scoped(scope, draw)
+                .map_err(|_| "Could not start the render thread.")?;
+            Some(renderer)
+        };
 
         let result = (|| {
-            attached.recv().map_err(|_| "Could not attach video.")?;
+            if !windowed {
+                attached.recv().map_err(|_| "Could not attach video.")?;
+            }
+            if on_card && !shared.load(Ordering::Acquire) {
+                session.set_string("hwdec", copying_decoder);
+            }
             if let Some(prefs) = track_preferences.as_ref()
                 && !prefs.audio_targets.is_empty()
             {
@@ -883,6 +1151,27 @@ fn play(
             session
                 .start_prepared(&cfg)
                 .map_err(|_| "Could not open this video.")?;
+            let delays = Arc::<Mutex<Option<i32>>>::default();
+            let panel_changed = Arc::<AtomicBool>::default();
+            // Before the loop ends, for whatever reason, it lets go of the session.
+            let subtitles = track_preferences
+                .as_mut()
+                .and_then(|prefs| prefs.subtitles.take())
+                .map(|start| {
+                    let (delays, changed) = (delays.clone(), panel_changed.clone());
+                    start(
+                        session.clone(),
+                        Arc::new(move |delay| {
+                            if let Ok(mut inbox) = delays.lock() {
+                                *inbox = Some(delay);
+                            }
+                        }),
+                        Arc::new(move || changed.store(true, Ordering::Release)),
+                    )
+                });
+            let subtitles = subtitles.as_ref();
+            let mut last_loading = None;
+            let mut last_tracks = None::<Arc<PlayerPlaybackSnapshot>>;
             let mut last_update = Instant::now();
             let mut refresh = true;
             let mut display_size = [0; 2];
@@ -897,6 +1186,9 @@ fn play(
             let mut chapter_duration = 0;
             let mut base_speed = None;
             let mut active_hold = 0;
+            let mut resize_mode = None;
+            let mut was_on_card = false;
+            let mut log = MpvErrorLog::default();
             loop {
                 // Bound a drain so sustained input cannot starve the decoder event loop.
                 for _ in 0..16 {
@@ -911,7 +1203,7 @@ fn play(
                         }
                     };
                     let Some(command) = next else { break };
-                    if matches!(command, Command::Speed(_) | Command::StepSpeed(_)) {
+                    if matches!(command, Command::Speed(_)) {
                         if let Some(base) = base_speed.take() {
                             session.set_speed(base);
                         }
@@ -925,11 +1217,33 @@ fn play(
                         track_preferences
                             .as_ref()
                             .and_then(|prefs| prefs.delay_store.as_ref()),
-                        track_preferences
-                            .as_ref()
-                            .and_then(|prefs| prefs.choice_store.as_ref()),
+                        subtitles,
                     );
                     refresh = true;
+                }
+                if let Some(delay) = delays.lock().ok().and_then(|mut inbox| inbox.take()) {
+                    let store = track_preferences.as_ref().and_then(|prefs| prefs.delay_store.as_ref());
+                    Command::SubtitleDelay(delay).apply(&session, &mut tracks, output, &captions, store, subtitles);
+                    refresh = true;
+                }
+                if panel_changed.swap(false, Ordering::AcqRel)
+                    && let Some(subtitles) = subtitles
+                {
+                    let panel = subtitles.panel();
+                    output.send_if_modified(|out| {
+                        let changed = out.subtitles.as_deref() != Some(&panel);
+                        if changed {
+                            out.subtitles = Some(Arc::new(panel));
+                        }
+                        changed
+                    });
+                }
+                if let Some(changed) = look.lock().ok().and_then(|mut inbox| inbox.take())
+                    && let Some(prefs) = track_preferences.as_mut()
+                    && let Some(style) = prefs.style.as_mut()
+                {
+                    style.look = changed;
+                    prefs.style(&session, ass_style);
                 }
                 // A latest-value mailbox is independent of queued clicks. Given a valid
                 // base rate, releasing the mouse cannot lose restoration to a full queue.
@@ -948,16 +1262,19 @@ fn play(
                     active_hold = desired;
                     refresh = true;
                 }
-                if renderer.is_finished() {
+                if renderer.as_ref().is_some_and(|renderer| renderer.is_finished()) {
                     return Err("The video renderer stopped.");
                 }
                 let Some(event) = session.wait_event(0.02) else {
                     return Ok(());
                 };
                 session.handle_event(&event);
+                note(&mut log, &event);
                 if matches!(event, MpvEvent::FileLoaded) {
                     if let Some(prefs) = track_preferences.as_ref() {
-                        prefs.initialize(&session);
+                        if subtitles.is_none() {
+                            prefs.initialize(&session);
+                        }
                         prefs.restore_subtitle_delay(&session, output);
                     }
                     // Query container metadata once, never from GPUI's rendering thread.
@@ -990,16 +1307,47 @@ fn play(
                     MpvEvent::Shutdown => return Err("The player shut down."),
                     MpvEvent::EndFile {
                         reason: MPV_END_FILE_REASON_ERROR,
-                        ..
-                    } => return Err("Could not play this file or stream."),
+                        error: code,
+                    } => {
+                        // What it says of it comes after the end itself.
+                        for _ in 0..MOST_LINES {
+                            match session.wait_event(0.) {
+                                None | Some(MpvEvent::None) => break,
+                                Some(event) => note(&mut log, &event),
+                            }
+                        }
+                        let status = mpv_http_status_code(log.log_line());
+                        if let Some(asked) = &mut asked
+                            && asked.turned_away(status, &mut cfg)
+                        {
+                            let at = session.position_ms().max(cfg.initial_position_ms);
+                            log.clear();
+                            session.set_headers(&cfg.header_lines);
+                            session.load_source(&cfg.source_url, at, cfg.initial_progress_fraction);
+                            continue;
+                        }
+                        let log = log.log_line().map(str::to_owned);
+                        output.send_modify(|out| out.broken = Some(Arc::new(Broken { code, log })));
+                        return Err("Could not play this file or stream.");
+                    }
                     MpvEvent::VideoReconfig | MpvEvent::FileLoaded => {
                         let (w, h) = session.video_size();
                         display_size = [w, h];
                         // Publish fresh decoder metadata even on a paused video.
                         last_video_info = None;
                         refresh = true;
+                        output.send_if_modified(|out| {
+                            let changed = out.surface.is_some_and(|size| size != display_size) && w > 0;
+                            if changed {
+                                out.surface = Some(display_size);
+                            }
+                            changed
+                        });
                     }
                     MpvEvent::PlaybackRestart => {
+                        if let Some(asked) = &mut asked {
+                            asked.plays(&cfg);
+                        }
                         if diagnostics {
                             eprintln!(
                                 "Playback at {} ms, source {:?}, hwdec-current={}",
@@ -1009,6 +1357,11 @@ fn play(
                             );
                         }
                         refresh = true;
+                        let (w, h) = session.video_size();
+                        if (windowed || shared.load(Ordering::Acquire)) && w > 0 && h > 0 {
+                            display_size = [w, h];
+                            output.send_if_modified(|out| out.surface.replace([w, h]).is_none());
+                        }
                     }
                     MpvEvent::PropertyChange { .. } => refresh = true,
                     _ => {}
@@ -1018,9 +1371,18 @@ fn play(
                     let measured = video_diagnostics::VideoDiagnostics::read_mpv(|property| {
                         session.string_or(property, "")
                     });
+                    let mut media = nuvio_core::player_media_info::mpv_media_info(|property| {
+                        Some(session.string_or(property, "")).filter(|value| !value.is_empty())
+                    });
+                    let bitrate = media.video_bitrate.take();
                     output.send_if_modified(|out| {
+                        let same = *out.media == media && out.video_bitrate == bitrate;
+                        out.video_bitrate = bitrate;
+                        if !same {
+                            out.media = Arc::new(media);
+                        }
                         if *out.video == measured {
-                            return false;
+                            return !same;
                         }
                         out.video = Arc::new(measured);
                         true
@@ -1030,7 +1392,32 @@ fn play(
                 // A resize must wake the render thread even while paused. Never
                 // hold a viewport or extent lock while asking libmpv to draw.
                 let target = *viewport.borrow_and_update();
-                let extent = if visible_captions {
+                let on_card = shared.load(Ordering::Acquire);
+                if was_on_card != on_card {
+                    was_on_card = on_card;
+                    if !on_card {
+                        // From here on GPUI fits the frames into the window.
+                        resize_mode = None;
+                        session.set_resize_mode(nuvio_core::ResizeMode::Fit);
+                    }
+                    output.send_modify(|out| {
+                        out.shared = on_card;
+                        out.surface = out.surface.filter(|_| on_card);
+                    });
+                }
+                if windowed || on_card {
+                    // libmpv fills the window. How it does that is its part, too.
+                    if let Some(mode) = target.map(|target| target.mode())
+                        && resize_mode.replace(mode) != Some(mode)
+                    {
+                        session.set_resize_mode(mode);
+                    }
+                }
+                let extent = if windowed {
+                    None
+                } else if on_card && let Some(target) = target.filter(|_| display_size[0] > 0) {
+                    Some(target.pixels())
+                } else if visible_captions {
                     frame_extent_with_captions(display_size, target)
                 } else {
                     frame_extent(display_size, target)
@@ -1046,7 +1433,24 @@ fn play(
                     let _ = wake.try_send(());
                 }
                 if refresh || last_update.elapsed() >= Duration::from_millis(250) {
-                    let snapshot = session.snapshot();
+                    let snapshot = Arc::new(session.snapshot());
+                    if let Some(subtitles) = subtitles {
+                        if last_loading.replace(snapshot.loading) != Some(snapshot.loading) {
+                            subtitles.loading_changed(snapshot.loading);
+                        }
+                        let same = last_tracks.as_ref().is_some_and(|last| {
+                            last.audio_tracks == snapshot.audio_tracks
+                                && last.subtitle_tracks == snapshot.subtitle_tracks
+                        });
+                        if !same {
+                            last_tracks = Some(snapshot.clone());
+                            subtitles.tracks_changed(
+                                &snapshot.audio_tracks,
+                                &snapshot.subtitle_tracks,
+                                snapshot.loading,
+                            );
+                        }
+                    }
                     visible_captions = snapshot.subtitle_tracks.iter().any(|t| t.selected)
                         && session.flag_or("sub-visibility", true);
                     let ass = snapshot.subtitle_tracks.iter().any(|t| {
@@ -1072,7 +1476,7 @@ fn play(
                         });
                     }
                     output.send_if_modified(|out| {
-                        if *out.playback == snapshot {
+                        if out.playback == snapshot {
                             return false;
                         }
                         if diagnostics && refresh {
@@ -1084,7 +1488,7 @@ fn play(
                                 snapshot.volume_level * 100.
                             );
                         }
-                        out.playback = Arc::new(snapshot);
+                        out.playback = snapshot;
                         true
                     });
                     last_update = Instant::now();
@@ -1094,12 +1498,34 @@ fn play(
         })();
         *size.lock().unwrap() = None;
         let _ = wake.try_send(());
-        renderer.join().map_err(|_| "The video thread stopped.")??;
+        if let Some(renderer) = renderer {
+            renderer.join().map_err(|_| "The video thread stopped.")??;
+        }
         if diagnostics {
             eprintln!("Renderer closed");
         }
         result
-    })
+    });
+    // Whatever else still knows the session finds it closed.
+    let ending = Instant::now();
+    let ended = session.terminate(Duration::from_secs(3));
+    if diagnostics {
+        eprintln!(
+            "Session closed: {ended} after {} ms",
+            ending.elapsed().as_millis()
+        );
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if on_card {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // The driver's threads spread what a video needs over most of the allocator's arenas, and each
+        // keeps what it had.
+        // SAFETY: glibc's own function for this, safe on any thread. It only gets a number.
+        unsafe { malloc_trim(0) };
+    }
+    result
 }
 
 fn opaque_bgra(pixels: &mut [u8]) {
@@ -1199,7 +1625,9 @@ mod tests {
         for cycle in 1..=cycles {
             let start = Instant::now();
             let (commands, updates) = open(source(&path).unwrap().0).unwrap();
-            commands.set_viewport(Viewport::new(size.map(|v| v as f32), 1., false).unwrap());
+            commands.set_viewport(
+                Viewport::new(size.map(|v| v as f32), 1., nuvio_core::ResizeMode::Fit).unwrap(),
+            );
             let mut first = None;
             let mut last_image = None;
             let mut observed_images = Vec::new();
@@ -1297,8 +1725,8 @@ mod tests {
             let mut tracks =
                 TrackPreferences::new("fr".into(), Some("en".into()), language.into(), secondary);
             tracks.use_forced = use_forced;
-            let (connection, updates) = open_config_with_tracks(cfg, Some(tracks)).unwrap();
-            connection.set_viewport(Viewport::new([320., 180.], 1., false).unwrap());
+            let (connection, updates) = open_config_with_tracks(cfg, Some(tracks), None).unwrap();
+            connection.set_viewport(Viewport::new([320., 180.], 1., nuvio_core::ResizeMode::Fit).unwrap());
             wait_for(&updates, |o| {
                 o.playback
                     .audio_tracks
@@ -1326,7 +1754,6 @@ mod tests {
     #[test]
     #[ignore = "requires libmpv and generated local media from tools/test-playback.sh"]
     fn real_profile_strip_sdh_keeps_dialogue() {
-        use crate::services::settings::PlaybackSetting;
         let clip = std::env::var("NUVIO_TEST_CLIP").unwrap();
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
         let data = crate::services::library::test_profile_data(db, 1).unwrap();
@@ -1344,9 +1771,8 @@ mod tests {
             .extra_options
             .extend([("vo".into(), "null".into()), ("ao".into(), "null".into())]);
         for strip in [false, true] {
-            let prefs = data
-                .set_native_playback(PlaybackSetting::SubtitleStripSdh(strip))
-                .unwrap();
+            data.set(crate::services::settings::SUBTITLE_STRIP_SDH, strip);
+            let prefs = data.native_playback_settings().unwrap();
             let tracks = TrackPreferences::from_profile(prefs);
             let session = MpvSession::start(api, None, &cfg, &options).unwrap();
             tracks.style(&session, false);
@@ -1379,18 +1805,14 @@ mod tests {
     #[test]
     #[ignore = "requires libmpv and generated local media from tools/test-playback.sh"]
     fn real_profile_plain_subtitle_rendering_controls() {
-        use crate::services::settings::PlaybackSetting;
         let clip = std::env::var("NUVIO_TEST_CLIP").unwrap();
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
         let data = crate::services::library::test_profile_data(db.clone(), 1).unwrap();
         let sibling = crate::services::library::test_profile_data(db, 2).unwrap();
-        data.set_native_playback(PlaybackSetting::SubtitleFontSize(28))
-            .unwrap();
-        data.set_native_playback(PlaybackSetting::SubtitleBold(true))
-            .unwrap();
-        let prefs = data
-            .set_native_playback(PlaybackSetting::SubtitleBottomOffset(60))
-            .unwrap();
+        data.set(nuvio_core::subtitle_style::FONT_SIZE_SP_KEY, 28);
+        data.set(nuvio_core::subtitle_style::BOLD_KEY, true);
+        data.set(nuvio_core::subtitle_style::BOTTOM_OFFSET_KEY, 60);
+        let prefs = data.native_playback_settings().unwrap();
         let unrelated = sibling.native_playback_settings().unwrap();
         assert_eq!(
             (
@@ -1521,7 +1943,7 @@ mod tests {
                 .success()
         );
         let (connection, updates) = open(source(target.to_str().unwrap()).unwrap().0).unwrap();
-        connection.set_viewport(Viewport::new([320., 180.], 1., false).unwrap());
+        connection.set_viewport(Viewport::new([320., 180.], 1., nuvio_core::ResizeMode::Fit).unwrap());
         wait_for(&updates, |o| {
             o.playback.position_ms > 200 && !o.skip_intervals.is_empty()
         });
@@ -1582,9 +2004,9 @@ mod tests {
                 decoder_priority: nuvio_core::DecoderPriority::Software,
                 ..Default::default()
             };
-            let (commands, updates) = open_with_delivery(config, None, policy).unwrap();
+            let (commands, updates) = open_with_delivery(config, None, None, policy).unwrap();
             let uhd = gpui::size(3840_u32.into(), 2160_u32.into());
-            commands.set_viewport(Viewport::new([3840., 2160.], 1., false).unwrap());
+            commands.set_viewport(Viewport::new([3840., 2160.], 1., nuvio_core::ResizeMode::Fit).unwrap());
             wait_for(&updates, |out| {
                 out.frame.as_ref().is_some_and(|frame| frame.size(0) == uhd)
             });
@@ -1630,7 +2052,7 @@ mod tests {
             commands.try_send(Command::SetPaused(true)).unwrap();
             wait_raw(&|out| out.playback.paused);
             let paused_position = updates.output.borrow().playback.position_ms;
-            commands.set_viewport(Viewport::new([640., 360.], 1., false).unwrap());
+            commands.set_viewport(Viewport::new([640., 360.], 1., nuvio_core::ResizeMode::Fit).unwrap());
             // Acknowledging the unread UHD frame must not strand the smaller
             // target, even when mpv cannot issue a new playing-frame callback.
             wait_for(&updates, |out| {
@@ -1678,7 +2100,7 @@ mod tests {
     fn real_uhd_surface() {
         let clip = std::env::var("NUVIO_TEST_UHD").unwrap();
         let (connection, updates) = open(source(&clip).unwrap().0).unwrap();
-        connection.set_viewport(Viewport::new([1920., 1080.], 2., false).unwrap());
+        connection.set_viewport(Viewport::new([1920., 1080.], 2., nuvio_core::ResizeMode::Fit).unwrap());
         wait_for(&updates, |out| {
             out.frame.as_ref().is_some_and(|image| {
                 image.size(0) == gpui::size(3840_u32.into(), 2160_u32.into())
@@ -1710,13 +2132,13 @@ mod tests {
             commands.tx.send(Command::Toggle).unwrap();
             wait_for(&updates, |out| out.playback.paused);
             // Resize while paused, as when moving the same session into PiP.
-            commands.set_viewport(Viewport::new([160., 90.], 1., false).unwrap());
+            commands.set_viewport(Viewport::new([160., 90.], 1., nuvio_core::ResizeMode::Fit).unwrap());
             wait_for(&updates, |out| {
                 out.frame
                     .as_ref()
                     .is_some_and(|im| im.size(0) == gpui::size(160_u32.into(), 90_u32.into()))
             });
-            commands.set_viewport(Viewport::new([480., 270.], 1., false).unwrap());
+            commands.set_viewport(Viewport::new([480., 270.], 1., nuvio_core::ResizeMode::Fit).unwrap());
             wait_for(&updates, |out| {
                 out.frame
                     .as_ref()
@@ -1759,7 +2181,7 @@ mod tests {
                         .any(|t| t.id == "1" && t.selected)
             });
             commands.tx.send(Command::Speed(2.)).unwrap();
-            commands.tx.send(Command::StepSpeed(true)).unwrap();
+            commands.tx.send(Command::Speed(0.25)).unwrap();
             wait_for(&updates, |out| out.playback.speed == 0.25);
             commands.tx.send(Command::SeekTo(5_000)).unwrap();
             wait_for(&updates, |out| {
@@ -1802,7 +2224,7 @@ mod mailbox_tests {
             pending: Default::default(),
             captions: Default::default(),
             speed_hold: Default::default(),
-            track_choices_live: None,
+            look: Default::default(),
         };
         connection.try_send(Command::Toggle).unwrap();
         for t in 0..100 {

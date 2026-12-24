@@ -154,10 +154,14 @@ pub fn resolve_next_episode(
     let current_index = sorted
         .iter()
         .position(|video| video.season == Some(current_season) && video.episode == Some(current_episode))?;
-    sorted.get(current_index + 1).copied()
+    // Another cut of the episode that plays is not the next one. Upstream takes it, and so can stay
+    // on the same episode for ever.
+    let same =
+        |video: &&&MetaVideo| video.season == Some(current_season) && video.episode == Some(current_episode);
+    sorted[current_index..].iter().find(|video| !same(video)).copied()
 }
 
-fn is_outro(kind: &str) -> bool {
+pub(crate) fn is_outro(kind: &str) -> bool {
     OUTRO_SEGMENT_TYPES.contains(&kind)
 }
 
@@ -421,6 +425,19 @@ mod tests {
             imdb_season: None,
             imdb_episode: None,
         }
+    }
+
+    #[test]
+    fn another_cut_of_an_episode_is_not_the_next_one() {
+        let next = |ids: [&str; 2]| {
+            let mut videos = ids.map(|id| episode(id, 1, 1, id)).to_vec();
+            videos.push(episode("b", 1, 2, "Second"));
+            resolve_next_episode(&videos, Some(1), Some(1)).map(|video| video.id.clone())
+        };
+        assert_eq!(next(["a", "a-alt"]).as_deref(), Some("b"));
+        assert_eq!(next(["a-alt", "a"]).as_deref(), Some("b"));
+        let alone = [episode("a", 1, 1, "Pilot"), episode("a-alt", 1, 1, "Pilot")];
+        assert!(resolve_next_episode(&alone, Some(1), Some(1)).is_none());
     }
 
     #[test]

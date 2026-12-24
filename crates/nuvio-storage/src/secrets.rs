@@ -56,6 +56,23 @@ pub fn is_secret_setting_key(key: &str) -> bool {
         || (base.starts_with("debrid_") && base.ends_with("_api_key"))
 }
 
+static OBSERVER: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+/// `observer` receives every secret value this process opens or stores, in clear: the app's log
+/// hides them from then on (LOG-07). The first observer stays.
+pub fn observe_secrets(observer: fn(&str)) {
+    let _ = OBSERVER.set(observer);
+}
+
+/// Shows the observer the value of a secret row.
+pub(crate) fn observed(key: &str, value: &str) {
+    if let Some(observer) = OBSERVER.get()
+        && is_secret_setting_key(key)
+    {
+        observer(value);
+    }
+}
+
 /// `key` without a trailing `_<digits>` profile suffix.
 fn unscoped(key: &str) -> &str {
     match key.rsplit_once('_') {

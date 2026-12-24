@@ -22,6 +22,8 @@ pub fn guarded_client(
 ) -> Result<reqwest::Client, TransferError> {
     let redirects = Arc::clone(guard);
     reqwest::Client::builder()
+        // The download's own `Referer`, not the redirecting URL.
+        .referer(false)
         .connect_timeout(REQUEST_TIMEOUT)
         .read_timeout(REQUEST_TIMEOUT)
         .no_proxy()
@@ -111,6 +113,10 @@ impl TransferPause {
     /// Wake the transfer even if the request has not begun polling yet.
     pub fn request(&self) {
         self.0.notify_one();
+    }
+    /// For what goes before the request of the transfer.
+    pub async fn requested(&self) {
+        self.0.notified().await
     }
 }
 async fn pause_requested(pause: Option<&TransferPause>) {

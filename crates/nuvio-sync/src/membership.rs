@@ -485,6 +485,8 @@ mod tests {
                         Err(err) => panic!("missing synthetic membership request: {err}"),
                     }
                 };
+                // On Windows it does not wait either, like the listener it came from.
+                stream.set_nonblocking(false).unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 let mut reader = BufReader::new(&stream);
                 let mut line = String::new();

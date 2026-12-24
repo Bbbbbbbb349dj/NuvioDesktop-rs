@@ -1,4 +1,4 @@
-// Imports the NuvioDesktop Compose string resources (`3bc13a527`) into the desktop UI JSON
+// Imports the NuvioDesktop Compose string resources (`7ecfd69ec`) into the desktop UI JSON
 // dictionaries (`assets/i18n/<language>.json`).
 //
 // Usage: node tools/import-i18n.mjs [upstreamRepoPath] [commit] [language]
@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const upstream = process.argv[2] ?? resolve("..", "NuvioDesktop");
-const commit = process.argv[3] ?? "9419c682c";
+const commit = process.argv[3] ?? "7ecfd69ec";
 const onlyLanguage = process.argv[4] ?? null;
 
 const LANGUAGES = {
@@ -32,6 +32,7 @@ const LANGUAGES = {
   ro: "values-ro",
   ru: "values-ru",
   sk: "values-sk",
+  sl: "values-sl",
   es: "values-es",
   tr: "values-tr",
   uk: "values-uk",

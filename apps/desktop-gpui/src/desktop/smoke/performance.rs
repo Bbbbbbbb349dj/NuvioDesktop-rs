@@ -90,7 +90,7 @@ fn app_counts(app: &mut HeadlessAppContext, win: WindowHandle<Player>) -> serde_
         let (ready, pending, bytes) = a.artwork.resource_counts();
         serde_json::json!({
             "back_depth": a.back.len(), "catalog_rails": a.rails.len(),
-            "library_rows": a.lib.len(), "artwork_entries": ready,
+            "library_rows": a.library_display.count(), "artwork_entries": ready,
             "artwork_pending": pending, "artwork_accounted_bytes": bytes,
         })
     })
@@ -215,7 +215,7 @@ fn profile_native_application_navigation() {
         wait(&mut app, win, "Calendar from Library", |v| {
             v.desktop
                 .as_ref()
-                .is_some_and(|a| matches!(a.page, Page::Calendar(false)) && !a.loading)
+                .is_some_and(|a| matches!(a.page, Page::Calendar) && !a.loading)
         });
         draw(&mut app, win);
         let calendar_ms = milliseconds(calendar_start);

@@ -29,26 +29,24 @@ pub(super) fn chip(item: Stateful<Div>, n: i32, a: &Desktop, cx: &Context<Player
     if n <= 0 || a.data.is_none() {
         return item;
     }
-    let item = item
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |v, _, window, cx| {
-                cx.stop_propagation();
-                v.open_season_actions(n, window, cx);
-            }),
-        )
-        .on_key_down(cx.listener(move |v, event: &KeyDownEvent, window, cx| {
-            let mods = event.keystroke.modifiers;
-            if !event.is_held
-                && !mods.platform
-                && !mods.alt
-                && !mods.control
-                && (event.keystroke.key == "menu" || event.keystroke.key == "enter" && mods.shift)
-            {
-                cx.stop_propagation();
-                v.open_season_actions(n, window, cx);
-            }
-        }));
+    let item = zoom_menu::held(
+        item,
+        move |v, window, cx| v.open_season_actions(n, window, cx),
+        cx,
+    )
+    .on_key_down(cx.listener(move |v, event: &KeyDownEvent, window, cx| {
+        let mods = event.keystroke.modifiers;
+        if !event.is_held
+            && !mods.platform
+            && !mods.alt
+            && !mods.control
+            && event.keystroke.key == "enter"
+            && mods.shift
+        {
+            cx.stop_propagation();
+            v.open_season_actions(n, window, cx);
+        }
+    }));
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     let item = item.child(fixture::marker(format!("season-chip:{n}")));
     item
@@ -73,8 +71,7 @@ impl Player {
         let Page::Details(meta) = &a.page else { return };
         if a.data.is_none()
             || a.loading
-            || a.details_menu
-            || a.series_ui.menu.is_some()
+            || a.zoom.is_some()
             || a.series_ui.season_menu.is_some()
             || a.comments.modal_open()
             || expected(a, meta, season, SeasonScope::Current).is_none()
@@ -139,8 +136,7 @@ fn action_row(
         .id(id)
         .role(Role::Button)
         .aria_label(SharedString::from(caption.clone()))
-        .track_focus(focus)
-        .tab_index(0)
+        .reach_with(id.into(), focus, cx)
         .cursor_pointer()
         .relative()
         .flex_none()
@@ -225,6 +221,7 @@ pub(in crate::desktop) fn menu(a: &Desktop, cx: &Context<Player>) -> Option<Div>
         .max_w(px(620.))
         .max_h(gpui::relative(1.))
         .overflow_y_scroll()
+        .steer(gpui::Axis::Vertical, cx)
         .rounded(px(28.))
         .border_1()
         .border_color(rgb(0x3f3f3f))

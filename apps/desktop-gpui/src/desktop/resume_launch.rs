@@ -1,5 +1,5 @@
 //! Release-style one-shot, nonmodal local launch prompt; no metadata lookup until explicit action.
-use super::{Desktop, Page, Player, Section, rt, shell};
+use super::{Desktop, Page, Player, Reach, Section, rt, shell};
 use crate::services::{Data, resume_launch::Candidate};
 use gpui::{Context, Div, FontWeight, MouseButton, Role, div, prelude::*, px, relative, rgb, rgba};
 use std::{
@@ -169,7 +169,7 @@ impl Player {
                 };
                 // The exact current profile still owns the same playback target.
                 // Only now use the established normal stream-selection route.
-                v.launch_continue_item(item, false, cx);
+                v.launch_continue_item(item, false, false, cx);
             });
         })
         .detach();
@@ -235,7 +235,7 @@ pub(super) fn overlay(
         .id("resume-launch-action")
         .role(Role::Button)
         .aria_label(crate::locale::tr(cx, "resume_prompt_action", "Resume"))
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .flex_none()
         .size(px(42.))

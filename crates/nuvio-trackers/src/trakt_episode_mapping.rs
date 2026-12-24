@@ -1,15 +1,19 @@
 //! The pure half of `TraktEpisodeMappingService.kt`: mapping episode numbers between addon
 //! metadata (multi-season, often for anime) and Trakt (often absolute numbering), by a unique
-//! normalized title, else by the global sorted index. The shell fetches and caches the lists.
+//! normalized title, else by air date, else by number or the global sorted index. The shell
+//! fetches and caches the lists.
 
-use std::collections::HashMap;
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use nuvio_core::meta::MetaVideo;
+use nuvio_core::release_date::{SystemZone, parse_episode_release_epoch_ms_in};
 use regex::Regex;
 use serde::Deserialize;
 
 use crate::trakt_ids::parse_trakt_content_ids;
+use crate::trakt_sync::remote::parse_trakt_timestamp;
 
 /// `EpisodeMappingEntry`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -18,6 +22,27 @@ pub struct EpisodeMappingEntry {
     pub episode: i32,
     pub title: Option<String>,
     pub video_id: Option<String>,
+    pub aired_at_ms: Option<i64>,
+}
+
+/// `TraktEpisodeResolution`: the Trakt number of an addon episode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TraktEpisodeResolution {
+    /// The same as the addon's.
+    Unchanged,
+    Mapped(EpisodeMappingEntry),
+    /// Not known: a list could not be read, or no episode matches.
+    Unavailable,
+}
+
+/// `AddonEpisodeResolution`: the addon number of a Trakt episode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddonEpisodeResolution {
+    /// The same as Trakt's.
+    Unchanged,
+    Mapped(EpisodeMappingEntry),
+    /// Not known: a list could not be read.
+    Unavailable,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -28,6 +53,8 @@ pub struct TraktSeasonEpisodeDto {
     pub season: Option<i32>,
     #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
+    pub first_aired: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -48,6 +75,18 @@ pub fn has_same_season_structure(addon: &[EpisodeMappingEntry], trakt: &[Episode
         per_season
     };
     counts(addon) == counts(trakt)
+}
+
+/// `hasSameSeasonNumbers`: the same seasons, whatever their episode counts.
+pub fn has_same_season_numbers(addon: &[EpisodeMappingEntry], trakt: &[EpisodeMappingEntry]) -> bool {
+    let seasons = |episodes: &[EpisodeMappingEntry]| {
+        episodes
+            .iter()
+            .map(|episode| episode.season)
+            .filter(|season| *season > 0)
+            .collect::<HashSet<i32>>()
+    };
+    seasons(addon) == seasons(trakt)
 }
 
 static NON_ALPHANUMERIC: LazyLock<Regex> = LazyLock::new(|| Regex::new("[^a-z0-9]+").unwrap());
@@ -81,6 +120,7 @@ fn remap_between_lists(
     requested_title: Option<&str>,
     source: &[EpisodeMappingEntry],
     target: &[EpisodeMappingEntry],
+    prefer_same_number_over_index: bool,
 ) -> Option<EpisodeMappingEntry> {
     if source.is_empty() || target.is_empty() {
         return None;
@@ -111,7 +151,109 @@ fn remap_between_lists(
         }
     }
     let index = ordered_source.iter().position(|episode| *episode == current)?;
+    let air_dates = AirDateMatcher::new(&ordered_source, &ordered_target);
+    if let Some(target) = air_dates.confirmed(index) {
+        return Some(ordered_target[target].clone());
+    }
+    if prefer_same_number_over_index
+        && let Some(same) = ordered_target
+            .iter()
+            .find(|episode| episode.season == current.season && episode.episode == current.episode)
+    {
+        return Some((*same).clone());
+    }
+    if let Some(target) = air_dates.anchored(index) {
+        let target = usize::try_from(target).ok()?;
+        return ordered_target.get(target).map(|episode| (*episode).clone());
+    }
     ordered_target.get(index).map(|episode| (*episode).clone())
+}
+
+/// `AIR_DATE_WINDOW_MS`: the lists disagree by up to 60 hours on the same episode.
+const AIR_DATE_WINDOW_MS: i64 = 60 * 60 * 60 * 1_000;
+/// `AIR_DATE_ANCHOR_DISTANCE`.
+const AIR_DATE_ANCHOR_DISTANCE: usize = 30;
+
+/// `AirDateMatcher`: pairs the episodes of two lists by when they aired.
+struct AirDateMatcher<'a> {
+    source: &'a [&'a EpisodeMappingEntry],
+    target: &'a [&'a EpisodeMappingEntry],
+    source_times: OnceCell<AiredIndex>,
+    target_times: OnceCell<AiredIndex>,
+}
+
+impl<'a> AirDateMatcher<'a> {
+    fn new(source: &'a [&'a EpisodeMappingEntry], target: &'a [&'a EpisodeMappingEntry]) -> Self {
+        Self {
+            source,
+            target,
+            source_times: OnceCell::new(),
+            target_times: OnceCell::new(),
+        }
+    }
+
+    /// `confirmed`: the only episode of that date, with a neighbour that matches its own.
+    fn confirmed(&self, index: usize) -> Option<usize> {
+        let target = self.candidate(index)?;
+        let before = index.checked_sub(1).and_then(|before| self.candidate(before));
+        let consistent =
+            (target > 0 && before == Some(target - 1)) || self.candidate(index + 1) == Some(target + 1);
+        consistent.then_some(target)
+    }
+
+    /// `anchored`: counted from the nearest confirmed episode.
+    fn anchored(&self, index: usize) -> Option<i64> {
+        (1..=AIR_DATE_ANCHOR_DISTANCE).find_map(|distance| {
+            let before = index
+                .checked_sub(distance)
+                .and_then(|anchor| self.confirmed(anchor))
+                .map(|target| target as i64 + distance as i64);
+            before.or_else(|| {
+                self.confirmed(index + distance)
+                    .map(|target| target as i64 - distance as i64)
+            })
+        })
+    }
+
+    fn candidate(&self, index: usize) -> Option<usize> {
+        let aired_at = self.source.get(index)?.aired_at_ms?;
+        let target = self
+            .target_times
+            .get_or_init(|| AiredIndex::new(self.target))
+            .only_within(aired_at)?;
+        let back = self
+            .source_times
+            .get_or_init(|| AiredIndex::new(self.source))
+            .only_within(self.target[target].aired_at_ms?);
+        (back == Some(index)).then_some(target)
+    }
+}
+
+/// `AiredIndex`: the dated episodes in air order, with their list index.
+struct AiredIndex(Vec<(i64, usize)>);
+
+impl AiredIndex {
+    fn new(episodes: &[&EpisodeMappingEntry]) -> Self {
+        let mut sorted: Vec<(i64, usize)> = episodes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, episode)| Some((episode.aired_at_ms?, index)))
+            .collect();
+        sorted.sort_by_key(|(aired_at, _)| *aired_at);
+        Self(sorted)
+    }
+
+    /// `within(airedAtMs).singleOrNull()`.
+    fn only_within(&self, aired_at: i64) -> Option<usize> {
+        let from = self
+            .0
+            .partition_point(|(time, _)| *time < aired_at - AIR_DATE_WINDOW_MS);
+        let mut within = self.0[from..]
+            .iter()
+            .take_while(|(time, _)| *time <= aired_at + AIR_DATE_WINDOW_MS);
+        let (_, index) = within.next()?;
+        within.next().is_none().then_some(*index)
+    }
 }
 
 /// `remapEpisodeByTitleOrIndex`: addon → Trakt.
@@ -122,6 +264,7 @@ pub fn remap_episode_by_title_or_index(
     requested_title: Option<&str>,
     addon: &[EpisodeMappingEntry],
     trakt: &[EpisodeMappingEntry],
+    prefer_same_number_over_index: bool,
 ) -> Option<EpisodeMappingEntry> {
     remap_between_lists(
         requested_season,
@@ -130,6 +273,7 @@ pub fn remap_episode_by_title_or_index(
         requested_title,
         addon,
         trakt,
+        prefer_same_number_over_index,
     )
 }
 
@@ -148,6 +292,7 @@ pub fn reverse_remap_episode_by_title_or_index(
         requested_title,
         trakt,
         addon,
+        false,
     )
 }
 
@@ -167,6 +312,7 @@ pub fn parse_trakt_seasons_payload(payload: &str) -> Vec<EpisodeMappingEntry> {
                     episode: episode.number?,
                     title: episode.title.clone(),
                     video_id: None,
+                    aired_at_ms: parse_trakt_timestamp(episode.first_aired.as_deref()),
                 })
             })
         })
@@ -186,6 +332,7 @@ pub fn addon_episode_entries(videos: &[MetaVideo]) -> Vec<EpisodeMappingEntry> {
                 episode,
                 title: Some(video.title.clone()).filter(|title| !title.trim().is_empty()),
                 video_id: Some(video.id.clone()).filter(|id| !id.trim().is_empty()),
+                aired_at_ms: parse_episode_release_epoch_ms_in(video.released.as_deref(), &SystemZone),
             })
         })
         .filter(|entry| {
@@ -271,6 +418,7 @@ mod tests {
             episode,
             title: title.map(str::to_owned),
             video_id: video_id.map(str::to_owned),
+            aired_at_ms: None,
         }
     }
 
@@ -300,7 +448,7 @@ mod tests {
             episode(2, 2, None, Some("show:2:2")),
         ];
         let trakt = [plain(1, 1), plain(1, 2), plain(1, 3), plain(1, 4)];
-        let mapped = remap_episode_by_title_or_index(2, 1, None, None, &addon, &trakt).unwrap();
+        let mapped = remap_episode_by_title_or_index(2, 1, None, None, &addon, &trakt, false).unwrap();
         assert_eq!((mapped.season, mapped.episode), (1, 3));
     }
 
@@ -322,7 +470,7 @@ mod tests {
             episode(1, 1, Some("Aftermath"), None),
             episode(1, 2, Some("The Storm!"), None),
         ];
-        let mapped = remap_episode_by_title_or_index(1, 1, None, None, &addon, &trakt).unwrap();
+        let mapped = remap_episode_by_title_or_index(1, 1, None, None, &addon, &trakt, false).unwrap();
         assert_eq!((mapped.season, mapped.episode), (1, 2));
     }
 
@@ -336,7 +484,7 @@ mod tests {
             episode(1, 1, Some("Actual Title"), None),
             episode(1, 2, Some("Episode 1"), None),
         ];
-        let mapped = remap_episode_by_title_or_index(1, 1, None, None, &addon, &trakt).unwrap();
+        let mapped = remap_episode_by_title_or_index(1, 1, None, None, &addon, &trakt, false).unwrap();
         assert_eq!((mapped.season, mapped.episode), (1, 1));
     }
 
@@ -350,7 +498,7 @@ mod tests {
             episode(1, 1, Some("Pilot"), None),
             episode(1, 2, Some("Pilot"), None),
         ];
-        let mapped = remap_episode_by_title_or_index(1, 1, None, None, &addon, &trakt).unwrap();
+        let mapped = remap_episode_by_title_or_index(1, 1, None, None, &addon, &trakt, false).unwrap();
         assert_eq!((mapped.season, mapped.episode), (1, 1));
     }
 
@@ -361,7 +509,8 @@ mod tests {
             episode(2, 1, None, Some("show:2:1")),
         ];
         let trakt = [plain(1, 1), plain(1, 2)];
-        let mapped = remap_episode_by_title_or_index(1, 1, Some("show:2:1"), None, &addon, &trakt).unwrap();
+        let mapped =
+            remap_episode_by_title_or_index(1, 1, Some("show:2:1"), None, &addon, &trakt, false).unwrap();
         assert_eq!((mapped.season, mapped.episode), (1, 2));
     }
 
@@ -369,7 +518,7 @@ mod tests {
     fn index_outside_target_range_returns_none() {
         let addon = [plain(1, 1), plain(1, 2)];
         let trakt = [plain(1, 1)];
-        assert!(remap_episode_by_title_or_index(1, 2, None, None, &addon, &trakt).is_none());
+        assert!(remap_episode_by_title_or_index(1, 2, None, None, &addon, &trakt, false).is_none());
     }
 
     #[test]
@@ -391,5 +540,114 @@ mod tests {
         assert_eq!(addon_episode_type_candidates("tv"), ["tv", "series"]);
         assert_eq!(normalize_episode_title(Some("  The  Storm!! ")), "the storm");
         assert!(!is_useful_episode_title("ep 4"));
+    }
+
+    const HOUR: i64 = 60 * 60 * 1_000;
+    const WEEK: i64 = 7 * 24 * HOUR;
+    const START: i64 = 1_365_948_900_000;
+
+    /// `TraktEpisodeAirDateMappingTest.weekly`: one episode a week, without the slots of `skip`.
+    fn weekly(seasons: &[i32], absolute: bool, skip: &[i64], offset: i64) -> Vec<EpisodeMappingEntry> {
+        let (mut total, mut slot) = (0, 0);
+        let mut entries = Vec::new();
+        for (index, count) in seasons.iter().enumerate() {
+            let mut in_season = 0;
+            while in_season < *count {
+                slot += 1;
+                if skip.contains(&slot) {
+                    continue;
+                }
+                total += 1;
+                in_season += 1;
+                entries.push(EpisodeMappingEntry {
+                    aired_at_ms: Some(START + slot * WEEK + offset),
+                    ..plain(index as i32 + 1, if absolute { total } else { in_season })
+                });
+            }
+        }
+        entries
+    }
+
+    fn forward(
+        season: i32,
+        number: i32,
+        addon: &[EpisodeMappingEntry],
+        trakt: &[EpisodeMappingEntry],
+        prefer_same_number: bool,
+    ) -> (i32, i32) {
+        let mapped =
+            remap_episode_by_title_or_index(season, number, None, None, addon, trakt, prefer_same_number)
+                .unwrap();
+        (mapped.season, mapped.episode)
+    }
+
+    #[test]
+    fn an_episode_only_the_target_has_no_longer_shifts_the_later_ones() {
+        let addon = weekly(&[8, 12], false, &[10], 4 * HOUR);
+        let trakt = weekly(&[20], true, &[], 0);
+        assert_eq!(forward(2, 5, &addon, &trakt, false), (1, 14));
+        // Reading back maps the same way.
+        let addon = weekly(&[8, 12], false, &[10], -30 * HOUR);
+        let back = reverse_remap_episode_by_title_or_index(1, 14, None, &addon, &trakt).unwrap();
+        assert_eq!((back.season, back.episode), (2, 5));
+    }
+
+    #[test]
+    fn an_episode_without_a_date_counts_from_the_nearest_dated_one() {
+        let mut addon = weekly(&[8, 12], false, &[10], 0);
+        for entry in &mut addon {
+            if (entry.season, entry.episode) == (2, 7) {
+                entry.aired_at_ms = None;
+            }
+        }
+        assert_eq!(
+            forward(2, 7, &addon, &weekly(&[20], true, &[], 0), false),
+            (1, 16)
+        );
+    }
+
+    #[test]
+    fn a_lone_date_that_disagrees_with_its_neighbours_is_ignored() {
+        let trakt = weekly(&[10], true, &[], 0);
+        let mut addon = weekly(&[10], false, &[], 0);
+        addon[3].aired_at_ms = trakt[4].aired_at_ms;
+        addon[4].aired_at_ms = None;
+        assert_eq!(forward(1, 4, &addon, &trakt, false), (1, 4));
+    }
+
+    #[test]
+    fn daily_episodes_are_too_close_to_tell_apart_and_keep_their_number() {
+        let daily = |season: i32, count: i64, from: i64| {
+            (1..=count).map(move |day| EpisodeMappingEntry {
+                aired_at_ms: Some(START + (from + day) * 24 * HOUR),
+                ..plain(season, day as i32)
+            })
+        };
+        let addon: Vec<_> = daily(1, 30, 0).chain(daily(2, 30, 30)).collect();
+        let trakt: Vec<_> = daily(1, 28, 0).chain(daily(2, 30, 30)).collect();
+        assert!(has_same_season_numbers(&addon, &trakt));
+        assert!(!has_same_season_structure(&addon, &trakt));
+        assert_eq!(forward(2, 10, &addon, &trakt, true), (2, 10));
+    }
+
+    #[test]
+    fn air_dates_are_read_from_both_lists() {
+        let trakt = parse_trakt_seasons_payload(
+            r#"[{"number":1,"episodes":[{"number":1,"first_aired":"2013-04-14T14:15:00.000Z"},{"number":2}]}]"#,
+        );
+        assert_eq!(trakt[0].aired_at_ms, Some(START));
+        assert_eq!(trakt[1].aired_at_ms, None);
+        let video = |released: &str| MetaVideo {
+            id: "a:1:1".into(),
+            season: Some(1),
+            episode: Some(1),
+            released: Some(released.into()),
+            ..MetaVideo::default()
+        };
+        assert_eq!(
+            addon_episode_entries(&[video("2013-04-14")])[0].aired_at_ms,
+            Some(1_365_897_600_000)
+        );
+        assert_eq!(addon_episode_entries(&[video("soon")])[0].aired_at_ms, None);
     }
 }

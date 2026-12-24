@@ -1,31 +1,32 @@
-//! Built-in Usenet candidate provenance and sidecar playback. Newznab URLs, provider credentials
-//! and the sidecar capability never become UI data or an addon-supplied playback directive.
-use super::{Data, Result, err, now};
-use futures::future::{BoxFuture, ready};
+//! Built-in Usenet. Searching, the engine and its settings are the release's own code
+//! (`nuvio-gpui-tracking`); this file keeps what they found for the results on screen. Newznab
+//! URLs, provider credentials and the engine's address never become UI data or an addon-supplied
+//! playback directive.
+use super::{
+    Data, Result, err,
+    stream_search::{Group, State},
+};
+use crate::locale_format::{Arg, spoken, spoken_text};
 use nuvio_core::{
     meta::MetaDetails,
     paths::{HostOs, app_dir},
-    streams::StreamItem,
+    stream_auto_play::cache::CachedStreamLink,
+    streams::{StreamBehaviorHints, StreamItem},
 };
 use nuvio_engines::usenet::{
-    engine_host::{ProcessEngineHost, engine_file_name, resolve_engine_binary},
+    engine_host::{engine_file_name, resolve_engine_binary},
     engine_urls,
-    metadata::{
-        UsenetEpisodeSummary, UsenetMetadataSource, UsenetSeriesDetails, UsenetTitleMetadata, year_of,
-    },
     model::{UsenetConfiguration, UsenetSourceConfiguration},
-    newznab::{client::NewznabClient, state::NewznabStateStorage},
-    service::{BuiltInUsenetService, UsenetLabels, UsenetSearchParams},
-    sidecar::UsenetSidecar,
+    service::UsenetGroup,
     streams::{BUILT_IN_USENET_GROUP_ID, BUILT_IN_USENET_GROUP_NAME, can_search},
-    unplayable::{UnplayableReleaseStorage, UnplayableReleases},
 };
+use nuvio_gpui_tracking::{Broke, FallbackReason, OpenFailure};
 use nuvio_storage::Database;
 use std::{
     collections::VecDeque,
     path::PathBuf,
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -33,6 +34,8 @@ use std::{
 pub(crate) mod measurements;
 
 const SOURCE_PREFIX: &str = "gpui-usenet:";
+/// One that was kept from the last time, and that no search has to list.
+const KEPT_PREFIX: &str = "gpui-usenet:kept:";
 const MAX_PENDING: usize = 160;
 type Cache = Arc<Mutex<VecDeque<Candidate>>>;
 
@@ -42,9 +45,22 @@ pub struct Access {
     engine: Option<PathBuf>,
     cache: Cache,
     ready: Arc<AtomicBool>,
-    measurements: Arc<Mutex<measurements::Measurements>>,
+    /// What is said while the next release is tried.
+    attempt: Arc<Mutex<Option<String>>>,
+    /// Opened in the place of a release that broke, for the row that played it.
+    next: Arc<Mutex<Option<(StreamItem, Lease)>>>,
+}
+/// What there is after a release that broke while it played.
+pub(crate) enum After {
+    /// The next one is open, and the same row plays it.
+    Next,
+    /// No other one opened.
+    Over(String),
+    /// It is not one of an automatic choice, or its engine does not give up on it.
+    Nothing,
 }
 
+#[derive(Clone)]
 struct Candidate {
     display: StreamItem,
     media: String,
@@ -52,73 +68,103 @@ struct Candidate {
     config: Arc<UsenetSourceConfiguration>,
     release: StreamItem,
 }
-
-struct Slot {
-    db: Arc<Database>,
-    key: &'static str,
-}
-impl NewznabStateStorage for Slot {
-    fn load(&self) -> Option<String> {
-        self.db.get_setting(self.key).ok().flatten()
+impl Candidate {
+    fn is_kept(&self) -> bool {
+        let token = self.display.stream_type.as_deref();
+        token.is_some_and(|token| token.starts_with(KEPT_PREFIX))
     }
-    fn save(&self, value: &str) {
-        let _ = self.db.set_setting(self.key, value);
-    }
-}
-impl UnplayableReleaseStorage for Slot {
-    fn load(&self) -> Option<String> {
-        self.db.get_setting(self.key).ok().flatten()
-    }
-    fn save(&self, value: &str) {
-        let _ = self.db.set_setting(self.key, value);
+    /// `row` stands for it. Its badges may have changed since: they are matched and arranged later.
+    fn is(&self, row: &StreamItem) -> bool {
+        let badges = self.display.badges.clone();
+        self.display.stream_type == row.stream_type
+            && self.display
+                == StreamItem {
+                    badges,
+                    ..row.clone()
+                }
     }
 }
 
-struct Metadata(UsenetTitleMetadata);
-impl UsenetMetadataSource for Metadata {
-    fn title(
-        &self,
-        imdb_id: Option<String>,
-        tmdb_id: Option<String>,
-        _: String,
-        _: bool,
-        _: Option<UsenetSeriesDetails>,
-    ) -> BoxFuture<'static, std::result::Result<UsenetTitleMetadata, String>> {
-        let mut metadata = self.0.clone();
-        if metadata.imdb_id.is_none() {
-            metadata.imdb_id = imdb_id;
-        }
-        metadata.tmdb_id = tmdb_id;
-        Box::pin(ready(Ok(metadata)))
+/// The built-in search for one title, with the sources it was set up with.
+pub(super) struct StreamTarget {
+    config: Arc<UsenetSourceConfiguration>,
+    video: String,
+    season: Option<i32>,
+    episode: Option<i32>,
+}
+impl StreamTarget {
+    /// Changes with any source setting, so a held search for an older setup is not reused.
+    pub(super) fn configuration_key(&self) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        serde_json::to_string(&self.config)
+            .unwrap_or_default()
+            .hash(&mut hasher);
+        format!("usenet:{:x}", hasher.finish())
     }
-    fn series(&self, _: Option<String>, _: String) -> BoxFuture<'static, Option<UsenetSeriesDetails>> {
-        Box::pin(ready(None))
-    }
-    fn episode(&self, _: String, _: i32, _: i32) -> BoxFuture<'static, Option<UsenetEpisodeSummary>> {
-        Box::pin(ready(None))
+    /// The addons listed above built-in Usenet, by manifest URL.
+    pub(super) fn addons_above(&self) -> Option<&[String]> {
+        self.config.addons_above.as_deref()
     }
 }
 
+/// An opened release. Its session ends with it.
 pub struct Lease {
     pub url: String,
-    service: Arc<UsenetSidecar>,
-    runtime: tokio::runtime::Handle,
+    /// What Reuse Last Link keeps of it.
+    pub kept: Option<CachedStreamLink>,
 }
 impl Drop for Lease {
     fn drop(&mut self) {
-        let service = self.service.clone();
-        let url = std::mem::take(&mut self.url);
-        self.runtime.spawn(async move {
-            if !url.is_empty() {
-                let _ = service.release(Some(&url)).await;
-            }
-            service.shutdown().await;
-        });
+        nuvio_gpui_tracking::release_usenet(&self.url);
     }
 }
 impl Lease {
     pub fn first_frame(&self) {
-        self.service.first_frame(&self.url);
+        nuvio_gpui_tracking::usenet_plays(&self.url);
+    }
+}
+
+/// `failureExplanation` and `failureMessage`: what to tell about a release that did not open.
+fn failure_text(failure: &OpenFailure) -> String {
+    let explained = |kind: Option<&str>| {
+        Some(match kind? {
+            "missing-article" | "hole-limit" => "usenet_error_missing_parts",
+            "invalid-article" => "usenet_error_damaged_parts",
+            "provider-authentication" => "usenet_error_provider_login",
+            "provider-quota" => "usenet_error_provider_quota",
+            "blank-content" => "usenet_error_empty_release",
+            _ => return None,
+        })
+    };
+    let one =
+        |error: &nuvio_engines::usenet::error::UsenetPlaybackError| match explained(error.failure.as_deref())
+        {
+            Some(key) => spoken_text(key, &[]),
+            None => spoken_text("usenet_failed", &[Arg::Text(&spoken(&error.message))]),
+        };
+    if explained(failure.error.failure.as_deref()).is_some() || !failure.exhausted {
+        return one(&failure.error);
+    }
+    let last = match &failure.last_failure {
+        Some(last) => Some(one(last)),
+        None if failure.budget_exhausted => Some(spoken_text("usenet_preparation_budget_exhausted", &[])),
+        None => None,
+    };
+    let said = std::iter::once(spoken_text("usenet_fallback_exhausted", &[])).chain(last);
+    said.collect::<Vec<_>>().join("\n")
+}
+/// `nextReleaseMessage`.
+fn attempt_text(attempt: i32, reason: Option<&FallbackReason>) -> String {
+    let why = reason.map_or_else(String::new, |reason| match (&reason.key, &reason.text) {
+        (Some(key), _) => spoken_text(key, &[]),
+        (None, Some(text)) => spoken(text),
+        (None, None) => String::new(),
+    });
+    let number = attempt.to_string();
+    match why.trim_end_matches(['.', ' ']) {
+        "" => spoken_text("usenet_trying_next", &[Arg::Text(&number)]),
+        why => spoken_text("usenet_trying_next_reason", &[Arg::Text(why), Arg::Text(&number)]),
     }
 }
 
@@ -149,7 +195,7 @@ fn engine_binary() -> Option<PathBuf> {
 
 fn release_label(raw: Option<String>, config: &UsenetSourceConfiguration) -> Option<String> {
     raw.map(|label| {
-        let mut safe = nuvio_engines::usenet::urls::redact_urls(&label);
+        let mut safe = nuvio_engines::usenet::urls::redact_urls(&spoken(&label));
         for key in config
             .indexers
             .iter()
@@ -175,8 +221,15 @@ impl Access {
                 .flatten()
                 .and_then(|v| serde_json::from_str::<UsenetSourceConfiguration>(&v).ok())
                 .is_some_and(|c| c.ready() && c.first_use_accepted);
+        let engine = engine_binary();
+        if engine.is_some()
+            && let Some(cache) = dirs::cache_dir()
+        {
+            let cache = app_dir(&cache, HostOs::current()).join("gpui-usenet");
+            nuvio_gpui_tracking::install_usenet(engine_binary, cache);
+        }
         Self {
-            engine: engine_binary(),
+            engine,
             ready: Arc::new(AtomicBool::new(ready)),
             ..Default::default()
         }
@@ -193,6 +246,13 @@ impl Access {
     pub fn forget(&self) {
         self.entries().clear();
     }
+    /// What is being tried in the place of a release that did not open.
+    pub(crate) fn attempt(&self) -> Option<String> {
+        self.attempt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 
     fn entries(&self) -> MutexGuard<'_, VecDeque<Candidate>> {
         self.cache
@@ -200,7 +260,7 @@ impl Access {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     pub fn can_play(&self, row: &StreamItem) -> bool {
-        self.engine.is_some() && Self::is_private_row(row) && self.entries().iter().any(|e| &e.display == row)
+        self.engine.is_some() && Self::is_private_row(row) && self.entries().iter().any(|e| e.is(row))
     }
     pub fn is_private_row(row: &StreamItem) -> bool {
         row.addon_id == BUILT_IN_USENET_GROUP_ID
@@ -217,7 +277,7 @@ impl Access {
         items: Vec<StreamItem>,
     ) -> Vec<StreamItem> {
         let mut cache = self.entries();
-        cache.retain(|candidate| candidate.media != m.id || candidate.video != video);
+        cache.retain(|known| known.is_kept() || known.media != m.id || known.video != video);
         items
             .into_iter()
             .take(MAX_PENDING)
@@ -234,6 +294,11 @@ impl Access {
                     addon_name: BUILT_IN_USENET_GROUP_NAME.into(),
                     stream_type: Some(format!("{SOURCE_PREFIX}{}", uuid::Uuid::new_v4())),
                     badges: release.badges.clone(),
+                    // Its size is a badge of its own.
+                    behavior_hints: StreamBehaviorHints {
+                        video_size: release.behavior_hints.video_size,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 };
                 while cache.len() >= MAX_PENDING {
@@ -250,6 +315,13 @@ impl Access {
             })
             .collect()
     }
+    fn listed(&self, media: &str, video: &str) -> Vec<StreamItem> {
+        let entries = self.entries();
+        let listed = entries
+            .iter()
+            .filter(|known| !known.is_kept() && known.media == media && known.video == video);
+        listed.map(|known| known.release.clone()).collect()
+    }
     fn take_for_playback(
         &self,
         row: &StreamItem,
@@ -260,7 +332,7 @@ impl Access {
         self.entries()
             .iter()
             .find(|candidate| {
-                &candidate.display == row
+                candidate.is(row)
                     && candidate.media == media
                     && candidate.video == video
                     && candidate.config.as_ref() == config
@@ -287,15 +359,7 @@ fn sources(data: &Data) -> Result<Option<UsenetSourceConfiguration>> {
         })
         .transpose()
 }
-fn configuration(data: &Data) -> UsenetConfiguration {
-    data.db
-        .get_setting("nuvio_usenet_performance.configuration")
-        .ok()
-        .flatten()
-        .and_then(|s| serde_json::from_str::<UsenetConfiguration>(&s).ok())
-        .map(|settings| settings.sanitized())
-        .unwrap_or_default()
-}
+const ENGINE: &str = "nuvio_usenet_performance.configuration";
 
 impl Data {
     pub fn usenet_profile_config(&self) -> Result<UsenetSourceConfiguration> {
@@ -305,11 +369,13 @@ impl Data {
         if !self.db.provider_credentials_available() {
             return Err("Unlock the operating system credential store to save Usenet sources.".into());
         }
+        let config = &config.clone().normalized();
         config.validate().map_err(|error| error.to_string())?;
         let key = format!("nuvio_usenet_sources.profile_{}", self.profile);
         self.db
             .set_setting(&key, &serde_json::to_string(config).map_err(err)?)
             .map_err(err)?;
+        self.tracking().usenet().saved();
         self.engines.usenet.forget();
         self.engines
             .usenet
@@ -318,82 +384,78 @@ impl Data {
         Ok(())
     }
 
-    pub async fn builtin_usenet_rows(&self, m: &MetaDetails, video: &str) -> Result<Vec<StreamItem>> {
+    /// The settings of the engine, which are the computer's and not the profile's.
+    pub(crate) fn usenet_engine(&self) -> UsenetConfiguration {
+        let saved = self.db.get_setting(ENGINE).ok().flatten();
+        let saved = saved.and_then(|saved| serde_json::from_str::<UsenetConfiguration>(&saved).ok());
+        saved.unwrap_or_default().sanitized()
+    }
+    pub(crate) fn save_usenet_engine(&self, settings: &UsenetConfiguration) -> Result<()> {
+        let settings = serde_json::to_string(&settings.clone().sanitized()).map_err(err)?;
+        self.db.set_setting(ENGINE, &settings).map_err(err)?;
+        self.tracking().usenet().saved();
+        Ok(())
+    }
+
+    /// Built-in Usenet is there and switched on, so it can offer streams.
+    pub(crate) fn usenet_streams(&self) -> bool {
+        self.engines.usenet.installed() && self.usenet_profile_config().is_ok_and(|config| config.enabled)
+    }
+
+    /// `UsenetStreamSource.create`: the search for this title, or `None` when built-in Usenet is
+    /// off, incomplete or cannot search it.
+    pub(super) fn usenet_stream_target(&self, m: &MetaDetails, video: &str) -> Option<StreamTarget> {
         let access = &self.engines.usenet;
-        if access.engine.is_none() {
-            return Ok(vec![]);
+        if !access.installed() || !access.configured() {
+            return None;
         }
-        let Some(config) = sources(self)?.filter(|c| c.ready() && c.first_use_accepted) else {
-            return Ok(vec![]);
-        };
+        let config = sources(self)
+            .ok()
+            .flatten()
+            .filter(|c| c.ready() && c.first_use_accepted)?;
         let episode = m.videos.iter().find(|e| e.id == video);
         let season = episode.and_then(|e| e.season);
         let episode = episode.and_then(|e| e.episode);
-        if !can_search(&m.kind, video, season, episode) {
-            return Ok(vec![]);
-        }
-        let meta = UsenetTitleMetadata {
-            imdb_id: m
-                .imdb_id
-                .clone()
-                .or_else(|| m.id.starts_with("tt").then(|| m.id.clone())),
-            title: Some(m.name.clone()),
-            year: m.release_info.as_deref().and_then(year_of),
-            last_year: m.last_air_date.as_deref().and_then(year_of),
-            ..Default::default()
-        };
-        let settings = configuration(self);
-        let stats = access.measure(&config);
-        let slot = |key| {
-            Arc::new(Slot {
-                db: self.db.clone(),
-                key,
-            })
-        };
-        let runtime = tokio::runtime::Handle::current();
-        let service = BuiltInUsenetService {
-            client: Arc::new(NewznabClient::new(
-                slot("nuvio_usenet_indexer_state.indexers"),
-                stats.clone(),
-                Arc::new(move || settings.search_agent()),
-                Arc::new(now),
-            )),
-            metadata: Arc::new(Metadata(meta)),
-            unplayable: Some(Arc::new(UnplayableReleases::new(
-                slot("nuvio_usenet_unplayable_releases.releases"),
-                Arc::new(now),
-            ))),
-            labels: Arc::new(UsenetLabels::default),
-            stats,
-            catalog: None,
-            size_badges: Arc::new(|| true),
-            clock_time: Arc::new(|_| String::new()),
-            now: Arc::new(now),
-            runtime,
-        };
-        let params = UsenetSearchParams {
-            content_type: m.kind.clone(),
-            video_id: video.into(),
+        can_search(&m.kind, video, season, episode).then(|| StreamTarget {
+            config: Arc::new(config),
+            video: video.to_owned(),
             season,
             episode,
-            group_name: BUILT_IN_USENET_GROUP_NAME.into(),
-            group_id: BUILT_IN_USENET_GROUP_ID.into(),
-            content_id: Some(m.id.clone()),
+        })
+    }
+
+    /// `UsenetStreamSource.search`: `update` gets the releases found so far as each indexer
+    /// answers; the result is the whole list, or an error when no indexer could be reached.
+    pub(super) async fn search_usenet(
+        &self,
+        m: &MetaDetails,
+        target: &StreamTarget,
+        update: &mut (dyn FnMut(Vec<StreamItem>) + Send),
+    ) -> Result<Vec<StreamItem>> {
+        let access = &self.engines.usenet;
+        let StreamTarget {
+            config,
+            video,
+            season,
+            episode,
+        } = target;
+        let (mut rows, mut failure) = (Vec::new(), None);
+        let mut found = |group: UsenetGroup| {
+            if group.is_loading && !group.streams.is_empty() {
+                update(access.publish(m, video, config.clone(), group.streams));
+            } else if !group.is_loading {
+                failure = group.error;
+                rows = group.streams;
+            }
         };
-        let mut rows = Vec::new();
-        let mut failed = false;
-        service
-            .search(&config, &params, &mut |update| {
-                failed |= update.failure.is_some();
-                if let Some(group) = update.group {
-                    rows = group.streams;
-                }
-            })
-            .await;
-        if rows.is_empty() && failed {
-            return Err("Built-in Usenet could not reach a configured indexer.".into());
+        let usenet = self.tracking().usenet();
+        let (of, numbers) = ((m.kind.as_str(), video.as_str()), (*season, *episode));
+        let search = usenet.search(config.as_ref().clone(), of, numbers, &m.id, &mut found);
+        search.await;
+        match failure {
+            Some(why) if rows.is_empty() => Err(spoken(&why)),
+            _ => Ok(access.publish(m, video, config.clone(), rows)),
         }
-        Ok(access.publish(m, video, Arc::new(config), rows))
     }
 
     pub async fn prepare_usenet(
@@ -405,60 +467,174 @@ impl Data {
         episode: Option<i32>,
     ) -> Result<Lease> {
         let access = &self.engines.usenet;
-        let engine = access
-            .engine
-            .clone()
-            .ok_or("The Usenet engine is not installed.")?;
+        if !access.installed() {
+            return Err("The Usenet engine is not installed.".into());
+        }
+        let next = access.next.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some((_, lease)) = next.filter(|(of, _)| of.stream_type == row.stream_type) {
+            return Ok(lease);
+        }
         let config = sources(self)?
             .filter(|c| c.ready() && c.first_use_accepted)
             .ok_or("Configure an enabled Usenet provider and indexer for this profile first.")?;
         let release = access.take_for_playback(row, media, video, &config)?;
-        let cache = dirs::cache_dir().ok_or("The app cache directory is unavailable.")?;
-        let account = self
-            .db
-            .get_or_init_setting("account.cache_id", |old| {
-                old.and_then(|s| uuid::Uuid::parse_str(s).ok())
-                    .unwrap_or_else(uuid::Uuid::new_v4)
-                    .to_string()
-            })
-            .map_err(err)?;
-        let cache = app_dir(&cache, HostOs::current())
-            .join("gpui-usenet")
-            .join(account)
-            .join(format!("profile-{}", self.profile));
-        nuvio_secret_store::create_private_dir(&cache)
-            .map_err(|_| "Could not create the private Usenet cache.")?;
-        let settings = configuration(self);
-        let runtime = tokio::runtime::Handle::current();
-        let stats = access.measure(&config);
-        let diagnostics = stats.clone();
-        let mut lease = Lease {
-            url: String::new(),
-            service: UsenetSidecar::new(
-                Arc::new(ProcessEngineHost::new(move || Some(engine.clone()), cache)),
-                Arc::new(move || settings.clone()),
-                Arc::new(UnplayableReleases::new(
-                    Arc::new(Slot {
-                        db: self.db.clone(),
-                        key: "nuvio_usenet_unplayable_releases.releases",
-                    }),
-                    Arc::new(now),
-                )),
-                stats,
-                Arc::new(move |report| diagnostics.received_report(&report)),
-                Arc::new(now),
-                runtime.clone(),
-            ),
-            runtime,
+        let shown = access.listed(media, video);
+        let said = |text: Option<String>| {
+            *access.attempt.lock().unwrap_or_else(PoisonError::into_inner) = text;
         };
-        let resolved=tokio::time::timeout(std::time::Duration::from_secs(60),lease.service.resolve(&release,season,episode,Some(self.profile))).await
-            .map_err(|_|"The selected Usenet release did not become ready in one minute.")?
-            .map_err(|_|"The Usenet engine could not prepare this release. Check your providers or try another source.")?;
-        lease.url = resolved
-            .url
-            .filter(|u| engine_urls::is_session(u) && nuvio_core::media_source::is_allowed_player_source(u))
-            .ok_or("The Usenet engine did not provide a valid local playback route.")?;
+        said(None);
+        let tell = |attempt, reason: Option<FallbackReason>| {
+            said(Some(attempt_text(attempt, reason.as_ref())));
+            self.tracking.tell(super::tracking::Event::Attempt);
+        };
+        let usenet = self.tracking().usenet();
+        let opened = usenet.open(release, &shown, (season, episode), tell).await;
+        said(None);
+        let opened = opened.map_err(|failure| failure_text(&failure))?;
+        // The session ends with this, also when its address is refused.
+        let lease = Lease {
+            url: opened.prepared.url.unwrap_or_default(),
+            kept: usenet.kept(opened.current),
+        };
+        if !engine_urls::is_session(&lease.url)
+            || !nuvio_core::media_source::is_allowed_player_source(&lease.url)
+        {
+            return Err("The Usenet engine did not provide a valid local playback route.".into());
+        }
         Ok(lease)
+    }
+
+    /// A release that was kept from the last time (`restoreForReuse`), as a row that opens it.
+    pub(super) fn kept_usenet(
+        &self,
+        m: &MetaDetails,
+        video: &str,
+        kept: CachedStreamLink,
+    ) -> Option<StreamItem> {
+        let access = &self.engines.usenet;
+        let config = sources(self)
+            .ok()
+            .flatten()
+            .filter(|config| config.ready() && config.first_use_accepted)?;
+        let series = !m.kind.eq_ignore_ascii_case("movie");
+        let release = self.tracking().usenet().restored(kept, series)?;
+        let display = StreamItem {
+            name: release_label(release.name.clone(), &config),
+            title: release_label(release.title.clone(), &config),
+            description: release_label(release.description.clone(), &config),
+            addon_id: BUILT_IN_USENET_GROUP_ID.into(),
+            addon_name: BUILT_IN_USENET_GROUP_NAME.into(),
+            stream_type: Some(format!("{KEPT_PREFIX}{}", uuid::Uuid::new_v4())),
+            behavior_hints: StreamBehaviorHints {
+                video_size: release.behavior_hints.video_size,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut cache = access.entries();
+        cache.retain(|known| !(known.is_kept() && known.media == m.id && known.video == video));
+        cache.push_back(Candidate {
+            display: display.clone(),
+            media: m.id.clone(),
+            video: video.into(),
+            config: Arc::new(config),
+            release,
+        });
+        Some(display)
+    }
+
+    /// `usenet_after_error`: asks the engine why `url` broke, and opens the release after it.
+    pub(crate) async fn next_usenet(
+        &self,
+        row: &StreamItem,
+        url: &str,
+        numbers: (Option<i32>, Option<i32>),
+    ) -> After {
+        match self.tracking().usenet().broke(url, numbers).await {
+            Broke::Next(url) => {
+                let lease = Lease { url, kept: None };
+                if !engine_urls::is_session(&lease.url) {
+                    return After::Nothing;
+                }
+                let next = &self.engines.usenet.next;
+                *next.lock().unwrap_or_else(PoisonError::into_inner) = Some((row.clone(), lease));
+                After::Next
+            }
+            Broke::Over(failure) => After::Over(failure_text(&failure)),
+            Broke::Nothing => After::Nothing,
+        }
+    }
+
+    /// `usenetPrefetchFirst`: opens the first listed release ahead, where the user wants that, so
+    /// that playing it starts at once. `screen` names who shows them.
+    pub(crate) async fn open_usenet_ahead(
+        &self,
+        screen: &str,
+        media: &str,
+        video: &str,
+        numbers: (Option<i32>, Option<i32>),
+    ) {
+        let shown = self.engines.usenet.listed(media, video);
+        if !shown.is_empty() {
+            self.tracking().usenet().open_ahead(screen, shown, numbers).await;
+        }
+    }
+    pub(crate) async fn forget_usenet_ahead(&self, screen: &str) {
+        self.tracking().usenet().forget_ahead(screen).await;
+    }
+    /// What a search found, with its releases labelled and ordered by how they went.
+    pub(crate) fn with_outcomes(&self, state: &State) -> State {
+        let mut state = state.clone();
+        let usenet = |group: &&mut Group| group.id == BUILT_IN_USENET_GROUP_ID && !group.streams.is_empty();
+        if let Some(group) = state.groups.iter_mut().find(usenet)
+            && let Some(rows) = self.arranged_usenet(&group.streams)
+        {
+            group.streams = super::stream_search::shared(rows);
+        }
+        state
+    }
+    /// The rows in their new order, unless they are of another search.
+    fn arranged_usenet(&self, rows: &[Arc<StreamItem>]) -> Option<Vec<StreamItem>> {
+        let mut entries = self.engines.usenet.entries();
+        let place = |row: &Arc<StreamItem>| {
+            let mut known = entries.iter();
+            known.position(|known| known.display.stream_type == row.stream_type)
+        };
+        let places = rows.iter().map(place).collect::<Option<Vec<_>>>()?;
+        // Badges of the user's own packs are matched after the search, so they come from the rows.
+        let release = |(at, row): (&usize, &Arc<StreamItem>)| StreamItem {
+            badges: row.badges.clone(),
+            ..entries[*at].release.clone()
+        };
+        let releases = places.iter().zip(rows).map(release).collect();
+        let mut left: Vec<Option<(Candidate, &Arc<StreamItem>)>> = places
+            .iter()
+            .zip(rows)
+            .map(|(at, row)| Some((entries[*at].clone(), row)))
+            .collect();
+        let mut arranged = Vec::with_capacity(rows.len());
+        for release in self.tracking().usenet().arrange(releases) {
+            let (mut known, row) = left.iter_mut().find_map(|known| {
+                known.take_if(|(known, _)| {
+                    known.release.nzb_url == release.nzb_url && known.release.title == release.title
+                })
+            })?;
+            let row = StreamItem {
+                badges: release.badges.clone(),
+                ..StreamItem::clone(row)
+            };
+            known.release.badges = release.badges;
+            arranged.push((known, row));
+        }
+        // The next one to try is the next one in the list.
+        let mut slots = places;
+        slots.sort_unstable();
+        let mut shown = Vec::with_capacity(rows.len());
+        for (slot, (known, row)) in slots.into_iter().zip(arranged) {
+            entries[slot] = known;
+            shown.push(row);
+        }
+        Some(shown)
     }
 }
 
@@ -498,6 +674,10 @@ mod tests {
                 .take_for_playback(&display, "tt02", "tt02", &config)
                 .is_err()
         );
+        // Badges come after the search, from the user's packs and from how a release went.
+        let mut marked = display.clone();
+        marked.badges.push(nuvio_core::badges::StreamBadge::default());
+        assert!(access.can_play(&marked));
         let mut forged = display.clone();
         forged.nzb_servers.push("nntp://fake.invalid".into());
         assert!(
@@ -566,8 +746,12 @@ mod tests {
         )
         .unwrap();
         let mut data = Data::new(db, 3, 3).unwrap();
+        let found = binary.clone();
+        let cache = std::env::temp_dir().join(format!("nuvio-gpui-usenet-{}", std::process::id()));
+        nuvio_gpui_tracking::install_usenet(move || Some(found.clone()), cache);
         data.engines.usenet = Access {
             engine: Some(binary),
+            ready: Arc::new(AtomicBool::new(true)),
             ..Default::default()
         };
         let title = MetaDetails {
@@ -577,7 +761,11 @@ mod tests {
             release_info: Some("2026".into()),
             ..Default::default()
         };
-        let rows = data.builtin_usenet_rows(&title, &title.id).await.unwrap();
+        let target = data.usenet_stream_target(&title, &title.id).unwrap();
+        let rows = data
+            .search_usenet(&title, &target, &mut |_| ())
+            .await
+            .unwrap();
         assert_eq!(rows.len(), 1, "expected one parsed Newznab release");
         let row = &rows[0];
         assert!(!format!("{row:?}").contains("generated-fixture-only"));
@@ -630,12 +818,12 @@ mod tests {
         drop(checkpoint);
         prepared.usenet.as_ref().unwrap().first_frame();
         let stats_config = data.usenet_profile_config().unwrap();
-        let sample = data.engines.usenet.measurements(&stats_config);
-        let counts = sample.indexers[0].1.counts.unwrap();
+        let sample = data.usenet_counts().unwrap().unwrap();
+        let counts = sample.indexers[&stats_config.indexers[0].id].counts.unwrap();
         assert!(counts.requests > 0 && counts.searches > 0);
         assert!(counts.grabs > 0 && counts.played > 0);
         tokio::time::timeout(std::time::Duration::from_secs(8), async {
-            while data.engines.usenet.last_startup_report().is_none() {
+            while data.tracking().usenet().last_startup().is_none() {
                 tokio::time::sleep(std::time::Duration::from_millis(15)).await;
             }
         })
@@ -643,187 +831,22 @@ mod tests {
         .expect("first-frame callback recorded measurements");
         drop(decoder);
         drop(prepared);
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while TcpStream::connect(address).is_ok() {
-                tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        // The session ends with it and is counted. The engine waits for another one until the app
+        // closes.
+        let provider = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let finished = data.usenet_counts().unwrap().unwrap();
+                match finished.providers[&stats_config.providers[0].id].counts {
+                    Some(counts) => return counts,
+                    None => tokio::time::sleep(std::time::Duration::from_millis(15)).await,
+                }
             }
         })
         .await
         .unwrap();
-        let finished = data.engines.usenet.measurements(&stats_config);
-        let provider = finished.providers[0].1.counts.unwrap();
+        nuvio_gpui_tracking::end_usenet().await;
+        assert!(TcpStream::connect(address).is_err());
         assert_eq!(provider.sessions, 1);
         assert!(provider.articles > 0 && provider.bytes > 0);
-    }
-}
-
-use nuvio_engines::usenet::{
-    model::UsenetSort,
-    ranking::profile::{StreamRankingPreset, StreamRankingProfile, StreamRankingSettings},
-};
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Sorting {
-    pub(crate) sort: UsenetSort,
-    pub(crate) ranking: StreamRankingSettings,
-}
-
-impl From<UsenetSourceConfiguration> for Sorting {
-    fn from(sources: UsenetSourceConfiguration) -> Self {
-        Self {
-            sort: sources.sort,
-            ranking: sources.ranking,
-        }
-    }
-}
-
-impl Data {
-    pub(crate) fn usenet_sorting(&self) -> Result<Sorting> {
-        if !self.db.provider_credentials_available() {
-            return Err("Unlock the operating system credential store to edit Usenet sorting.".into());
-        }
-        self.usenet_profile_config().map(Into::into)
-    }
-
-    pub(crate) fn save_usenet_sorting(
-        &self,
-        expected: &Sorting,
-        custom: StreamRankingProfile,
-    ) -> Result<Sorting> {
-        use nuvio_storage::StorageError;
-        use serde_json::{Value, json};
-        let mut permitted =
-            nuvio_engines::usenet::ranking::editing::starting_draft(&expected.ranking, expected.sort);
-        permitted.sort = custom.sort.clone();
-        if permitted != custom {
-            return Err("Only sorting priorities can be edited here.".into());
-        }
-        custom.validate().map_err(err)?;
-        let mut next = expected.clone();
-        next.ranking.preset = StreamRankingPreset::Custom;
-        next.ranking.custom = Some(custom.clone());
-        self.db
-            .edit_usenet_sources(self.profile, |current| {
-                let map_err = |e: serde_json::Error| StorageError::Serde(e.to_string());
-                let mut raw = current
-                    .map(serde_json::from_str::<Value>)
-                    .transpose()
-                    .map_err(map_err)?
-                    .unwrap_or_else(|| json!({}));
-                if !raw.is_object() {
-                    return Err(StorageError::Serde(
-                        "Usenet sources are not a settings object.".into(),
-                    ));
-                }
-                let actual: Sorting = serde_json::from_value::<UsenetSourceConfiguration>(raw.clone())
-                    .map_err(map_err)?
-                    .into();
-                if &actual != expected {
-                    return Err(StorageError::Io(
-                        "Sorting changed since this editor opened. Reopen it before saving.".into(),
-                    ));
-                }
-                let rank = raw
-                    .as_object_mut()
-                    .expect("checked object")
-                    .entry("ranking")
-                    .or_insert_with(|| json!({}));
-                let rank = rank
-                    .as_object_mut()
-                    .ok_or_else(|| StorageError::Serde("Invalid sorting settings.".into()))?;
-                rank.insert("preset".into(), json!("CUSTOM"));
-                // Existing editor only changes priorities: retain rules, tiers, and unknown custom fields.
-                if let Some(current_custom) = rank.get_mut("custom").and_then(Value::as_object_mut) {
-                    current_custom.insert(
-                        "sort".into(),
-                        serde_json::to_value(&custom.sort).map_err(map_err)?,
-                    );
-                } else {
-                    rank.insert("custom".into(), serde_json::to_value(&custom).map_err(map_err)?);
-                }
-                Ok(raw.to_string())
-            })
-            .map_err(err)?;
-        self.engines.usenet.forget();
-        Ok(next)
-    }
-}
-
-pub(crate) fn sorting_preview(
-    profile: &StreamRankingProfile,
-) -> Result<nuvio_engines::usenet::ranking::editing::RankingPreview> {
-    use nuvio_engines::usenet::ranking::editing::{RankingSample, preview};
-    let samples = [
-        RankingSample {
-            title: "Sample.Movie.2026.2160p.WEB-DL".into(),
-            size_gb: Some(12.),
-            age_days: Some(20.),
-            indexer: "Sample A".into(),
-        },
-        RankingSample {
-            title: "Sample.Movie.2026.1080p.WEB-DL".into(),
-            size_gb: Some(2.),
-            age_days: Some(2.),
-            indexer: "Sample B".into(),
-        },
-    ];
-    preview(profile, &samples, "movie", &Default::default(), now())
-}
-
-#[cfg(test)]
-mod sorting_tests {
-    use super::*;
-    use nuvio_engines::usenet::ranking::{editing::starting_draft, profile::StreamRankingKey};
-
-    #[test]
-    fn usenet_sorting_changes_real_rank_order_and_preserves_scoped_source_document() {
-        use nuvio_storage::secrets::{AesGcmCipher, SecretProtection};
-        let locked = Database::open_in_memory_with_protection(SecretProtection::required(None)).unwrap();
-        let locked = crate::services::library::test_profile_data(Arc::new(locked), 2).unwrap();
-        assert!(locked.usenet_sorting().unwrap_err().contains("credential store"));
-
-        let db = Database::open_in_memory_with_protection(SecretProtection::required(Some(Arc::new(
-            AesGcmCipher::new(&[0x43; 32]),
-        ))))
-        .unwrap();
-        let data = crate::services::library::test_profile_data(Arc::new(db.session_handle()), 2).unwrap();
-        let sibling = crate::services::library::test_profile_data(Arc::new(db.session_handle()), 3).unwrap();
-        db.set_setting(
-            "nuvio_usenet_sources.profile_2",
-            r#"{"future":{"preserve":true},"ranking":{"future":17}}"#,
-        )
-        .unwrap();
-        let original = data.usenet_sorting().unwrap();
-        let mut draft = starting_draft(&original.ranking, original.sort);
-        assert!(
-            sorting_preview(&draft).unwrap().results[0]
-                .title
-                .contains("2160p")
-        );
-        let size = draft
-            .sort
-            .iter()
-            .position(|row| row.key == StreamRankingKey::Size)
-            .unwrap();
-        draft.sort.swap(0, size);
-        draft.sort[0].descending = false;
-        let saved = data.save_usenet_sorting(&original, draft.clone()).unwrap();
-        assert_eq!(saved.ranking.custom.as_ref(), Some(&draft));
-        assert!(
-            sorting_preview(&data.usenet_sorting().unwrap().ranking.profile().unwrap())
-                .unwrap()
-                .results[0]
-                .title
-                .contains("1080p")
-        );
-        assert_eq!(
-            sibling.usenet_sorting().unwrap().ranking,
-            StreamRankingSettings::default()
-        );
-        let raw = db.get_setting("nuvio_usenet_sources.profile_2").unwrap().unwrap();
-        assert!(raw.contains(r#""preserve":true"#) && raw.contains(r#""future":17"#));
-        assert!(data.save_usenet_sorting(&original, draft.clone()).is_err());
-        db.replace_session("{}", true).unwrap();
-        assert!(data.save_usenet_sorting(&saved, draft).is_err());
     }
 }

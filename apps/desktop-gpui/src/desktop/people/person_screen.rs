@@ -1,6 +1,7 @@
 //! Native responsive Person presentation. Data and credit targets remain owned
 //! by the existing metadata route and selected profile.
 use super::super::home_scroll::{HomeScroll, ShelfKey};
+use super::super::{Lines, Reach, scrollbar};
 use super::credits::{Credit, CreditProjection};
 use super::{BrowsePage, Data, Desktop, MetaPreview, PersonDetail, Player, Status};
 use gpui::{
@@ -41,11 +42,6 @@ impl State {
             shelves: Default::default(),
             focus: Default::default(),
         }
-    }
-    #[cfg(test)]
-    #[allow(dead_code)] // Read by the isolated renderer verification adapter.
-    pub(super) fn expanded(&self) -> bool {
-        self.expanded.get()
     }
     #[cfg(test)]
     #[allow(dead_code)] // Read by the isolated renderer verification adapter.
@@ -183,7 +179,7 @@ fn image(
             |e, (cache, url)| {
                 e.child(
                     div().absolute().inset_0().child(
-                        a.artwork
+                        a.card_art()
                             .panel(cache.clone(), url.into(), 384, radius)
                             .size_full(),
                     ),
@@ -278,7 +274,7 @@ fn action(
         .id(id)
         .role(Role::Button)
         .aria_label(title.to_owned())
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .hover(|e| e.bg(rgba(0xffffff18)))
         .focus_visible(|e| e.bg(rgba(0xffffff28)))
@@ -342,8 +338,7 @@ fn biography(
         })
         .child(
             div()
-                .text_size(px(font))
-                .line_height(px(if wide { 22. } else { 20. }))
+                .lines(font, if wide { 22. } else { 20. })
                 .when(!expanded, |e| e.line_clamp(max))
                 .child(text.to_owned()),
         )
@@ -351,7 +346,7 @@ fn biography(
             let title = if expanded {
                 crate::locale::tr(cx, "details_show_less", "Show Less")
             } else {
-                crate::locale::tr(cx, "details_show_more", "Show More ▾")
+                crate::locale::tr(cx, "details_show_more", "Show More").trim_end_matches(['\u{25be}', ' '])
             };
             e.child(trace(
                 div().child(
@@ -389,7 +384,8 @@ fn identity(
             display.clone()
         } else {
             let age_str = years.map_or_else(String::new, |y| {
-                crate::locale::tr(cx, "person_age", " (age %1$d)").replace("%1$d", &y.to_string())
+                let age = crate::locale::tr(cx, "person_age", "(age %1$d)");
+                format!(" {}", age.trim_start().replace("%1$d", &y.to_string()))
             });
             let mut value = crate::locale::tr(cx, "person_born", "Born %1$s%2$s")
                 .replace("%1$s", &display)
@@ -414,11 +410,7 @@ fn identity(
         facts = facts.child(if wide {
             fact(crate::locale::tr(cx, "person_detail_born", "Born"), &value)
         } else {
-            div()
-                .text_size(px(14.))
-                .line_height(px(20.))
-                .line_clamp(2)
-                .child(value)
+            div().lines(14., 20.).line_clamp(2).child(value)
         });
     }
     if let Some(place) = nonempty(p.place_of_birth.as_deref()) {
@@ -428,20 +420,16 @@ fn identity(
                 place,
             )
         } else {
-            div()
-                .text_size(px(14.))
-                .line_height(px(20.))
-                .line_clamp(2)
-                .child(place.to_owned())
+            div().lines(14., 20.).line_clamp(2).child(place.to_owned())
         });
     }
     if !wide && let Some(known) = nonempty(p.known_for.as_deref()) {
-        facts =
-            facts.child(
-                div().text_size(px(14.)).line_height(px(20.)).line_clamp(2).child(
-                    crate::locale::tr(cx, "person_known_for", "Known for: %1$s").replace("%1$s", known),
-                ),
-            );
+        facts = facts.child(
+            div()
+                .lines(14., 20.)
+                .line_clamp(2)
+                .child(crate::locale::tr(cx, "person_known_for", "Known for: %1$s").replace("%1$s", known)),
+        );
     }
     let projection = state.projection.borrow();
     if wide && projection.unique != 0 {
@@ -468,8 +456,7 @@ fn identity(
                 .child(avatar(a, &p.name, p.profile_photo.as_deref(), state, wide, false))
                 .child(
                     div()
-                        .text_size(px(if wide { 28. } else { 24. }))
-                        .line_height(px(if wide { 34. } else { 30. }))
+                        .lines(if wide { 28. } else { 24. }, if wide { 34. } else { 30. })
                         .font_weight(if wide {
                             FontWeight::EXTRA_BOLD
                         } else {
@@ -573,14 +560,11 @@ fn rails(
             let scroll = handle.clone();
             let count = rows.len();
             let title = m.name.clone();
-            let poster = if landscape {
-                m.landscape_poster
-                    .as_deref()
-                    .or(m.banner.as_deref())
-                    .or(m.poster.as_deref())
-            } else {
-                m.poster.as_deref()
-            };
+            let own = a.own_title(m);
+            let poster = a.own_or(own.as_ref(), m, 384, |m| {
+                let wide = m.landscape_poster.as_deref().or(m.banner.as_deref());
+                wide.filter(|_| landscape).or(m.poster.as_deref())
+            });
             cards = cards.child(
                 column().flex_none().w(px(stride)).child(
                     action(
@@ -647,28 +631,21 @@ fn rails(
                             }),
                     )
                     .when(!hide, |e| {
-                        e.child(
-                            div()
-                                .text_size(px(15.15))
-                                .line_height(px(20.))
-                                .truncate()
-                                .child(title.clone()),
-                        )
-                        .child(
-                            if let Some(detail) = (!landscape)
-                                .then(|| nonempty(m.release_info.as_deref()))
-                                .flatten()
-                            {
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
-                                    .text_color(rgba(0xffffff99))
-                                    .truncate()
-                                    .child(detail.to_owned())
-                            } else {
-                                div().h(px(0.))
-                            },
-                        )
+                        e.child(div().lines(15.15, 20.).truncate().child(title.clone()))
+                            .child(
+                                if let Some(detail) = (!landscape)
+                                    .then(|| nonempty(m.release_info.as_deref()))
+                                    .flatten()
+                                {
+                                    div()
+                                        .lines(12., 16.)
+                                        .text_color(rgba(0xffffff99))
+                                        .truncate()
+                                        .child(detail.to_owned())
+                                } else {
+                                    div().h(px(0.))
+                                },
+                            )
                     }),
                 ),
             );
@@ -700,13 +677,15 @@ fn rails(
                         _ => "upcoming",
                     },
                 ))
-                .child(
-                    state
-                        .shelves
-                        .shelf(("person-rail", bucket), shelf_key, cards, parent, |_, w, _| {
-                            w.refresh()
-                        }),
-                ),
+                .child(state.shelves.shelf(
+                    ("person-rail", bucket),
+                    shelf_key,
+                    cards,
+                    parent,
+                    0.,
+                    super::super::shell::colors(a).background_card.to_rgb_u32(),
+                    |_, w, _| w.refresh(),
+                )),
         );
     }
     result
@@ -755,8 +734,7 @@ fn loading(a: &Desktop, name: &str, state: &State, wide: bool, width: f32) -> Di
         .child(avatar(a, name, None, state, wide, true))
         .child(
             div()
-                .text_size(px(if wide { 28. } else { 24. }))
-                .line_height(px(if wide { 34. } else { 30. }))
+                .lines(if wide { 28. } else { 24. }, if wide { 34. } else { 30. })
                 .font_weight(if wide {
                     FontWeight::EXTRA_BOLD
                 } else {
@@ -907,46 +885,60 @@ pub(super) fn render(
                     || loading_rails(a, wide, width),
                     |p| rails(p, state, a, &state.results, width - 433., true, cx),
                 );
+                let sidebar = bar("person-sidebar-scrollbar", &state.sidebar, a);
+                let results_bar = bar("person-results-scrollbar", &state.results, a);
                 div()
                     .flex()
                     .size_full()
                     .pt(px(34.))
                     .child(
                         div()
-                            .id("person-sidebar")
+                            .relative()
                             .flex_none()
                             .w(px(392.))
                             .h_full()
-                            .overflow_y_scroll()
-                            .restrict_scroll_to_axis()
-                            .track_scroll(&state.sidebar)
                             .child(
-                                column()
-                                    .pl(px(40.))
-                                    .pr(px(36.))
-                                    .pt(px(if ready.is_some() { 72. } else { 40. }))
-                                    .pb(px(42.))
-                                    .child(ident),
-                            ),
+                                div()
+                                    .id("person-sidebar")
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .restrict_scroll_to_axis()
+                                    .track_scroll(&state.sidebar)
+                                    .child(
+                                        column()
+                                            .pl(px(40.))
+                                            .pr(px(36.))
+                                            .pt(px(if ready.is_some() { 72. } else { 40. }))
+                                            .pb(px(42.))
+                                            .child(ident),
+                                    ),
+                            )
+                            .child(sidebar),
                     )
                     .child(div().flex_none().w(px(1.)).h_full().bg(rgba(0xffffff20)))
                     .child(
                         div()
-                            .id("person-results")
+                            .relative()
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .overflow_y_scroll()
-                            .restrict_scroll_to_axis()
-                            .track_scroll(&state.results)
-                            .on_scroll({
-                                let st = state.clone();
-                                move |e, w, _| {
-                                    st.shelves.observe_page_scroll(e);
-                                    w.refresh();
-                                }
-                            })
-                            .child(column().pl(px(40.)).pb(px(40.)).child(results)),
+                            .child(
+                                div()
+                                    .id("person-results")
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .restrict_scroll_to_axis()
+                                    .track_scroll(&state.results)
+                                    .on_scroll({
+                                        let st = state.clone();
+                                        move |e, w, _| {
+                                            st.shelves.observe_page_scroll(e);
+                                            w.refresh();
+                                        }
+                                    })
+                                    .child(column().pl(px(40.)).pb(px(40.)).child(results)),
+                            )
+                            .child(results_bar),
                     )
             } else {
                 let ident = ready.map_or_else(
@@ -957,29 +949,34 @@ pub(super) fn render(
                     || loading_rails(a, wide, width),
                     |p| rails(p, state, a, &state.compact, width, false, cx),
                 );
-                div().size_full().child(
-                    div()
-                        .id("person-compact")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .restrict_scroll_to_axis()
-                        .track_scroll(&state.compact)
-                        .on_scroll({
-                            let st = state.clone();
-                            move |e, w, _| {
-                                st.shelves.observe_page_scroll(e);
-                                w.refresh();
-                            }
-                        })
-                        .child(
-                            column()
-                                .pt(px(48.))
-                                .pb(px(40.))
-                                .gap(px(24.))
-                                .child(ident.px(px(20.)))
-                                .child(results),
-                        ),
-                )
+                let compact = bar("person-compact-scrollbar", &state.compact, a);
+                div()
+                    .relative()
+                    .size_full()
+                    .child(
+                        div()
+                            .id("person-compact")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .restrict_scroll_to_axis()
+                            .track_scroll(&state.compact)
+                            .on_scroll({
+                                let st = state.clone();
+                                move |e, w, _| {
+                                    st.shelves.observe_page_scroll(e);
+                                    w.refresh();
+                                }
+                            })
+                            .child(
+                                column()
+                                    .pt(px(48.))
+                                    .pb(px(40.))
+                                    .gap(px(24.))
+                                    .child(ident.px(px(20.)))
+                                    .child(results),
+                            ),
+                    )
+                    .child(compact)
             }
         }
     });
@@ -1016,6 +1013,11 @@ pub(super) fn render(
         ),
     )
 }
+
+fn bar(id: &'static str, scroll: &ScrollHandle, a: &Desktop) -> scrollbar::Scrollbar {
+    scrollbar::vertical(id, scroll, scrollbar::Tone::themed(a))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

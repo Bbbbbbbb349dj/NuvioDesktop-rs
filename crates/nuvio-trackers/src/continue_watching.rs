@@ -22,7 +22,7 @@ pub const METADATA_ENRICHMENT_MAX_ATTEMPTS: u32 = 3;
 pub const METADATA_RETRY_BASE_DELAY_MS: u64 = 750;
 
 /// `ContinueWatchingItem` for a progress row (next-up fields stay at their defaults).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContinueWatchingItem {
     pub parent_meta_id: String,
@@ -41,6 +41,9 @@ pub struct ContinueWatchingItem {
     pub pause_description: Option<String>,
     pub released: Option<String>,
     pub is_next_up: bool,
+    /// The watched episode a next-up card follows.
+    pub next_up_seed_season_number: Option<i32>,
+    pub next_up_seed_episode_number: Option<i32>,
     pub is_release_alert: bool,
     pub is_new_season_release: bool,
     pub resume_position_ms: i64,
@@ -154,6 +157,8 @@ impl WatchProgressEntry {
             pause_description: non_blank(&entry.pause_description),
             released: None,
             is_next_up: false,
+            next_up_seed_season_number: None,
+            next_up_seed_episode_number: None,
             is_release_alert: false,
             is_new_season_release: false,
             resume_position_ms: if explicit_fraction.is_some() {
@@ -214,6 +219,8 @@ impl WatchProgressEntry {
             pause_description: non_blank(&next_episode.overview),
             released: non_blank(&next_episode.released),
             is_next_up: true,
+            next_up_seed_season_number: self.season_number,
+            next_up_seed_episode_number: self.episode_number,
             is_release_alert: false,
             is_new_season_release: false,
             resume_position_ms: 0,
@@ -439,6 +446,8 @@ impl CachedInProgressItem {
             pause_description: non_blank(&self.pause_description),
             released: None,
             is_next_up: false,
+            next_up_seed_season_number: None,
+            next_up_seed_episode_number: None,
             is_release_alert: false,
             is_new_season_release: false,
             resume_position_ms: if explicit_fraction.is_some() {

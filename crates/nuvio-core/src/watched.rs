@@ -28,7 +28,7 @@ pub struct WatchedDeltaEvent {
 }
 
 /// `WatchedDeleteKey`: what `sync_delete_watched_items` matches on.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct WatchedDeleteKey {
     pub content_id: String,
     pub season: Option<i32>,

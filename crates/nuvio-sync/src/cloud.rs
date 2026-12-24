@@ -86,6 +86,9 @@ struct LibrarySyncItem {
     genres: Vec<String>,
     addon_base_url: Option<String>,
     added_at: i64,
+    /// The status' wire value (upstream PR #3021); items saved before it send null.
+    status: Option<String>,
+    status_updated_at: Option<i64>,
 }
 
 /// Kotlin's `Float.toString`: always one decimal for whole numbers.
@@ -118,6 +121,8 @@ impl LibrarySyncItem {
             addon_base_url: self.addon_base_url,
             landscape_poster: None,
             saved_at_epoch_ms: self.added_at,
+            status: nuvio_core::library::TrackingListStatus::from_wire_value(self.status.as_deref()),
+            status_updated_at: self.status_updated_at.unwrap_or(0),
             ..LibraryItem::default()
         }
     }
@@ -147,6 +152,8 @@ impl LibrarySyncItem {
             genres: item.genres.clone(),
             addon_base_url: item.addon_base_url.clone(),
             added_at: item.saved_at_epoch_ms,
+            status: item.status.map(|status| status.wire_value().to_owned()),
+            status_updated_at: item.status.map(|_| item.status_updated_at),
         }
     }
 }
@@ -316,8 +323,7 @@ impl Accounts {
         expected_user: Option<&str>,
     ) -> Result<bool, AuthError> {
         let mut changed = false;
-        let (_, initialized) = database.library_sync_state(profile).map_err(storage)?;
-        if !initialized {
+        if database.library_needs_snapshot(profile).map_err(storage)? {
             let cursor = scalar_i64(
                 &self
                     .library_rpc(
@@ -757,6 +763,8 @@ mod tests {
                         Err(e) => panic!("missing synthetic cloud collection request: {e}"),
                     }
                 };
+                // On Windows it does not wait either, like the listener it came from.
+                stream.set_nonblocking(false).unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 let mut reader = BufReader::new(&stream);
                 let mut line = String::new();

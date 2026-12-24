@@ -1,5 +1,8 @@
 use super::*;
-use gpui::{Bounds, HeadlessAppContext, MouseUpEvent, Pixels, PlatformInput, WindowHandle, size};
+use gpui::{
+    Bounds, HeadlessAppContext, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput,
+    WindowHandle, size,
+};
 use std::cell::RefCell;
 
 thread_local! {
@@ -138,8 +141,12 @@ fn real_desktop_episode_group_watched_keeps_future_and_sibling_untouched() {
     });
     let open = |app: &mut HeadlessAppContext, episode: &str| {
         click(app, win, &format!("episode-card:{episode}"), MouseButton::Right);
-        wait(app, win, |a| a.series_ui.menu.as_deref() == Some(episode));
-        assert!(act(app, win, |v, _| v.app().series_ui.menu_focus.is_some()));
+        wait(app, win, |a| {
+            a.zoom
+                .as_ref()
+                .is_some_and(|menu| menu.lifts(&format!("episode:{episode}")))
+        });
+        app.advance_clock(Duration::from_millis(900));
     };
     let capture = |app: &mut HeadlessAppContext, state: &str| {
         draw(app, win);
@@ -158,9 +165,41 @@ fn real_desktop_episode_group_watched_keeps_future_and_sibling_untouched() {
             w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx)
         })
         .unwrap();
+        app.advance_clock(Duration::from_millis(400));
         wait(app, win, |a| {
-            matches!(a.page, Page::Details(_)) && a.series_ui.menu.is_none()
+            matches!(a.page, Page::Details(_)) && a.zoom.is_none()
         });
+    };
+    // The picture goes back to its card before the action runs.
+    let choose = |app: &mut HeadlessAppContext, icon: &str| {
+        draw(app, win);
+        let row = zoom_menu::test_row(icon).expect("an action with this icon");
+        app.update_window(win.into(), |_, w, cx| {
+            for down in [true, false] {
+                let position = row.center();
+                w.dispatch_event(
+                    if down {
+                        gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                            button: MouseButton::Left,
+                            position,
+                            modifiers: Default::default(),
+                            click_count: 1,
+                            first_mouse: false,
+                        })
+                    } else {
+                        gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                            button: MouseButton::Left,
+                            position,
+                            modifiers: Default::default(),
+                            click_count: 1,
+                        })
+                    },
+                    cx,
+                );
+            }
+        })
+        .unwrap();
+        app.advance_clock(Duration::from_millis(400));
     };
     let episode = "tt1234567:1:2";
     open(&mut app, "tt1234567:1:1");
@@ -169,7 +208,7 @@ fn real_desktop_episode_group_watched_keeps_future_and_sibling_untouched() {
     assert!(data.details_state(&meta).unwrap().watched_episodes.is_empty());
     open(&mut app, episode);
     capture(&mut app, "default");
-    click(&mut app, win, "episode-previous", MouseButton::Left);
+    choose(&mut app, "material:doneAll");
     wait(&mut app, win, |a| {
         !a.loading && a.details.watched_episodes.len() == 1
     });
@@ -181,7 +220,7 @@ fn real_desktop_episode_group_watched_keeps_future_and_sibling_untouched() {
     );
     open(&mut app, episode);
     capture(&mut app, "previous-marked");
-    click(&mut app, win, "episode-season", MouseButton::Left);
+    choose(&mut app, "material:playlistAddCheckCircle");
     wait(&mut app, win, |a| {
         !a.loading && a.details.watched_episodes.len() == 2
     });
@@ -190,7 +229,7 @@ fn real_desktop_episode_group_watched_keeps_future_and_sibling_untouched() {
     assert!(sibling.details_state(&meta).unwrap().watched_episodes.is_empty());
     open(&mut app, episode);
     capture(&mut app, "all-marked");
-    click(&mut app, win, "episode-season", MouseButton::Left);
+    choose(&mut app, "material:playlistAddCheckCircle");
     wait(&mut app, win, |a| {
         !a.loading && a.details.watched_episodes.is_empty()
     });

@@ -64,7 +64,7 @@ fn credit((k, title, license, url): Credit, cx: &Context<Player>) -> Stateful<Di
     }
     row()
         .id(k)
-        .tab_index(0)
+        .reach(cx)
         .role(Role::Button)
         .aria_label(format!("{title}: {url}"))
         .cursor_pointer()

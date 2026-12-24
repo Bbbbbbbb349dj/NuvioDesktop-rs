@@ -91,10 +91,7 @@ fn anime(episode: Option<TrackingEpisode>) -> TrackingMediaReference {
 }
 
 fn history(media: TrackingMediaReference, watched_at: Option<i64>) -> TrackingHistoryItem {
-    TrackingHistoryItem {
-        media,
-        watched_at_epoch_ms: watched_at,
-    }
+    TrackingHistoryItem::new(media, watched_at)
 }
 
 fn response(status: u16, body: &str) -> SimklApiResponse {
@@ -203,28 +200,28 @@ fn anime_removal_uses_shows_array_and_contains_no_response_only_or_watch_fields(
 
 #[test]
 fn scrobble_payload_clamps_progress_and_uses_type_specific_wrappers() {
-    let movie_body = object(&build_scrobble_body(&TrackingScrobbleEvent {
-        media: movie(),
-        progress_percent: 105.129,
-    }));
+    let movie_body = object(&build_scrobble_body(&TrackingScrobbleEvent::new(
+        movie(),
+        105.129,
+    )));
     assert_eq!(movie_body["progress"].as_f64(), Some(100.0));
     assert!(movie_body.contains_key("movie"));
     assert!(!movie_body.contains_key("show"));
 
-    let tv_style = object(&build_scrobble_body(&TrackingScrobbleEvent {
-        media: anime(Some(episode(Some(2), 4))),
-        progress_percent: 42.236,
-    }));
+    let tv_style = object(&build_scrobble_body(&TrackingScrobbleEvent::new(
+        anime(Some(episode(Some(2), 4))),
+        42.236,
+    )));
     assert_eq!(tv_style["progress"].as_f64(), Some(42.24));
     assert!(tv_style.contains_key("show"));
     assert!(!tv_style.contains_key("anime"));
     assert_eq!(tv_style["episode"]["season"], 2);
     assert_eq!(tv_style["episode"]["number"], 4);
 
-    let native = object(&build_scrobble_body(&TrackingScrobbleEvent {
-        media: anime(Some(episode(None, 4))),
-        progress_percent: 42.236,
-    }));
+    let native = object(&build_scrobble_body(&TrackingScrobbleEvent::new(
+        anime(Some(episode(None, 4))),
+        42.236,
+    )));
     assert!(native.contains_key("anime"));
     assert!(!native.contains_key("show"));
     assert!(native["episode"].get("season").is_none());
@@ -271,10 +268,9 @@ async fn service_reports_partial_not_found_and_returns_duplicate_stop_as_scrobbl
     let scrobble = service
         .scrobble(
             TrackingScrobbleAction::Stop,
-            &TrackingScrobbleEvent {
-                media: movie(),
-                progress_percent: 90.0,
-            },
+            &TrackingScrobbleEvent::new(movie(), 90.0),
+            false,
+            80,
         )
         .await
         .unwrap();
@@ -331,10 +327,9 @@ async fn service_leaves_failed_scrobble_retry_to_the_next_player_event() {
     let result = service(&engine)
         .scrobble(
             TrackingScrobbleAction::Pause,
-            &TrackingScrobbleEvent {
-                media: movie(),
-                progress_percent: 45.0,
-            },
+            &TrackingScrobbleEvent::new(movie(), 45.0),
+            false,
+            80,
         )
         .await;
     assert!(result.is_err());
@@ -351,10 +346,9 @@ async fn successful_pause_returns_local_reconciliation_data() {
     let result = service(&engine)
         .scrobble(
             TrackingScrobbleAction::Pause,
-            &TrackingScrobbleEvent {
-                media: movie(),
-                progress_percent: 45.0,
-            },
+            &TrackingScrobbleEvent::new(movie(), 45.0),
+            false,
+            80,
         )
         .await
         .unwrap();
@@ -374,10 +368,9 @@ async fn low_progress_stop_returns_a_paused_playback() {
     let result = service(&engine)
         .scrobble(
             TrackingScrobbleAction::Stop,
-            &TrackingScrobbleEvent {
-                media: movie(),
-                progress_percent: 30.0,
-            },
+            &TrackingScrobbleEvent::new(movie(), 30.0),
+            false,
+            80,
         )
         .await
         .unwrap();
@@ -385,6 +378,167 @@ async fn low_progress_stop_returns_a_paused_playback() {
     assert_eq!(result.outcome, SimklScrobbleOutcome::Pause);
     assert_eq!(result.playback_id, Some(42));
     assert_eq!(result.progress, 30.0);
+}
+
+/// `(method, path and query, body)` of every request sent.
+fn sent(engine: &TestEngine) -> Vec<(String, String, String)> {
+    engine
+        .sent()
+        .into_iter()
+        .map(|request| {
+            // The client's own parameters are the same on every request.
+            let path = request.url.split("api.simkl.com").nth(1).unwrap().to_owned();
+            let (path, query) = path.split_once('?').unwrap_or((&path, ""));
+            let query: Vec<&str> = query
+                .split('&')
+                .filter(|part| {
+                    !["client_id=", "app-name=", "app-version="]
+                        .iter()
+                        .any(|own| part.starts_with(own))
+                })
+                .collect();
+            (
+                request.method,
+                format!("{path}?{}", query.join("&")),
+                request.body,
+            )
+        })
+        .collect()
+}
+
+fn repeat(media: TrackingMediaReference, rewatch_id: Option<i64>) -> TrackingHistoryItem {
+    TrackingHistoryItem {
+        is_rewatch: true,
+        rewatch_id,
+        ..history(media, Some(1_700_000_000_000))
+    }
+}
+
+/// The exact requests of the rewatch writes.
+#[tokio::test]
+async fn rewatch_writes_name_their_session_and_ask_for_recording() {
+    let engine = TestEngine::default();
+    let service = service(&engine);
+    let watched = show(Some(episode(Some(1), 1)));
+    engine.reply(
+        201,
+        r#"{"added":{"movies":0,"shows":0,"episodes":1,"statuses":[{"request":{},"response":{"rewatch_status":"active"}}]},"not_found":{}}"#,
+    );
+    let receipt = service
+        .add_to_history(&[repeat(watched.clone(), Some(4321))])
+        .await
+        .unwrap();
+    let result = receipt_result(receipt.as_ref());
+    assert_eq!(result.added_count, 1);
+    assert_eq!(result.resolutions[0].rewatch_status.as_deref(), Some("active"));
+    // A conflict means the session is there already: not an error.
+    engine.reply(409, "{}");
+    service
+        .add_to_history(&[repeat(watched.clone(), None)])
+        .await
+        .unwrap();
+    engine.reply(
+        200,
+        r#"{"deleted":{"movies":0,"shows":0,"episodes":1},"not_found":{}}"#,
+    );
+    service
+        .remove_rewatch_from_history(std::slice::from_ref(&watched), 4321)
+        .await
+        .unwrap();
+    engine.reply(200, "{}");
+    service.close_rewatch_session(&show(None), 4321).await.unwrap();
+    // A first watch asks for nothing.
+    engine.reply(201, "{}");
+    service.add_to_history(&[history(watched, None)]).await.unwrap();
+
+    let entry = |fields: Value| {
+        let mut entry = json!({
+            "title": "Sample Show",
+            "year": 2010,
+            "ids": {"simkl": 2090, "imdb": "tt1520211", "tvdb": 153021}
+        });
+        entry
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        json!({ "shows": [entry] })
+    };
+    let dated = json!([{"number": 1, "episodes": [{"number": 1, "watched_at": "2023-11-14T22:13:20Z"}]}]);
+    let undated = json!([{"number": 1, "episodes": [{"number": 1}]}]);
+    let expected = [
+        (
+            "/sync/history?allow_rewatch=yes",
+            entry(json!({"seasons": dated, "is_rewatch": true, "rewatch_id": 4321})),
+        ),
+        (
+            "/sync/history?allow_rewatch=yes",
+            entry(json!({"seasons": dated, "is_rewatch": true})),
+        ),
+        (
+            "/sync/history/remove?",
+            entry(json!({"seasons": undated, "rewatch_id": 4321})),
+        ),
+        (
+            "/sync/history?allow_rewatch=yes",
+            entry(json!({"is_rewatch": true, "rewatch_id": 4321, "rewatch_status": "closed"})),
+        ),
+        ("/sync/history?", entry(json!({"seasons": undated}))),
+    ];
+    let requests = sent(&engine);
+    assert_eq!(requests.len(), expected.len());
+    for ((method, path, body), (expected_path, expected_body)) in requests.iter().zip(expected) {
+        assert_eq!((method.as_str(), path.as_str()), ("POST", expected_path));
+        assert_eq!(Value::Object(object(body)), expected_body, "{path}");
+    }
+}
+
+/// One show entry has one answer for its session and its flag.
+#[test]
+fn a_group_that_disagrees_travels_as_first_watches() {
+    let episode_of = |number| show(Some(episode(Some(1), number)));
+    let entry =
+        |items: &[TrackingHistoryItem]| object(&build_history_mutation_body(items))["shows"][0].clone();
+    let mixed = entry(&[repeat(episode_of(1), Some(7)), history(episode_of(2), None)]);
+    assert!(mixed.get("is_rewatch").is_none());
+    assert!(mixed.get("rewatch_id").is_none());
+    let two_sessions = entry(&[repeat(episode_of(1), Some(7)), repeat(episode_of(2), Some(8))]);
+    assert_eq!(two_sessions["is_rewatch"], json!(true));
+    assert!(two_sessions.get("rewatch_id").is_none());
+    let agreed = entry(&[repeat(episode_of(1), Some(7)), repeat(episode_of(2), None)]);
+    assert_eq!(agreed["rewatch_id"], json!(7));
+}
+
+#[tokio::test]
+async fn a_scrobble_carries_the_threshold_and_asks_for_a_rewatch_only_when_told() {
+    let engine = TestEngine::default();
+    engine.reply(
+        201,
+        r#"{"id":1,"action":"scrobble","progress":96,"rewatch_id":77,"rewatch_status":"Pro_Required"}"#,
+    );
+    engine.reply(201, "{}");
+    let service = service(&engine);
+    let event = TrackingScrobbleEvent::new(movie(), 93.0);
+    let recorded = service
+        .scrobble(TrackingScrobbleAction::Stop, &event, true, 95)
+        .await
+        .unwrap();
+    assert_eq!(recorded.rewatch_id, Some(77));
+    assert_eq!(recorded.rewatch_status, Some(SimklRewatchStatus::ProRequired));
+    // Without an action in the answer, a stop under the threshold is a pause.
+    let paused = service
+        .scrobble(TrackingScrobbleAction::Stop, &event, false, 95)
+        .await
+        .unwrap();
+    assert_eq!(paused.outcome, SimklScrobbleOutcome::Pause);
+    assert_eq!(paused.rewatch_status, None);
+    let requests: Vec<String> = sent(&engine).into_iter().map(|(_, path, _)| path).collect();
+    assert_eq!(
+        requests,
+        vec![
+            "/scrobble/stop?min_progress=95&allow_rewatch=yes",
+            "/scrobble/stop?min_progress=95"
+        ]
+    );
 }
 
 // ---- SimklMutationReconciliationTest ----
@@ -635,7 +789,8 @@ fn history_response_records_episode_and_resolved_anime_classification_locally() 
         entry.seasons[0].episodes[0].watched_at.as_deref(),
         Some("2023-11-14T22:13:20Z")
     );
-    assert!(!receipt.requires_reconciliation);
+    // An episode write reconciles like any other show write.
+    assert!(receipt.requires_reconciliation);
 }
 
 #[test]
@@ -666,6 +821,7 @@ fn episode_history_removal_clears_watched_state_and_retains_reconciliation() {
             r#"{"deleted": {"movies": 0, "shows": 0, "episodes": 1}, "not_found": {"movies": [], "shows": []}}"#,
         ),
         &[rec_show(Some(episode(Some(1), 2)))],
+        None,
     );
     let snapshot = SimklSyncSnapshot {
         entries: vec![SimklLibraryEntry {
@@ -707,6 +863,7 @@ fn whole_title_removal_deletes_local_entry_without_reconciliation() {
             r#"{"deleted": {"movies": 1, "shows": 0, "episodes": 0}, "not_found": {"movies": [], "shows": []}}"#,
         ),
         &[rec_movie()],
+        None,
     );
     let snapshot = SimklSyncSnapshot {
         entries: vec![SimklLibraryEntry {
@@ -767,6 +924,8 @@ fn pause_replaces_local_playback_without_advancing_the_sync_watermark() {
             media,
             episode: Some(playback_episode(1, 2)),
             watched_at: None,
+            rewatch_id: None,
+            rewatch_status: None,
         },
         1_700_000_000_000,
         PREF,
@@ -819,6 +978,8 @@ fn completed_stop_records_the_exact_episode_and_removes_its_playback() {
             media,
             episode: Some(playback_episode(1, 2)),
             watched_at: None,
+            rewatch_id: None,
+            rewatch_status: None,
         },
         1_700_000_000_000,
         PREF,
@@ -887,6 +1048,8 @@ fn anime_stop_updates_only_the_matching_simkl_title_when_siblings_share_imdb() {
                 ..SimklPlaybackEpisode::default()
             }),
             watched_at: None,
+            rewatch_id: None,
+            rewatch_status: None,
         },
         1_700_000_000_000,
         PREF,
@@ -921,6 +1084,8 @@ fn completed_movie_stop_creates_watched_state_without_an_activities_refresh() {
             media,
             episode: None,
             watched_at: Some("2023-11-14T21:00:00Z".into()),
+            rewatch_id: None,
+            rewatch_status: None,
         },
         1_700_000_000_000,
         PREF,
@@ -1004,4 +1169,59 @@ fn epoch_ms_to_utc_iso_matches_upstream() {
         Some("2000-02-29T00:00:00Z")
     );
     assert_eq!(epoch_ms_to_utc_iso(9_999_999_999), None);
+}
+
+#[test]
+fn an_id_disagreement_resolves_on_the_tv_ids_before_the_anime_ids() {
+    let of = |imdb: &str, mal: i64| media("Show", 2020, json!({"imdb": imdb, "mal": mal}));
+    assert!(!of("tt100", 111).matches_target(&of("tt200", 111)));
+    assert!(of("tt100", 111).matches_target(&of("tt100", 222)));
+}
+
+/// The removal of a rewatched episode leaves the original watch alone.
+#[test]
+fn a_rewatch_removal_only_touches_its_session() {
+    let entry = |rewatch_id: Option<i64>, numbers: &[i32]| SimklLibraryEntry {
+        media_type: SimklMediaType::Shows,
+        show: Some(show_media()),
+        seasons: vec![SimklSeason {
+            number: Some(1),
+            episodes: numbers
+                .iter()
+                .map(|number| SimklEpisode {
+                    number: Some(*number),
+                    watched_at: Some("2023-11-14T22:13:20Z".into()),
+                    ..SimklEpisode::default()
+                })
+                .collect(),
+        }],
+        is_rewatch: rewatch_id.is_some(),
+        rewatch_id,
+        rewatch_status: rewatch_id.map(|_| "active".into()),
+        ..SimklLibraryEntry::default()
+    };
+    let sessions = vec![entry(Some(7), &[1, 2]), entry(Some(8), &[2])];
+    let snapshot = SimklSyncSnapshot {
+        entries: vec![entry(None, &[1, 2])],
+        rewatch_runs: derive_rewatch_runs(&sessions, true, PREF),
+        rewatch_sessions: sessions,
+        ..initialized("v1")
+    };
+    assert_eq!(snapshot.rewatch_runs[0].episode_number, 2);
+    let receipt = history_removal_receipt(
+        &response(
+            200,
+            r#"{"deleted": {"movies": 0, "shows": 0, "episodes": 1}, "not_found": {}}"#,
+        ),
+        &[rec_show(Some(episode(Some(1), 2)))],
+        Some(7),
+    );
+    let updated = snapshot.apply_mutation_receipt(&receipt, 1_700_000_100_000, PREF);
+    assert_eq!(updated.entries, snapshot.entries);
+    let left: Vec<usize> = updated
+        .rewatch_sessions
+        .iter()
+        .map(|session| session.seasons.iter().map(|season| season.episodes.len()).sum())
+        .collect();
+    assert_eq!(left, vec![1, 1]);
 }

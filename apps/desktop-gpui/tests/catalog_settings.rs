@@ -148,8 +148,8 @@ mod services {
         pub required: bool,
     }
     impl Entry {
-        pub fn has_required_extra(&self) -> bool {
-            self.required
+        pub fn shows_on_home(&self) -> bool {
+            !self.required
         }
     }
     #[derive(Clone)]
@@ -190,6 +190,9 @@ mod services {
         }
         pub fn collections(&self) -> Result<Vec<Collection>> {
             Ok(self.collections.lock().unwrap().clone())
+        }
+        pub fn server_definitions(&self, _: usize) -> Result<Vec<catalog_settings::Definition>> {
+            Ok(Vec::new())
         }
     }
     pub mod settings {
@@ -446,11 +449,24 @@ pub mod locale_format {
         }
         s
     }
+    pub fn plural(cx: &gpui::App, keys: [&str; 2], english: [&'static str; 2], count: i32) -> String {
+        let form = usize::from(count != 1);
+        text(cx, keys[form], english[form], &[Arg::Number(count)])
+    }
 }
 #[path = "../src/desktop"]
 mod desktop {
     use super::*;
     use gpui::{Context, Div, ElementId, Render, SharedString, Stateful, Window, div, prelude::*, px};
+    /// Without a page the arrows have nowhere to lead; Tab does.
+    trait Reach: Sized {
+        fn reach(self, _: &gpui::App) -> Self;
+    }
+    impl Reach for gpui::Stateful<gpui::Div> {
+        fn reach(self, _: &gpui::App) -> Self {
+            self.tab_index(0)
+        }
+    }
     thread_local! {
         static BUTTON_BOUNDS:std::cell::RefCell<BTreeMap<String,gpui::Bounds<gpui::Pixels>>>=Default::default();
     }
@@ -637,11 +653,13 @@ mod desktop {
         use super::*;
         pub(super) struct Palette {
             pub background_card: theme::Color,
+            pub background_elevated: theme::Color,
             pub secondary: theme::Color,
             pub on_secondary: theme::Color,
         }
         static PALETTE: Palette = Palette {
             background_card: theme::Color(0x232323),
+            background_elevated: theme::Color(0x1e1e1e),
             secondary: theme::Color(0xf0f0f0),
             on_secondary: theme::Color(0x171717),
         };
@@ -707,6 +725,7 @@ mod desktop {
     }
     #[path = "settings"]
     mod settings {
+        use super::Reach;
         #[derive(Default)]
         pub(super) struct Screen {
             pub(super) catalogs: Option<crate::services::catalog_settings::Snapshot>,
@@ -722,6 +741,92 @@ mod desktop {
                 && matches!(event.keystroke.key.as_str(), "enter" | "space")
         }
         pub(super) mod catalogs;
+
+        // What the page is built of, without the looks: only what is pressed matters here.
+        mod dialog {
+            use gpui::{Div, div, prelude::*, px};
+            pub(super) const TEXT: u32 = 0xf5f5f5;
+            pub(super) const MUTED: u32 = 0xa0a0a0;
+            pub(super) fn words(size: f32, height: f32) -> Div {
+                div().text_size(px(size)).line_height(px(height))
+            }
+        }
+        mod controls {
+            use super::super::*;
+            type Flip = std::rc::Rc<dyn Fn(bool, &mut Player, &mut Context<Player>)>;
+            pub(super) struct Row {
+                id: &'static str,
+                title: &'static str,
+                on: bool,
+                run: Flip,
+            }
+            impl Row {
+                pub(super) fn switch(
+                    id: &'static str,
+                    title: &'static str,
+                    _: &'static str,
+                    on: bool,
+                    run: impl Fn(bool, &mut Player, &mut Context<Player>) + 'static,
+                ) -> Self {
+                    let run = std::rc::Rc::new(run);
+                    Self { id, title, on, run }
+                }
+            }
+            pub(super) fn group(_: &Desktop) -> Div {
+                div().w_full()
+            }
+            pub(super) fn divider() -> Div {
+                div().h(px(1.))
+            }
+            pub(super) fn card(rows: Vec<Row>, a: &Desktop, cx: &Context<Player>) -> Div {
+                group(a).children(rows.into_iter().map(|row| {
+                    let (on, run) = (row.on, row.run);
+                    view::button(row.id, row.title, cx, move |v, cx| run(!on, v, cx))
+                }))
+            }
+            pub(super) fn outlined(
+                field: Field,
+                id: &'static str,
+                title: &str,
+                _: &str,
+                a: &Desktop,
+                cx: &Context<Player>,
+            ) -> Div {
+                div().child(view::input(field, id, title, a, cx))
+            }
+        }
+        mod pieces {
+            use super::super::*;
+            pub(super) fn lone_switch(
+                id: impl Into<SharedString>,
+                label: impl Into<SharedString>,
+                _: bool,
+                _: &Desktop,
+                cx: &Context<Player>,
+                run: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+            ) -> Stateful<Div> {
+                let id = ElementId::Name(id.into());
+                view::button(id, label, cx, run)
+            }
+            pub(super) fn action(
+                id: &'static str,
+                label: &'static str,
+                _: &Desktop,
+                cx: &Context<Player>,
+                run: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+            ) -> Stateful<Div> {
+                view::button(id, label, cx, run)
+            }
+            pub(super) fn headed(title: &'static str, action: Option<Stateful<Div>>) -> Div {
+                div().child(view::row().child(title).children(action))
+            }
+            pub(super) fn summary(title: &'static str, text: String, hint: &'static str, _: &Desktop) -> Div {
+                div().child(title).child(text).child(hint)
+            }
+            pub(super) fn nothing(title: &'static str, text: &'static str, _: &Desktop) -> Div {
+                div().child(title).child(text)
+            }
+        }
     }
     #[cfg(test)]
     mod native_tests {
@@ -1344,7 +1449,7 @@ mod desktop {
                     ]
                 )
             });
-            let follow = position("switch:Follow addons order");
+            let follow = button_position("Follow addons order");
             clear_observed_bounds();
             click(&mut app, win, follow);
             check(&mut app, win, |v, _| {

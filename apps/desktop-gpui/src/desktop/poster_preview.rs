@@ -1,13 +1,13 @@
 //! Release desktop poster preview. Merely hovering never fetches new catalog metadata, sends
 //! tracking events, changes a watched flag, or opens a browser. Artwork shares the guarded cache.
 use super::{
+    dialog::{self, words},
     view::{col, row},
     *,
 };
-use gpui::{
-    Bounds, Div, FontWeight, ObjectFit, Pixels, Role, Stateful, canvas, div, linear_color_stop,
-    linear_gradient, px, rgb, rgba,
-};
+use crate::locale::tr;
+use gpui::{Bounds, Div, FontWeight, ObjectFit, Pixels, Role, Stateful, canvas, div, px, rgb};
+use nuvio_core::ui_text::marker;
 use std::{cell::Cell, rc::Rc};
 #[derive(Default)]
 pub(super) struct Preview {
@@ -18,7 +18,6 @@ pub(super) struct Preview {
     shown: bool,
     saved: Option<bool>,
     watched: Option<bool>,
-    confirm_remove: bool,
     busy: bool,
 }
 impl Preview {
@@ -37,6 +36,13 @@ impl Preview {
         }
         was
     }
+    /// The title whose trailer is wanted: the one the pointer is on, from before its preview opens.
+    pub(super) fn trailer(&self, a: &Desktop) -> Option<&MetaPreview> {
+        let style = &a.data.as_ref()?.poster;
+        let wanted = style.hover_preview_enabled && style.hover_preview_trailer_enabled;
+        let (item, _) = self.selection.as_ref()?;
+        (wanted && (self.anchor_hovered || self.shown)).then_some(item)
+    }
     fn same(&self, item: &MetaPreview) -> bool {
         self.selection
             .as_ref()
@@ -45,14 +51,13 @@ impl Preview {
 }
 pub(super) fn attach(
     card: Stateful<Div>,
-    item: &MetaPreview,
+    item: Rc<MetaPreview>,
     a: &Desktop,
     cx: &Context<Player>,
 ) -> Stateful<Div> {
     if !a.data.as_ref().is_some_and(|d| d.poster.hover_preview_enabled) {
         return card;
     }
-    let item = item.clone();
     let motion_item = item.clone();
     let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
     let measure = bounds.clone();
@@ -96,6 +101,7 @@ impl Player {
         entered: bool,
         cx: &mut Context<Self>,
     ) {
+        let entered = entered && !crate::pointer::is_finger();
         let a = self.app();
         let Some(data) = a.data.as_ref() else { return };
         if !data.poster.hover_preview_enabled {
@@ -133,7 +139,7 @@ impl Player {
         })
         .detach();
     }
-    fn poster_read_badges(&mut self, token: u64, cx: &mut Context<Self>) {
+    pub(super) fn poster_read_badges(&mut self, token: u64, cx: &mut Context<Self>) {
         let a = self.app();
         let Some(d) = a.data.clone() else { return };
         let Some((m, _)) = &a.preview.selection else {
@@ -141,18 +147,7 @@ impl Player {
         };
         let (kind, id) = (m.kind.clone(), m.id.clone());
         let job = rt().spawn_blocking(move || -> Result<(bool, bool)> {
-            let saved =
-                d.db.is_in_library(d.profile, &kind, &id)
-                    .map_err(|_| "Library unavailable.")?;
-            let state = nuvio_trackers::WatchedState::decode(
-                d.db.watched_payload(d.profile)
-                    .map_err(|_| "History unavailable.")?
-                    .as_deref(),
-            );
-            Ok((
-                saved,
-                state.is_watched(&id, &kind, None, None) || state.is_fully_watched_series(&id, &kind),
-            ))
+            Ok((d.is_saved(&kind, &id)?, d.poster_watched(&kind, &id)))
         });
         cx.spawn(async move |weak, cx| {
             if let Ok(Ok((saved, watched))) = job.await {
@@ -201,56 +196,26 @@ impl Player {
         let Some((m, _)) = h.selection.clone() else { return };
         let Some(d) = a.data.clone() else { return };
         let Some(saved) = h.saved else { return };
-        if matches!(act, Action::Save) && saved && !h.confirm_remove {
-            h.confirm_remove = true;
-            cx.notify();
+        let token = h.sequence;
+        if matches!(act, Action::Save) {
+            // It asks first when more than the saved title would go.
+            self.toggle_library(LibraryItem::from_preview(&m, services::now()), saved, cx);
             return;
         }
-        let token = h.sequence;
         h.busy = true;
         cx.notify();
-        let job = rt().spawn(async move {
-            match act {
-                Action::Save => {
-                    // Only mutate the state the user just saw; never invert a change from another window.
-                    if d.db
-                        .is_in_library(d.profile, &m.kind, &m.id)
-                        .map_err(|_| "Library unavailable.")?
-                        != saved
-                    {
-                        return Err("Library changed; reopen the preview.");
-                    }
-                    if saved {
-                        d.db.remove_library_item(d.profile, &m.kind, &m.id)
-                            .map_err(|_| "Could not remove from Library.")?;
-                    } else {
-                        d.db.upsert_library_item(d.profile, &LibraryItem::from_preview(&m, services::now()))
-                            .map_err(|_| "Could not save to Library.")?;
-                    }
-                    d.set_poster_membership(&m.kind, &m.id, !saved);
-                }
-                Action::Watched => {
-                    let meta = d
-                        .meta(&m.kind, &m.id)
-                        .await
-                        .map_err(|_| "Could not load this title.")?;
-                    d.toggle_title_watched(&meta, None)
-                        .map_err(|_| "Could not change watched status.")?;
-                }
-            }
-            Ok::<(), &'static str>(())
-        });
+        let job = rt().spawn(async move { d.toggle_poster_watched(&m).await });
         cx.spawn(async move |weak, cx| {
-            let res = job.await.unwrap_or(Err("Could not complete the action."));
+            let failed = || Err(marker("tracking_lists_update_failed"));
+            let res = job.await.unwrap_or_else(|_| failed());
             weak.update(cx, |v, cx| {
                 let a = v.app();
                 if a.preview.sequence != token {
                     return;
                 }
                 a.preview.busy = false;
-                a.preview.confirm_remove = false;
                 if let Err(message) = res {
-                    a.notice = Some(message.into())
+                    a.notice = Some(message)
                 }
                 v.poster_read_badges(token, cx);
                 cx.notify();
@@ -260,51 +225,27 @@ impl Player {
         .detach();
     }
 }
-fn preview_control(
+fn control(
     id: &'static str,
-    content: impl IntoElement,
-    description: impl Into<gpui::SharedString>,
-    primary: bool,
-    confirm: bool,
+    label: &'static str,
     cx: &Context<Player>,
     call: impl Fn(&mut Player, &mut Context<Player>) + 'static,
 ) -> Stateful<Div> {
-    let d = description.into();
     let control = div()
         .id(id)
         .role(Role::Button)
-        .aria_label(d)
+        .aria_label(label)
         .cursor_pointer()
-        .tab_index(0)
+        .reach(cx)
         .h(px(40.))
         .flex()
         .items_center()
         .justify_center()
-        .when(primary, |control| {
-            control
-                .flex_1()
-                .min_w_0()
-                .rounded(px(16.))
-                .bg(rgb(0xf5f5f5))
-                .text_color(rgb(0x0d0d0d))
-                .hover(|q| q.bg(rgb(0xe4e4e4)))
-                .focus_visible(|q| q.border_1().border_color(rgb(0x383838)))
-        })
-        .when(!primary, |control| {
-            control
-                .flex_none()
-                .w(px(if confirm { 76. } else { 40. }))
-                .rounded_full()
-                .bg(rgb(0x222222))
-                .text_color(rgb(0xf5f7f8))
-                .hover(|q| q.bg(rgb(0x353535)))
-                .focus_visible(|q| q.border_1().border_color(rgb(0xffffff)))
-        })
+        .focus_visible(|control| control.border_2().border_color(rgb(dialog::TEXT)))
         .on_click(cx.listener(move |v, _, _, cx| {
             cx.stop_propagation();
             call(v, cx)
-        }))
-        .child(content);
+        }));
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     let control = control.relative().child(
         canvas(|_, _, _| (), move |b, _, _, _| proof::record(id, b))
@@ -313,21 +254,46 @@ fn preview_control(
     );
     control
 }
+/// `DetailIconAction`: filled once it is on.
+fn icon_action(control: Stateful<Div>, icon: &'static str, on: bool, a: &Desktop) -> Stateful<Div> {
+    let ground = shell::colors(a);
+    let (ground, card) = (
+        ground.background.to_rgb_u32(),
+        ground.background_card.to_rgb_u32(),
+    );
+    let (fill, ink) = if on {
+        (dialog::TEXT, ground)
+    } else {
+        (card, dialog::TEXT)
+    };
+    control
+        .flex_none()
+        .w(px(40.))
+        .rounded_full()
+        .bg(rgb(fill))
+        .child(gpui::svg().path(icon).size(px(21.)).text_color(rgb(ink)))
+}
 fn place(anchor: Bounds<Pixels>, width: f32, height: f32, w: f32, h: f32) -> (f32, f32) {
     let x = f32::from(anchor.left()) + (f32::from(anchor.size.width) - w) / 2.;
     (
-        x.clamp(16., (width - w - 16.).max(16.)),
+        // It takes all of a narrow window.
+        x.max(16.).min(width - w - 16.).max(0.).max((width - w).min(16.)),
         (f32::from(anchor.top()) - 24.).clamp(16., (height - h - 16.).max(16.)),
     )
 }
-pub(super) fn overlay(a: &Desktop, width: f32, height: f32, cx: &Context<Player>) -> Option<Stateful<Div>> {
+pub(super) fn overlay(
+    a: &Desktop,
+    (width, height): (f32, f32),
+    window: &Window,
+    cx: &Context<Player>,
+) -> Option<Stateful<Div>> {
     let h = &a.preview;
     if !h.shown {
         return None;
     }
     let (m, b) = h.selection.as_ref()?;
     let data = a.data.as_ref()?;
-    let w = (width - 32.).clamp(160., 420.);
+    let w = width.min(420.);
     let art_h = ((w - 2.) * 9. / 16.).min((height - 145.).max(80.));
     let desc = m.description.as_deref().filter(|s| !s.trim().is_empty());
     let genres = m
@@ -337,87 +303,80 @@ pub(super) fn overlay(a: &Desktop, width: f32, height: f32, cx: &Context<Player>
         .map(String::as_str)
         .collect::<Vec<_>>()
         .join(" • ");
-    let mut meta = vec![];
-    match m.kind.as_str() {
-        "movie" => meta.push(crate::locale::tr(cx, "media_movie", "Movie").to_owned()),
-        "series" => meta.push(crate::locale::tr(cx, "media_series", "Series").to_owned()),
-        _ => {}
-    }
-    if let Some(s) = m.release_info.as_deref() {
-        meta.push(s.to_string())
-    }
-    if let Some(s) = m.imdb_rating.as_deref() {
-        meta.push(format!("IMDb {s}"))
-    }
-    let body_h = 76.
-        + if meta.is_empty() { 0. } else { 20. }
-        + if genres.is_empty() { 0. } else { 19. }
-        + if desc.is_some() { 54. } else { 0. }
-        + if !meta.is_empty() || !genres.is_empty() || desc.is_some() {
-            17.
-        } else {
-            0.
-        };
+    // `previewMetadataLine`.
+    let mut kind = m.kind.chars();
+    let kind = kind
+        .next()
+        .map(|first| first.to_uppercase().chain(kind).collect::<String>());
+    let given = |text: &Option<String>| text.clone().filter(|text| !text.trim().is_empty());
+    let released = given(&m.release_info).map(|raw| crate::locale_format::release_date(cx, &raw));
+    let rating = given(&m.imdb_rating);
+    let rating = rating.map(|rating| format!("{} {}", tr(cx, "source_imdb", "IMDb"), rating.trim()));
+    let meta: Vec<_> = [kind, released, rating].into_iter().flatten().collect();
+    // How tall what is under the picture gets, for its place in the window.
+    let told = desc.map_or(0, |text| text.chars().count().div_ceil(58).clamp(1, 3));
+    let line = lines::height(15.12, 21.6);
+    let body_h = 14.
+        + lines::height(15.12, 19.44)
+        + if genres.is_empty() { 0. } else { 10. + line }
+        + match told {
+            0 => 0.,
+            told => 10. + line + 21.6 * (told - 1) as f32,
+        }
+        + 12.
+        + 40.
+        + 18.;
     let (x, y) = place(*b, width, height, w, art_h + body_h);
     let shade = shell::colors(a).background.to_rgb_u32();
+    let top = gpui::Corners {
+        top_left: px(15.),
+        top_right: px(15.),
+        bottom_left: px(0.),
+        bottom_right: px(0.),
+    };
     let mut art = div()
         .relative()
         .flex_none()
         .w_full()
         .h(px(art_h))
+        .rounded_t(px(15.))
         .bg(rgb(shell::colors(a).background_elevated.to_rgb_u32()));
-    if let Some((cache, url)) = data.images.as_ref().zip(m.banner.as_ref().or(m.poster.as_ref())) {
+    let own = a.own_title(m);
+    let picture = a.own_or(own.as_ref(), m, 640, |m| {
+        m.banner.as_deref().or(m.poster.as_deref())
+    });
+    if let Some((cache, url)) = data.images.as_ref().zip(picture) {
         art = art.child(
             a.artwork
-                .fitted_corners(
-                    cache.clone(),
-                    url.clone(),
-                    640,
-                    gpui::Corners {
-                        top_left: px(15.),
-                        top_right: px(15.),
-                        bottom_left: px(0.),
-                        bottom_right: px(0.),
-                    },
-                    ObjectFit::Cover,
-                )
+                .playing(art::Plays::Always)
+                .fitted_corners(cache.clone(), url.to_owned(), 640, top, ObjectFit::Cover)
                 .absolute()
                 .inset_0()
                 .size_full(),
         )
     }
-    // GPUI gradients take two stops. Join two bands at the same opacity so
-    // the artwork stays visible through the top 57%, then fades behind text.
-    let fade = |from: u32, to: u32| {
-        linear_gradient(
-            180.,
-            linear_color_stop(rgba(shade << 8 | from), 0.),
-            linear_color_stop(rgba(shade << 8 | to), 1.),
-        )
-    };
-    art = art
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top_0()
-                .h(gpui::relative(0.57))
-                .bg(fade(0, 0x14)),
-        )
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .h(gpui::relative(0.43))
-                .bg(fade(0x14, 0xee)),
-        );
-    if let Some((cache, url)) = data.images.as_ref().zip(m.logo.as_ref()) {
+    let trailer = &a.home.trailer_preview;
+    let mut fading = false;
+    if trailer.key.as_deref() == Some(super::trailer::card_key(m).as_str()) {
+        trailer.fit_now(w - 2., art_h, window.scale_factor(), true);
+        let (share, moving) = trailer.share_now(cx);
+        fading = moving;
+        let frame = trailer.rounded_piece(art_h, top);
+        art = art.children(frame.map(|frame| {
+            let frame = frame.absolute().inset_0().size_full();
+            div().absolute().inset_0().opacity(share).child(frame)
+        }));
+    }
+    // The picture stays clear down to 57 %, then fades behind the text.
+    art = art.child(super::shade::down(
+        shade,
+        &[(0., 0.), (0.57, 0.078), (1., 0.933)],
+        0.,
+    ));
+    if let Some((cache, url)) = data.images.as_ref().zip(a.artwork.logo_url(m.logo.as_ref(), 360)) {
         art = art.child(
             a.artwork
-                .fitted(cache.clone(), url.clone(), 360, 0., ObjectFit::Contain)
+                .logo(cache.clone(), url.clone(), 360)
                 .absolute()
                 .left(px(18.))
                 .bottom(px(14.))
@@ -428,16 +387,31 @@ pub(super) fn overlay(a: &Desktop, width: f32, height: f32, cx: &Context<Player>
         art = art.child(
             div()
                 .absolute()
-                .left(px(17.))
-                .right(px(17.))
-                .bottom(px(17.))
-                .text_size(px(26.4))
-                .line_height(px(32.))
+                .left(px(18.))
+                .right(px(18.))
+                .bottom(px(16.))
+                .lines(26. * dialog::SCALE, 30. * dialog::SCALE)
                 .font_weight(FontWeight::BOLD)
                 .line_clamp(2)
                 .child(m.name.clone()),
         )
     }
+    // `NuvioPosterWatchedOverlay`.
+    let colors = shell::colors(a);
+    let art = art.children((h.watched == Some(true)).then(|| {
+        let ink = rgb(colors.on_secondary.to_rgb_u32());
+        div()
+            .absolute()
+            .top(px(10.))
+            .right(px(10.))
+            .size(px(20.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(rgb(colors.secondary.to_rgb_u32()))
+            .child(gpui::svg().path("material:check").size(px(12.)).text_color(ink))
+    }));
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     let art = art.child(
         canvas(
@@ -449,122 +423,84 @@ pub(super) fn overlay(a: &Desktop, width: f32, height: f32, cx: &Context<Player>
     );
     let key = (m.kind.clone(), m.id.clone());
     let details = key.clone();
-    let txt = crate::locale::tr(cx, "home_view_details", "View Details");
-    let mut actions = row().gap(px(10.)).child(preview_control(
-        "poster-view",
-        row()
-            .gap(px(8.))
-            .text_size(px(14.))
-            .font_weight(FontWeight::MEDIUM)
-            .child(div().truncate().child(txt))
-            .child(div().text_size(px(17.)).child("→")),
-        txt,
-        true,
-        false,
-        cx,
-        move |v, cx| {
-            v.app().preview.clear();
-            v.open_details(details.0.clone(), details.1.clone(), cx)
-        },
-    ));
-    if let Some(watched) = h.watched {
-        let icon = row()
+    let ink = rgb(colors.on_secondary.to_rgb_u32());
+    let text = tr(cx, "home_view_details", "View Details");
+    let details = control("poster-view", text, cx, move |v, cx| {
+        v.app().preview.clear();
+        v.open_details(details.0.clone(), details.1.clone(), cx)
+    })
+    .flex_1()
+    .min_w_0()
+    .px(px(16.))
+    .gap(px(8.))
+    .rounded(px(16.))
+    .bg(rgb(colors.secondary.to_rgb_u32()))
+    .text_color(ink)
+    .font_weight(FontWeight::SEMIBOLD)
+    .child(words(14., 18.).truncate().child(text))
+    .child(
+        gpui::svg()
+            .path("material:arrowForward")
             .size(px(16.))
-            .justify_center()
-            .rounded_full()
-            .border_1()
-            .border_color(rgb(0xf5f7f8))
-            .when(watched, |mark| mark.bg(rgb(0xf5f7f8)).text_color(rgb(0x222222)))
-            .text_size(px(11.))
-            .line_height(px(14.))
-            .child("✓");
-        actions = actions.child(preview_control(
-            "poster-watched",
-            icon,
-            if watched { "Mark unwatched" } else { "Mark watched" },
-            false,
-            false,
-            cx,
-            |v, cx| v.poster_action(Action::Watched, cx),
-        ))
+            .text_color(ink),
+    );
+    let mut actions = row().mt(px(2.)).gap(px(10.)).child(details);
+    if let Some(watched) = h.watched {
+        let (label, icon) = if watched {
+            (
+                tr(cx, "hero_mark_unwatched", "Mark as unwatched"),
+                "material:checkCircle",
+            )
+        } else {
+            (
+                tr(cx, "hero_mark_watched", "Mark as watched"),
+                "material:checkCircleOutline",
+            )
+        };
+        let button = control("poster-watched", label, cx, |v, cx| {
+            v.poster_action(Action::Watched, cx)
+        });
+        actions = actions.child(icon_action(button, icon, watched, a));
     }
     if let Some(saved) = h.saved {
-        let glyph = if h.confirm_remove {
-            "Remove?"
-        } else if saved {
-            "✓"
-        } else {
-            "+"
-        };
-        actions = actions.child(preview_control(
-            "poster-save",
-            if saved {
-                div()
-                    .text_size(px(if h.confirm_remove { 13. } else { 21. }))
-                    .line_height(px(24.))
-                    .child(glyph)
-            } else {
-                div()
-                    .relative()
-                    .size(px(14.))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(1.))
-                            .top(px(6.))
-                            .w(px(12.))
-                            .h(px(2.))
-                            .rounded_full()
-                            .bg(rgb(0xf5f7f8)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(6.))
-                            .top(px(1.))
-                            .w(px(2.))
-                            .h(px(12.))
-                            .rounded_full()
-                            .bg(rgb(0xf5f7f8)),
-                    )
-            },
-            if saved {
-                "Remove from Library"
-            } else {
-                "Save to Library"
-            },
-            false,
-            h.confirm_remove,
-            cx,
-            |v, cx| v.poster_action(Action::Save, cx),
-        ))
-    }
-    let info = col()
-        .gap(px(4.))
-        .when(!meta.is_empty(), |p| {
-            p.child(
-                div()
-                    .relative()
-                    .top(px(-4.))
-                    .h(px(20.))
-                    .text_size(px(15.))
-                    .line_height(px(20.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(0xb7bdc3))
-                    .truncate()
-                    .child(meta.join(" • ")),
+        let (label, icon) = if saved {
+            (
+                tr(cx, "hero_remove_from_library", "Remove from library"),
+                "material:check",
             )
-        })
-        .when(!genres.is_empty(), |p| p.child(div().text_sm().child(genres)))
-        .when_some(desc, |p, s| {
-            p.child(div().line_clamp(3).text_sm().child(s.to_owned()))
+        } else {
+            (tr(cx, "hero_add_to_library", "Add to library"), "material:add")
+        };
+        let button = control("poster-save", label, cx, |v, cx| {
+            v.poster_action(Action::Save, cx)
         });
+        actions = actions.child(icon_action(button, icon, saved, a));
+    }
     let body = col()
-        .p(px(17.))
-        .gap(px(17.))
-        .when(!meta.is_empty() || !m.genres.is_empty() || desc.is_some(), |p| {
-            p.child(info)
-        })
+        .pt(px(14.))
+        .px(px(18.))
+        .pb(px(18.))
+        .gap(px(10.))
+        .child(
+            words(14., 18.)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(dialog::TEXT_SECONDARY))
+                .truncate()
+                .child(meta.join(" • ")),
+        )
+        .children((!genres.is_empty()).then(|| {
+            words(14., 20.)
+                .text_color(rgb(dialog::MUTED))
+                .truncate()
+                .child(genres)
+        }))
+        .children(desc.map(|text| {
+            words(14., 20.)
+                .text_color(rgb(dialog::TEXT))
+                .line_clamp(3)
+                .text_ellipsis()
+                .child(text.to_owned())
+        }))
         .child(actions);
     Some(
         col()
@@ -597,7 +533,8 @@ pub(super) fn overlay(a: &Desktop, width: f32, height: f32, cx: &Context<Player>
                 v.open_details(key.0.clone(), key.1.clone(), cx)
             }))
             .child(art)
-            .child(body),
+            .child(body)
+            .children(motion::next_frame(fading)),
     )
 }
 #[cfg(test)]

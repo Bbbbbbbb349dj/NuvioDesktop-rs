@@ -23,10 +23,11 @@ fn profile_native_playback_without_window() {
         let (connection, output) = crate::player::open_config_with_tracks(
             config,
             Some(crate::player::TrackPreferences::from_profile(prefs.clone())),
+            None,
         )
         .unwrap();
         connection
-            .set_viewport(crate::presentation::Viewport::new([1024., 576.], 1., false).unwrap());
+            .set_viewport(crate::presentation::Viewport::new([1024., 576.], 1., nuvio_core::ResizeMode::Fit).unwrap());
         let (weak, position) = loop {
             {
                 let state = output.borrow();

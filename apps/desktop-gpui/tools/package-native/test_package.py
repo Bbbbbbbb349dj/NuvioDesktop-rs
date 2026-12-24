@@ -55,16 +55,19 @@ class PackagingMetadata(unittest.TestCase):
             binary=pe(self.base / "nuvio.exe"),
             runtime=[pe(self.base / "libmpv-2.dll", dll=True)],
             runtime_license=self.base / "runtime.txt",
+            engine=[], speech_runtime=[], licenses=None,
             enable_protocol=False, makensis="mock",
         )
         self.args.runtime_license.write_text("test runtime notices")
+        self.more = set()
 
     def compiler(self, *args, cwd):
         self.assertEqual(args, ("mock", "installer.nsi"))
         self.script = (cwd / "installer.nsi").read_text()
-        self.assertEqual(set(p.name for p in cwd.iterdir()), {
-            "installer.nsi", "nuvio-gpui.exe", "icon.ico", "LICENSE.txt", "RuntimeNotices.txt",
-        } | {dll.name.lower() for dll in self.args.runtime})
+        staged = {p.relative_to(cwd).as_posix() for p in cwd.rglob("*") if p.is_file()}
+        self.assertEqual(staged, {
+            "installer.nsi", "side.bmp", "nuvio-gpui.exe", "icon.ico", "LICENSE.txt", "RuntimeNotices.txt",
+        } | {dll.name.lower() for dll in self.args.runtime} | self.more)
         (cwd / "NuvioGPUI-Setup.exe").write_bytes(b"synthetic test stand-in")
 
     def test_windows_uses_only_explicit_payload_and_no_protocol_by_default(self):
@@ -73,6 +76,7 @@ class PackagingMetadata(unittest.TestCase):
         self.assertTrue(out.is_file())
         self.assertIn('File "libmpv-2.dll"', self.script)
         self.assertNotIn("Software\\Classes", self.script)
+        self.assertNotIn("MUI_PAGE_COMPONENTS", self.script)
         self.assertNotIn("RMDir /r", self.script)
         self.assertIn("UninstallString", self.script)
         self.assertIn("io.github.kernexshadow.NuvioGPUI", self.script)
@@ -82,6 +86,7 @@ class PackagingMetadata(unittest.TestCase):
         with patch.object(pkg, "run", self.compiler):
             pkg.windows(self.args, self.stage, self.target)
         self.assertIn('Section /o "Handle nuvio-gpui links"', self.script)
+        self.assertIn("MUI_PAGE_COMPONENTS", self.script)
         self.assertIn(' --open-uri $\\"%1$\\"', self.script)
         self.assertIn("ReadRegStr $0", self.script)
         self.assertNotIn("x-scheme-handler/nuvio;", self.script)
@@ -110,6 +115,62 @@ class PackagingMetadata(unittest.TestCase):
         self.args.runtime.append(pe(self.base / "usp10.dll", dll=True))
         with self.assertRaisesRegex(ValueError, "Do not bundle Windows inbox"):
             pkg.windows(self.args, self.stage, self.target)
+
+    def test_engines_speech_and_licenses_have_their_folders(self):
+        licenses = self.base / "licenses"
+        (licenses / "engine").mkdir(parents=True)
+        (licenses / "engine" / "MIT.txt").write_text("terms")
+        (licenses / "NOTICE.md").write_text("notice")
+        self.args.engine = [pe(self.base / "nuvio_engine.dll", dll=True), pe(self.base / "nuvio-usenet.exe")]
+        self.args.speech_runtime = [
+            pe(self.base / "sherpa-onnx-c-api.dll", dll=True, normal=("onnxruntime.dll",)),
+            pe(self.base / "onnxruntime.dll", dll=True),
+        ]
+        self.args.licenses = licenses
+        self.more = {
+            "binaries/nuvio_engine.dll", "binaries/nuvio-usenet.exe", "audiosync-runtime/onnxruntime.dll",
+            "audiosync-runtime/sherpa-onnx-c-api.dll", "licenses/NOTICE.md", "licenses/engine/MIT.txt",
+        }
+        with patch.object(pkg, "run", self.compiler):
+            pkg.windows(self.args, self.stage, self.target)
+        self.assertIn('SetOutPath "$INSTDIR\\licenses\\engine"\n  File "licenses\\engine\\MIT.txt"', self.script)
+        # Every file is removed by its name, and then each folder, the inner ones first.
+        for name in self.more:
+            self.assertIn(f'Delete "$INSTDIR\\{name.replace("/", chr(92))}"', self.script)
+        removed = [line.strip() for line in self.script.splitlines() if line.strip().startswith("RMDir")]
+        self.assertEqual(removed, [
+            'RMDir "$INSTDIR\\licenses\\engine"', 'RMDir "$INSTDIR\\audiosync-runtime"',
+            'RMDir "$INSTDIR\\binaries"', 'RMDir "$INSTDIR\\licenses"', 'RMDir "$INSTDIR"',
+        ])
+        # What a folder needs has to be in it: the program's own DLLs are not found from there.
+        self.args.speech_runtime.pop()
+        with self.assertRaisesRegex(ValueError, "sherpa-onnx-c-api.dll requires unstaged"):
+            pkg.windows(self.args, self.stage, self.target)
+        self.args.engine = [pe(self.base / "other.exe")]
+        with self.assertRaisesRegex(ValueError, "Not one of the app's engines"):
+            pkg.windows(self.args, self.stage, self.target)
+
+    def test_a_version_installed_before_is_replaced_and_nothing_else(self):
+        with patch.object(pkg, "run", self.compiler):
+            pkg.windows(self.args, self.stage, self.target)
+        core = self.script.split('Section "Uninstall"')[0]
+        self.assertLess(core.index('StrCmp $0 "$INSTDIR" 0 foreign'), core.index("ExecWait"))
+        self.assertLess(core.index("is running. Quit it first"), core.index("ExecWait"))
+        self.assertLess(core.index("ExecWait"), core.index("fresh:"))
+        self.assertIn("InstallDirRegKey HKCU", core)
+
+    def test_the_side_of_the_last_page_is_a_whole_bitmap(self):
+        data = pkg.plain_bitmap(3, 2, 0x112233)
+        # Rows of 9 bytes fill up to 12.
+        self.assertEqual(len(data), 54 + 24)
+        self.assertEqual(struct.unpack_from("<2sI", data), (b"BM", len(data)))
+        self.assertEqual(data[54:57], b"\x33\x22\x11")
+
+    def test_an_optional_delayed_library_may_be_missing(self):
+        mpv = pe(self.base / "libmpv-2.dll", dll=True, normal=("kernel32.dll",), delay=("VSScript.dll",))
+        self.assertEqual(pkg.pe_imports(mpv), {"kernel32.dll"})
+        at_once = pe(self.base / "libmpv-2.dll", dll=True, normal=("VSScript.dll",))
+        self.assertEqual(pkg.pe_imports(at_once), {"vsscript.dll"})
 
     def test_mismatched_runtime_machine_is_rejected(self):
         self.args.runtime = [pe(self.base / "libmpv-2.dll", machine=0xaa64, dll=True)]

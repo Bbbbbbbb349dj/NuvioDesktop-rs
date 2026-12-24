@@ -1,7 +1,7 @@
 //! SEC-10 / fix review RSEC-02 regression tests (2026-12-18): libmpv/FFmpeg log lines at the levels
 //! the port requests (`info` and above) never keep a credential. Fixture secrets only.
 
-use nuvio_net::redact_log_text;
+use nuvio_net::log_privacy::redact_source_line;
 
 const SECRET: &str = "fixture-secret-123";
 
@@ -19,7 +19,7 @@ fn quoted_bracketed_and_cased_urls_and_bare_credentials_are_redacted() {
         format!("[ffmpeg] X-Plex-Token={SECRET}"),
         format!("[ffmpeg] api_key={SECRET}&static=true"),
     ] {
-        let redacted = redact_log_text(&line);
+        let redacted = redact_source_line(&line);
         assert!(!redacted.contains(SECRET), "{line} -> {redacted}");
     }
 }

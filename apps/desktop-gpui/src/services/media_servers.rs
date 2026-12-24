@@ -1,38 +1,40 @@
-//! Native selected-profile Media Servers shelf. Requests use the existing typed providers;
-//! credentials and prepared URLs stay private to the repository and owned playback relay.
+//! Media servers of the open profile. Signing in, the saved connections and finding titles on them is
+//! the release's own code (`nuvio-gpui-tracking`); this file shows what they have and plays it.
+//! Sign-ins and prepared addresses stay between it and the playback relay.
 use super::{Data, Result, err};
 use nuvio_core::{
     meta::{MetaDetails, MetaPreview},
     streams::StreamItem,
 };
+pub(crate) use nuvio_engines::servers::ServerConnectionView as ConnectionView;
 use nuvio_engines::servers::{
-    EMBY_ID, JELLYFIN_ID, PLEX_ID, ServerConnection, ServerError, ServerFailure, ServerLibrary,
-    ServerSession,
-    mediabrowser::{EmbyProvider, JellyfinProvider},
+    ServerConnection, ServerError, ServerFailure, ServerSession, ServerSignInInput,
     models::{
         ServerCapability, ServerItemRef, ServerMediaKind, ServerPlaybackRequest, ServerPlaybackTarget,
-        ServerPlayerCapabilities, is_same_server_origin, normalize_server_address,
+        ServerPlayerCapabilities, is_same_server_origin,
     },
-    plex::PlexProvider,
     provider::ServerProvider,
-    relay,
+    relay, server_provider_by_id,
 };
-use nuvio_net::{HttpClient, NetConfig};
-use nuvio_sync::installation_id;
+use nuvio_gpui_tracking::servers as release;
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
+    future::Future,
     sync::{Arc, Mutex, MutexGuard, Weak},
 };
 
+pub(crate) mod home;
+pub(crate) mod plex;
+pub(crate) mod silo;
+
 const PREFIX: &str = "server_credentials.";
-const STORE_INDEX: &str = "__keys";
+/// How the result of a server is told from others, and which of them it is.
 const DISPLAY_SOURCE: &str = "gpui-server:";
 const CANDIDATE_LIMIT: usize = 160;
 
 #[derive(Clone, Default)]
 pub struct Access {
     state: Arc<Mutex<State>>,
-    writes: Arc<tokio::sync::Mutex<()>>,
     download_revocation: tokio::sync::watch::Sender<()>,
 }
 #[derive(Default)]
@@ -40,13 +42,22 @@ struct State {
     visited: VecDeque<(String, Vec<String>)>,
     candidates: VecDeque<Choice>,
     download_leases: Vec<Weak<relay::Lease>>,
+    /// The titles that rows on Home showed.
+    listed: VecDeque<String>,
 }
 struct Choice {
-    display: StreamItem,
+    /// The `stream_type` it is shown with.
+    name: String,
     media: String,
     video: String,
     target: ServerPlaybackTarget,
     media_extension: Option<String>,
+}
+impl Choice {
+    /// Badges change how a result looks, and not what it is.
+    fn is(&self, row: &StreamItem) -> bool {
+        row.stream_type.as_ref() == Some(&self.name)
+    }
 }
 impl Access {
     fn state(&self) -> MutexGuard<'_, State> {
@@ -58,10 +69,9 @@ impl Access {
         row.stream_type
             .as_deref()
             .is_some_and(|v| v.starts_with(DISPLAY_SOURCE))
-            && row.addon_id == "builtin:media-server"
     }
     pub fn can_play(&self, row: &StreamItem) -> bool {
-        Self::recognizes(row) && self.state().candidates.iter().any(|entry| &entry.display == row)
+        Self::recognizes(row) && self.state().candidates.iter().any(|entry| entry.is(row))
     }
     fn register(&self, meta: &MetaDetails) {
         let mut state = self.state();
@@ -90,26 +100,20 @@ impl Access {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct ConnectionView {
-    pub id: String,
-    pub name: String,
-    pub provider: &'static str,
-    pub address: String,
-    pub libraries: Vec<ServerLibrary>,
-    pub enabled: bool,
-    pub signed_in: bool,
+/// What the settings show of the profile's servers.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Servers {
+    pub(crate) connections: Vec<ConnectionView>,
+    pub(crate) failures: HashMap<String, ServerFailure>,
 }
+#[cfg(test)]
 pub struct Shelf {
     pub titles: Vec<MetaPreview>,
-    pub connection: String,
-    pub library: String,
-    pub next: Option<usize>,
 }
-/// A private search result is not an addon catalog; it has no manifest or More route.
+/// What a server found of one kind.
 pub struct SearchSection {
+    pub connection: String,
     pub name: String,
-    pub provider: &'static str,
     pub kind: ServerMediaKind,
     pub items: Vec<MetaPreview>,
 }
@@ -130,297 +134,170 @@ fn text(raw: &str, secret: &str) -> String {
 fn connection_key(profile: i32) -> String {
     format!("profile.{profile}.connections")
 }
-fn credential_key(reference: &str) -> String {
-    format!("credential.{reference}")
-}
-fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-}
-fn address(raw: &str) -> Result<String> {
-    if raw.contains("://") && !raw.starts_with("https://") && !raw.starts_with("http://") {
-        return Err("Enter an HTTP or HTTPS media server address.".into());
-    }
-    let base = normalize_server_address(raw).map_err(|_| "Enter a valid server address.")?;
-    if !is_same_server_origin(&base, &base) {
-        return Err(
-            "Enter a server address without embedded credentials, query parameters or fragments.".into(),
-        );
-    }
-    Ok(base)
-}
+/// What the app says about a failure, in English and as `ServerMessages.kt` names it.
+const FAILURES: [(ServerFailure, &str, &str); 7] = [
+    (
+        ServerFailure::AuthRequired,
+        "The server requires a new sign-in.",
+        "servers_failure_auth",
+    ),
+    (
+        ServerFailure::Forbidden,
+        "This server account does not allow that operation.",
+        "servers_error_forbidden",
+    ),
+    (
+        ServerFailure::NotFound,
+        "The requested server source does not exist.",
+        "servers_failure_not_found",
+    ),
+    (
+        ServerFailure::Unreachable,
+        "Could not reach the configured server. Check its address.",
+        "servers_failure_unreachable",
+    ),
+    (
+        ServerFailure::Unsupported,
+        "This server version or playback mode is not supported.",
+        "servers_failure_unsupported",
+    ),
+    (
+        ServerFailure::Incomplete,
+        "The server's library is still being checked.",
+        "servers_failure_incomplete",
+    ),
+    (
+        ServerFailure::RemotePlaybackBlocked,
+        "Plex does not allow playback from this server away from its network.",
+        "servers_failure_remote_playback",
+    ),
+];
 fn safe_error(error: ServerError) -> String {
-    match error.failure() {
-        ServerFailure::AuthRequired => "The server requires a new sign-in.",
-        ServerFailure::Forbidden => "This server account does not allow that operation.",
-        ServerFailure::NotFound => "The requested server source does not exist.",
-        ServerFailure::Unreachable => "Could not reach the configured server. Check its address.",
-        ServerFailure::Unsupported => "This server version or playback mode is not supported.",
-        _ => "The server could not complete the request.",
+    let known = FAILURES.iter().find(|(failure, ..)| *failure == error.failure());
+    known
+        .map_or("The server could not complete the request.", |(_, words, _)| {
+            words
+        })
+        .into()
+}
+/// The key of the text that says the same as this error of a server.
+pub(crate) fn failure_key(error: &str) -> &'static str {
+    let known = FAILURES.iter().find(|(_, words, _)| *words == error);
+    known.map_or("servers_error_failed", |(.., key)| key)
+}
+/// `ServerFailure.message()`.
+pub(crate) fn message_key(failure: ServerFailure) -> &'static str {
+    let known = FAILURES.iter().find(|(known, ..)| *known == failure);
+    known.map_or("servers_error_failed", |(.., key)| key)
+}
+/// The failure a command of the release answered with, or none for a request that was given up.
+pub(crate) fn failure(code: &str) -> Option<ServerFailure> {
+    if code == nuvio_gpui_tracking::SERVER_REQUEST_CANCELLED {
+        return None;
     }
-    .into()
+    let known = serde_json::from_value(serde_json::Value::String(code.into()));
+    Some(known.unwrap_or(ServerFailure::Failed))
+}
+fn now() -> i64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |since| since.as_millis() as i64)
 }
 fn provider_name(id: &str) -> &'static str {
-    match id {
-        JELLYFIN_ID => "Jellyfin",
-        EMBY_ID => "Emby",
-        PLEX_ID => "Plex",
-        _ => "Media server",
-    }
-}
-fn provider(id: &str, device: &str, profile: i32) -> Result<Box<dyn ServerProvider>> {
-    let api = HttpClient::api(NetConfig::default()).map_err(|_| "Could not initialize the server client.")?;
-    let scoped = nuvio_engines::servers::profile_scoped_device_id(device, profile);
-    match id {
-        JELLYFIN_ID => Ok(Box::new(JellyfinProvider::new(api, scoped))),
-        EMBY_ID => Ok(Box::new(EmbyProvider::new(api, scoped))),
-        PLEX_ID => Ok(Box::new(PlexProvider::new(api, device.to_owned()))),
-        _ => Err("This server provider is not supported in the native frontend yet.".into()),
-    }
+    server_provider_by_id(id).map_or("Media server", |provider| provider.display_name)
 }
 
+/// The saved servers.
 impl Data {
-    fn read_server_store(&self, key: &str) -> Result<Option<String>> {
-        self.db.get_setting(&format!("{PREFIX}{key}")).map_err(err)
+    /// The servers of this profile were exchanged with the account before.
+    pub(super) fn servers_exchanged(&self) -> Result<bool> {
+        let key = format!("{PREFIX}profile.{}.sync", self.profile);
+        Ok(self.db.get_setting(&key).map_err(err)?.is_some())
     }
-    fn server_records(&self) -> Result<Vec<ServerConnection>> {
-        self.read_server_store(&connection_key(self.profile))?
+    pub(super) fn server_records(&self) -> Result<Vec<ServerConnection>> {
+        self.db
+            .get_setting(&format!("{PREFIX}{}", connection_key(self.profile)))
+            .map_err(err)?
             .map(|raw| serde_json::from_str(&raw).map_err(|_| "Saved servers could not be decoded.".into()))
             .transpose()
             .map(Option::unwrap_or_default)
     }
-    fn store_index(&self) -> Result<Vec<String>> {
-        self.read_server_store(STORE_INDEX)?
-            .map(|s| serde_json::from_str(&s).map_err(|_| "Saved server index is invalid.".into()))
-            .transpose()
-            .map(Option::unwrap_or_default)
+    pub(crate) async fn media_servers(&self) -> Result<Servers> {
+        let saved = release::servers_list(self.tracking().api()).await?;
+        Ok(Servers {
+            connections: saved.connections,
+            failures: saved.failures,
+        })
     }
-    fn write_server_store(&self, key: &str, value: Option<&str>) -> Result<()> {
-        let mut index = self.store_index()?;
-        let location = format!("{PREFIX}{key}");
-        match value {
-            Some(data) => {
-                self.db.set_setting(&location, data).map_err(err)?;
-                if !index.iter().any(|k| k == key) {
-                    index.push(key.into());
-                    index.sort_unstable();
-                }
-            }
-            None => {
-                self.db.remove_setting(&location).map_err(err)?;
-                index.retain(|k| k != key);
-            }
-        }
-        let bytes = serde_json::to_string(&index).map_err(err)?;
-        self.db
-            .set_setting(&format!("{PREFIX}{STORE_INDEX}"), &bytes)
-            .map_err(err)
-    }
-    fn persist_server_list(&self, rows: &[ServerConnection]) -> Result<()> {
-        let data = serde_json::to_string(rows).map_err(err)?;
-        self.write_server_store(&connection_key(self.profile), Some(&data))
-    }
-    fn scrub_if_unused(&self, reference: &str) {
-        if !valid_id(reference) {
-            return;
-        }
-        let Ok(keys) = self.store_index() else { return };
-        if keys
-            .iter()
-            .filter(|k| k.starts_with("profile.") && k.ends_with(".connections"))
-            .any(|key| match self.read_server_store(key) {
-                Ok(Some(raw)) => serde_json::from_str::<Vec<ServerConnection>>(&raw)
-                    .map_or(true, |rows| rows.iter().any(|r| r.credential_ref == reference)),
-                Err(_) => true,
-                Ok(None) => false,
-            })
-        {
-            return;
-        }
-        let _ = self.write_server_store(&credential_key(reference), None);
-    }
-    fn server_session(&self, id: &str) -> Result<(Box<dyn ServerProvider>, ServerSession)> {
-        if !self.db.provider_credentials_available() {
-            return Err("Unlock the operating system credential store to use media servers.".into());
-        }
-        let connection = self
-            .server_records()?
-            .into_iter()
-            .find(|r| r.id == id && r.enabled)
-            .ok_or("That server is not enabled for this profile.")?;
-        if !valid_id(&connection.id) || !valid_id(&connection.credential_ref) {
-            return Err("Saved server identity is invalid.".into());
-        }
-        address(&connection.address)?;
-        let token = self
-            .read_server_store(&credential_key(&connection.credential_ref))?
-            .filter(|t| !t.is_empty())
-            .ok_or("Sign in to this server again.")?;
-        let device = installation_id(&self.db).map_err(err)?;
-        let api = provider(&connection.provider_id, &device, self.profile)?;
-        Ok((api, ServerSession { connection, token }))
-    }
-    pub fn media_servers(&self) -> Result<Vec<ConnectionView>> {
-        let mut output = Vec::new();
-        for r in self.server_records()? {
-            if !matches!(r.provider_id.as_str(), JELLYFIN_ID | EMBY_ID | PLEX_ID)
-                || !valid_id(&r.id)
-                || !valid_id(&r.credential_ref)
-            {
-                continue;
-            }
-            let token = self
-                .read_server_store(&credential_key(&r.credential_ref))?
-                .unwrap_or_default();
-            let origin = address(&r.address)
-                .ok()
-                .and_then(|u| url::Url::parse(&u).ok())
-                .map(|u| u.origin().ascii_serialization())
-                .unwrap_or_default();
-            output.push(ConnectionView {
-                id: r.id,
-                name: text(&r.name, &token),
-                provider: provider_name(&r.provider_id),
-                address: origin,
-                libraries: r
-                    .libraries
-                    .into_iter()
-                    .map(|mut l| {
-                        l.name = text(&l.name, &token);
-                        l
-                    })
-                    .collect(),
-                enabled: r.enabled,
-                signed_in: !token.is_empty(),
-            });
-        }
-        Ok(output)
-    }
-    pub async fn connect_media_server(
+    /// `servers_sign_in`. The error is a code ([`failure`]).
+    pub(crate) async fn connect_media_server(
         &self,
-        id: &str,
-        raw: &str,
+        provider: &str,
+        address: &str,
         username: &str,
         password: &str,
-    ) -> Result<Vec<ConnectionView>> {
-        if !matches!(id, JELLYFIN_ID | EMBY_ID) {
-            return Err(
-                "Connect this provider through the existing desktop client, then reopen this profile.".into(),
-            );
-        }
-        if !self.db.provider_credentials_available() {
-            return Err("Unlock the operating system credential store before signing in.".into());
-        }
-        let base = address(raw)?;
-        if username.trim().is_empty() {
-            return Err("Enter the server username.".into());
-        }
-        let user_password = |s: &str| s.len() <= 4096 && !s.chars().any(|c| matches!(c, '\n' | '\r' | '\0'));
-        if !user_password(username) || !user_password(password) {
-            return Err("Invalid username or password.".into());
-        }
-        let device = installation_id(&self.db).map_err(err)?;
-        let provider = provider(id, &device, self.profile)?;
-        let signed = provider
-            .sign_in(&base, username, password)
-            .await
-            .map_err(safe_error)?;
-        if !is_same_server_origin(&base, &signed.address) || address(&signed.address).is_err() {
-            return Err("Enter the server's final direct address before signing in.".into());
-        }
-        let mut record = ServerConnection {
-            id: format!("c{}", uuid::Uuid::new_v4().simple()),
-            provider_id: id.into(),
-            name: text(&signed.server_name, &signed.token),
-            address: signed.address,
-            remote_server_id: signed.server_id,
-            remote_user_id: signed.user_id,
-            user_name: signed.user_name,
-            credential_ref: format!("k{}", uuid::Uuid::new_v4().simple()),
-            enabled: true,
-            libraries: vec![],
-            use_catalog_metadata: false,
-            import_watch_state: false,
+    ) -> Result<ConnectionView> {
+        let input = ServerSignInInput {
+            provider_id: provider.into(),
+            address: address.trim().into(),
+            username: Some(username.trim().into()),
+            password: Some(password.into()),
+            token: None,
+            server_name: None,
+            remote_server_id: None,
         };
-        record.libraries = provider
-            .libraries(&ServerSession {
-                connection: record.clone(),
-                token: signed.token.clone(),
-            })
-            .await
-            .map_err(safe_error)?;
-        let _guard = self.engines.servers.writes.lock().await;
-        let mut rows = self.server_records()?;
-        let previous = rows
-            .iter()
-            .position(|old| {
-                old.provider_id == record.provider_id
-                    && old.address == record.address
-                    && old.remote_server_id == record.remote_server_id
-                    && old.remote_user_id == record.remote_user_id
-            })
-            .map(|index| rows.remove(index));
-        if let Some(old) = &previous {
-            record.id = old.id.clone();
-            record.use_catalog_metadata = old.use_catalog_metadata;
-            record.import_watch_state = old.import_watch_state;
-            for library in &mut record.libraries {
-                if let Some(previous) = old.libraries.iter().find(|l| l.id == library.id) {
-                    library.selected = previous.selected;
-                }
-            }
-        }
-        let key = credential_key(&record.credential_ref);
-        if let Err(failure) = self.write_server_store(&key, Some(&signed.token)) {
-            let _ = self.db.remove_setting(&format!("{PREFIX}{key}"));
-            return Err(failure);
-        }
-        rows.push(record);
-        if let Err(failure) = self.persist_server_list(&rows) {
-            let _ = self.write_server_store(&key, None);
-            return Err(failure);
-        }
-        if let Some(old) = previous {
-            self.scrub_if_unused(&old.credential_ref);
-        }
+        let connection = release::servers_sign_in(self.tracking().api(), input).await?;
         self.engines.servers.clear();
-        self.media_servers()
+        Ok(connection)
     }
-
-    pub async fn set_media_server_library(
+    pub(crate) async fn change_media_server(&self, patch: release::ServerUpdatePatch) -> Result<()> {
+        release::servers_update(self.tracking().api(), patch).await?;
+        self.engines.servers.clear();
+        Ok(())
+    }
+    pub(crate) async fn set_media_server_library(
         &self,
         id: &str,
         library: &str,
         selected: bool,
-    ) -> Result<Vec<ConnectionView>> {
-        let _guard = self.engines.servers.writes.lock().await;
-        let mut rows = self.server_records()?;
-        let target = rows
-            .iter_mut()
-            .find(|r| r.id == id)
-            .and_then(|r| r.libraries.iter_mut().find(|l| l.id == library))
-            .ok_or("That library is no longer available for this profile.")?;
-        target.selected = selected;
-        self.persist_server_list(&rows)?;
+    ) -> Result<()> {
+        let api = self.tracking().api();
+        release::servers_set_library_selected(api, id.into(), library.into(), selected).await?;
         self.engines.servers.clear();
-        self.media_servers()
+        Ok(())
+    }
+    /// The error is a code ([`failure`]).
+    pub(crate) async fn refresh_media_server(&self, id: &str) -> Result<()> {
+        release::servers_refresh_libraries(self.tracking().api(), id.into()).await?;
+        self.engines.servers.clear();
+        Ok(())
+    }
+    pub(crate) async fn remove_media_server(&self, id: &str) -> Result<()> {
+        release::servers_remove(self.tracking().api(), id.into()).await?;
+        self.engines.servers.clear();
+        Ok(())
     }
 
-    pub async fn remove_media_server(&self, id: &str) -> Result<Vec<ConnectionView>> {
-        let _guard = self.engines.servers.writes.lock().await;
-        let mut rows = self.server_records()?;
-        if let Some(index) = rows.iter().position(|r| r.id == id) {
-            let removed = rows.remove(index);
-            self.persist_server_list(&rows)?;
-            self.scrub_if_unused(&removed.credential_ref);
-            self.engines.servers.clear();
+    /// Runs `ask` with a server the profile is signed in to, and tells how it is signed in.
+    async fn on_server<T, F, Fut>(&self, id: &str, ask: F) -> Result<(T, ServerSession)>
+    where
+        T: Send,
+        F: Fn(Arc<dyn ServerProvider>, ServerSession) -> Fut + Send + Sync,
+        Fut: Future<Output = std::result::Result<T, ServerError>> + Send,
+    {
+        if !self.db.provider_credentials_available() {
+            return Err("Unlock the operating system credential store to use media servers.".into());
         }
-        self.media_servers()
+        let ask = &ask;
+        let asked = self.tracking().ask_server(id, |api, session| {
+            let used = session.clone();
+            async move { Ok((ask(api, session).await?, used)) }
+        });
+        asked.await.map_err(safe_error)
     }
+}
 
+/// Their titles.
+impl Data {
     pub async fn search_media_servers(&self, query: &str) -> Result<(Vec<SearchSection>, usize)> {
         use futures::{StreamExt, stream};
         let query = query.trim();
@@ -439,41 +316,34 @@ impl Data {
                     .collect::<Vec<_>>()
             });
         let mut results = stream::iter(targets.map(|(id, kind)| async move {
-            let (api, session) = self.server_session(&id)?;
-            let libraries = session.connection.selected_libraries_for(kind);
-            if libraries.is_empty() || !api.supports(ServerCapability::Search) {
-                return Ok(None);
-            }
-            let titles = api
-                .search(&session, kind, &libraries, query, 30)
-                .await
-                .map_err(safe_error)?;
+            let found = self.on_server(&id, |api, session| async move {
+                let libraries = session.connection.selected_libraries_for(kind);
+                if libraries.is_empty() || !api.supports(ServerCapability::Search) {
+                    return Ok(Vec::new());
+                }
+                api.search(&session, kind, &libraries, query, 30).await
+            });
+            let (titles, session) = found.await?;
+            let manifests = self.manifests_for(&session)?;
             let mut ids = std::collections::HashSet::new();
             let items = titles
                 .into_iter()
                 .take(30)
                 .filter_map(|title| {
-                    let row = title.preview;
+                    let row = &title.preview;
                     if row.kind != kind.content_type()
-                        || ServerItemRef::parse(Some(&row.id)).is_none_or(|r| r.connection_id != id)
                         || row.id.contains(&session.token)
                         || !ids.insert(row.id.clone())
                     {
                         return None;
                     }
-                    // Do not hand credentialed artwork, links or freeform provider metadata
-                    // to the shared art, popup or metadata lookup paths.
-                    Some(MetaPreview {
-                        id: row.id,
-                        kind: row.kind,
-                        name: text(&row.name, &session.token),
-                        ..MetaPreview::default()
-                    })
+                    home::preview(title, &session, &manifests)
                 })
                 .collect::<Vec<_>>();
+            self.list_server_titles(&items);
             let section: Result<_> = Ok((!items.is_empty()).then(|| SearchSection {
+                connection: id,
                 name: text(&session.connection.name, &session.token),
-                provider: provider_name(&session.connection.provider_id),
                 kind,
                 items,
             }));
@@ -492,61 +362,37 @@ impl Data {
         Ok((sections, failures))
     }
 
+    /// The first titles of a library, for the tests that open one.
+    #[cfg(test)]
     pub async fn server_shelf(&self, id: &str, library: &str, offset: usize) -> Result<Shelf> {
-        let (api, session) = self.server_session(id)?;
-        let selected = session
-            .connection
-            .libraries
-            .iter()
-            .find(|l| l.id == library && l.selected)
-            .ok_or("That server library is not selected.")?;
-        let page = api
-            .library_page(&session, selected, offset, 48)
-            .await
-            .map_err(safe_error)?;
-        let loaded = page.items.len();
-        let titles = page
-            .items
-            .into_iter()
-            .map(|i| i.preview)
-            .filter_map(|mut row| {
-                if ServerItemRef::parse(Some(&row.id)).is_none_or(|r| r.connection_id != id) {
-                    return None;
-                }
-                row.name = text(&row.name, &session.token);
-                // Credentials and private server resource URLs aren't handed to the shared art loader.
-                row.poster = None;
-                row.banner = None;
-                row.landscape_poster = None;
-                row.logo = None;
-                Some(row)
-            })
-            .collect();
-        let next = offset.saturating_add(loaded);
+        let listed = self.on_server(id, |api, session| async move {
+            let chosen =
+                |known: &&nuvio_engines::servers::ServerLibrary| known.id == library && known.selected;
+            let library = session.connection.libraries.iter().find(chosen);
+            let library = library.ok_or(ServerError::Failure(ServerFailure::NotFound))?;
+            api.library_page(&session, library, offset, 48).await
+        });
+        let titles = listed.await?.0.items.into_iter().map(|title| title.preview);
         Ok(Shelf {
-            titles,
-            connection: id.into(),
-            library: library.into(),
-            next: (loaded > 0
-                && page
-                    .total_count
-                    .map_or(loaded >= 48, |total| next < (total.max(0) as usize)))
-            .then_some(next),
+            titles: titles.collect(),
         })
     }
 
     pub async fn media_server_details(&self, id: &str, item: &str) -> Result<MetaDetails> {
-        let (api, session) = self.server_session(id)?;
-        let mut result = api.details(&session, item).await.map_err(safe_error)?;
+        let asked = self.on_server(
+            id,
+            |api, session| async move { api.details(&session, item).await },
+        );
+        let (mut result, session) = asked.await?;
         let meta = &mut result.meta;
         if ServerItemRef::parse(Some(&meta.id)).is_none_or(|r| r.connection_id != id || r.item_id != item) {
             return Err("The server returned a different item than requested.".into());
         }
         meta.name = text(&meta.name, &session.token);
         meta.description = meta.description.take().map(|s| text(&s, &session.token));
-        meta.poster = None;
-        meta.background = None;
-        meta.logo = None;
+        meta.poster = home::picture(meta.poster.take(), &session);
+        meta.background = home::picture(meta.background.take(), &session);
+        meta.logo = home::picture(meta.logo.take(), &session);
         meta.website = None;
         meta.links.clear();
         meta.trailers.clear();
@@ -559,20 +405,21 @@ impl Data {
         for v in &mut meta.videos {
             v.title = text(&v.title, &session.token);
             v.overview = v.overview.take().map(|s| text(&s, &session.token));
-            v.thumbnail = None;
+            v.thumbnail = home::picture(v.thumbnail.take(), &session);
             v.season_poster = None;
             v.streams.clear();
         }
         if meta.imdb_id.is_none() {
-            meta.imdb_id = result.external_ids.imdb;
+            meta.imdb_id.clone_from(&result.external_ids.imdb);
         }
         self.engines.servers.register(meta);
+        self.tracking().import_server_state(&result);
         Ok(result.meta)
     }
 
+    /// The results of a title that is on a server itself.
     pub async fn media_server_streams(&self, meta: &MetaDetails, video: &str) -> Result<Vec<StreamItem>> {
-        let access = &self.engines.servers;
-        if !access.visited(&meta.id, video) {
+        if !self.engines.servers.visited(&meta.id, video) {
             return Err("Open the item from its media server library first.".into());
         }
         let item = ServerItemRef::parse(Some(video)).ok_or("Invalid media server item.")?;
@@ -580,59 +427,68 @@ impl Data {
         if parent.connection_id != item.connection_id {
             return Err("Mixed server selections are not permitted.".into());
         }
-        let (api, session) = self.server_session(&item.connection_id)?;
-        let candidates = api
-            .candidates(&session, &item.item_id)
+        let source = format!("server:{}", item.connection_id);
+        self.server_results(meta, video, &source, (None, None), false)
             .await
-            .map_err(safe_error)?;
-        let mut state = access.state();
-        state
-            .candidates
-            .retain(|c| c.media != meta.id || c.video != video);
-        Ok(candidates
-            .into_iter()
-            .filter(|source| source.target.item == item)
-            .take(CANDIDATE_LIMIT)
-            .map(|source| {
-                let display = StreamItem {
-                    title: Some(text(&source.title, &session.token)),
-                    description: source.description.as_deref().map(|d| text(d, &session.token)),
-                    addon_name: provider_name(&session.connection.provider_id).into(),
-                    addon_id: "builtin:media-server".into(),
-                    stream_type: Some(format!("{DISPLAY_SOURCE}{}", uuid::Uuid::new_v4())),
-                    ..Default::default()
-                };
-                while state.candidates.len() >= CANDIDATE_LIMIT {
-                    state.candidates.pop_front();
-                }
-                state.candidates.push_back(Choice {
-                    display: display.clone(),
-                    media: meta.id.clone(),
-                    video: video.into(),
-                    media_extension: source
-                        .filename
-                        .as_deref()
-                        .and_then(nuvio_core::downloads::extension_from_url)
-                        .filter(|ext| {
-                            matches!(
-                                ext.as_str(),
-                                "mkv"
-                                    | "webm"
-                                    | "mp4"
-                                    | "mpeg"
-                                    | "mpg"
-                                    | "avi"
-                                    | "mov"
-                                    | "m4v"
-                                    | "ts"
-                                    | "m2ts"
-                            )
-                        }),
-                    target: source.target,
-                });
-                display
-            })
-            .collect())
+    }
+
+    /// `streamsForAddon`: what one server can play of a title, its own or an addon's.
+    pub(super) async fn server_results(
+        &self,
+        meta: &MetaDetails,
+        video: &str,
+        source: &str,
+        numbers: (Option<i32>, Option<i32>),
+        force: bool,
+    ) -> Result<Vec<StreamItem>> {
+        if !self.db.provider_credentials_available() {
+            return Err("Unlock the operating system credential store to use media servers.".into());
+        }
+        let tracking = self.tracking();
+        let found = tracking.server_streams(&meta.kind, video, source, numbers, force);
+        let found = found.await.map_err(safe_error)?;
+        let mut state = self.engines.servers.state();
+        let server = source.trim_start_matches("server:");
+        state.candidates.retain(|known| {
+            known.media != meta.id || known.video != video || known.target.item.connection_id != server
+        });
+        let shown = found.into_iter().take(CANDIDATE_LIMIT).filter_map(|mut row| {
+            let target = row.server_target.clone()?;
+            let name = format!("{DISPLAY_SOURCE}{}", uuid::Uuid::new_v4());
+            row.stream_type = Some(name.clone());
+            while state.candidates.len() >= CANDIDATE_LIMIT {
+                state.candidates.pop_front();
+            }
+            state.candidates.push_back(Choice {
+                name,
+                media: meta.id.clone(),
+                video: video.into(),
+                media_extension: row.behavior_hints.filename.as_deref().and_then(media_extension),
+                target: ServerPlaybackTarget {
+                    item: ServerItemRef {
+                        connection_id: target.item.connection_id,
+                        item_id: target.item.item_id,
+                    },
+                    media_source_id: target.media_source_id,
+                },
+            });
+            Some(row)
+        });
+        Ok(shown.collect())
+    }
+
+    /// What a result stands for, if it is the one of this title.
+    fn chosen(
+        &self,
+        row: &StreamItem,
+        media: &str,
+        video: &str,
+    ) -> Result<(ServerPlaybackTarget, Option<String>)> {
+        let state = self.engines.servers.state();
+        let mut known = state.candidates.iter();
+        let known = known.find(|known| known.is(row) && known.media == media && known.video == video);
+        let known = known.ok_or("Choose a current source from this media server first.")?;
+        Ok((known.target.clone(), known.media_extension.clone()))
     }
 
     pub async fn prepare_server_download(
@@ -646,17 +502,15 @@ impl Data {
         }
         let access = &self.engines.servers;
         let revoked = access.download_revocation.subscribe();
-        let (target, extension) = access
-            .state()
-            .candidates
-            .iter()
-            .find(|c| &c.display == row && c.media == media && c.video == video)
-            .map(|c| (c.target.clone(), c.media_extension.clone()))
-            .ok_or("Choose a current source from this media server first.")?;
-        let (api, session) = self.server_session(&target.item.connection_id)?;
-        let download = api.download(&session, target.clone()).await.map_err(safe_error)?;
+        let (target, extension) = self.chosen(row, media, video)?;
+        let server = target.item.connection_id.clone();
+        let asked = self.on_server(&server, |api, session| {
+            let target = target.clone();
+            async move { api.download(&session, target).await }
+        });
+        let (download, session) = asked.await?;
         let lease = Arc::new(
-            relay::open_original_download(&session.connection.address, target.item.connection_id, &download)
+            relay::open_original_download(&session.connection.address, server.clone(), &download)
                 .await
                 .map_err(|_| "The server's original file could not be opened safely.")?,
         );
@@ -673,24 +527,39 @@ impl Data {
         })
     }
 
+    /// `newerResumePositionMs`: how far this was watched on the server, when that was after
+    /// `saved_at`. It is not waited for long.
+    pub(super) async fn newer_server_position(
+        &self,
+        row: &StreamItem,
+        media: &str,
+        video: &str,
+        saved_at: Option<i64>,
+    ) -> Option<i64> {
+        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+        let (target, _) = self.chosen(row, media, video).ok()?;
+        let asked = self.on_server(&target.item.connection_id, |api, session| {
+            let item = target.item.item_id.clone();
+            async move { api.details(&session, &item).await }
+        });
+        let (details, _) = tokio::time::timeout(PATIENCE, asked).await.ok()?.ok()?;
+        let state = details.user_states.into_iter().next()?;
+        let there = !state.played && state.position_ms > 0 && state.duration_ms > 0;
+        let played = state.last_played_epoch_ms.filter(|_| there)?;
+        saved_at
+            .is_none_or(|saved| saved < played)
+            .then_some(state.position_ms)
+    }
+
     pub async fn prepare_media_server(
         &self,
         row: &StreamItem,
         media: &str,
         video: &str,
     ) -> Result<relay::Lease> {
-        let entry = self
-            .engines
-            .servers
-            .state()
-            .candidates
-            .iter()
-            .find(|c| &c.display == row && c.media == media && c.video == video)
-            .map(|c| c.target.clone())
-            .ok_or("Choose a current source from this media server first.")?;
-        let (api, session) = self.server_session(&entry.item.connection_id)?;
+        let (target, _) = self.chosen(row, media, video)?;
         let request = ServerPlaybackRequest {
-            target: entry.clone(),
+            target: target.clone(),
             capabilities: ServerPlayerCapabilities {
                 direct_play_all: true,
                 allow_direct_play: true,
@@ -698,24 +567,29 @@ impl Data {
             audio_stream_index: None,
             subtitle_stream_index: None,
         };
-        let media = api
-            .prepare_playback(&session, request)
-            .await
-            .map_err(safe_error)?;
-        if media.target.item != entry.item {
+        let asked = self.on_server(&target.item.connection_id, |api, session| {
+            let request = request.clone();
+            async move { api.prepare_playback(&session, request).await }
+        });
+        let (media, session) = asked.await?;
+        if media.target.item != target.item {
             return Err("The server returned a different playback item.".into());
         }
-        if entry
-            .media_source_id
-            .as_ref()
-            .is_some_and(|id| id != &media.media_source_id)
-        {
+        let source = target.media_source_id.as_ref();
+        if source.is_some_and(|id| id != &media.media_source_id) {
             return Err("The selected media server source changed. Reload the title's streams.".into());
         }
         relay::open(&session.connection.address, &media)
             .await
             .map_err(err)
     }
+}
+
+fn media_extension(file: &str) -> Option<String> {
+    const VIDEO: [&str; 10] = [
+        "mkv", "webm", "mp4", "mpeg", "mpg", "avi", "mov", "m4v", "ts", "m2ts",
+    ];
+    nuvio_core::downloads::extension_from_url(file).filter(|ext| VIDEO.contains(&ext.as_str()))
 }
 
 /// Ephemeral capability and scoped revocation signal; no signed route or headers persist.
@@ -729,6 +603,7 @@ pub struct OriginalDownload {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use nuvio_engines::servers::JELLYFIN_ID;
     use serde_json::json;
     use std::{
         io::{BufRead, BufReader, Read, Write},
@@ -738,6 +613,22 @@ pub(crate) mod tests {
     };
 
     const TOKEN: &str = "generated-server-fixture";
+    /// The release keeps one repository of servers in memory, for the profile that is open. Tests
+    /// that ask a server take turns with it.
+    pub(crate) static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    impl Data {
+        /// Saves servers as if they had been signed in to.
+        pub(crate) fn seed_servers(&self, rows: &[ServerConnection], token: &str) {
+            let set = |key: &str, value: &str| self.db.set_setting(&format!("{PREFIX}{key}"), value).unwrap();
+            for row in rows {
+                set(&format!("credential.{}", row.credential_ref), token);
+            }
+            set(
+                &connection_key(self.profile),
+                &serde_json::to_string(rows).unwrap(),
+            );
+        }
+    }
     #[cfg(all(feature = "offscreen-fixtures", target_os = "linux"))]
     pub(crate) fn seed_saved_player_fixture(data: &Data, provider: &str, base: &str, token: &str) {
         let local = url::Url::parse(base).unwrap();
@@ -747,10 +638,8 @@ pub(crate) mod tests {
                 .and_then(|host| host.parse::<std::net::IpAddr>().ok())
                 .is_some_and(|ip| ip.is_loopback())
         );
-        assert!(matches!(provider, PLEX_ID | EMBY_ID));
-        let mut rows = data.server_records().unwrap();
         let credential_ref = format!("fixture-{provider}-key");
-        rows.push(ServerConnection {
+        let server = ServerConnection {
             id: format!("fixture-{provider}"),
             provider_id: provider.into(),
             name: format!("Saved {provider} fixture"),
@@ -758,20 +647,24 @@ pub(crate) mod tests {
             remote_server_id: format!("fixture-{provider}-remote"),
             remote_user_id: "fixture-user".into(),
             user_name: "Synthetic account".into(),
-            credential_ref: credential_ref.clone(),
+            credential_ref,
             enabled: true,
             use_catalog_metadata: false,
             import_watch_state: false,
-            libraries: vec![ServerLibrary {
+            libraries: vec![nuvio_engines::servers::ServerLibrary {
                 id: "1".into(),
                 name: "Fixture Movies".into(),
                 kind: ServerMediaKind::Movie,
                 selected: true,
             }],
-        });
-        data.write_server_store(&credential_key(&credential_ref), Some(token))
-            .unwrap();
-        data.persist_server_list(&rows).unwrap();
+        };
+        let mut rows = data.server_records().unwrap();
+        data.seed_servers(std::slice::from_ref(&server), token);
+        rows.push(server);
+        let rows = serde_json::to_string(&rows).unwrap();
+        let key = format!("{PREFIX}{}", connection_key(data.profile));
+        data.db.set_setting(&key, &rows).unwrap();
+        data.tracking().servers_changed();
     }
 
     pub(crate) struct Fixture {
@@ -804,13 +697,15 @@ pub(crate) mod tests {
             let search_hits = Arc::new(AtomicUsize::new(0));
             let searched = search_hits.clone();
             let worker = std::thread::spawn(move || {
-                let item = json!({"Id":"fixture-movie","Name":"Native server fixture","Type":"Movie","ProductionYear":2026,"Overview":"Local synthetic media",
+                let item = json!({"Id":"fixture-movie","Name":"Native server fixture","Type":"Movie","ProductionYear":2026,"Overview":"Local synthetic media","RunTimeTicks":72_000_000_000_i64,
+                    "UserData":{"PlaybackPositionTicks":3_000_000_000_i64,"Played":false,"LastPlayedDate":"2026-12-20T10:00:00.0000000Z"},
                     "MediaSources":[{"Id":"fixture-source","Name":"Generated media","Path":"/synthetic/fixture.mp4","Container":"mp4","SupportsDirectPlay":true,"SupportsDirectStream":true,"MediaStreams":[]}]});
                 while !finished.load(Ordering::Relaxed) {
                     let Ok((mut stream, _)) = socket.accept() else {
                         std::thread::sleep(Duration::from_millis(4));
                         continue;
                     };
+                    stream.set_nonblocking(false).unwrap();
                     stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                     let mut reader = BufReader::new(&stream);
                     let mut line = String::new();
@@ -967,6 +862,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn private_server_search_respects_selected_profile_and_libraries() {
+        let _turn = TURN.lock().await;
         let fixture = Fixture::serve(Vec::new());
         let protection = nuvio_storage::secrets::SecretProtection::required(Some(Arc::new(
             nuvio_storage::secrets::AesGcmCipher::new(&[0x4c; 32]),
@@ -974,10 +870,10 @@ pub(crate) mod tests {
         let db = Arc::new(nuvio_storage::Database::open_in_memory_with_protection(protection).unwrap());
         let data = Data::new(db.clone(), 3, 3).unwrap();
         let other_profile = Data::new(db, 4, 4).unwrap();
-        let list = data
+        let list = [data
             .connect_media_server(JELLYFIN_ID, &fixture.base, "fixture-user", "local-password")
             .await
-            .unwrap();
+            .unwrap()];
         let (sections, failed) = data.search_media_servers("private movie").await.unwrap();
         assert_eq!(failed, 0);
         assert_eq!(sections.len(), 1);
@@ -985,7 +881,12 @@ pub(crate) mod tests {
         assert_eq!(sections[0].items.len(), 1);
         let hit = &sections[0].items[0];
         assert!(!hit.name.contains(TOKEN) && hit.name.contains("[hidden]"));
-        assert!(hit.poster.is_none() && hit.banner.is_none() && hit.description.is_none());
+        // Pictures are the server's own, and nothing says how to sign in to it.
+        let pictures = [&hit.poster, &hit.banner, &hit.logo];
+        assert!(pictures.into_iter().flatten().all(|url| url.starts_with(&fixture.base)));
+        let told = [&hit.poster, &hit.banner, &hit.logo, &hit.description];
+        assert!(told.into_iter().flatten().all(|text| !text.contains(TOKEN)));
+        assert!(data.engines.servers.lists(&hit.id));
         assert_eq!(
             ServerItemRef::parse(Some(&hit.id)).unwrap().item_id,
             "fixture-movie"
@@ -1015,8 +916,38 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_later_place_on_the_server_is_where_it_goes_on() {
+        let _turn = TURN.lock().await;
+        let fixture = Fixture::serve(Vec::new());
+        let protection = nuvio_storage::secrets::SecretProtection::required(Some(Arc::new(
+            nuvio_storage::secrets::AesGcmCipher::new(&[0x4c; 32]),
+        )));
+        let db = Arc::new(nuvio_storage::Database::open_in_memory_with_protection(protection).unwrap());
+        let data = Data::new(db, 3, 3).unwrap();
+        data.connect_media_server(JELLYFIN_ID, &fixture.base, "fixture-user", "local-password")
+            .await
+            .unwrap();
+        let (sections, _) = data.search_media_servers("private movie").await.unwrap();
+        let id = &sections[0].items[0].id;
+        let title = Arc::new(data.meta("movie", id).await.unwrap());
+        let (rows, _) = data.streams(&title, &title.id).await.unwrap();
+        let row = rows.iter().find(|row| Access::recognizes(row)).unwrap();
+        // 2026-12-20 10:00 UTC, and five minutes into the film.
+        let (played, place) = (1_797_760_800_000, 300_000);
+        for (saved, expected) in [
+            (None, Some(place)),
+            (Some(played - 1), Some(place)),
+            (Some(played), None),
+        ] {
+            let found = data.newer_server_position(row, &title.id, &title.id, saved);
+            assert_eq!(found.await, expected, "{saved:?}");
+        }
+    }
+
+    #[tokio::test]
     #[ignore = "run tools/verify-desktop.sh to create a disposable generated clip and load libmpv"]
     async fn real_desktop_media_server_title_to_playback() {
+        let _turn = TURN.lock().await;
         #[cfg(target_os = "linux")]
         nuvio_player::mpv_ffi::init_linux_locale();
         let base =
@@ -1030,16 +961,15 @@ pub(crate) mod tests {
         assert!(
             Data::new(db.clone(), 4, 4)
                 .unwrap()
-                .media_servers()
+                .server_records()
                 .unwrap()
                 .is_empty()
         );
-        let list = data
+        let list = [data
             .connect_media_server(JELLYFIN_ID, &fixture.base, "fixture-user", "local-password")
             .await
-            .unwrap();
-        assert_eq!(list.len(), 1);
-        assert!(list[0].signed_in && !format!("{list:?}").contains(TOKEN));
+            .unwrap()];
+        assert!(!format!("{list:?}").contains(TOKEN));
         let credential = data.server_records().unwrap()[0].credential_ref.clone();
         let group = &list[0];
         let shelf = data
@@ -1052,7 +982,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(meta.name, "Native server fixture");
-        let (sources, _) = data.streams(&meta, &meta.id).await.unwrap();
+        let (sources, _) = data.streams(&Arc::new(meta.clone()), &meta.id).await.unwrap();
         assert!(!format!("{sources:?}").contains(TOKEN));
         let source = &sources[0];
         assert!(data.engines.can_play(source));
@@ -1098,12 +1028,10 @@ pub(crate) mod tests {
         .await
         .unwrap();
 
-        assert!(data.remove_media_server(&group.id).await.unwrap().is_empty());
-        assert!(
-            data.read_server_store(&credential_key(&credential))
-                .unwrap()
-                .is_none()
-        );
+        data.remove_media_server(&group.id).await.unwrap();
+        assert!(data.media_servers().await.unwrap().connections.is_empty());
+        let secret = format!("{PREFIX}credential.{credential}");
+        assert!(data.db.get_setting(&secret).unwrap().is_none());
         assert!(
             data.prepare_playback(source, &meta.id, &meta.id, None, None)
                 .await
@@ -1114,6 +1042,9 @@ pub(crate) mod tests {
     #[tokio::test]
     #[ignore = "run tools/verify-desktop.sh to create a disposable generated clip and load libmpv"]
     async fn real_desktop_media_server_original_download_offline() {
+        let _turn = TURN.lock().await;
+        use crate::services::downloads::Downloads;
+        use nuvio_core::downloads::{DownloadItem, DownloadStatus};
         #[cfg(target_os = "linux")]
         nuvio_player::mpv_ffi::init_linux_locale();
         let base =
@@ -1128,10 +1059,10 @@ pub(crate) mod tests {
         let db = Arc::new(nuvio_storage::Database::open_in_memory_with_protection(protection).unwrap());
         let data = Data::new(db.clone(), 3, 3).unwrap();
         let other = Data::new(db.clone(), 4, 4).unwrap();
-        let list = data
+        let list = [data
             .connect_media_server(JELLYFIN_ID, &fixture.base, "fixture-user", "local-password")
             .await
-            .unwrap();
+            .unwrap()];
         let server = &list[0];
         let shelf = data
             .server_shelf(&server.id, &server.libraries[0].id, 0)
@@ -1142,33 +1073,31 @@ pub(crate) mod tests {
             .media_server_details(&target.connection_id, &target.item_id)
             .await
             .unwrap();
-        let (sources, _) = data.streams(&meta, &meta.id).await.unwrap();
+        let (sources, _) = data.streams(&Arc::new(meta.clone()), &meta.id).await.unwrap();
         let row = &sources[0];
-        assert!(other.prepare_download(&meta, &meta.id, row).await.is_err());
-        assert!(
-            data.prepare_download(&meta, "another-reference", row)
-                .await
-                .is_err()
-        );
+        let downloads = Downloads::open(data.clone(), root.clone());
+        let others = Downloads::open(other.clone(), root.clone());
+        assert!(others.add(&meta, &meta.id, row).await.is_err());
+        assert!(downloads.add(&meta, "another-reference", row).await.is_err());
         let mut protected = row.clone();
         protected.behavior_hints.clear_keys = Some("fixture".into());
-        assert!(data.prepare_download(&meta, &meta.id, &protected).await.is_err());
+        assert!(downloads.add(&meta, &meta.id, &protected).await.is_err());
 
-        let source = data.prepare_download(&meta, &meta.id, row).await.unwrap();
-        let id = source.id().to_owned();
+        let mut news = downloads.news();
         assert_eq!(fixture.download_hits.load(Ordering::Acquire), 0);
-        let (tx, _) = tokio::sync::watch::channel(None);
-        data.clone()
-            .transfer(source, root.clone(), tx, Default::default())
-            .await
-            .unwrap();
+        downloads.add(&meta, &meta.id, row).await.unwrap();
+        let finished = |item: &DownloadItem| item.status == DownloadStatus::Completed;
+        while !downloads.items().unwrap().iter().any(finished) {
+            news.changed().await.unwrap();
+        }
+        let id = downloads.items().unwrap()[0].id.clone();
         assert!(fixture.download_hits.load(Ordering::Acquire) > 0);
         assert_eq!(
             fixture.media_hits.load(Ordering::Acquire),
             0,
             "Original file, not streaming endpoint"
         );
-        assert!(other.download_rows().unwrap().is_empty());
+        assert!(others.items().unwrap().is_empty());
         assert!(other.downloaded_playback(&id, &root).is_err());
         let record = db
             .get_setting(&nuvio_storage::profile_setting_key("downloads", data.profile))
@@ -1192,7 +1121,7 @@ pub(crate) mod tests {
         })
         .await
         .unwrap();
-        assert!(data.prepare_download(&meta, &meta.id, row).await.is_err());
+        assert!(downloads.add(&meta, &meta.id, row).await.is_err());
         // Remove the server fixture outright; the next playback must succeed with local bytes only.
         drop(fixture);
         let (local, session) = data.downloaded_playback(&id, &root).unwrap();

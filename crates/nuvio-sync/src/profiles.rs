@@ -652,6 +652,8 @@ impl Accounts {
         body: Option<Value>,
         response_limit: Option<usize>,
     ) -> Result<Value, AuthError> {
+        let bound = super::REQUEST_USER.try_with(Clone::clone).ok();
+        let expected_user = expected_user.or(bound.as_deref());
         self.refresh_if_due().await?.ok_or(AuthError::Expired)?;
         let token = {
             let state = self.state.lock().await;
@@ -665,6 +667,7 @@ impl Accounts {
             }
             token.clone()
         };
+        let asked = body;
         let mut response = self
             .client
             .send_authenticated(
@@ -673,7 +676,7 @@ impl Accounts {
                 &format!("/rest/v1/{path}"),
                 &self.api_key,
                 &token,
-                body.as_ref(),
+                asked.as_ref(),
             )
             .await?;
         let status = response.status().as_u16();
@@ -693,6 +696,10 @@ impl Accounts {
             response.text().await.map_err(|_| AuthError::Transport)?
         };
         if (200..300).contains(&status) {
+            if let Some(folder) = &self.copies {
+                // Without the copy nothing is read, and what is not read is never sent either.
+                super::copies::keep(folder, path, asked.as_ref(), &body).map_err(|_| AuthError::Storage)?;
+            }
             return if body.trim().is_empty() {
                 Ok(Value::Null)
             } else {
@@ -928,8 +935,20 @@ impl Accounts {
                 None => self.profile_state().await,
             };
         }
+        let _guard = profile_creation_mutex().lock().await;
         let scope = self.profile_scope().await?;
-        let existing = self.runtime(&scope).await.state.profiles.clone();
+        // The whole list goes back, so it is read first: another device may have changed the others.
+        // Upstream sends the one it read when it started (`ProfileRepository.kt:303-341`).
+        let existing = self
+            .pull_profiles_outcome(&scope)
+            .await?
+            .ok_or(AuthError::Transport)?;
+        if !existing
+            .iter()
+            .any(|profile| Some(profile.profile_index) == draft.profile_index)
+        {
+            return Err(AuthError::Rejected(404));
+        }
         // `createProfile`/`updateProfile` send the name as typed (`ProfileRepository.kt:255-345`).
         let name = draft.name.clone();
         let color = normalized_color(&draft.avatar_color_hex);
@@ -951,7 +970,9 @@ impl Accounts {
                     name: name.clone(),
                     avatar_color_hex: color.clone(),
                     uses_primary_addons: draft.uses_primary_addons,
-                    uses_primary_plugins: false,
+                    // The editor does not ask for it. Upstream leaves it out, and so takes the
+                    // plugins of the primary profile away from every profile that is renamed.
+                    uses_primary_plugins: profile.uses_primary_plugins,
                     avatar_id: avatar_id.clone(),
                     avatar_url: avatar_url.clone(),
                     profile_background_id: draft.profile_background_id.clone(),

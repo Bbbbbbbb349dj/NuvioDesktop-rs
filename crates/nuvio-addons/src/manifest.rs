@@ -98,12 +98,31 @@ fn catalogs(root: &serde_json::Map<String, serde_json::Value>) -> Result<Vec<Add
                             options: string_list(extra, "options"),
                             options_limit: int(extra, "optionsLimit")
                                 .and_then(|limit| u32::try_from(limit).ok()),
+                            default_value: extra_default(extra),
                         })
                     })
                     .collect(),
+                extra_required: array(catalog, "extraRequired")
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+                show_in_home: boolean(catalog, "showInHome"),
             })
         })
         .collect()
+}
+
+/// `primitiveContent("default")`: a string or number; booleans, null and non-primitives give
+/// none.
+fn extra_default(extra: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    let value = match extra.get("default")? {
+        serde_json::Value::String(value) => value.clone(),
+        serde_json::Value::Number(value) => value.to_string(),
+        _ => return None,
+    };
+    Some(value.trim().to_owned()).filter(|value| !value.is_empty())
 }
 
 fn behavior_hints(root: &serde_json::Map<String, serde_json::Value>) -> AddonBehaviorHints {
@@ -214,5 +233,39 @@ mod tests {
         assert!(manifest.types.is_empty());
         assert_eq!(manifest.behavior_hints, AddonBehaviorHints::default());
         assert_eq!(manifest.catalogs[0].name, "m");
+    }
+
+    // `AddonManifestParserCatalogTest.kt` (upstream PR #3069).
+    #[test]
+    fn parses_show_in_home_extra_required_and_extra_defaults() {
+        let manifest = parse_manifest(
+            "https://example.invalid/manifest.json",
+            r#"{"id":"test.addon","name":"Test","version":"1.0.0","resources":["catalog"],
+                "types":["movie"],"catalogs":[
+                  {"type":"movie","id":"by-genre","name":"By genre","showInHome":true,
+                   "extra":[{"name":"genre","options":["Action"],"isRequired":true,"default":"Action"}],
+                   "extraRequired":["genre"]},
+                  {"type":"movie","id":"by-year","name":"By year","showInHome":false,
+                   "extra":[{"name":"year","isRequired":true,"default":2025}]},
+                  {"type":"movie","id":"plain","name":"Plain","extra":[
+                    {"name":"genre","default":" "},{"name":"skip","default":{"x":1}},
+                    {"name":"year","default":false},{"name":"rating","default":null}]},
+                  {"type":"movie","id":"odd","name":"Odd",
+                   "extraRequired":[{"name":"genre"},true,1,null,"genre"," "]}
+                ]}"#,
+        )
+        .unwrap();
+        let [by_genre, by_year, plain, odd] = &manifest.catalogs[..] else {
+            panic!("{:?}", manifest.catalogs);
+        };
+        assert_eq!(by_genre.show_in_home, Some(true));
+        assert_eq!(by_genre.extra_required, ["genre"]);
+        assert_eq!(by_genre.extra[0].default_value.as_deref(), Some("Action"));
+        assert_eq!(by_year.show_in_home, Some(false));
+        assert!(by_year.extra_required.is_empty());
+        assert_eq!(by_year.extra[0].default_value.as_deref(), Some("2025"));
+        assert_eq!(plain.show_in_home, None);
+        assert!(plain.extra.iter().all(|extra| extra.default_value.is_none()));
+        assert_eq!(odd.extra_required, ["genre"]);
     }
 }

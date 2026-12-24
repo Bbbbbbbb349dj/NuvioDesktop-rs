@@ -3,7 +3,7 @@
 use crate::{Panel, Player};
 use gpui::{Context, PathPromptOptions};
 use nuvio_core::PlayerInitConfig;
-use nuvio_player::autosync::{Preferences, Status, align_source, parse_subtitle_cues};
+use nuvio_player::autosync::{Preferences, Status, align_source, charset, parse_subtitle_cues};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -11,6 +11,7 @@ const MAX_SRT_SIZE: u64 = 4 * 1024 * 1024;
 static RUNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 const ALIGNED: &str = "Aligned local SRT";
 const UNCHANGED: &str = "Local SRT";
+const NOT_SRT: &str = "The selected file is not a supported SRT.";
 
 #[derive(Default)]
 pub(crate) struct LocalSync {
@@ -77,6 +78,16 @@ pub(super) struct Prepared {
     label: &'static str,
 }
 
+/// The text of an SRT file, which older ones do not have in UTF-8. Nothing else goes to the decoder.
+fn srt(bytes: &[u8]) -> Option<String> {
+    let text = charset::decode(bytes, None);
+    let text = text.trim_start_matches('\u{feff}');
+    let numbered = text.trim_start().starts_with(|c: char| c.is_ascii_digit());
+    let is_srt =
+        numbered && !text.contains('\0') && !parse_subtitle_cues(text, Some("caption.srt")).is_empty();
+    is_srt.then(|| text.to_owned())
+}
+
 pub(super) fn prepare(
     media: &Path,
     caption: &Path,
@@ -100,17 +111,10 @@ pub(super) fn prepare(
     file.take(MAX_SRT_SIZE + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "Could not read the selected SRT.")?;
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| "Choose a UTF-8 SRT file.")?
-        .trim_start_matches('\u{feff}');
-    // Do not hand anything except textual SRT to the decoder.
-    if bytes.len() as u64 > MAX_SRT_SIZE
-        || text.contains('\0')
-        || !text.trim_start().starts_with(|c: char| c.is_ascii_digit())
-        || parse_subtitle_cues(text, Some("caption.srt")).is_empty()
-    {
-        return Err("The selected file is not a supported UTF-8 SRT.");
-    }
+    let text = (bytes.len() as u64 <= MAX_SRT_SIZE)
+        .then(|| srt(&bytes))
+        .flatten();
+    let text = text.ok_or(NOT_SRT)?;
     let (status, rewritten) = align_source(&media, &[], text.as_bytes(), Preferences::default(), runtime);
     let (contents, label) = match (status, rewritten) {
         (Status::Synced, Some(aligned)) => (aligned, ALIGNED),
@@ -248,6 +252,36 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_caption_file_is_read_in_the_encoding_it_has() {
+        let text = "1\r\n00:00:01,000 --> 00:00:02,000\r\nA\u{e7}\u{e3}o e cora\u{e7}\u{e3}o, est\u{e1} l\u{e1}?\r\n\r\n\
+                    2\r\n00:00:03,000 --> 00:00:04,000\r\nN\u{e3}o, amanh\u{e3}.\r\n";
+        let marked = |bytes: fn(u16) -> [u8; 2]| -> Vec<u8> {
+            let units = std::iter::once(0xfeff).chain(text.encode_utf16());
+            units.flat_map(bytes).collect()
+        };
+        let files = [
+            text.as_bytes().to_vec(),
+            [b"\xef\xbb\xbf", text.as_bytes()].concat(),
+            marked(u16::to_le_bytes),
+            marked(u16::to_be_bytes),
+            // Windows-1252, as older programs save it.
+            text.chars().map(|c| c as u8).collect(),
+        ];
+        for file in files {
+            assert_eq!(srt(&file).as_deref(), Some(text));
+        }
+        for other in [
+            &b""[..],
+            b"\x00\x01\x02",
+            b"1\x00 --> 2",
+            b"<html>no</html>",
+            b"12345",
+        ] {
+            assert_eq!(srt(other), None);
+        }
+    }
 
     #[test]
     fn only_plain_local_video_configs_expose_alignment() {

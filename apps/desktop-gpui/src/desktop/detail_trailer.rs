@@ -1,31 +1,85 @@
-//! Explicit Details trailer sheet. No general player handoff or watch-state writes.
-use super::{
-    view::{button, col, muted, row},
-    *,
+//! The trailers of a title (`DetailTrailersSection`): their kinds in a menu, and those of the
+//! chosen one in a row. Each plays in a sheet over the page.
+use super::*;
+use crate::locale::tr;
+use crate::locale_format::{Arg, text};
+use gpui::{
+    Bounds, Div, FontWeight, KeyDownEvent, Pixels, Role, Stateful, anchored, deferred, div, px, rgb, rgba,
+    svg,
 };
-use gpui::{Div, FontWeight, ObjectFit, Role, div, img, px, rgb, rgba};
 use nuvio_core::meta::MetaTrailer;
+use std::{
+    cell::{Cell, OnceCell},
+    rc::Rc,
+};
 
+mod sheet;
+pub(super) use sheet::overlay;
+
+const INK: u32 = 0xf5f7f8;
+const MUTED: u32 = 0x969ca3;
+const SCALE: f32 = 1.08;
+/// The arrow keys' step (`SEEK_STEP_MS`).
+const STEP: i64 = 10_000;
+
+/// The sheet of a trailer.
 pub(super) struct Modal {
-    item: MetaPreview,
+    title: Arc<MetaDetails>,
     selected: MetaTrailer,
-    pub(super) unavailable: bool,
-    pub(super) ended: bool,
+    pub(super) failed: bool,
     fullscreen: bool,
+    /// What the window was before the trailer filled it.
+    window_fullscreen: bool,
+    /// The controls are asked for, and since when.
+    controls: bool,
+    touched: Instant,
+    veil: Cell<Option<motion::Glide>>,
+    /// Where the pointer holds the seek bar, from 0 to 1.
+    scrub: Option<f32>,
+    track: Rc<Cell<Option<Bounds<Pixels>>>>,
+    focus: OnceCell<gpui::FocusHandle>,
 }
 
 impl Modal {
     pub(super) fn matches(&self, page: &Page) -> bool {
-        matches!(page, Page::Details(m) if m.id == self.item.id && m.kind == self.item.kind)
+        matches!(page, Page::Details(m) if Arc::ptr_eq(m, &self.title))
     }
 }
 
-fn label(t: &MetaTrailer) -> &str {
-    t.display_name
-        .as_deref()
-        .filter(|label| !label.trim().is_empty())
-        .or_else(|| (!t.name.trim().is_empty()).then_some(t.name.as_str()))
-        .unwrap_or("Trailer")
+fn label(t: &MetaTrailer, cx: &gpui::App) -> String {
+    let named = [t.display_name.as_deref(), Some(t.name.as_str())];
+    let named = named.into_iter().flatten().find(|name| !name.trim().is_empty());
+    named.map_or_else(|| tr(cx, "detail_tab_trailer", "Trailer").into(), str::to_owned)
+}
+
+/// What the trailer is, by its own word for it.
+fn kind_of<'a>(t: &'a MetaTrailer, trailer: &'a str) -> &'a str {
+    if t.kind.trim().is_empty() {
+        trailer
+    } else {
+        &t.kind
+    }
+}
+
+/// The kinds in the order their first trailers have, and the one that is shown.
+fn kinds<'a>(
+    trailers: &'a [MetaTrailer],
+    chosen: Option<&str>,
+    trailer: &'a str,
+) -> (Vec<(&'a str, usize)>, &'a str) {
+    let mut kinds: Vec<(&str, usize)> = Vec::new();
+    for t in trailers {
+        let kind = kind_of(t, trailer);
+        match kinds.iter_mut().find(|(known, _)| *known == kind) {
+            Some((_, count)) => *count += 1,
+            None => kinds.push((kind, 1)),
+        }
+    }
+    let find = |same: &dyn Fn(&str) -> bool| kinds.iter().map(|(kind, _)| *kind).find(|kind| same(kind));
+    let shown = find(&|kind| Some(kind) == chosen)
+        .or_else(|| find(&|kind| kind.to_lowercase() == trailer.to_lowercase()))
+        .or_else(|| kinds.first().map(|(kind, _)| *kind));
+    (kinds.clone(), shown.unwrap_or(trailer))
 }
 
 impl Player {
@@ -36,45 +90,102 @@ impl Player {
         if !meta.trailers.contains(&trailer) || nuvio_core::library::is_server_item_id(Some(&meta.id)) {
             return;
         }
-        if let Some(url) = services::home::public_trailer_url(std::slice::from_ref(&trailer)) {
-            // Fixed destination with a validated video ID and an explicit card click.
-            cx.open_url(&url);
-            return;
-        }
-        let Some(data) = a.data.clone() else { return };
-        let item = MetaPreview {
-            id: meta.id.clone(),
-            kind: meta.kind.clone(),
-            name: meta.name.clone(),
-            ..Default::default()
-        };
-        self.end_home_preview(cx);
-        self.app().home.detail_trailer = Some(Modal {
-            item: item.clone(),
+        let title = meta.clone();
+        let again = a.home.detail_trailer.take();
+        a.details_ui.trailer_menu = false;
+        a.home.detail_trailer = Some(Modal {
+            title: title.clone(),
             selected: trailer.clone(),
-            unavailable: false,
-            ended: false,
-            fullscreen: false,
+            failed: false,
+            fullscreen: again.as_ref().is_some_and(|modal| modal.fullscreen),
+            window_fullscreen: again.as_ref().is_some_and(|modal| modal.window_fullscreen),
+            controls: true,
+            touched: Instant::now(),
+            veil: Cell::new(None),
+            scrub: None,
+            track: Default::default(),
+            focus: again.map(|modal| modal.focus).unwrap_or_default(),
         });
-        self.request_trailer(item.stable_key(), item, data, Some(trailer), cx);
+        self.play_in_sheet(title, trailer, cx);
         cx.notify();
     }
 
-    fn detail_trailer_fullscreen(&mut self, cx: &mut Context<Self>) {
-        if let Some(modal) = self.app().home.detail_trailer.as_mut() {
-            modal.fullscreen = !modal.fullscreen;
-            self.pause_detail_trailer(true, cx);
+    fn close_trailer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .app()
+            .home
+            .detail_trailer
+            .as_ref()
+            .is_some_and(|modal| modal.fullscreen)
+        {
+            self.trailer_fullscreen(window, cx);
+        }
+        self.end_home_preview(cx);
+        self.focus.clone().focus(window, cx);
+        cx.notify();
+    }
+
+    /// Fills the window with the trailer, and the screen with the window. Leaving gives the window
+    /// back what it was.
+    fn trailer_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(modal) = self.app().home.detail_trailer.as_mut() else {
+            return;
+        };
+        modal.fullscreen = !modal.fullscreen;
+        modal.touched = Instant::now();
+        let full = window.is_fullscreen();
+        let wanted = if modal.fullscreen {
+            modal.window_fullscreen = full;
+            true
+        } else {
+            modal.window_fullscreen
+        };
+        if full != wanted {
+            window.toggle_fullscreen();
+        }
+        cx.notify();
+    }
+
+    fn toggle_trailer(&mut self, cx: &mut Context<Self>) {
+        let home = &mut self.app().home;
+        if let Some(modal) = home.detail_trailer.as_mut() {
+            modal.controls = true;
+            modal.touched = Instant::now();
+        }
+        home.trailer_preview.send(crate::player::Command::Toggle);
+        cx.notify();
+    }
+
+    fn seek_trailer(&mut self, position: i64, cx: &mut Context<Self>) {
+        let preview = &mut self.app().home.trailer_preview;
+        let position = position.clamp(0, preview.playback.duration_ms.max(0));
+        if preview.send(crate::player::Command::SeekTo(position)) {
+            // The bar stays where it was put until the player is there.
+            Arc::make_mut(&mut preview.playback).position_ms = position;
             cx.notify();
         }
     }
 
-    pub(super) fn detail_trailer_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        let Some(modal) = self.app().home.detail_trailer.as_ref() else {
+    pub(super) fn detail_trailer_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let home = &self.app().home;
+        let Some(modal) = home.detail_trailer.as_ref() else {
             return false;
         };
+        let at = home.trailer_preview.playback.position_ms;
+        let plain = !event.keystroke.modifiers.modified();
         match event.keystroke.key.as_str() {
-            "escape" if modal.fullscreen => self.detail_trailer_fullscreen(cx),
-            "escape" => self.end_home_preview(cx),
+            "escape" if modal.fullscreen => self.trailer_fullscreen(window, cx),
+            "escape" => self.close_trailer(window, cx),
+            "f11" => self.trailer_fullscreen(window, cx),
+            "f" if plain => self.trailer_fullscreen(window, cx),
+            "space" if plain && !event.is_held => self.toggle_trailer(cx),
+            "left" if plain => self.seek_trailer(at - STEP, cx),
+            "right" if plain => self.seek_trailer(at + STEP, cx),
             _ => return true, // the shell must not navigate underneath the trailer
         }
         cx.stop_propagation();
@@ -83,195 +194,297 @@ impl Player {
     }
 }
 
-pub(super) fn cards(m: &MetaDetails, a: &Desktop, width: f32, cx: &Context<Player>) -> Option<Div> {
-    if nuvio_core::library::is_server_item_id(Some(&m.id)) {
-        return None;
+/// Whether the title has trailers to show.
+pub(super) fn any(m: &MetaDetails) -> bool {
+    !m.trailers.is_empty() && !nuvio_core::library::is_server_item_id(Some(&m.id))
+}
+
+/// `trailerSectionSizing`.
+#[derive(Clone, Copy)]
+struct Size {
+    card: f32,
+    gap: f32,
+    corner: f32,
+    pad: (f32, f32),
+    icon: f32,
+    title: f32,
+    year: f32,
+}
+impl Size {
+    fn new(width: f32) -> Self {
+        let (card, gap, corner, pad, icon, title, year) = if width >= 1200. {
+            (280., 16., 20., (14., 8.), 22., 16., 14.)
+        } else if width >= 1024. {
+            (260., 14., 18., (12., 6.), 20., 15., 13.)
+        } else if width >= 768. {
+            (240., 12., 16., (10., 5.), 18., 14., 12.)
+        } else {
+            (200., 12., 16., (10., 5.), 18., 12., 10.)
+        };
+        Self {
+            card,
+            gap,
+            corner,
+            pad,
+            icon,
+            title,
+            year,
+        }
     }
-    let (card, gap, title) = if width >= 1200. {
-        (280., 16., 16.)
-    } else if width >= 1024. {
-        (260., 14., 15.)
-    } else if width >= 768. {
-        (240., 12., 14.)
-    } else {
-        (200., 12., 12.)
+}
+
+fn menu(kinds: &[(&str, usize)], shown: &str, a: &Desktop, cx: &Context<Player>) -> Stateful<Div> {
+    let palette = shell::colors(a);
+    let accent = palette.secondary.to_rgb_u32();
+    let mut list = div()
+        .id("trailer-kinds")
+        .role(Role::Menu)
+        .occlude()
+        .min_w(px(180.))
+        .py(px(8.))
+        .rounded(px(20.))
+        .border_1()
+        .border_color(rgba(0xffffff1a))
+        .bg(rgb(palette.background_card.to_rgb_u32()))
+        .on_mouse_down_out(cx.listener(|v, _, _, cx| {
+            v.app().details_ui.trailer_menu = false;
+            cx.stop_propagation();
+            cx.notify();
+        }));
+    for (n, (kind, count)) in kinds.iter().enumerate() {
+        let selected = *kind == shown;
+        let name = text(
+            cx,
+            "detail_trailer_category_count",
+            "%1$s (%2$d)",
+            &[Arg::Text(kind), Arg::Number(*count as i32)],
+        );
+        let kind = (*kind).to_owned();
+        list = list.child(
+            div()
+                .id(("trailer-kind", n))
+                .role(Role::MenuItem)
+                .aria_label(name.clone())
+                .aria_selected(selected)
+                .cursor_pointer()
+                .mx(px(8.))
+                .p(px(12.))
+                .rounded(px(12.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .one_line(15. * SCALE, 22. * SCALE)
+                .whitespace_nowrap()
+                .text_color(rgb(INK))
+                .hover(|s| s.bg(rgba(INK << 8 | 20)))
+                .when(selected, |item| {
+                    item.bg(rgba(accent << 8 | 20)).font_weight(FontWeight::SEMIBOLD)
+                })
+                .child(div().flex_1().child(name))
+                .when(selected, |item| {
+                    item.child(svg().path("icon-check").size(px(20.)).text_color(rgb(accent)))
+                })
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    let ui = &mut v.app().details_ui;
+                    ui.trailer_kind = Some(kind.clone());
+                    ui.trailer_menu = false;
+                    cx.notify();
+                })),
+        );
+    }
+    list
+}
+
+/// The heading, when the section has one, and the button that lists the kinds.
+fn header(
+    kinds: &[(&str, usize)],
+    shown: &str,
+    size: Size,
+    title: Option<Div>,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Div {
+    let toggle = |v: &mut Player, cx: &mut Context<Player>| {
+        let open = &mut v.app().details_ui.trailer_menu;
+        *open = !*open;
+        cx.notify();
     };
-    let mut rail = row().id("detail-trailers").overflow_x_scroll().gap(px(gap));
-    let image_cache = a.data.as_ref().and_then(|d| d.images.as_ref());
-    let mut has = false;
-    for (i, t) in m.trailers.iter().enumerate().take(32) {
-        let browser = services::home::public_trailer_url(std::slice::from_ref(t)).is_some();
-        if t.url.is_none() && !browser {
-            continue;
-        }
-        has = true;
-        let trailer = t.clone();
-        let mut thumb = div()
-            .relative()
-            .w(px(card))
-            .h(px(card * 9. / 16.))
-            .rounded(px(12.))
-            .overflow_hidden()
-            .bg(rgb(0x28282a));
-        // No automatic third-party video thumbnail request.
-        if let Some((cache, url)) = image_cache.zip(m.background.as_ref().or(m.poster.as_ref())) {
-            thumb = thumb.child(a.artwork.panel(cache.clone(), url.clone(), 480, 12.));
-        }
-        thumb = thumb.child(
+    let button = div()
+        .id("trailer-kind-menu")
+        .role(Role::Button)
+        .aria_label(shown.to_owned())
+        .aria_expanded(a.details_ui.trailer_menu)
+        .cursor_pointer()
+        .px(px(size.pad.0))
+        .py(px(size.pad.1))
+        .rounded(px(size.corner))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .bg(rgba(INK << 8 | 20))
+        .hover(|s| s.bg(rgba(INK << 8 | 40)))
+        .one_line(14. * SCALE, 18. * SCALE)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(INK))
+        .child(shown.to_owned())
+        .child(
+            svg()
+                .path("dropdown-chevron")
+                .size(px(size.icon))
+                .text_color(rgb(MUTED)),
+        )
+        .on_click(cx.listener(move |v, _, _, cx| toggle(v, cx)));
+    let button = spatial::target(button, "trailer-kind-menu".into(), a, cx, toggle);
+    let mut anchor = div().relative().flex_none().child(button);
+    if a.details_ui.trailer_menu {
+        let list = anchored()
+            .snap_to_window_with_margin(crate::title_bar::menu_margin())
+            .child(menu(kinds, shown, a, cx));
+        anchor = anchor.child(deferred(
+            div()
+                .absolute()
+                .left_0()
+                .top(px(18. * SCALE + size.pad.1 * 2. + 6.))
+                .child(list),
+        ));
+    }
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .children(title)
+        .child(anchor)
+}
+
+fn card(
+    n: usize,
+    t: &MetaTrailer,
+    m: &MetaDetails,
+    size: Size,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
+    let name = label(t, cx);
+    let data = a.data.as_ref();
+    let radius = data.map_or(12., |d| d.poster.corner_radius_dp.clamp(0, 32) as f32);
+    let own = services::trailer::thumbnail(t);
+    let picture = own.or_else(|| m.background.clone().or_else(|| m.poster.clone()));
+    let cache = data.and_then(|d| d.images.clone());
+    let (clicked, chosen) = (t.clone(), t.clone());
+    let key = format!("detail-trailer:{n}");
+    let ring = shell::colors(a).focus_ring.to_rgb_u32();
+    let edged = data.is_some_and(|d| d.card_depth.trailers_enabled);
+    let thumb = div()
+        .relative()
+        .w_full()
+        .h(px((size.card * 9. / 16.).round()))
+        .rounded(px(radius))
+        .overflow_hidden()
+        .bg(rgb(shell::colors(a).background_card.to_rgb_u32()))
+        .children(
+            cache
+                .zip(picture)
+                .map(|(cache, url)| a.artwork.panel(cache, url, 480, radius).size_full()),
+        )
+        .child(
             div()
                 .absolute()
                 .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba(0x00000033))
-                .text_size(px(24.))
-                .child(if browser { "↗" } else { "▶" }),
-        );
-        rail = rail.child(
-            col()
-                .id(("detail-trailer", i))
-                .role(Role::Button)
-                .tab_index(0)
-                .aria_label(if browser {
-                    format!("Open {} in browser", label(t))
-                } else {
-                    format!("Play {}", label(t))
-                })
-                .w(px(card))
-                .flex_none()
-                .gap(px(8.))
-                .cursor_pointer()
-                .child(thumb)
-                .child(
-                    div()
-                        .text_size(px(title))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .line_clamp(2)
-                        .child(label(t).to_owned()),
-                )
-                .on_click(cx.listener(move |v, _, _, cx| v.open_detail_trailer(trailer.clone(), cx))),
-        );
-    }
-    has.then(|| div().child(rail))
+                .rounded(px(radius))
+                .bg(rgba(0x00000033)),
+        )
+        .children(poster_card::depth(a, radius, edged))
+        .child(a.spatial.ring(key.clone(), radius, ring));
+    let year = t.published_at.as_deref().and_then(|date| date.get(..4));
+    let year = year.filter(|year| !year.trim().is_empty());
+    let card = div()
+        .id(("detail-trailer", n))
+        .role(Role::Button)
+        .aria_label(name.clone())
+        .cursor_pointer()
+        .flex_none()
+        .w(px(size.card))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(thumb)
+        .child(
+            div()
+                .lines(size.title * SCALE, 20. * SCALE)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(INK))
+                .line_clamp(2)
+                .text_ellipsis()
+                .child(name),
+        )
+        .children(year.map(|year| {
+            div()
+                .lines(size.year * SCALE, 16. * SCALE)
+                .text_color(rgb(MUTED))
+                .child(year.to_owned())
+        }))
+        .on_click(cx.listener(move |v, _, _, cx| v.open_detail_trailer(clicked.clone(), cx)));
+    spatial::bare_target(card, key, a, cx, move |v, cx| {
+        v.open_detail_trailer(chosen.clone(), cx)
+    })
 }
 
-pub(super) fn sheet(a: &Desktop, width: f32, height: f32, cx: &Context<Player>) -> Option<Div> {
-    let modal = a.home.detail_trailer.as_ref()?;
-    if !modal.matches(&a.page) {
-        return None;
-    }
-    let preview = &a.home.trailer_preview;
-    let card = if modal.fullscreen {
-        width
-    } else {
-        (width - 32.).clamp(1., 960.)
-    };
-    let video_height = (card * 9. / 16.).min((height - 110.).max(40.));
-    let name = label(&modal.selected);
-    let kind = if modal.selected.kind.trim().is_empty() {
-        "Trailer"
-    } else {
-        modal.selected.kind.as_str()
-    };
-    let subtitle = if kind.eq_ignore_ascii_case(name) {
-        modal.item.name.clone()
-    } else {
-        format!("{name} • {}", modal.item.name)
-    };
-    let selected = modal.selected.clone();
-    let mut video = div()
-        .w_full()
-        .h(px(video_height))
-        .rounded(px(18.))
-        .overflow_hidden()
-        .bg(rgb(0))
+/// `width` is the page's, and `title` the section's heading unless a tab names it.
+pub(super) fn section(
+    m: &MetaDetails,
+    a: &Desktop,
+    width: f32,
+    pad: f32,
+    title: Option<Div>,
+    cx: &Context<Player>,
+) -> Div {
+    let size = Size::new(width - pad * 2.);
+    let trailer = tr(cx, "detail_tab_trailer", "Trailer");
+    let (kinds, shown) = kinds(&m.trailers, a.details_ui.trailer_kind.as_deref(), trailer);
+    let chosen = m.trailers.iter().filter(|t| kind_of(t, trailer) == shown);
+    let cards = chosen.enumerate().map(|(n, t)| card(n, t, m, size, a, cx));
+    let row = div()
         .flex()
-        .items_center()
-        .justify_center();
-    if let Some(frame) = &preview.frame {
-        video = video.child(img(frame.clone()).size_full().object_fit(ObjectFit::Contain));
-    } else if modal.ended || modal.unavailable {
-        video = video.child(
-            col()
-                .items_center()
-                .child(muted(if modal.ended {
-                    "Trailer finished"
-                } else {
-                    "This trailer cannot be played here."
-                }))
-                .child(button(
-                    "retry-detail-trailer",
-                    if modal.ended { "Replay" } else { "Retry" },
-                    cx,
-                    move |v, cx| v.open_detail_trailer(selected.clone(), cx),
-                )),
-        );
-    } else {
-        video = video.child(muted("Loading trailer…"));
-    }
-    let mut controls = row().flex_wrap().justify_between().w_full().child(
-        col()
-            .gap_1()
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(kind.to_owned()),
-            )
-            .child(muted(subtitle).truncate()),
+        .items_start()
+        .gap(px(size.gap))
+        .px(px(pad))
+        .children(cards);
+    let shelf = a.details_ui.rows.shelf(
+        "detail-trailers",
+        home_scroll::ShelfKey::Collection(format!("title-trailers-{shown}")),
+        row,
+        &a.series_ui.page_scroll,
+        pad,
+        shell::colors(a).background_card.to_rgb_u32(),
+        cx.listener(|_, _, _, cx| cx.notify()),
     );
-    let mut actions = row();
-    if preview.frame.is_some() {
-        let paused = preview.paused;
-        actions = actions.child(button(
-            "detail-trailer-play-pause",
-            if paused { "Play" } else { "Pause" },
-            cx,
-            move |v, cx| v.pause_detail_trailer(!paused, cx),
-        ));
-        actions = actions.child(button(
-            "detail-trailer-mute",
-            if preview.muted { "Unmute" } else { "Mute" },
-            cx,
-            |v, cx| v.toggle_preview_audio(cx),
-        ));
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .child(header(&kinds, shown, size, title, a, cx).px(px(pad)))
+        .child(shelf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn trailer(kind: &str) -> MetaTrailer {
+        MetaTrailer {
+            kind: kind.into(),
+            ..Default::default()
+        }
     }
-    controls = controls.child(
-        actions
-            .child(button(
-                "detail-trailer-fullscreen",
-                if modal.fullscreen {
-                    "Exit fullscreen"
-                } else {
-                    "Fullscreen"
-                },
-                cx,
-                |v, cx| v.detail_trailer_fullscreen(cx),
-            ))
-            .child(button("detail-trailer-close", "Close", cx, |v, cx| {
-                v.end_home_preview(cx);
-                cx.notify();
-            })),
-    );
-    Some(
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_end()
-            .bg(rgba(0x000000a0))
-            .child(
-                col()
-                    .w(px(card))
-                    .p_4()
-                    .gap_3()
-                    .rounded_t(px(24.))
-                    .bg(rgb(0x1b1b1e))
-                    .child(controls)
-                    .child(video),
-            ),
-    )
+
+    #[test]
+    fn trailers_come_first_and_the_other_kinds_keep_their_order() {
+        let all = [trailer("Clip"), trailer("Trailer"), trailer(""), trailer("Clip")];
+        let (list, shown) = kinds(&all, None, "Trailer");
+        assert_eq!(list, [("Clip", 2), ("Trailer", 2)]);
+        assert_eq!(shown, "Trailer");
+        assert_eq!(kinds(&all, Some("Clip"), "Trailer").1, "Clip");
+        assert_eq!(kinds(&all, Some("Gone"), "Trailer").1, "Trailer");
+        assert_eq!(kinds(&all[..1], None, "Trailer").1, "Clip");
+    }
 }

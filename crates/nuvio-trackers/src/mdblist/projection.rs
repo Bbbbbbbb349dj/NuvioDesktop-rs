@@ -8,7 +8,7 @@ use super::sync::{
     MdbListIds, MdbListItemType, MdbListMedia, MdbListMediaIndex, MdbListSyncSnapshot, MdbListWatchedRecord,
     mdblist_timestamp,
 };
-use crate::progress::{WatchProgressEntry, build_playback_video_id};
+use crate::progress::{SOURCE_MDBLIST_PLAYBACK, WatchProgressEntry, build_playback_video_id};
 use crate::tracking_media::{TrackingExternalIds, parse_tracking_external_ids};
 use crate::trakt_episode_mapping::EpisodeMappingEntry;
 use crate::watched::{WatchedItem, watched_item_keys};
@@ -155,10 +155,8 @@ impl MdbListProgressProjection {
                     mdblist_timestamp(&session.updated_at)? > mdblist_timestamp(&watched.watched_at)?
                 }
             };
-            if session.progress < COMPLETION_PERCENT
-                && !projection.is_hidden(&session.media.ids.content_id(), session.season)
-                && newer
-            {
+            // A paused row stays a resume point at any percentage; a watch arrives as history.
+            if !projection.is_hidden(&session.media.ids.content_id(), session.season) && newer {
                 entries.push(projection.entry(
                     session.kind,
                     &session.media,
@@ -168,7 +166,7 @@ impl MdbListProgressProjection {
                     session.progress,
                     &session.updated_at,
                     session.runtime_minutes,
-                    "mdblist_playback",
+                    SOURCE_MDBLIST_PLAYBACK,
                 )?);
             }
         }
@@ -310,7 +308,13 @@ impl MdbListProgressProjection {
         runtime: Option<i32>,
         source: &str,
     ) -> Result<WatchProgressEntry, MdbListError> {
-        let duration = i64::from(runtime.or(media.runtime_minutes).unwrap_or(0)) * 60_000;
+        // MDBList reports the runtime of a show as the total of the whole series, so it only
+        // stands in for a movie's own runtime.
+        let duration = i64::from(
+            runtime
+                .or(media.runtime_minutes.filter(|_| kind == MdbListItemType::Movie))
+                .unwrap_or(0),
+        ) * 60_000;
         let content_id = media.ids.content_id();
         let mut entry = WatchProgressEntry::new(
             kind.content_type(),
@@ -328,7 +332,7 @@ impl MdbListProgressProjection {
         entry.duration_ms = duration;
         entry.last_updated_epoch_ms = mdblist_timestamp(timestamp)?;
         entry.progress_percent = Some(percent);
-        entry.is_completed = percent >= COMPLETION_PERCENT;
+        entry.is_completed = source != SOURCE_MDBLIST_PLAYBACK && percent >= COMPLETION_PERCENT;
         entry.source = source.into();
         entry.tracking_provider_id = Some(TRACKING_PROVIDER_ID.into());
         entry.tracking_provider_item_id = provider_item_id(media);
@@ -571,15 +575,49 @@ mod tests {
     }
 
     #[test]
-    fn playback_older_than_the_watch_or_completed_is_not_progress() {
-        for session in [
-            playback(40.0, "2026-09-05T00:00:00Z"),
-            playback(85.0, "2026-09-07T00:00:00Z"),
-        ] {
-            let projection =
-                MdbListProgressProjection::new(&snapshot(vec![movie(1)], vec![session], Vec::new())).unwrap();
-            assert!(projection.progress.is_empty());
+    fn playback_older_than_the_watch_is_not_progress() {
+        let session = playback(40.0, "2026-09-05T00:00:00Z");
+        let projection =
+            MdbListProgressProjection::new(&snapshot(vec![movie(1)], vec![session], Vec::new())).unwrap();
+        assert!(projection.progress.is_empty());
+    }
+
+    #[test]
+    fn paused_progress_stays_resumable_at_any_percentage_until_the_watch_is_recorded() {
+        for percent in [1.0, 79.99, 80.0, 86.0, 92.0, 99.0] {
+            let projection = MdbListProgressProjection::new(&snapshot(
+                Vec::new(),
+                vec![playback(percent, TEST_TIME)],
+                Vec::new(),
+            ))
+            .unwrap();
+            let entry = &projection.progress[0];
+            assert!(!entry.is_effectively_completed(), "{percent}");
+            assert!(entry.is_resumable(), "{percent}");
         }
+    }
+
+    #[test]
+    fn episode_without_its_own_runtime_does_not_take_the_runtime_of_the_whole_show() {
+        let mut session = MdbListPlayback {
+            kind: MdbListItemType::Episode,
+            season: Some(1),
+            episode: Some(6),
+            ..playback(3.0, TEST_TIME)
+        };
+        session.media.runtime_minutes = Some(414);
+        let duration = |session: &MdbListPlayback| {
+            MdbListProgressProjection::new(&snapshot(Vec::new(), vec![session.clone()], Vec::new()))
+                .unwrap()
+                .progress[0]
+                .duration_ms
+        };
+        assert_eq!(duration(&session), 0);
+        session.runtime_minutes = Some(60);
+        assert_eq!(duration(&session), 3_600_000);
+        session.kind = MdbListItemType::Movie;
+        session.runtime_minutes = None;
+        assert_eq!(duration(&session), 414 * 60_000);
     }
 
     #[test]
@@ -642,6 +680,7 @@ mod tests {
             episode,
             title: Some(title.into()),
             video_id: None,
+            aired_at_ms: None,
         }
     }
 

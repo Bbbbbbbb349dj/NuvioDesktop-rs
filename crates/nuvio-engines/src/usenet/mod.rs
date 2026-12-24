@@ -17,6 +17,8 @@ pub mod nntp;
 pub mod order;
 mod patterns;
 pub mod ranking;
+pub mod release_values;
+pub mod result_values;
 pub mod service;
 pub mod sidecar;
 pub mod source_stats;

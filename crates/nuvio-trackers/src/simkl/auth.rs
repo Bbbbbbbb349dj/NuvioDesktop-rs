@@ -14,6 +14,7 @@ use super::api::{
     SimklApiClient, SimklApiRequest, SimklCredentialSource, SimklHttpEngine, SimklHttpMethod, SimklNowFn,
     SimklRetryPolicy, SimklSleepFn, encode_url_parameter,
 };
+use super::rewatch::{FREE_PLAN, is_rewatch_plan_eligible};
 
 /// `SimklAuthStorage` keys (profile scoped).
 pub const METADATA_KEY: &str = "simkl_auth_metadata";
@@ -54,6 +55,8 @@ pub struct SimklAuthUiState {
     pub is_loading: bool,
     pub username: Option<String>,
     pub account_id: Option<i64>,
+    /// The plan (`free`, `pro`, `vip`); only the last two record rewatches.
+    pub account_type: Option<String>,
     pub token_expires_at_epoch_ms: Option<i64>,
     pub pending_authorization_started_at_epoch_ms: Option<i64>,
     pub uses_pin_flow: bool,
@@ -71,6 +74,8 @@ pub struct SimklStoredAuthState {
     pub username: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_type: Option<String>,
     pub has_fetched_user_settings: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings_activity_watermark: Option<String>,
@@ -260,6 +265,8 @@ struct SimklUser {
 struct SimklAccount {
     #[serde(default)]
     id: Option<i64>,
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
 }
 
 /// `SimklAuthStorage`: per-profile values.
@@ -462,6 +469,7 @@ impl SimklAuthRepository {
             is_loading: inner.is_loading,
             username: stored.username.clone(),
             account_id: stored.account_id,
+            account_type: stored.account_type.clone(),
             token_expires_at_epoch_ms: stored.token_expires_at_epoch_ms,
             pending_authorization_started_at_epoch_ms: stored.pending_authorization_started_at_epoch_ms,
             uses_pin_flow: true,
@@ -810,6 +818,35 @@ impl SimklAuthRepository {
         }
     }
 
+    /// `accountType`: the plan last read.
+    pub fn account_type(&self) -> Option<String> {
+        lock(&self.inner).stored.account_type.clone()
+    }
+
+    /// `ensurePlanLoaded`: the plan, read once more while it does not prove Pro or VIP.
+    pub async fn ensure_plan_loaded<E: SimklHttpEngine>(&self, api: &SimklApiClient<E>) -> Option<String> {
+        let cached = self.account_type();
+        if self.authorized_access_token().is_none() || is_rewatch_plan_eligible(cached.as_deref()) {
+            return cached;
+        }
+        self.fetch_and_store_user_settings(api, None).await;
+        self.account_type()
+    }
+
+    /// `markPlanAsFree`: Simkl answered a stop with `pro_required`, so the cached plan is wrong.
+    pub fn mark_plan_as_free(&self) -> bool {
+        if self.authorized_access_token().is_none() {
+            return false;
+        }
+        let mut inner = lock(&self.inner);
+        if !is_rewatch_plan_eligible(inner.stored.account_type.as_deref()) {
+            return false;
+        }
+        inner.stored.account_type = Some(FREE_PLAN.to_owned());
+        self.persist(&inner);
+        true
+    }
+
     /// `synchronizeUserSettings`: reads the settings again when the activity watermark moved.
     pub async fn synchronize_user_settings<E: SimklHttpEngine>(
         &self,
@@ -857,7 +894,11 @@ impl SimklAuthRepository {
             return false;
         }
         inner.stored.username = settings.user.and_then(|user| user.name);
-        inner.stored.account_id = settings.account.and_then(|account| account.id);
+        let account = settings.account.unwrap_or_default();
+        inner.stored.account_id = account.id;
+        if let Some(plan) = account.kind.filter(|plan| !plan.trim().is_empty()) {
+            inner.stored.account_type = Some(plan);
+        }
         inner.stored.has_fetched_user_settings = true;
         if let Some(watermark) = activity_watermark {
             inner.stored.settings_activity_watermark = Some(watermark.to_string());

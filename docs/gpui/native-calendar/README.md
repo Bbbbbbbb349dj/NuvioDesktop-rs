@@ -1,25 +1,21 @@
-# Native Calendar and in-app release notices
+# Calendar and release notices
 
-These are unmodified native screenshots from the Linux GPUI headless Vulkan renderer at
-1024×760, 1×. They are **not** release screenshot comparisons. The fixture saved a series in a
-disposable SQLite profile and served an upcoming episode from an isolated loopback addon.
+The page follows `CalendarScreen.svelte`: a month beside the chosen day on a wide window, a month over a day
+on a tall one, and an agenda. The dates come from the release's own code (`calendar.rs` of the fallback app,
+compiled in the `tracking` crate).
 
-- [Calendar month view](calendar-native-month.png)
-- [Calendar agenda](calendar-native-agenda.png)
-- [Notifications with in-app release alerts enabled](notifications-native.png)
+- Opening the calendar, following another series and news from the account read the dates in the background.
+  Home reads the saved series that have not begun yet, for Next Up.
+- Names of days and months follow the language of the app. `tools/calendar-dates.mjs` writes them into
+  `src/calendar_dates.json` from the `Intl` data of Node, and `cargo test locale_dates` reads them.
+- The blur and the thumbnails follow the Continue Watching settings.
+- The Notifications page (Settings → System) exists in this app only. Notices are shown while the app is open;
+  the setting for notices of the system is left as it is.
 
-Run `bash apps/desktop-gpui/tools/verify-desktop.sh` for the native renderer fixture
-`real_desktop_calendar_and_notifications`. The assertions require provider metadata to reach
-the shared calendar snapshot, verify that the persisted agenda mode is used, and prove that
-enabling in-app notices leaves the desktop device-delivery flag untouched. The separate
-`scoped_calendar_follows_saved_series_and_preserves_device_alert_settings` service fixture uses
-two local profiles and verifies scoped preferences and preservation of unfamiliar cache fields.
+- The dates another device already read come from the account, and those read here go to it
+  ([account sync](../native-account-sync/README.md)).
 
-**Behavior and limits.** Open Calendar from Library, or open Notifications under Settings →
-System. Calendar renders cached schedules first. “Refresh schedules” explicitly asks enabled
-addons for metadata for followed series derived from saved items and local watch history.
-Refreshes are bounded and retain cached schedules if providers fail. There is no background
-provider polling, cloud calendar exchange, device permission request, external notification
-delivery, or claim of verified native Windows/macOS behavior. The in-app opt-in is separate
-from the older shared system-alert preference; Calendar uses the shared snapshot and view
-mode formats without overwriting fields owned by newer clients.
+The month stays open on a narrow window.
+
+On 2026-12-22 the Windows app was used with loopback addons: month, day and agenda in the wide and the
+compact layout, the empty and the loading state, and Portuguese. The tall layout was not seen.

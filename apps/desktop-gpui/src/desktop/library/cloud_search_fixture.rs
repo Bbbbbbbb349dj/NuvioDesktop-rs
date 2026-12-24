@@ -110,18 +110,13 @@ fn real_desktop_cloud_library_searches_loaded_file_names_and_progress() {
     });
     action(&mut app, win, |v, cx| {
         v.section(Section::Library, cx);
-        v.open_cloud_library(cx);
+        v.library_tab(super::super::saved::Tab::Cloud, cx);
         v.app().library_display.cloud_view.fixture_origin = Some(fixture.origin.clone());
     });
     wait(&mut app, win, |v| {
-        v.app().library_display.cloud_view.availability == Some(Availability::Connected)
-    });
-    assert_eq!(fixture.count.load(Ordering::Acquire), 0);
-    click(&mut app, win, "load");
-    wait(&mut app, win, |v| {
         v.app().library_display.cloud_view.inventory.is_some()
     });
-    let count = fixture.count.load(Ordering::Acquire);
+    let mut count = fixture.count.load(Ordering::Acquire);
     assert_eq!(count, 3);
     action(&mut app, win, |v, _| {
         let rows = &v
@@ -133,9 +128,9 @@ fn real_desktop_cloud_library_searches_loaded_file_names_and_progress() {
             .unwrap()
             .providers[0]
             .items;
-        assert_eq!(rows.len(), 36);
+        assert_eq!(rows.len(), 37);
         let row = rows.iter().find(|row| row.name == "Z collection").unwrap();
-        assert_eq!(status_line(row).as_deref(), Some("downloading · 41%"));
+        assert_eq!(status_parts(row, |_| "?".into()), ["Downloading", "41%"]);
         assert!(!query_key(&row.name).contains("rare"));
         assert!(matches_item(row, "rare"));
     });
@@ -157,14 +152,21 @@ fn real_desktop_cloud_library_searches_loaded_file_names_and_progress() {
         .unwrap()
         .save(base.join("cloud-library-filtered-progress-native.png"))
         .unwrap();
+    let chosen = |app: &mut HeadlessAppContext| {
+        action(app, win, |v, _| {
+            v.app().library_display.cloud_view.selected.is_some()
+        })
+    };
+    // The only file of an entry is asked for at once, even while the service still downloads it.
     click(&mut app, win, "second-page-result");
-    assert!(action(&mut app, win, |v, _| v
-        .app()
-        .library_display
-        .cloud_view
-        .selected
-        .is_some()));
+    assert!(!chosen(&mut app));
+    wait(&mut app, win, |v| !v.app().loading && v.app().notice.is_some());
+    count += 1;
+    assert_eq!(fixture.count.load(Ordering::Acquire), count);
+    click(&mut app, win, "several-files-result");
+    assert!(chosen(&mut app));
     keys(&mut app, win, &["escape"]);
+    assert!(!chosen(&mut app));
     draw(&mut app, win);
     assert!(HIT.with_borrow(|hits| hits.contains_key("second-page-result")));
     click(&mut app, win, "clear");
@@ -174,8 +176,7 @@ fn real_desktop_cloud_library_searches_loaded_file_names_and_progress() {
     action(&mut app, win, |v, cx| v.section(Section::Home, cx));
     action(&mut app, win, |v, _| {
         let a = v.app();
-        assert!(a.fields.cloud_library_search.is_empty());
-        assert!(a.library_display.cloud_view.inventory.is_none());
+        assert!(a.library_display.cloud_view.inventory.is_some());
         assert!(v.commands.is_none());
     });
     assert_eq!(fixture.count.load(Ordering::Acquire), count);

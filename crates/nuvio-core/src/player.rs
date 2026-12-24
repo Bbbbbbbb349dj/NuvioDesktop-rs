@@ -249,6 +249,8 @@ impl Default for SubtitleAppearance {
 #[serde(rename_all = "camelCase", default)]
 pub struct PlayerInitConfig {
     pub source_url: String,
+    /// The sound of a source that comes apart from its picture, as trailers do.
+    pub audio_url: Option<String>,
     /// The source is loaded later with `load_source` (a P2P torrent waiting on its local route),
     /// so `source_url` may be empty.
     pub deferred_source: bool,
@@ -274,6 +276,7 @@ impl Default for PlayerInitConfig {
     fn default() -> Self {
         Self {
             source_url: String::new(),
+            audio_url: None,
             deferred_source: false,
             header_lines: Vec::new(),
             lavf_options: None,
@@ -327,11 +330,27 @@ pub fn resume_start_fraction(fraction: Option<f32>, start_position_ms: i64) -> O
     fraction.filter(|fraction| start_position_ms <= 0 && *fraction > 0.0 && *fraction < 1.0)
 }
 
+/// How far from the duration an engine may stop at the real end of a file.
+pub const PLAYBACK_END_TOLERANCE_MS: i64 = 5_000;
+
+/// Where a playback got to when its file ends (REV-05): the last position it played. A later seek that
+/// never played counts when it went back, or onto the last seconds, which can end before a position is
+/// read there. One that went forward on a dead link does not, however often it is tried.
+pub fn reached_position_ms(played_ms: i64, seek_target_ms: Option<i64>, duration_ms: i64) -> i64 {
+    match seek_target_ms {
+        Some(target) if duration_ms - target > PLAYBACK_END_TOLERANCE_MS => target.min(played_ms),
+        Some(target) => target,
+        None => played_ms,
+    }
+}
+
 /// Point-in-time playback state read from libmpv.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PlayerPlaybackSnapshot {
     pub duration_ms: i64,
+    /// At an end, where the playback got to: an engine that cannot read on also reports the end, with
+    /// the duration as its position (REV-05).
     pub position_ms: i64,
     pub buffered_position_ms: i64,
     /// 0.0..=2.0 (200 %).
@@ -339,6 +358,12 @@ pub struct PlayerPlaybackSnapshot {
     pub paused: bool,
     pub loading: bool,
     pub ended: bool,
+    /// The file has played at some point since it opened. One that has not is never watched,
+    /// wherever it would have started.
+    pub has_played: bool,
+    /// Until the last seek shows a frame, where the playback has got to without it: a dead link may
+    /// never show one, and `position_ms` is the target meanwhile.
+    pub unlanded_seek_from_ms: Option<i64>,
     pub speed: f32,
     pub audio_tracks: Vec<MpvTrack>,
     pub subtitle_tracks: Vec<MpvTrack>,
@@ -354,6 +379,8 @@ impl Default for PlayerPlaybackSnapshot {
             paused: true,
             loading: true,
             ended: false,
+            has_played: false,
+            unlanded_seek_from_ms: None,
             speed: 1.0,
             audio_tracks: Vec::new(),
             subtitle_tracks: Vec::new(),
@@ -364,6 +391,11 @@ impl Default for PlayerPlaybackSnapshot {
 impl PlayerPlaybackSnapshot {
     pub fn is_playing(&self) -> bool {
         !self.paused && !self.loading && !self.ended
+    }
+
+    /// The position to store and to report: what was played, never a place only sought.
+    pub fn reached_ms(&self) -> i64 {
+        self.unlanded_seek_from_ms.unwrap_or(self.position_ms)
     }
 }
 

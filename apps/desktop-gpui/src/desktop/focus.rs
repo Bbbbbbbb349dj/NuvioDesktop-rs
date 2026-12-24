@@ -10,12 +10,14 @@ impl Inputs {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Player>) -> Self {
         let mut handles = vec![];
         let mut listeners = vec![];
-        for field in [
+        let form = (0..FORM as u8).map(Field::Form);
+        let own = [
             Field::ServerAddress,
             Field::ServerUsername,
             Field::ServerPassword,
-            Field::UsenetValue,
-            Field::UsenetSecret,
+            Field::SettingText,
+            Field::SettingSecret,
+            Field::SettingArea,
             Field::SettingsSearch,
             Field::HomeDisplayName,
             Field::CloudLibrarySearch,
@@ -23,6 +25,8 @@ impl Inputs {
             Field::PartyCode,
             Field::PartyMessage,
             Field::PlaybackPartyMessage,
+            Field::SegmentStart,
+            Field::SegmentEnd,
             Field::Email,
             Field::Password,
             Field::Pin,
@@ -32,24 +36,31 @@ impl Inputs {
             Field::Name,
             Field::ProfileAvatar,
             Field::MetadataKey,
-        ] {
+        ];
+        for field in own.into_iter().chain(form) {
             let handle = cx.focus_handle().tab_index(0).tab_stop(true);
-            listeners.push(cx.on_focus(&handle, window, move |v, _, cx| {
+            // The window tells while it is still drawing, when a change does not draw it again.
+            let redraw = |window: &mut Window, cx: &mut Context<Player>| {
+                window.defer(cx, |window, _| window.refresh());
+            };
+            listeners.push(cx.on_focus(&handle, window, move |v, window, cx| {
                 if let Some(a) = v.desktop.as_mut()
                     && a.fields.focus != Some(field)
                 {
                     a.fields.focus_on(field);
-                    cx.notify();
+                    // It has the focus already, and may have lost it again when it is drawn.
+                    a.fields.pending_focus.set(false);
+                    redraw(window, cx);
                 }
             }));
-            listeners.push(cx.on_blur(&handle, window, move |v, _, cx| {
+            listeners.push(cx.on_blur(&handle, window, move |v, window, cx| {
                 if let Some(a) = v.desktop.as_mut()
                     && a.fields.focus == Some(field)
                 {
                     a.fields.focus = None;
                     a.fields.marked = None;
                     a.fields.pending_focus.set(false);
-                    cx.notify();
+                    redraw(window, cx);
                 }
             }));
             handles.push((field, handle));

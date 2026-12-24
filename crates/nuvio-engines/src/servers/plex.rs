@@ -18,10 +18,10 @@ use super::matcher::verified_title_matches;
 use super::mediabrowser::{build_url, path_segment};
 use super::models::{
     ServerCandidate, ServerCapability, ServerDownload, ServerEpisode, ServerError, ServerFailure,
-    ServerIndexEntry, ServerItemDetails, ServerLibrary, ServerMediaKind, ServerPage, ServerPlayMethod,
-    ServerPlaybackEvent, ServerPlaybackEventType, ServerPlaybackRequest, ServerPlaybackSession,
-    ServerPlaybackTarget, ServerPlayerCapabilities, ServerProviderInfo, ServerSession, ServerSignIn,
-    ServerTitle, ServerTitleQuery, ServerTrack, ServerUserState,
+    ServerIndexEntry, ServerItemDetails, ServerLibrary, ServerMediaFacts, ServerMediaKind, ServerPage,
+    ServerPlayMethod, ServerPlaybackEvent, ServerPlaybackEventType, ServerPlaybackRequest,
+    ServerPlaybackSession, ServerPlaybackTarget, ServerPlayerCapabilities, ServerProviderInfo, ServerSession,
+    ServerSignIn, ServerTitle, ServerTitleQuery, ServerTrack, ServerUserState,
 };
 use super::plex_account::{PlexAccount, PlexAccountClient, PlexClient as AccountPlexClient, PlexServer};
 use super::provider::ServerProvider;
@@ -248,6 +248,8 @@ struct MediaWire {
     audio_codec: Option<String>,
     #[serde(rename = "audioChannels")]
     audio_channels: Option<i32>,
+    /// Kilobits per second.
+    bitrate: Option<i64>,
     container: Option<String>,
     title: Option<String>,
     #[serde(rename = "Part")]
@@ -666,6 +668,47 @@ fn channel_label(channels: i32) -> String {
     }
 }
 
+/// The version's facts for the stream formatter.
+fn media_facts(media: &MediaWire, part: &PartWire) -> ServerMediaFacts {
+    let mut labels = Vec::new();
+    for stream in part
+        .streams
+        .iter()
+        .filter(|stream| stream.stream_type == STREAM_VIDEO || stream.stream_type == STREAM_AUDIO)
+    {
+        // A track's title is its owner's free text; Plex also puts it in front of
+        // extendedDisplayTitle.
+        let without_title = |display: &Option<String>| {
+            ServerMediaFacts::without_title(display.as_deref(), stream.title.as_deref())
+        };
+        labels.extend(
+            [
+                without_title(&stream.display_title),
+                without_title(&stream.extended_display_title),
+                stream.language_code.clone(),
+                stream
+                    .codec
+                    .as_deref()
+                    .filter(|_| stream.stream_type == STREAM_AUDIO)
+                    .map(audio_codec_label),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+    }
+    labels.extend(media.audio_codec.as_deref().map(audio_codec_label));
+    labels.extend(media.audio_channels.map(channel_label));
+    ServerMediaFacts {
+        resolution: media
+            .video_resolution
+            .as_deref()
+            .and_then(ServerMediaFacts::lines_of),
+        video_codec: ServerMediaFacts::codec_label(media.video_codec.as_deref()),
+        labels,
+        bitrate_kbps: media.bitrate.filter(|bitrate| *bitrate > 0),
+    }
+}
+
 impl MediaWire {
     fn label(&self) -> String {
         if let Some(resolution) = self
@@ -933,6 +976,7 @@ impl PlexMapper {
                     description: (!description.trim().is_empty()).then_some(description),
                     filename,
                     size_bytes: part.size.filter(|size| *size > 0),
+                    media: media_facts(media, part),
                 })
             })
             .collect()

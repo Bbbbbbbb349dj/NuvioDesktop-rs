@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use super::patterns::Fancy;
 use super::ranking::engine::{StreamRankingFacts, take_chars};
 use super::ranking::profile::StreamReleaseQuality;
+use super::release_values::release_group;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsenetReleaseLabels {
@@ -36,9 +37,6 @@ struct Patterns {
     episode: Fancy,
     resolution: Fancy,
     itunes: Fancy,
-    extension: Fancy,
-    repost: Fancy,
-    group: Fancy,
     services: Vec<(&'static str, Fancy)>,
     codecs: Vec<(&'static str, Fancy)>,
     channels: Fancy,
@@ -53,11 +51,6 @@ static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| Patterns {
         "(?i)(?<![0-9a-z])(?:2160|1440|1080|720|576|480|360)[pi](?![a-z0-9])|(?<![a-z0-9])(?:4k|uhd)(?![a-z0-9])",
     ),
     itunes: Fancy::new("(?<![A-Za-z0-9])iT(?![A-Za-z0-9])"),
-    extension: Fancy::new("(?i)\\.(?:mkv|mp4|m2ts|ts|nzb)$"),
-    repost: Fancy::new(
-        "(?i)(?:-(?:xpost|repost|postbot|xsp|obfuscated|scrambled|asrequested|alternativetorequested|rakuv[a-z0-9]*|buymore|4p|4planet|chamele0n|whiterev)|\\[[^\\]]{1,20}\\])$",
-    ),
-    group: Fancy::new("(?i)-((?:D-Z0N3)|[a-z0-9][a-z0-9._]{1,31})$"),
     services: vec![
         ("Prime", token("amzn")),
         ("Netflix", token("nf")),
@@ -113,37 +106,8 @@ impl UsenetReleaseLabels {
             service,
             audio: audio(tags),
             languages,
-            group: Self::group(bounded),
+            group: release_group(bounded),
         }
-    }
-
-    /// ROEN for Movie.2024.BDRip.x264-ROEN-xpost; `None` when the name ends in no group.
-    pub fn group(title: &str) -> Option<String> {
-        let p = &*PATTERNS;
-        let mut name = p
-            .extension
-            .replace_all(title.trim(), "")
-            .trim_end_matches(['-', ' '])
-            .to_owned();
-        loop {
-            let shorter = p
-                .repost
-                .replace_all(&name, "")
-                .trim_end_matches(['-', ' '])
-                .to_owned();
-            if shorter == name {
-                break;
-            }
-            name = shorter;
-        }
-        // A name ending in WEB-DL has no group.
-        if name.to_lowercase().ends_with("web-dl") {
-            return None;
-        }
-        p.group
-            .captures(&name)
-            .and_then(|captures| captures.get(1))
-            .map(|group| group.as_str().to_owned())
     }
 
     /// The name from its year, episode or resolution on; the whole name when it has none of them.
@@ -279,9 +243,9 @@ mod tests {
         assert_eq!(itunes.service.as_deref(), Some("iTunes"));
         assert_eq!(itunes.audio.as_deref(), Some("DTS-HD MA 7.1"));
         assert_eq!(itunes.languages, ["EN", "IT"]);
-        assert_eq!(UsenetReleaseLabels::group("Movie.2020.1080p.WEB-DL"), None);
+        assert_eq!(release_group("Movie.2020.1080p.WEB-DL"), None);
         assert_eq!(
-            UsenetReleaseLabels::group("Movie.2020.BluRay-D-Z0N3.mkv"),
+            release_group("Movie.2020.BluRay-D-Z0N3.mkv"),
             Some("D-Z0N3".into())
         );
         let channels = UsenetReleaseLabels::parse("Show.S01E01.1080p.WEB.TrueHD.Atmos.7.1-GRP");

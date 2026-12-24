@@ -1774,7 +1774,7 @@ mod tests {
         let head = request.recv().unwrap().to_lowercase();
         let agent = format!("user-agent: {}", nuvio_user_agent().to_lowercase());
         assert!(head.contains(&agent), "{head}");
-        assert!(nuvio_user_agent().starts_with("Nuvio/"));
+        assert!(nuvio_user_agent().starts_with("NuvioDesktop/"));
 
         let (url, _) = http_server("404 Not Found", Vec::new());
         assert!(download_articles_from(&url).is_err());

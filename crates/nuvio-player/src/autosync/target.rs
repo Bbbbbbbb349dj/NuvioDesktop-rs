@@ -995,6 +995,34 @@ fn parse_ttml(text: &str) -> Vec<SubtitleSyncCue> {
     cues.sort_by_key(|cue| cue.start_time_ms);
     cues
 }
+/// `PlayerSubtitleCueParser.fileExtension` (`PlayerSubtitleCueParser.kt:27-33,48-67`): the
+/// extension of the copy an external player gets, from the URL path or the text itself.
+pub fn subtitle_file_extension(text: &str, source_url: &str) -> &'static str {
+    let cleaned = clean(text);
+    let path = source_url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    let sample = cleaned.chars().take(4_096).collect::<String>().to_lowercase();
+    if path.ends_with(".vtt") || path.ends_with(".webvtt") || cleaned.trim_start().starts_with("WEBVTT") {
+        "vtt"
+    } else if path.ends_with(".ass")
+        || path.ends_with(".ssa")
+        || (sample.contains("[events]") && sample.contains("dialogue:"))
+    {
+        "ass"
+    } else if path.ends_with(".ttml")
+        || path.ends_with(".dfxp")
+        || path.ends_with(".xml")
+        || is_ttml(&cleaned)
+    {
+        "ttml"
+    } else {
+        "srt"
+    }
+}
+
 pub fn parse_cues(text: &str, source_url: Option<&str>) -> Vec<SubtitleSyncCue> {
     let cleaned = clean(text);
     let path = source_url
@@ -1018,6 +1046,48 @@ pub fn parse_cues(text: &str, source_url: Option<&str>) -> Vec<SubtitleSyncCue> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_copies_take_the_upstream_file_extension() {
+        let srt = "1\n00:00:01,000 --> 00:00:02,000\nHi\n";
+        assert_eq!(
+            subtitle_file_extension(srt, "https://example.invalid/sub?id=1"),
+            "srt"
+        );
+        assert_eq!(
+            subtitle_file_extension(
+                "\u{feff}WEBVTT\n\n00:01.000 --> 00:02.000\nHi",
+                "https://example.invalid/download"
+            ),
+            "vtt"
+        );
+        assert_eq!(
+            subtitle_file_extension(srt, "https://example.invalid/a.VTT#t"),
+            "vtt"
+        );
+        assert_eq!(
+            subtitle_file_extension(
+                "[Script Info]\n[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,Hi",
+                "https://example.invalid/x"
+            ),
+            "ass"
+        );
+        assert_eq!(
+            subtitle_file_extension("[Events]\nno dialogue lines", "https://example.invalid/x"),
+            "srt"
+        );
+        assert_eq!(
+            subtitle_file_extension(
+                "<?xml version=\"1.0\"?><tt xmlns=\"x\"></tt>",
+                "https://example.invalid/x"
+            ),
+            "ttml"
+        );
+        assert_eq!(
+            subtitle_file_extension(srt, "https://example.invalid/a.dfxp"),
+            "ttml"
+        );
+    }
 
     #[test]
     fn pure_sdh_cues_are_recognised_and_filtered() {

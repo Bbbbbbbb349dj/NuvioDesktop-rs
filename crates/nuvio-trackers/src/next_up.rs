@@ -1,5 +1,6 @@
 use crate::continue_watching::{CachedInProgressItem, build_in_progress_snapshot, cached_in_progress_by_key};
 use crate::progress::build_playback_video_id;
+use crate::rewatch::{RewatchRunPosition, has_episode_after_run, offerable_episode_after_run};
 use crate::series::is_released_by;
 use crate::{ContinueWatchingItem, WatchProgressEntry, WatchedItem};
 use nuvio_core::meta::{MetaDetails, MetaVideo};
@@ -7,7 +8,7 @@ use nuvio_core::release_date::{
     SystemZone, days_until_episode_release_in, is_episode_release_aired, parse_episode_release_epoch_ms_in,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const ALERT_WINDOW_MS: i64 = 60 * 24 * 60 * 60 * 1000;
 /// `UpcomingNextSeasonWindowDays`.
@@ -21,6 +22,28 @@ pub struct Seed {
     pub episode: i32,
     pub timestamp: i64,
     excluded: BTreeSet<i32>,
+    /// The seed stands on the rewatch run of the series ([`crate::rewatch`]).
+    pub is_rewatch_run: bool,
+}
+
+/// `continueWatchingCardsAwaitingNextUp`: the cards on screen of a title nothing places while the next
+/// up of its new seed resolves. They stay until it does instead of leaving the row for a moment.
+pub fn cards_awaiting_next_up(
+    shown: &[ContinueWatchingItem],
+    placed: &HashSet<String>,
+    pending: &[Seed],
+    is_dismissed: impl Fn(&str) -> bool,
+    is_hidden: impl Fn(&str) -> bool,
+) -> Vec<(i64, ContinueWatchingItem)> {
+    shown
+        .iter()
+        .filter_map(|item| {
+            let id = item.parent_meta_id.as_str();
+            let seed = pending.iter().find(|seed| seed.id == id)?;
+            let waits = !placed.contains(id) && !is_hidden(id) && !(item.is_next_up && is_dismissed(id));
+            waits.then(|| (seed.timestamp, item.clone()))
+        })
+        .collect()
 }
 
 /// `buildHomeNextUpSeedCandidates`: one seed per series from its latest completed episode,
@@ -93,6 +116,7 @@ pub fn seeds(entries: &[WatchProgressEntry], watched: &[WatchedItem], prefer_fur
                 episode,
                 timestamp,
                 excluded: BTreeSet::new(),
+                is_rewatch_run: false,
             })
         })
         .collect();
@@ -233,6 +257,7 @@ impl CachedItem {
             episode: self.seed_episode.unwrap_or_default(),
             timestamp: self.last_watched,
             excluded: self.excluded_seasons.clone(),
+            is_rewatch_run: false,
         }
     }
 
@@ -263,7 +288,7 @@ impl CachedItem {
         entry.episode_thumbnail.clone_from(&self.episode_thumbnail);
         entry.pause_description.clone_from(&self.pause_description);
         let mut item = entry.to_continue_watching_item();
-        item.is_next_up = true;
+        seed.mark(&mut item);
         item.released.clone_from(&self.released);
         Some((seed.update_alert(&mut item, now), item))
     }
@@ -395,7 +420,28 @@ impl Seed {
             episode: entry.episode_number?,
             timestamp: entry.last_updated_epoch_ms,
             excluded: BTreeSet::new(),
+            is_rewatch_run: false,
         })
+    }
+
+    /// The seed of a series only its rewatch run puts in the row.
+    pub fn of_run(run: &RewatchRunPosition) -> Self {
+        Self {
+            id: run.content_id.clone(),
+            kind: "series".into(),
+            season: run.season_number,
+            episode: run.episode_number,
+            timestamp: run.marked_at_epoch_ms,
+            excluded: BTreeSet::new(),
+            is_rewatch_run: true,
+        }
+    }
+
+    /// `nextUpSeedSeasonNumber` and `nextUpSeedEpisodeNumber` of the card.
+    pub fn mark(&self, item: &mut ContinueWatchingItem) {
+        item.is_next_up = true;
+        item.next_up_seed_season_number = Some(self.season);
+        item.next_up_seed_episode_number = Some(self.episode);
     }
 
     pub fn update_alert(&self, item: &mut ContinueWatchingItem, now: i64) -> i64 {
@@ -428,7 +474,21 @@ impl Seed {
         show_unaired: bool,
         cached_fallback: Option<&ContinueWatchingItem>,
     ) -> Result<Option<(i64, ContinueWatchingItem)>, IncompleteMetadata> {
-        let Some(video) = self.next_video(meta, today, now, show_unaired) else {
+        // A run offers the first step after it that may be shown. When none may be yet, the card ends
+        // there instead of falling back to a position the user has already finished.
+        let run_step = self
+            .is_rewatch_run
+            .then(|| offerable_episode_after_run(meta, (self.season, self.episode), show_unaired, today))
+            .flatten();
+        let video = if run_step.is_none()
+            && self.is_rewatch_run
+            && has_episode_after_run(meta, (self.season, self.episode))
+        {
+            None
+        } else {
+            run_step.or_else(|| self.next_video(meta, today, now, show_unaired))
+        };
+        let Some(video) = video else {
             return Ok(None);
         };
         let mut item = self
@@ -487,7 +547,7 @@ impl Seed {
         entry.episode_thumbnail.clone_from(&video.thumbnail);
         entry.pause_description.clone_from(&video.overview);
         let mut item = entry.to_continue_watching_item();
-        item.is_next_up = true;
+        self.mark(&mut item);
         item.released = video.released.clone().filter(|raw| !raw.trim().is_empty());
         item
     }

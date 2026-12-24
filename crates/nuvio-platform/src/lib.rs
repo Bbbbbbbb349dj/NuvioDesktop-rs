@@ -10,6 +10,7 @@ pub mod controller;
 pub use nuvio_discord as discord;
 mod error;
 pub mod pip;
+pub mod pip_bounds;
 pub mod secret_store;
 mod sleep;
 
@@ -48,7 +49,8 @@ pub use windows::{
 pub use linux::{
     apply_window_chrome, begin_window_drag, begin_window_resize, connect_fullscreen_changed,
     install_size_move_hook, is_borderless_fullscreen, linux_window, on_window_resize_end,
-    reapply_window_chrome, register_linux_window, set_borderless_fullscreen, toggle_borderless_fullscreen,
+    reapply_window_chrome, register_linux_window, set_borderless_fullscreen, set_minimized,
+    toggle_borderless_fullscreen,
 };
 
 #[cfg(not(any(windows, target_os = "linux")))]

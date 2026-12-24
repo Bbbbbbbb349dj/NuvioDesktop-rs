@@ -40,6 +40,8 @@ const GRABS_LEFT_HEADERS: [&str; 2] = ["X-DNZBLimit-Daily-Remaining", "x-grab-re
 pub fn usenet_http_client(socket: Duration, request: Duration) -> reqwest::Client {
     reqwest::Client::builder()
         .no_proxy()
+        // An indexer's URL carries its API key (TST-38).
+        .referer(false)
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(socket)
         .timeout(request)

@@ -801,6 +801,35 @@ async fn concurrent_expiry_checks_share_one_rotation_and_validation() {
     assert_eq!(left.unwrap().unwrap(), right.unwrap().unwrap());
 }
 
+/// TST-31: Home's cached Continue Watching rows ask whether a registered account owns the
+/// progress. A token refresh holds the session lock across the network (`refresh_locked`), and
+/// `cloud_database` waits for it; `has_registered_session` answers at once and follows the saved
+/// session through sign-in, sign-out and guest sessions.
+#[tokio::test]
+async fn registered_session_reads_without_the_session_lock() {
+    let server = MockServer::start().await;
+    let accounts = accounts(&server);
+    assert!(!accounts.has_registered_session());
+    login(&server, &accounts, false).await;
+    assert!(accounts.has_registered_session());
+
+    let refreshing = accounts.state.lock().await;
+    assert!(accounts.has_registered_session());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), accounts.cloud_database())
+            .await
+            .is_err(),
+        "the account database waits for the refresh"
+    );
+    drop(refreshing);
+    assert!(accounts.cloud_database().await.is_some());
+
+    let _ = accounts.sign_out().await;
+    assert!(!accounts.has_registered_session());
+    accounts.sign_in_anonymously().await.unwrap();
+    assert!(!accounts.has_registered_session());
+}
+
 mod profiles {
     use super::*;
     use crate::profiles::{ProfileCreationResult, hash_pin};
@@ -919,13 +948,14 @@ mod profiles {
         let server = MockServer::start().await;
         let accounts = accounts(&server);
         login(&server, &accounts, false).await;
+        let mut second = remote_profile(2, false, "b");
+        second["uses_primary_plugins"] = true.into();
         Mock::given(method("POST"))
             .and(path("/rest/v1/rpc/sync_pull_profiles"))
             .and(header("authorization", "Bearer test-access"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                remote_profile(2, false, "b"),
-                remote_profile(1, false, "a")
-            ])))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!([second, remote_profile(1, false, "a")])),
+            )
             .mount(&server)
             .await;
         let state = accounts.pull_profiles().await.unwrap();
@@ -960,10 +990,52 @@ mod profiles {
         let profiles = body["p_profiles"].as_array().unwrap();
         assert_eq!(profiles.len(), 2);
         assert_eq!(profiles[1]["name"], "Renamed");
+        // It still has the plugins of the primary profile, which the editor does not show.
+        assert_eq!(profiles[1]["uses_primary_plugins"], true);
+        assert_eq!(profiles[0]["uses_primary_plugins"], false);
         assert_eq!(profiles[1]["avatar_url"], "https://example.invalid/a.png");
         // A custom URL replaces the catalog avatar.
         assert!(profiles[1]["avatar_id"].is_null());
         assert_eq!(profiles[0]["name"], "Profile 1");
+    }
+
+    /// The list was read when the app started. Another device renamed one profile since, and deleted
+    /// another.
+    #[tokio::test]
+    async fn editing_a_profile_leaves_what_another_device_did_to_the_others() {
+        let server = MockServer::start().await;
+        let accounts = accounts(&server);
+        login(&server, &accounts, false).await;
+        let pull = || Mock::given(method("POST")).and(path("/rest/v1/rpc/sync_pull_profiles"));
+        let profiles = [1, 2, 3].map(|index| remote_profile(index, false, "a"));
+        pull()
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!(profiles)))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        accounts.pull_profiles().await.unwrap();
+        let mut renamed = remote_profile(2, false, "b");
+        renamed["name"] = json!("Renamed elsewhere");
+        let now = json!([remote_profile(1, false, "a"), renamed]);
+        pull()
+            .respond_with(ResponseTemplate::new(200).set_body_json(now))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/rest/v1/rpc/sync_push_profiles"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        accounts.save_profile(draft(Some(1), "Mine")).await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let push = requests
+            .iter()
+            .find(|request| request.url.path().ends_with("sync_push_profiles"))
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&push.body).unwrap();
+        let sent = body["p_profiles"].as_array().unwrap().iter();
+        let names: Vec<_> = sent.map(|profile| profile["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Mine", "Renamed elsewhere"]);
     }
 
     #[tokio::test]
@@ -1200,6 +1272,72 @@ mod cloud {
         assert!(db.library_pending(2).unwrap().is_empty());
         // Nothing pending: no request.
         accounts.push_library(&db, 2).await.unwrap();
+    }
+
+    /// Upstream PR #3021: the statuses travel both ways, and a library pulled before them is
+    /// pulled in full once more, until the server sends them.
+    #[tokio::test]
+    async fn library_statuses_are_pulled_and_pushed() {
+        let server = MockServer::start().await;
+        let accounts = accounts(&server);
+        login(&server, &accounts, false).await;
+        let db = accounts.cloud_database().await.unwrap();
+        Mock::given(path("/rest/v1/rpc/sync_get_library_delta_cursor"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!(5)))
+            .expect(2)
+            .mount(&server)
+            .await;
+        // The first answer has no statuses, the second one does.
+        Mock::given(path("/rest/v1/rpc/sync_pull_library"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"content_id": "a", "content_type": "movie", "name": "A", "added_at": 3}
+            ])))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/rest/v1/rpc/sync_pull_library"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"content_id": "a", "content_type": "movie", "name": "A", "added_at": 3,
+                 "status": "hold", "status_updated_at": 9}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(path("/rest/v1/rpc/sync_pull_library_delta"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+        accounts.pull_library(&db, 2).await.unwrap();
+        assert!(db.library_needs_snapshot(2).unwrap());
+        accounts.pull_library(&db, 2).await.unwrap();
+        assert!(!db.library_needs_snapshot(2).unwrap());
+        let item = db.load_library(2).unwrap().remove(0);
+        assert_eq!(
+            (item.status, item.status_updated_at),
+            (Some(nuvio_core::library::TrackingListStatus::OnHold), 9)
+        );
+        // A third pull follows the delta only (the cursor is read twice in all).
+        accounts.pull_library(&db, 2).await.unwrap();
+
+        db.set_library_statuses(
+            2,
+            &[nuvio_core::library::LibraryStatusChange {
+                content_id: "a".into(),
+                content_type: "movie".into(),
+                status: nuvio_core::library::TrackingListStatus::Completed,
+                status_updated_at: 20,
+            }],
+        )
+        .unwrap();
+        Mock::given(path("/rest/v1/rpc/sync_push_library_items"))
+            .and(body_partial_json(json!({"p_items": [
+                {"content_id": "a", "status": "completed", "status_updated_at": 20}
+            ]})))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        accounts.push_library(&db, 2).await.unwrap();
+        assert!(db.library_pending(2).unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -2056,4 +2194,30 @@ async fn an_official_session_survives_every_url_form_of_the_same_server() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn work_of_one_account_never_sends_as_another() {
+    let server = MockServer::start().await;
+    let accounts = accounts(&server);
+    login(&server, &accounts, false).await;
+    Mock::given(path("/rest/v1/rpc/sync_pull_watch_progress"))
+        .and(header("authorization", "Bearer test-access"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let owner = accounts.current_user().await.unwrap();
+    let previous = User {
+        id: "previous".into(),
+        ..owner.clone()
+    };
+    let refused = accounts.as_user(&previous, accounts.pull_watch_progress(2)).await;
+    assert_eq!(refused, Err(AuthError::Expired));
+    let refused = accounts
+        .as_user(&previous, accounts.delete_watch_progress(2, &["row".into()]))
+        .await;
+    assert_eq!(refused, Err(AuthError::Expired));
+    let allowed = accounts.as_user(&owner, accounts.pull_watch_progress(2)).await;
+    assert_eq!(allowed, Ok(Vec::new()));
 }

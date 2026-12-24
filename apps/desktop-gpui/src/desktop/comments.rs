@@ -1,22 +1,28 @@
 //! Release-style horizontal review cards and modal bottom sheet for Trakt comments.
-use super::{
-    Desktop, Page, Player,
-    view::{col, muted, row},
-};
-use crate::services;
+use super::*;
+use crate::locale::tr;
+use crate::locale_format::{Arg, text};
 use gpui::{
-    Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Window, div, prelude::*, px, rgb, rgba,
+    Div, FocusHandle, FontWeight, KeyDownEvent, Role, SharedString, Stateful, div, px, rgb, rgba, svg,
 };
-use nuvio_core::meta::MetaDetails;
 use nuvio_trackers::trakt::{TraktCommentReview, TraktCommentsPage};
+
+const TEXT: f32 = 1.08;
+const INK: u32 = 0xf5f7f8;
+const MUTED: u32 = 0x969ca3;
+/// `MaterialTheme.nuvio.colors.warning`.
+const WARNING: u32 = 0xffc857;
+/// More than anybody reads, and an answer without an end stops here.
+const MOST: usize = 500;
 
 #[derive(Default)]
 pub(super) struct Comments {
     rows: Vec<TraktCommentReview>,
     page: u32,
     total: u32,
-    attempted: bool,
-    loading: bool,
+    /// The page that was asked for last, and what identifies that request.
+    loading: Option<u32>,
+    token: u64,
     error: Option<String>,
     selected: Option<Sheet>,
 }
@@ -29,18 +35,26 @@ struct Sheet {
 }
 
 impl Comments {
+    /// What was asked for when the page was left did not arrive.
+    pub(super) fn resume(&mut self) {
+        if self.loading.take().is_some() && self.rows.is_empty() {
+            self.token = 0;
+        }
+        self.selected = None;
+    }
+
     pub(super) fn modal_open(&self) -> bool {
         self.selected.is_some()
     }
 
-    fn set_page(&mut self, result: Result<TraktCommentsPage, String>) {
-        self.loading = false;
+    fn set_page(&mut self, result: Result<TraktCommentsPage>) {
+        let first = self.loading.take().is_none_or(|page| page <= 1);
         match result {
             Ok(p) => {
                 self.page = p.current_page;
                 self.total = p.page_count;
                 for mut item in p.items {
-                    if self.rows.len() < 500 && !self.rows.iter().any(|old| old.id == item.id) {
+                    if self.rows.len() < MOST && !self.rows.iter().any(|old| old.id == item.id) {
                         item.comment = bounded(&item.comment, 16_000);
                         item.author_display_name = bounded(&item.author_display_name, 120);
                         item.author_username = item.author_username.map(|name| bounded(&name, 120));
@@ -48,35 +62,64 @@ impl Comments {
                     }
                 }
             }
-            Err(e) => self.error = Some(e),
+            Err(e) if first => self.error = Some(e),
+            // The comments that are there stay, and the end of the row does not ask again.
+            Err(_) => self.total = self.page,
         }
     }
 
-    fn next_page(&self) -> bool {
-        self.page > 0 && self.page < self.total && self.rows.len() < 500 && self.page < 5
+    fn more(&self) -> bool {
+        self.loading.is_none() && self.page > 0 && self.page < self.total && self.rows.len() < MOST
     }
 }
 
+/// `sectionHasContent`: the section is there while it loads, and then with comments or an error.
+pub(super) fn shown(_: &MetaDetails, a: &Desktop) -> bool {
+    let c = &a.comments;
+    c.loading.is_some() || !c.rows.is_empty() || c.error.is_some()
+}
+
 impl Player {
-    fn load_comments(&mut self, cx: &mut Context<Self>) {
+    /// Loads the first comments of the title on screen, where the profile has any to load.
+    pub(super) fn start_comments(&mut self, cx: &mut Context<Self>) {
+        let a = self.app();
+        let (Page::Details(m), Some(data)) = (&a.page, &a.data) else {
+            return;
+        };
+        if a.comments.token == 0 && data.offers_comments(&m.kind, &m.id) {
+            self.load_comments(1, cx);
+        }
+    }
+
+    fn load_comments(&mut self, page: u32, cx: &mut Context<Self>) {
+        static REQUESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let a = self.app();
         let Page::Details(title) = a.page.clone() else {
             return;
         };
         let Some(data) = a.data.clone() else { return };
-        if a.loading || a.comments.loading {
+        let token = REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let c = &mut a.comments;
+        if c.loading.is_some() {
             return;
         }
-        let c = &mut a.comments;
-        let page = if c.next_page() { c.page + 1 } else { 1 };
-        c.attempted = true;
-        c.loading = true;
+        c.loading = Some(page);
+        c.token = token;
         c.error = None;
-        self.job(
-            async move { Ok(data.trakt_comments(&title.kind, &title.id, page).await) },
-            cx,
-            |v, result, _| v.app().comments.set_page(result),
-        );
+        let read = rt().spawn(async move { data.trakt_comments(&title.kind, &title.id, page).await });
+        cx.spawn(async move |this, cx| {
+            let result = read
+                .await
+                .unwrap_or_else(|_| Err("Could not load Trakt comments.".into()));
+            let _ = this.update(cx, |v, cx| {
+                if let Some(a) = v.desktop.as_mut().filter(|a| a.comments.token == token) {
+                    a.comments.set_page(result);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn open_comment(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -121,6 +164,11 @@ impl Player {
             sheet.revealed = false;
             sheet.focus.focus(window, cx);
             cx.notify();
+            // Reading on asks for more, as going along the row does.
+            if i + 3 >= c.rows.len() && c.more() {
+                let next = c.page + 1;
+                self.load_comments(next, cx);
+            }
         }
     }
 
@@ -151,14 +199,6 @@ impl Player {
     }
 }
 
-fn caption(c: &TraktCommentReview) -> String {
-    let likes = format!("{} likes", c.likes.max(0));
-    match c.rating {
-        Some(n) if (1..=10).contains(&n) => format!("{n}/10   ·   {likes}"),
-        _ => likes,
-    }
-}
-
 fn bounded(value: &str, max: usize) -> String {
     let mut chars = value.chars();
     let mut text: String = chars.by_ref().take(max).collect();
@@ -168,189 +208,358 @@ fn bounded(value: &str, max: usize) -> String {
     text
 }
 
-fn comment_body(c: &TraktCommentReview, revealed: bool) -> String {
-    if c.has_spoiler_content && !revealed {
-        "Spoiler hidden".to_owned()
-    } else {
-        bounded(&c.comment, 16_000)
-    }
+/// What may be read before the reader asks for the spoiler; `None` hides it.
+fn readable(c: &TraktCommentReview, revealed: bool) -> Option<String> {
+    (!c.has_spoiler_content || revealed).then(|| bounded(&c.comment, 16_000))
 }
 
-fn card(review: &TraktCommentReview, index: usize, wide: bool, cx: &Context<Player>) -> impl IntoElement {
-    let body = comment_body(review, false);
-    let name = bounded(&review.author_display_name, 120);
-    col()
+fn note(size: f32, line: f32) -> Div {
+    div().lines(size * TEXT, line * TEXT).text_color(rgb(MUTED))
+}
+
+fn chip(a: &Desktop, cx: &gpui::App) -> Div {
+    note(11., 16.)
+        .flex_none()
+        .self_start()
+        .px(px(10.))
+        .around(4.)
+        .rounded_full()
+        .bg(rgb(shell::colors(a).background_card.to_rgb_u32()))
+        .font_weight(FontWeight::MEDIUM)
+        .child(tr(cx, "detail_comments_badge_review", "Review"))
+}
+
+/// The rating, if there is one, and the likes.
+fn votes(c: &TraktCommentReview, cx: &gpui::App) -> Div {
+    let rating = c
+        .rating
+        .filter(|n| (1..=10).contains(n))
+        .map(|n| text(cx, "detail_comments_badge_rating", "%1$d/10", &[Arg::Number(n)]));
+    let likes = text(
+        cx,
+        "detail_comments_likes",
+        "%1$d likes",
+        &[Arg::Number(c.likes.max(0))],
+    );
+    note(12., 14.)
+        .flex()
+        .flex_none()
+        .gap(px(8.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .children(rating)
+        .child(div().min_w_0().truncate().child(likes))
+}
+
+fn card(review: &TraktCommentReview, index: usize, a: &Desktop, cx: &Context<Player>) -> Stateful<Div> {
+    let palette = shell::colors(a);
+    let card = palette.background_card.to_rgb_u32();
+    let name = review.author_display_name.clone();
+    let body = readable(review, false);
+    let hidden = body.is_none();
+    let body = body.unwrap_or_else(|| {
+        tr(
+            cx,
+            "detail_comments_spoiler_card",
+            "This comment contains spoilers.",
+        )
+        .to_owned()
+    });
+    div()
         .id(("trakt-comment", index))
         .role(Role::Button)
         .aria_label(name.clone())
-        .tab_index(0)
+        .reach(cx)
         .cursor_pointer()
         .flex_none()
-        .w(px(if wide { 340. } else { 280. }))
-        .h(px(if wide { 210. } else { 190. }))
+        .w(px(340.))
+        .h(px(210.))
         .rounded(px(16.))
         .p(px(16.))
+        .flex()
+        .flex_col()
         .gap(px(8.))
-        .bg(rgb(0x191919))
-        .hover(|e| e.bg(rgb(0x242424)))
-        .focus(|e| e.border_1().border_color(rgb(0xffffff)))
-        .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
-        .when(review.review, |e| e.child(muted("Review").text_size(px(13.))))
+        .bg(rgba(card << 8 | 128))
+        .hover(|e| e.bg(rgba(card << 8 | 200)))
+        .focus_visible(|e| e.border_2().border_color(rgb(palette.focus_ring.to_rgb_u32())))
         .child(
             div()
-                .flex_1()
-                .text_size(px(15.))
-                .line_height(px(20.))
+                .flex_none()
+                .truncate()
+                .lines(14. * TEXT, 20. * TEXT)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name),
+        )
+        .children(review.review.then(|| chip(a, cx)))
+        .child(
+            note(14., 20.)
+                .min_h_0()
                 .line_clamp(if review.review { 4 } else { 5 })
+                .text_ellipsis()
+                .when(hidden, |body| body.text_color(rgb(WARNING)))
                 .child(body),
         )
-        .child(muted(caption(review)))
+        .child(votes(review, cx).opacity(0.7))
         .on_click(cx.listener(move |v, _, w, cx| v.open_comment(index, w, cx)))
 }
 
-pub(super) fn section(
-    m: &MetaDetails,
-    a: &Desktop,
-    width: f32,
-    pad: f32,
-    cx: &Context<Player>,
-) -> Option<Div> {
-    let data = a.data.as_ref()?;
-    if services::comments::target(&m.id).is_none()
-        || !["movie", "series", "show", "tv"].contains(&m.kind.as_str())
-        || !data.comments_enabled().ok()?
-    {
-        return None;
-    }
-    let comments = &a.comments;
-    // Without a saved connection, leave the same Details surface as release. The service also
-    // enforces this gate independently rather than trusting the renderer.
-    if !data.saved_tracking_status().ok()?.trakt && !comments.attempted {
-        return None;
-    }
-    let mut panel = col().px(px(pad)).gap_3().child(
+/// `LoadingCommentCard`.
+fn blank(started: Instant) -> Div {
+    let bone = |w: f32, h: f32| {
         div()
-            .text_size(px(24.))
-            .font_weight(FontWeight::BOLD)
-            .child("Comments"),
-    );
-    if !comments.rows.is_empty() {
-        panel = panel.child(
-            row()
-                .id("trakt-comments-rail")
-                .overflow_x_scroll()
-                .restrict_scroll_to_axis()
-                .gap(px(12.))
-                .children(
-                    comments
-                        .rows
-                        .iter()
-                        .enumerate()
-                        .map(|(i, item)| card(item, i, width >= 720., cx)),
-                ),
-        );
-    }
-    if comments.loading {
-        panel = panel.child(muted("Loading Trakt comments…"));
-    } else if let Some(error) = &comments.error {
-        panel = panel.child(muted(error.clone()));
-    } else if comments.attempted && comments.rows.is_empty() {
-        panel = panel.child(muted("No Trakt comments yet."));
-    }
-    if !comments.loading && (!comments.attempted || comments.error.is_some() || comments.next_page()) {
-        let label = if comments.error.is_some() {
-            "Retry"
-        } else if comments.attempted {
-            "Load more"
-        } else {
-            "Load Trakt comments"
-        };
-        panel = panel.child(action("trakt-load", label, cx, |v, _, cx| v.load_comments(cx)));
-    }
-    Some(panel)
+            .flex_none()
+            .w(px(w))
+            .h(px(h))
+            .child(hero_placeholder::skeleton(6., started, true))
+    };
+    div()
+        .flex_none()
+        .w(px(340.))
+        .h(px(210.))
+        .rounded(px(16.))
+        .p(px(16.))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .bg(rgb(0x1d1b20))
+        .child(bone(96., 14.))
+        .child(div().h(px(6.)))
+        .child(bone(308., 12.))
+        .child(bone(290., 12.))
+        .child(bone(209., 12.))
+        .child(div().flex_1())
+        .child(bone(64., 10.))
 }
 
-fn action(
-    id: &'static str,
-    text: &'static str,
-    cx: &Context<Player>,
-    on_click: impl Fn(&mut Player, &mut Window, &mut Context<Player>) + 'static,
-) -> impl IntoElement {
+/// The row of comments, which goes on by itself towards its end.
+pub(super) fn section(a: &Desktop, pad: f32, cx: &Context<Player>) -> Div {
+    let c = &a.comments;
+    if let Some(error) = &c.error {
+        return div()
+            .px(px(pad))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(10.))
+            .child(note(14., 20.).child(error.clone()))
+            .child(
+                pill("trakt-load", tr(cx, "action_retry", "Retry").into(), a, cx)
+                    .on_click(cx.listener(|v, _, _, cx| v.load_comments(1, cx))),
+            );
+    }
+    let started = a.details_ui.started(cx);
+    let mut cards = div().flex().gap(px(12.)).px(px(pad));
+    if c.loading == Some(1) {
+        cards = cards.children((0..3).map(|_| blank(started)));
+    } else {
+        cards = cards
+            .children(c.rows.iter().enumerate().map(|(i, item)| card(item, i, a, cx)))
+            .children(c.loading.map(|_| blank(started)));
+    }
+    let rows = &a.details_ui.rows;
+    let key = home_scroll::ShelfKey::Collection("title-comments".into());
+    let handle = rows.handle(key.clone());
+    let count = c.rows.len();
+    let more = c.more().then(|| {
+        let (player, next) = (cx.weak_entity(), c.page + 1);
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, (), _, cx| {
+                // Within three cards of the end.
+                let seen = -f32::from(handle.offset().x) + f32::from(handle.bounds().size.width) - pad;
+                if seen >= (count.saturating_sub(3) as f32) * 352. {
+                    let player = player.clone();
+                    cx.defer(move |cx| {
+                        let _ = player.update(cx, |v, cx| v.load_comments(next, cx));
+                    });
+                }
+            },
+        )
+        .absolute()
+        .size_0()
+    });
+    div().children(more).child(a.details_ui.rows.shelf(
+        "title-comments",
+        key,
+        cards,
+        &a.series_ui.page_scroll,
+        pad,
+        shell::colors(a).background_card.to_rgb_u32(),
+        cx.listener(|_, _, _, cx| cx.notify()),
+    ))
+}
+
+fn pill(id: &'static str, label: SharedString, a: &Desktop, cx: &gpui::App) -> Stateful<Div> {
+    let palette = shell::colors(a);
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(text)
-        .tab_index(0)
+        .aria_label(label.clone())
+        .reach(cx)
         .cursor_pointer()
-        .rounded(px(18.))
-        .px_3()
-        .py_2()
-        .bg(rgb(0x242424))
-        .focus(|e| e.border_1().border_color(rgb(0xffffff)))
-        .hover(|e| e.bg(rgb(0x303030)))
-        .child(text)
-        .on_click(cx.listener(move |v, _, w, cx| on_click(v, w, cx)))
+        .min_h(px(40.))
+        .px(px(24.))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .bg(rgb(palette.background_card.to_rgb_u32()))
+        .hover(|e| e.bg(rgb(0x2c2c2c)))
+        .focus_visible(|e| e.border_2().border_color(rgb(palette.focus_ring.to_rgb_u32())))
+        .text_size(px(14. * TEXT))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label)
 }
 
-pub(super) fn overlay(a: &Desktop, cx: &Context<Player>) -> Option<gpui::Stateful<Div>> {
+/// One of the two arrows of the sheet; without a comment on its side it rests.
+fn arrow(delta: isize, there: bool, a: &Desktop, cx: &Context<Player>) -> Stateful<Div> {
+    let card = shell::colors(a).background_card.to_rgb_u32();
+    let (id, label, icon) = if delta < 0 {
+        (
+            "trakt-prev",
+            tr(cx, "action_previous", "Previous"),
+            "material:chevronLeft",
+        )
+    } else {
+        (
+            "trakt-next",
+            tr(cx, "action_next", "Next"),
+            "material:chevronRight",
+        )
+    };
+    let alpha = if there { 255 } else { 77 };
+    let button = div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .size(px(36.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba(card << 8 | alpha))
+        .child(svg().path(icon).size(px(20.)).text_color(rgba(INK << 8 | alpha)));
+    if !there {
+        return button;
+    }
+    button
+        .reach(cx)
+        .cursor_pointer()
+        .focus_visible(|e| e.border_2().border_color(rgb(INK)))
+        .on_click(cx.listener(move |v, _, w, cx| v.comment_step(delta, w, cx)))
+}
+
+/// `CommentDetailSheet`.
+pub(super) fn overlay(a: &Desktop, height: f32, cx: &Context<Player>) -> Option<Stateful<Div>> {
     if !matches!(a.page, Page::Details(_)) {
         return None;
     }
     let c = &a.comments;
     let s = c.selected.as_ref()?;
     let item = c.rows.get(s.index)?;
-    let header = row()
-        .justify_between()
-        .gap_3()
+    let palette = shell::colors(a);
+    let author = div()
+        .flex_1()
+        .min_w_0()
         .child(
-            col()
-                .min_w_0()
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::BOLD)
-                        .child(bounded(&item.author_display_name, 120)),
-                )
-                .when_some(item.author_username.as_deref(), |e, n| {
-                    e.child(muted(format!("@{}", bounded(n, 120))).truncate())
-                }),
+            div()
+                .truncate()
+                .lines(16. * TEXT, 20. * TEXT)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(item.author_display_name.clone()),
         )
-        .child(
-            row()
-                .flex_none()
-                .items_center()
-                .when(s.index > 0, |r| {
-                    r.child(action("trakt-prev", "Previous", cx, |v, w, cx| {
-                        v.comment_step(-1, w, cx)
-                    }))
-                })
-                .child(muted(format!("{} / {}", s.index + 1, c.rows.len())))
-                .when(s.index + 1 < c.rows.len(), |r| {
-                    r.child(action("trakt-next", "Next", cx, |v, w, cx| {
-                        v.comment_step(1, w, cx)
-                    }))
-                }),
+        .children(
+            item.author_username
+                .as_ref()
+                .map(|name| note(12., 16.).truncate().child(format!("@{name}"))),
         );
-    let body = col()
+    let pager = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .child(arrow(-1, s.index > 0, a, cx))
+        .child(note(12., 14.).font_weight(FontWeight::SEMIBOLD).child(format!(
+            "{} / {}",
+            s.index + 1,
+            c.rows.len()
+        )))
+        .child(arrow(1, s.index + 1 < c.rows.len(), a, cx));
+    let body = div()
         .id(("trakt-comment-body", s.index))
         .overflow_y_scroll()
         .min_h_0()
-        .gap_3()
+        .max_h(px(height * 0.55))
+        .text_size(px(15. * TEXT))
+        .line_height(px(24. * TEXT));
+    let body = match readable(item, s.revealed) {
+        Some(comment) => body.child(comment),
+        None => {
+            let hidden = tr(
+                cx,
+                "detail_comments_spoiler_hidden_sheet",
+                "This comment contains spoilers and has been hidden.",
+            );
+            body.child(
+                div()
+                    .id("trakt-reveal")
+                    .role(Role::Button)
+                    .aria_label(hidden)
+                    .reach(cx)
+                    .cursor_pointer()
+                    .text_color(rgb(WARNING))
+                    .focus_visible(|e| e.underline())
+                    .child(hidden)
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        if let Some(sheet) = v.app().comments.selected.as_mut() {
+                            sheet.revealed = true;
+                            sheet.focus.focus(w, cx);
+                            cx.notify();
+                        }
+                    })),
+            )
+        }
+    };
+    let date = item
+        .created_at
+        .as_ref()
+        .map(|date| date.chars().take(10).collect::<String>());
+    let footer = div()
+        .flex()
+        .justify_between()
+        .child(votes(item, cx))
+        .children(date.map(|date| note(12., 14.).font_weight(FontWeight::SEMIBOLD).child(date)));
+    let sheet = div()
+        .id("trakt-sheet")
+        .role(Role::Dialog)
+        .aria_label(tr(cx, "detail_comments_title", "Comments"))
+        .track_focus(&s.focus)
+        .tab_group()
+        .tab_stop(false)
+        .on_key_down(cx.listener(SelfKeys::handle))
+        .occlude()
+        .w_full()
+        .max_w(px(620.))
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+        .rounded(px(28.))
+        .border_1()
+        .border_color(rgba(0xffffff1a))
+        .bg(rgb(palette.background_elevated.to_rgb_u32()))
+        .px(px(20.))
+        .pt(px(12.))
+        .pb(px(32.))
         .child(
             div()
-                .text_size(px(16.))
-                .line_height(px(23.))
-                .child(comment_body(item, s.revealed)),
+                .mx_auto()
+                .w(px(36.))
+                .h(px(4.))
+                .rounded_full()
+                .bg(rgb(0x3a4040)),
         )
-        .when(item.has_spoiler_content && !s.revealed, |e| {
-            e.child(action("trakt-reveal", "Reveal spoiler", cx, |v, w, cx| {
-                if let Some(sheet) = v.app().comments.selected.as_mut() {
-                    sheet.revealed = true;
-                    sheet.focus.focus(w, cx);
-                    cx.notify();
-                }
-            }))
-        });
+        .child(div().flex().items_center().child(author).child(pager))
+        .children(item.review.then(|| chip(a, cx)))
+        .child(body)
+        .child(footer);
     Some(
         div()
             .id("trakt-modal")
@@ -372,50 +581,11 @@ pub(super) fn overlay(a: &Desktop, cx: &Context<Player>) -> Option<gpui::Statefu
                     .absolute()
                     .left_0()
                     .right_0()
-                    .bottom_0()
-                    .px_2()
+                    .bottom(px(10.))
+                    .px(px(10.))
                     .flex()
                     .justify_center()
-                    .child(
-                        col()
-                            .id("trakt-sheet")
-                            .role(Role::Dialog)
-                            .aria_label("Trakt comment")
-                            .track_focus(&s.focus)
-                            .tab_group()
-                            .tab_stop(false)
-                            .on_key_down(cx.listener(SelfKeys::handle))
-                            .occlude()
-                            .w_full()
-                            .max_w(px(640.))
-                            .max_h(px(400.))
-                            .rounded_t(px(28.))
-                            .bg(rgb(0x191919))
-                            .px(px(20.))
-                            .pt_3()
-                            .pb(px(32.))
-                            .gap_4()
-                            .child(
-                                div()
-                                    .mx_auto()
-                                    .w(px(32.))
-                                    .h(px(4.))
-                                    .rounded_full()
-                                    .bg(rgb(0x595959)),
-                            )
-                            .child(header)
-                            .when(item.review, |e| e.child(muted("Review")))
-                            .child(body)
-                            .child(
-                                row()
-                                    .justify_between()
-                                    .items_center()
-                                    .child(muted(caption(item)))
-                                    .child(action("trakt-close", "Close", cx, |v, w, cx| {
-                                        v.dismiss_comment(w, cx);
-                                    })),
-                            ),
-                    ),
+                    .child(sheet),
             ),
     )
 }
@@ -470,6 +640,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_row_goes_on_until_the_last_page() {
+        let page = |current_page, id| {
+            Ok(TraktCommentsPage {
+                items: vec![TraktCommentReview {
+                    id,
+                    author_display_name: "Fixture".into(),
+                    author_username: None,
+                    comment: "Text".into(),
+                    spoiler: false,
+                    contains_inline_spoilers: false,
+                    has_spoiler_content: false,
+                    review: false,
+                    likes: 0,
+                    rating: None,
+                    created_at: None,
+                    updated_at: None,
+                }],
+                current_page,
+                page_count: 3,
+                item_count: 3,
+            })
+        };
+        let mut c = Comments {
+            loading: Some(1),
+            ..Default::default()
+        };
+        c.set_page(page(1, 1));
+        assert!(c.more() && c.loading.is_none());
+        c.loading = Some(2);
+        assert!(!c.more());
+        c.set_page(page(2, 1));
+        assert_eq!(c.rows.len(), 1);
+        c.loading = Some(3);
+        c.set_page(Err("offline".into()));
+        assert!(!c.more() && c.error.is_none() && c.rows.len() == 1);
+        let mut c = Comments {
+            loading: Some(1),
+            ..Default::default()
+        };
+        c.set_page(Err("offline".into()));
+        assert_eq!(c.error.as_deref(), Some("offline"));
+    }
+
+    #[test]
     fn neither_inline_nor_full_spoiler_text_can_enter_a_card_before_reveal() {
         for inline in [false, true] {
             let item = TraktCommentReview {
@@ -486,8 +700,8 @@ mod tests {
                 created_at: None,
                 updated_at: None,
             };
-            assert_eq!(comment_body(&item, false), "Spoiler hidden");
-            assert_eq!(comment_body(&item, true), "SECRET ENDING");
+            assert_eq!(readable(&item, false), None);
+            assert_eq!(readable(&item, true).as_deref(), Some("SECRET ENDING"));
         }
     }
 }

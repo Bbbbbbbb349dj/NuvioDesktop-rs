@@ -40,8 +40,14 @@ pub struct Swatch {
 /// The dominant colour of `pixels` (`0xAARRGGBB`, row-major, `width × height`), or `None` when
 /// every colour is filtered out (the caller then keeps its default colour).
 pub fn dominant_color(pixels: &[u32], width: u32, height: u32) -> Option<u32> {
-    let (scaled, _, _) = scale_to_area(pixels, width, height, DEFAULT_RESIZE_AREA);
-    dominant_swatch(scaled)
+    let pixel = |x: u32, y: u32| pixels[(y * width + x) as usize];
+    dominant_color_of(pixel, width, height)
+}
+
+/// The same for a picture that is held in another way. Only the pixels that count are read.
+pub fn dominant_color_of(pixel: impl Fn(u32, u32) -> u32, width: u32, height: u32) -> Option<u32> {
+    let (sampled, _, _) = scale_to_area(pixel, width, height, DEFAULT_RESIZE_AREA);
+    dominant_swatch(sampled)
 }
 
 /// Already sampled by the WebView from the displayed image. Keep the 150 × 84 sample intact
@@ -78,10 +84,16 @@ pub fn dominant_backdrop_blend(dominant: u32, background: u32) -> u32 {
 
 /// `extractScaledPixels`: images within `area` pixels are kept; larger ones are resampled with
 /// Skia's nearest sampling (pixel centres) to `ceil(w·s) × ceil(h·s)`.
-fn scale_to_area(pixels: &[u32], width: u32, height: u32, area: u32) -> (Vec<u32>, u32, u32) {
+fn scale_to_area(
+    pixel: impl Fn(u32, u32) -> u32,
+    width: u32,
+    height: u32,
+    area: u32,
+) -> (Vec<u32>, u32, u32) {
     let total = u64::from(width) * u64::from(height);
     if total <= u64::from(area) {
-        return (pixels.to_vec(), width, height);
+        let rows = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+        return (rows.map(|(x, y)| pixel(x, y)).collect(), width, height);
     }
     let scale = (f64::from(area) / total as f64).sqrt();
     let scaled_width = ((f64::from(width) * scale).ceil() as u32).max(1);
@@ -89,10 +101,8 @@ fn scale_to_area(pixels: &[u32], width: u32, height: u32, area: u32) -> (Vec<u32
     let mut scaled = Vec::with_capacity((scaled_width * scaled_height) as usize);
     for y in 0..scaled_height {
         let source_y = nearest_source(y, scaled_height, height);
-        let row = (source_y * width) as usize;
         for x in 0..scaled_width {
-            let source_x = nearest_source(x, scaled_width, width);
-            scaled.push(pixels[row + source_x as usize]);
+            scaled.push(pixel(nearest_source(x, scaled_width, width), source_y));
         }
     }
     (scaled, scaled_width, scaled_height)
@@ -536,12 +546,11 @@ mod tests {
 
     #[test]
     fn large_images_are_resampled_to_the_palette_area() {
-        let (scaled, width, height) =
-            scale_to_area(&solid(0xFF11_2233, 1920 * 1080), 1920, 1080, DEFAULT_RESIZE_AREA);
+        let (scaled, width, height) = scale_to_area(|_, _| 0xFF11_2233, 1920, 1080, DEFAULT_RESIZE_AREA);
         // s = sqrt(12544 / 2073600) ≈ 0.07778 → ceil(149.3) × ceil(84.0) in IEEE doubles.
         assert_eq!((width, height), (150, 84));
         assert_eq!(scaled.len(), 150 * 84);
-        let (kept, width, height) = scale_to_area(&solid(1, 100), 10, 10, DEFAULT_RESIZE_AREA);
+        let (kept, width, height) = scale_to_area(|_, _| 1, 10, 10, DEFAULT_RESIZE_AREA);
         assert_eq!((kept.len(), width, height), (100, 10, 10));
     }
 

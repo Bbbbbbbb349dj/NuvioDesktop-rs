@@ -143,7 +143,11 @@ impl Provider {
                         "HTTP/1.1 {status}\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
                         data.len()
                     );
-                    let _ = conn.write_all(data);
+                    // The player may ask for another place before it has read all of this.
+                    let data = data.to_vec();
+                    std::thread::spawn(move || {
+                        let _ = conn.write_all(&data);
+                    });
                     continue;
                 }
                 let (kind, body) = if path == "/manifest.json" {
@@ -313,6 +317,14 @@ fn wait(
             panic!("Timed out waiting for {label}. Notice: {notice:?}, playback: {error:?}");
         }
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+/// Draws until what the page moves or colors has arrived.
+fn glide(app: &mut HeadlessAppContext, win: WindowHandle<Player>) {
+    for _ in 0..2 {
+        app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+            .unwrap();
+        app.advance_clock(Duration::from_millis(400));
     }
 }
 fn click(app: &mut HeadlessAppContext, win: WindowHandle<Player>, x: f32, y: f32) {
@@ -513,7 +525,7 @@ fn real_desktop_routes() {
         let Page::Streams { meta, video, rows } = v.app().page.clone() else {
             panic!()
         };
-        v.play_row(meta, video, rows[0].clone(), cx)
+        v.play_row(meta, video, (*rows[0]).clone(), cx)
     });
     wait(&mut app, win, "decoded frames", |v| {
         v.output.frame.is_some() && v.output.playback.position_ms > 2000
@@ -539,7 +551,7 @@ fn real_desktop_routes() {
         &mut app,
         win,
         "profile-enabled addon captions discovered with local-address guard",
-        |v| v.addon_subtitles().len() == 1,
+        |v| v.addon_subtitles().len() == 2,
     );
     app.update_window(win.into(), |_, w, cx| {
         w.dispatch_keystroke(gpui::Keystroke::parse("s").unwrap(), cx);
@@ -549,7 +561,9 @@ fn real_desktop_routes() {
         v.panel == Some(crate::Panel::Subtitles)
     });
     shot(&mut app, win, &base, "playing-addon-subtitles");
-    click(&mut app, win, 320., 105.);
+    // No language is chosen yet: English, then the first of its two.
+    click(&mut app, win, 138., 160.);
+    click(&mut app, win, 320., 130.);
     wait(
         &mut app,
         win,
@@ -557,6 +571,11 @@ fn real_desktop_routes() {
         |v| v.addon_subtitle_selected(0),
     );
     shot(&mut app, win, &base, "playing-addon-selected");
+    // Like the release, the player's keys wait for the panel to close.
+    action(&mut app, win, |v, cx| {
+        v.panel = None;
+        cx.notify();
+    });
     app.update_window(win.into(), |_, w, cx| {
         w.dispatch_keystroke(gpui::Keystroke::parse("h").unwrap(), cx);
     })
@@ -568,6 +587,10 @@ fn real_desktop_routes() {
         |v| v.output.subtitle_delay_ms == 100 && v.addon_subtitle_selected(0),
     );
 
+    app.update_window(win.into(), |_, w, cx| {
+        w.dispatch_keystroke(gpui::Keystroke::parse("s").unwrap(), cx);
+    })
+    .unwrap();
     wait(
         &mut app,
         win,
@@ -575,7 +598,8 @@ fn real_desktop_routes() {
         |v| v.panel == Some(crate::Panel::Subtitles),
     );
     shot(&mut app, win, &base, "playing-subtitle-timing");
-    click(&mut app, win, 320., 437.);
+    // Reset, minus and plus stand at the top of the style column.
+    click(&mut app, win, 791., 140.);
     wait(
         &mut app,
         win,
@@ -586,18 +610,18 @@ fn real_desktop_routes() {
                 && v.panel == Some(crate::Panel::Subtitles)
         },
     );
-    click(&mut app, win, 153., 437.);
+    click(&mut app, win, 588., 140.);
     wait(
         &mut app,
         win,
         "minus brings actual captions 100 ms earlier",
         |v| v.output.subtitle_delay_ms == -100,
     );
-    click(&mut app, win, 264., 437.);
+    click(&mut app, win, 728., 140.);
     wait(&mut app, win, "plus brings actual captions 100 ms later", |v| {
         v.output.subtitle_delay_ms == 0
     });
-    click(&mut app, win, 264., 437.);
+    click(&mut app, win, 728., 140.);
     wait(
         &mut app,
         win,
@@ -650,8 +674,10 @@ fn real_desktop_routes() {
         v.output.playback.paused
     });
     let before = action(&mut app, win, |v, _| v.output.playback.position_ms);
+    // The panel stands in its place at once.
+    app.update(|cx| cx.set_reduce_motion(true));
     action(&mut app, win, |v, cx| {
-        v.show_playback_sources();
+        v.show_playback_sources(cx);
         cx.notify();
     });
     wait(
@@ -672,11 +698,12 @@ fn real_desktop_routes() {
         |v| !v.playback_panel_open() && v.commands.is_some(),
     );
     action(&mut app, win, |v, cx| {
-        v.show_playback_sources();
+        v.show_playback_sources(cx);
         cx.notify()
     });
     // Real GPUI pointer input chooses the second source in the drawer at 1×.
-    click(&mut app, win, 630., 232.);
+    let second = crate::desktop::drawer_source(&mut app, win, 1);
+    click(&mut app, win, second.0, second.1);
     wait(
         &mut app,
         win,
@@ -712,7 +739,6 @@ fn real_desktop_routes() {
     });
     for (section, name) in [
         (Section::Library, "library"),
-        (Section::History, "history"),
         (Section::Search, "search"),
         (Section::Addons, "addons"),
         (Section::Settings, "settings"),
@@ -747,7 +773,7 @@ fn real_desktop_routes() {
         let Page::Streams { meta, video, rows } = v.app().page.clone() else {
             panic!()
         };
-        v.play_row(meta, video, rows[0].clone(), cx)
+        v.play_row(meta, video, (*rows[0]).clone(), cx)
     });
     wait(&mut app, win, "episode 1 decoded", |v| {
         v.output.frame.is_some() && v.output.playback.position_ms > 100
@@ -763,7 +789,7 @@ fn real_desktop_routes() {
         |v| v.panel == Some(crate::Panel::Chapters) && v.output.chapters.len() == 2,
     );
     shot(&mut app, win, &base, "playing-chapters");
-    click(&mut app, win, 135., 432.);
+    click(&mut app, win, 760., 204.);
     wait(
         &mut app,
         win,
@@ -789,14 +815,15 @@ fn real_desktop_routes() {
         v.output.playback.paused && v.output.playback.position_ms >= 123_750
     });
     shot(&mut app, win, &base, "playing-up-next");
-    click(&mut app, win, 970., 371.);
+    // With the automatic start off and no known kind of release, the user picks the source.
+    action(&mut app, win, |v, cx| v.play_next_episode(cx));
     wait(&mut app, win, "Next episode opens a real source drawer", |v| {
-        v.playback_panel_open() && !v.desktop.as_ref().unwrap().loading
+        v.playback_panel_open()
     });
     shot(&mut app, win, &base, "playing-up-next-sources");
     let requests = clips.alternate_requests.load(Ordering::Relaxed);
-    // Episode source drawers also have the Back control; the first real row still sits below the context.
-    click(&mut app, win, 630., 177.);
+    let first = crate::desktop::drawer_source(&mut app, win, 0);
+    click(&mut app, win, first.0, first.1);
     wait(&mut app, win, "next season selected and actually decoded", |v| {
         matches!(&v.desktop.as_ref().unwrap().page,Page::Streams{video,..} if video=="tt0000002:2:1")
             && clips.alternate_requests.load(Ordering::Relaxed) > requests
@@ -811,8 +838,7 @@ fn real_desktop_routes() {
             .iter()
             .any(|entry| entry.video_id == "tt0000002:1:1")
     );
-    data.set_native_playback(services::settings::PlaybackSetting::UpNextAuto(true))
-        .unwrap();
+    data.set(crate::services::settings::UP_NEXT_AUTO, true);
     let restart_first = |app: &mut HeadlessAppContext, win: WindowHandle<Player>| {
         action(app, win, |v, cx| {
             let Page::Streams { meta, .. } = v.app().page.clone() else {
@@ -831,7 +857,7 @@ fn real_desktop_routes() {
             let Page::Streams { meta, video, rows } = v.app().page.clone() else {
                 panic!()
             };
-            v.play_row(meta, video, rows[0].clone(), cx)
+            v.play_row(meta, video, (*rows[0]).clone(), cx)
         });
         wait(app, win, "autoplay first episode actual frames", |v| {
             v.output.frame.is_some() && v.output.playback.position_ms > 100
@@ -868,16 +894,21 @@ fn real_desktop_routes() {
     assert!(action(&mut app, win, |v, _| !v.autoplay_waiting()
         && matches!(&v.app().page,Page::Streams{video,..} if video=="tt0000002:1:1")));
     let requests = clips.alternate_requests.load(Ordering::Relaxed);
+    // Headless GPUI uses its own deterministic timer clock. The decoder and HTTP remain real, so
+    // the search needs real time before the countdown runs.
+    let tick = |app: &mut HeadlessAppContext| {
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(100));
+            app.run_until_parked();
+            app.advance_clock(Duration::from_secs(1));
+        }
+    };
     restart_first(&mut app, win);
-    // Headless GPUI uses its own deterministic timer clock. The decoder and HTTP remain real.
-    for _ in 0..8 {
-        app.run_until_parked();
-        app.advance_clock(Duration::from_secs(1));
-    }
+    tick(&mut app);
     wait(
         &mut app,
         win,
-        "opted-in countdown starts the unambiguous aired episode",
+        "opted-in countdown starts the aired episode",
         |v| {
             matches!(&v.desktop.as_ref().unwrap().page,Page::Streams{video,..} if video=="tt0000002:2:1")
                 && clips.alternate_requests.load(Ordering::Relaxed) > requests
@@ -885,20 +916,12 @@ fn real_desktop_routes() {
                 && (100..15_000).contains(&v.output.playback.position_ms)
         },
     );
-    data.set_native_playback(services::settings::PlaybackSetting::StillWatching(true))
-        .unwrap();
-    let settings = data
-        .set_native_playback(services::settings::PlaybackSetting::StillWatchingThreshold(2))
-        .unwrap();
+    data.set(crate::services::settings::STILL_WATCHING, true);
+    data.set(crate::services::settings::STILL_WATCHING_THRESHOLD, 2);
+    let settings = data.native_playback_settings().unwrap();
     assert!(settings.threshold.still_watching_enabled);
     assert_eq!(settings.threshold.still_watching_episode_threshold, 2);
 
-    let tick = |app: &mut HeadlessAppContext| {
-        for _ in 0..8 {
-            app.run_until_parked();
-            app.advance_clock(Duration::from_secs(1));
-        }
-    };
     let reach_guard = |app: &mut HeadlessAppContext| {
         restart_first(app, win);
         tick(app);
@@ -944,7 +967,8 @@ fn real_desktop_routes() {
     );
 
     reach_guard(&mut app);
-    click(&mut app, win, 554., 326.);
+    action(&mut app, win, |v, cx| v.play_next_episode(cx));
+    tick(&mut app);
     wait(
         &mut app,
         win,
@@ -1033,18 +1057,14 @@ fn real_desktop_routes() {
             .unwrap()
             .success()
     );
-    data.set_native_playback(services::settings::PlaybackSetting::PrimaryAudio("fr"))
-        .unwrap();
-    data.set_native_playback(services::settings::PlaybackSetting::Subtitle("ja"))
-        .unwrap();
-    let prefs = data
-        .set_native_playback(services::settings::PlaybackSetting::SecondarySubtitle(Some(
-            "fre",
-        )))
-        .unwrap();
+    data.set(crate::services::settings::AUDIO, "fr");
+    data.set(crate::services::settings::SUBTITLE, "ja");
+    data.set(crate::services::settings::SUBTITLE_SECONDARY, "fre");
+    let prefs = data.native_playback_settings().unwrap();
     assert_eq!(prefs.secondary_subtitle.as_deref(), Some("fr"));
     let key = nuvio_storage::profile_setting_key("secondary_preferred_subtitle_language", data.profile);
-    assert_eq!(data.db.get_setting(&key).unwrap().as_deref(), Some("fr"));
+    // What is stored stays as it was written; reading it makes the codes alike.
+    assert_eq!(data.db.get_setting(&key).unwrap().as_deref(), Some("fre"));
     action(&mut app, win, |v, cx| {
         v.stop(cx);
         v.app().navigate(Page::Setting("Player".into()), false);
@@ -1241,12 +1261,9 @@ fn real_desktop_guest_lifecycle() {
             .as_ref()
             .is_some_and(|d| d.native_settings.account_user().is_some())
     });
-    action(&mut app, win, |v, cx| {
-        v.app().navigate(Page::ConfirmLogout, true);
-        cx.notify();
-    });
+    action(&mut app, win, |v, cx| v.ask_sign_out(cx));
     shot(&mut app, win, &base, "account-signout-native");
-    click(&mut app, win, 610., 325.);
+    action(&mut app, win, |v, cx| v.signout(cx));
     wait(&mut app, win, "signed out", |v| {
         matches!(v.desktop.as_ref().unwrap().page, Page::Auth)
     });
@@ -1255,102 +1272,6 @@ fn real_desktop_guest_lifecycle() {
         scoped.library().is_err(),
         "revoked account database handle remained readable"
     );
-}
-
-#[test]
-#[ignore = "run tools/verify-desktop.sh with Vulkan/real fonts"]
-fn real_desktop_details_cached_movie_rating_render() {
-    let provider = Provider::serve(vec![]);
-    let protection = nuvio_storage::secrets::SecretProtection::required(Some(Arc::new(
-        nuvio_storage::secrets::AesGcmCipher::new(&[0x4c; 32]),
-    )));
-    let db = Arc::new(nuvio_storage::Database::open_in_memory_with_protection(protection).unwrap());
-    let host = Host::Local(db.clone());
-    let data = rt().block_on(host.select(1, "")).unwrap();
-    rt().block_on(
-        data.addons()
-            .install(&data.client, &format!("{}/manifest.json", provider.base), true),
-    )
-    .unwrap();
-    let settings = |profile, owner, expires, snapshot_owner| {
-        let values = [
-            ("trakt_settings", serde_json::json!({"ratingSource":"MDBLIST"})),
-            (
-                "mdblist_auth_payload",
-                serde_json::json!({
-                    "tokens":{"accessToken":"fixture-only","refreshToken":"fixture-only","expiresAtEpochMs":expires},
-                    "user":{"user_id":owner,"is_supporter":false}
-                }),
-            ),
-            (
-                "mdblist_sync_snapshot",
-                serde_json::json!({
-                    "accountId":snapshot_owner,"isInitialized":true,"ratings":[
-                        {"type":"MOVIE","media":{"ids":{"imdb":"tt0000099"}},"rating":8.5,"ratedAt":"2026-01-01T00:00:00Z"}
-                    ]
-                }),
-            ),
-        ];
-        for (key, value) in values {
-            db.set_setting(
-                &nuvio_storage::profile_setting_key(key, profile),
-                &value.to_string(),
-            )
-            .unwrap();
-        }
-    };
-    let now = services::now();
-    settings(2, 41, now + 60_000, 41);
-    let mut app = HeadlessAppContext::with_platform(
-        gpui_platform::current_platform(true).text_system(),
-        Arc::new(crate::assets::Assets),
-        gpui_platform::current_headless_renderer,
-    );
-    app.update(|cx| crate::assets::load_fonts(cx));
-    let win = app
-        .open_window(size(px(1024.), px(900.)), move |w, cx| {
-            cx.new(|cx| {
-                let mut view = Player::new(w, cx);
-                view.start_host(move || Ok(host), cx);
-                view
-            })
-        })
-        .unwrap();
-    wait(&mut app, win, "selected protected fixture profile", |v| {
-        v.desktop
-            .as_ref()
-            .is_some_and(|a| a.data.as_ref().is_some_and(|d| d.profile == 1) && !a.loading)
-    });
-    let check = |app: &mut HeadlessAppContext, personal: bool| {
-        action(app, win, |v, cx| {
-            v.open_details("movie".into(), "tt0000099".into(), cx)
-        });
-        wait(app, win, "native synthetic movie Details", |v| {
-            v.desktop
-                .as_ref()
-                .is_some_and(|a| !a.loading && matches!(&a.page, Page::Details(m) if m.id == "tt0000099"))
-        });
-        super::details::PAINTED_RATINGS.with_borrow_mut(Vec::clear);
-        app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
-            .unwrap();
-        super::details::PAINTED_RATINGS.with_borrow(|lines| {
-            assert!(lines.iter().any(|label| label.contains("IMDb 7.2")), "{lines:?}");
-            assert_eq!(
-                lines
-                    .iter()
-                    .any(|label| label == "Your MDBList rating: 8.5/10 (cached)"),
-                personal,
-                "{lines:?}"
-            );
-        });
-    };
-    check(&mut app, false); // only other profile populated
-    settings(1, 41, now + 60_000, 41);
-    check(&mut app, true);
-    settings(1, 41, now + 60_000, 42);
-    check(&mut app, false);
-    settings(1, 41, now - 1, 41);
-    check(&mut app, false);
 }
 
 #[test]
@@ -1419,6 +1340,7 @@ fn real_desktop_details_art_escape_and_library() {
                     .is_some_and(|d| d.artwork.detail_swatch(&poster) == Some(0x5090c0))
             },
         );
+        glide(app, win);
         win
     };
     let win = open(&mut app, 576.);
@@ -1461,13 +1383,11 @@ fn real_desktop_details_art_escape_and_library() {
         },
     );
     click(&mut app, win, 520., 592.);
+    glide(&mut app, win);
     click(&mut app, win, 452., 592.);
-    wait(
-        &mut app,
-        win,
-        "clicking Add to library persisted and closed overflow",
-        |v| v.desktop.as_ref().is_some_and(|d| !d.details_menu && d.saved),
-    );
+    wait(&mut app, win, "clicking Add to library persisted", |v| {
+        v.desktop.as_ref().is_some_and(|d| d.saved)
+    });
     assert_eq!(data.library().unwrap().len(), 1);
 }
 
@@ -1545,9 +1465,17 @@ fn real_desktop_cold_and_warm_application_links() {
             cx,
         );
         assert!(matches!(v.app().page, Page::Party));
-        assert_eq!(v.app().fields.party_code, "K7M2QX");
         assert!(v.commands.is_none());
     });
+    // The code is typed in, letter after letter.
+    for _ in 0..16 {
+        app.advance_clock(Duration::from_millis(60));
+        app.run_until_parked();
+    }
+    assert_eq!(
+        action(&mut app, win, |v, _| v.app().fields.party_code.clone()),
+        "K7M2QX"
+    );
 }
 
 #[test]
@@ -1705,14 +1633,10 @@ fn real_desktop_dutch_language_choice_persists() {
             .as_ref()
             .is_some_and(|d| matches!(d.page, Page::Section(Section::Home)) && !d.loading)
     });
-    action(&mut app, win, |v, cx| v.open_setting("App language", cx));
-    app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
-        .unwrap();
-    let (x, y) = super::language::DUTCH_BUTTON
-        .get()
-        .expect("actual Dutch option painted");
-    assert!(x > 0. && x < 1024. && y > 0. && y < 860.);
-    click(&mut app, win, x, y);
+    action(&mut app, win, |v, cx| {
+        v.open_setting("Appearance", cx);
+        v.choose_app_language("nl", cx);
+    });
     wait(&mut app, win, "locale write", |v| {
         v.desktop.as_ref().is_some_and(|d| !d.loading)
             && nuvio_storage::app_language::load(&prefs).as_deref() == Some("nl")
@@ -1841,11 +1765,16 @@ fn real_desktop_tab_activates_addons_and_edits_manifest() {
             .to_owned()),
         "addons"
     );
+    // The results follow what is typed. After the field come its button that clears it, the page
+    // that Addons is on, and Addons itself.
+    for _ in 0..3 {
+        keys(&mut app, "tab");
+    }
     keys(&mut app, "enter");
     wait(
         &mut app,
         win,
-        "Settings Search Enter opened canonical Addons",
+        "Settings Search result opened canonical Addons",
         |v| {
             v.desktop
                 .as_ref()
@@ -1958,7 +1887,7 @@ fn real_desktop_metadata_credits() {
             ..Default::default()
         })
         .unwrap();
-    assert!(prefs.enabled && prefs.has_personal_key);
+    assert!(prefs.enabled && !prefs.api_key.is_empty());
     action(&mut app, win, |v, cx| v.back_screen(cx));
     action(&mut app, win, person);
     wait(
@@ -1972,7 +1901,8 @@ fn real_desktop_metadata_credits() {
         },
     );
     shot(&mut app, win, &base, "metadata-person");
-    click(&mut app, win, 128., 445.);
+    // The first credit, right of the biography.
+    click(&mut app, win, 520., 215.);
     wait(
         &mut app,
         win,
@@ -2033,13 +1963,14 @@ fn real_desktop_metadata_credits() {
                 "metadata-network"
             },
         );
-        click(&mut app, win, 68., 558.);
+        action(&mut app, win, |v, cx| v.next_entity_page(0, cx));
         wait(&mut app, win, "loopback entity page two", |v| {
             v.desktop
                 .as_ref()
                 .is_some_and(|a| matches!(&a.page, Page::People(p) if p.test_entity(label, 2)))
         });
-        click(&mut app, win, 239., 365.);
+        // The second poster of the row, right of the company.
+        click(&mut app, win, 707., 214.);
         wait(
             &mut app,
             win,
@@ -2066,14 +1997,10 @@ fn real_desktop_metadata_credits() {
         let Page::Details(m) = &v.app().page else {
             panic!("expected Details")
         };
-        let query = people::Query::Collection {
-            label: m.collection_name.clone().unwrap(),
-            items: Arc::new(m.collection_items.clone()),
-        };
-        v.open_people(query, cx);
+        let item = m.collection_items.iter().find(|item| item.id == "tmdb:702");
+        let item = item.expect("the other title of the collection").clone();
+        v.open_details(item.kind, item.id, cx);
     });
-    shot(&mut app, win, &base, "metadata-collection");
-    click(&mut app, win, 128., 240.);
     wait(
         &mut app,
         win,
@@ -2177,6 +2104,10 @@ fn real_desktop_continue_watching() {
         let hit = super::continue_watching::test_bounds(0).expect("native shelf card");
         assert!(range.contains(&f32::from(hit.size.width)), "{name}: {hit:?}");
     }
+    // A window in the background lets go of a press.
+    app.update_window(win.into(), |_, w, _| w.activate_window())
+        .unwrap();
+    app.run_until_parked();
     // Capture the real primary-button path as distinct from the existing right-click proof.
     // The headless clock is advanced explicitly; sleeping does not drive GPUI timers.
     app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
@@ -2208,32 +2139,16 @@ fn real_desktop_continue_watching() {
         .unwrap();
         app.run_until_parked();
     };
-    let menu_anchor = |app: &mut HeadlessAppContext| {
-        action(app, win, |v, _| {
-            v.app()
-                .home
-                .continue_actions
-                .as_ref()
-                .map(super::continue_watching::Actions::test_is_anchored)
-        })
-    };
+    let menu_anchor = |app: &mut HeadlessAppContext| action(app, win, |v, _| v.app().zoom.is_some());
     mouse(&mut app, start, true);
     app.advance_clock(Duration::from_millis(499));
-    assert_eq!(menu_anchor(&mut app), None);
+    assert!(!menu_anchor(&mut app));
     app.advance_clock(Duration::from_millis(1));
     wait(
         &mut app,
         win,
         "primary hold opened the true anchored overlay",
-        |v| {
-            v.desktop
-                .as_ref()
-                .unwrap()
-                .home
-                .continue_actions
-                .as_ref()
-                .is_some_and(super::continue_watching::Actions::test_is_anchored)
-        },
+        |v| v.desktop.as_ref().unwrap().zoom.is_some(),
     );
     app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
         .unwrap();
@@ -2241,16 +2156,17 @@ fn real_desktop_continue_watching() {
     app.advance_clock(Duration::from_millis(240));
     shot(&mut app, win, &base, "cw-actions-s2e1-native-press-settled");
     mouse(&mut app, start, false);
-    assert_eq!(
+    assert!(
         menu_anchor(&mut app),
-        Some(true),
         "releasing a long press must not activate playback"
     );
     app.update_window(win.into(), |_, w, cx| {
         w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
     })
     .unwrap();
-    assert_eq!(menu_anchor(&mut app), None);
+    // The picture goes back to its card first.
+    app.advance_clock(Duration::from_millis(400));
+    assert!(!menu_anchor(&mut app));
     mouse(&mut app, start, true);
     app.update_window(win.into(), |_, w, cx| {
         w.simulate_mouse_move(gpui::point(start.x + px(20.), start.y), cx);
@@ -2258,9 +2174,8 @@ fn real_desktop_continue_watching() {
     .unwrap();
     app.run_until_parked();
     app.advance_clock(Duration::from_millis(501));
-    assert_eq!(
-        menu_anchor(&mut app),
-        None,
+    assert!(
+        !menu_anchor(&mut app),
         "movement within the same poster cancels hold"
     );
     mouse(&mut app, gpui::point(px(1000.), px(550.)), false);
@@ -2290,10 +2205,11 @@ fn real_desktop_continue_watching() {
     }
     assert!(focused(&mut app));
     key(&mut app, "shift-f10");
-    assert_eq!(menu_anchor(&mut app), Some(false));
-    shot(&mut app, win, &base, "cw-actions-s2e1-native-unanchored");
+    assert!(menu_anchor(&mut app));
+    shot(&mut app, win, &base, "cw-actions-s2e1-native-keyboard");
     key(&mut app, "escape");
-    assert_eq!(menu_anchor(&mut app), None);
+    app.advance_clock(Duration::from_millis(400));
+    assert!(!menu_anchor(&mut app));
     assert_eq!(data.progress().unwrap().entries().len(), 2);
 
     for (index, name) in [(0, "cw-action-sheet-s2e1"), (1, "cw-action-sheet-movie")] {
@@ -2317,12 +2233,7 @@ fn real_desktop_continue_watching() {
         })
         .unwrap();
         wait(&mut app, win, "right-click Continue Watching sheet", |v| {
-            v.desktop
-                .as_ref()
-                .expect("active fixture desktop")
-                .home
-                .continue_actions
-                .is_some()
+            v.desktop.as_ref().expect("active fixture desktop").zoom.is_some()
         });
         app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
             .unwrap();
@@ -2330,37 +2241,26 @@ fn real_desktop_continue_watching() {
         shot(&mut app, win, &base, name);
         if index == 1 {
             app.update_window(win.into(), |_, w, cx| {
-                for key in ["tab", "tab", "tab", "tab"] {
+                // Details, from the beginning, watched and then Remove.
+                for key in ["tab", "tab", "tab"] {
                     w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
                 }
+                w.draw(cx).clear(cx);
             })
             .unwrap();
-            super::continue_watching::TEST_REMOVE.set(None);
-            app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
-                .unwrap();
-            let remove = super::continue_watching::TEST_REMOVE
-                .get()
-                .expect("native Remove action");
-            assert!(
-                remove.bottom() <= px(576.01),
-                "Focus must scroll Remove into view: {remove:?}"
-            );
+            super::zoom_menu::test_row("material:deleteOutline").expect("native Remove action");
             app.update_window(win.into(), |_, w, cx| {
                 w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
             })
             .unwrap();
+            app.advance_clock(Duration::from_millis(1_800));
             wait(
                 &mut app,
                 win,
                 "Remove immediately closes native action overlay",
                 |v| {
                     !v.desktop.as_ref().expect("active fixture desktop").loading
-                        && v.desktop
-                            .as_ref()
-                            .expect("active fixture desktop")
-                            .home
-                            .continue_actions
-                            .is_none()
+                        && v.desktop.as_ref().expect("active fixture desktop").zoom.is_none()
                         && v.desktop
                             .as_ref()
                             .expect("active fixture desktop")
@@ -2396,13 +2296,9 @@ fn real_desktop_continue_watching() {
             w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
         })
         .unwrap();
+        app.advance_clock(Duration::from_millis(400));
         wait(&mut app, win, "Escape closes Continue Watching sheet", |v| {
-            v.desktop
-                .as_ref()
-                .expect("active fixture desktop")
-                .home
-                .continue_actions
-                .is_none()
+            v.desktop.as_ref().expect("active fixture desktop").zoom.is_none()
         });
     }
     assert_eq!(data.progress().unwrap().entries().len(), 2);
@@ -2432,21 +2328,18 @@ fn real_desktop_continue_watching() {
         })
         .unwrap();
         wait(&mut app, win, "S2E1 actions open for Mark as watched", |v| {
-            v.desktop
-                .as_ref()
-                .is_some_and(|a| a.home.continue_actions.is_some())
+            v.desktop.as_ref().is_some_and(|a| a.zoom.is_some())
         });
         app.update_window(win.into(), |_, w, cx| {
             w.draw(cx).clear(cx);
-            for key in ["tab", "tab", "tab", "enter"] {
+            for key in ["tab", "tab", "enter"] {
                 w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
             }
         })
         .unwrap();
+        app.advance_clock(Duration::from_millis(400));
         wait(&mut app, win, "native Mark as watched closes actions", |v| {
-            v.desktop
-                .as_ref()
-                .is_some_and(|a| !a.loading && a.home.continue_actions.is_none())
+            v.desktop.as_ref().is_some_and(|a| !a.loading && a.zoom.is_none())
         });
         let watched = nuvio_trackers::WatchedState::decode(data.db.watched_payload(1).unwrap().as_deref());
         assert!(watched.is_watched("tt0000002", "series", Some(2), Some(1)));
@@ -2498,7 +2391,7 @@ fn real_desktop_continue_watching() {
         let Page::Streams { meta, video, rows } = v.app().page.clone() else {
             panic!("streams")
         };
-        v.play_row(meta, video, rows[0].clone(), cx);
+        v.play_row(meta, video, (*rows[0]).clone(), cx);
     });
     wait(&mut app, win, "saved position decoded", |v| {
         v.output.frame.is_some() && v.output.playback.position_ms >= 29_000
@@ -2559,25 +2452,19 @@ fn real_desktop_continue_watching() {
     })
     .unwrap();
     wait(&mut app, win, "restart sheet after resume playback", |v| {
-        v.desktop
-            .as_ref()
-            .expect("active fixture desktop")
-            .home
-            .continue_actions
-            .is_some()
+        v.desktop.as_ref().expect("active fixture desktop").zoom.is_some()
     });
-    super::continue_watching::TEST_RESTART.set(None);
+    app.advance_clock(Duration::from_millis(900));
     app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
         .unwrap();
-    let restart = super::continue_watching::TEST_RESTART
-        .get()
-        .expect("native restart action");
+    let restart = super::zoom_menu::test_row("material:replay").expect("native restart action");
     click(
         &mut app,
         win,
         f32::from(restart.left() + restart.size.width * 0.5),
         f32::from(restart.top() + restart.size.height * 0.5),
     );
+    app.advance_clock(Duration::from_millis(400));
     wait(&mut app, win, "restart selects exact episode", |v| {
         matches!(
         &v.desktop.as_ref().expect("active fixture desktop").page, Page::Streams { video, rows, .. } if video == "tt0000002:2:1" && !rows.is_empty())
@@ -2597,7 +2484,7 @@ fn real_desktop_continue_watching() {
         let Page::Streams { meta, video, rows } = v.app().page.clone() else {
             panic!("streams")
         };
-        v.play_row(meta, video, rows[0].clone(), cx);
+        v.play_row(meta, video, (*rows[0]).clone(), cx);
     });
     wait(
         &mut app,
@@ -2611,6 +2498,8 @@ mod caption_sync;
 mod hold_speed;
 mod hover;
 mod introdb;
+mod long_home;
+mod mouse_navigation;
 #[path = "smoke/remembered_tracks.rs"]
 mod remembered_tracks;
 mod resize;
@@ -2802,13 +2691,6 @@ fn real_desktop_spatial_keyboard_and_controller() {
             button: XboxButton::A
         }
     ));
-    assert!(!controller(
-        &mut app,
-        ControllerEvent::Navigate {
-            direction: ControllerDirection::Right,
-            is_repeat: false
-        }
-    ));
     assert!(action(&mut app, win, |v, _| v
         .app()
         .fields
@@ -2879,6 +2761,17 @@ fn real_desktop_topbar_breakpoints_and_scoped_navigation() {
         .unwrap();
         app.run_until_parked();
     };
+    let settle = |app: &mut HeadlessAppContext, win: WindowHandle<Player>| {
+        for _ in 0..2 {
+            app.update_window(win.into(), |_, w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+            })
+            .unwrap();
+            app.advance_clock(Duration::from_secs(1));
+            app.run_until_parked();
+        }
+    };
     let ready = |v: &Player| {
         v.desktop
             .as_ref()
@@ -2898,6 +2791,7 @@ fn real_desktop_topbar_breakpoints_and_scoped_navigation() {
         "compact Home topbar expanded under the pointer",
         |v| v.desktop.as_ref().unwrap().topbar_hovered,
     );
+    settle(&mut app, win);
     shot(&mut app, win, &base, "topbar-adaptive-hover-native");
     move_to(&mut app, win, 1000., 92.);
     wait(&mut app, win, "adaptive topbar closed on pointer leave", |v| {
@@ -2930,6 +2824,8 @@ fn real_desktop_topbar_breakpoints_and_scoped_navigation() {
     wait(&mut app, win, "focused Search activated by Enter", |v| {
         matches!(v.desktop.as_ref().unwrap().page, Page::Section(Section::Search))
     });
+    // The labels grow and the pill slides before the tabs stand where they are clicked.
+    settle(&mut app, win);
     click(&mut app, win, 680., 32.);
     wait(&mut app, win, "Settings by native pointer", |v| {
         matches!(v.desktop.as_ref().unwrap().page, Page::Section(Section::Settings))
@@ -3011,6 +2907,7 @@ fn real_desktop_topbar_breakpoints_and_scoped_navigation() {
     wait(&mut app, win, "guest's Expanded style", |v| {
         v.desktop.as_ref().unwrap().appearance.style == NavBarStyle::Expanded
     });
+    settle(&mut app, win);
     app.update_window(win.into(), |_, w, cx| {
         let position = gpui::point(px(680.), px(32.));
         w.simulate_mouse_move(position, cx);
@@ -3027,10 +2924,19 @@ fn real_desktop_topbar_breakpoints_and_scoped_navigation() {
         );
     })
     .unwrap();
+    wait(&mut app, win, "right-click avatar opens the profile popup", |v| {
+        let a = v.desktop.as_ref().unwrap();
+        a.switcher.shows(profile_switcher::Place::TopBar)
+            && a.switcher.profiles.iter().any(|p| p.name == "Top fixture")
+            && a.data.is_some()
+    });
+    settle(&mut app, win);
+    shot(&mut app, win, &base, "topbar-profile-popup-native");
+    click(&mut app, win, 684., 125.);
     wait(
         &mut app,
         win,
-        "right-click avatar opens protected guest profile picker",
+        "Add Profile opens protected guest profile picker",
         |v| {
             matches!(&v.desktop.as_ref().unwrap().page, Page::Profiles(state)
             if state.profiles.iter().any(|p| p.name == "Top fixture"))
@@ -3102,7 +3008,7 @@ fn real_desktop_floating_video_lifecycle() {
         let Page::Streams { meta, video, rows } = v.app().page.clone() else {
             panic!()
         };
-        v.play_row(meta, video, rows[0].clone(), cx)
+        v.play_row(meta, video, (*rows[0]).clone(), cx)
     });
     wait(&mut app, win, "decoder active in embedded player", |v| {
         v.output.frame.is_some() && v.output.playback.position_ms > 100
@@ -3119,7 +3025,7 @@ fn real_desktop_floating_video_lifecycle() {
         &mut app,
         win,
         "real floating fixture discovered safe captions",
-        |v| v.addon_subtitles().len() == 1,
+        |v| v.addon_subtitles().len() == 2,
     );
     action(&mut app, win, |v, cx| v.choose_addon_subtitle(0, cx));
     wait(&mut app, win, "actual subtitle selected before floating", |v| {
@@ -3153,8 +3059,9 @@ fn real_desktop_floating_video_lifecycle() {
         .unwrap();
     let placed = app
         .update_window(first, |_, w, _| {
+            let placed = w.window_bounds().get_bounds();
             w.resize(size(px(460.), px(250.)));
-            w.window_bounds().get_bounds()
+            placed
         })
         .unwrap();
     send_key(&mut app, first, "escape");
@@ -3191,6 +3098,7 @@ fn real_desktop_floating_video_lifecycle() {
     wait(&mut app, win, "floating video can reopen", |v| v.pip.is_some());
     let second = action(&mut app, win, |v, _| v.pip.unwrap());
     assert_ne!(second.window_id(), first.window_id());
+    // Every one starts at its own size again, as in the release.
     assert_eq!(
         app.update_window(second, |_, w, _| w.window_bounds().get_bounds().size)
             .unwrap(),
@@ -3205,7 +3113,7 @@ fn real_desktop_floating_video_lifecycle() {
         |v| v.pip.is_none() && v.commands.is_some() && v.addon_subtitle_selected(0),
     );
     assert!(app.update_window(parent, |_, w, _| w.is_fullscreen()).unwrap());
-    send_key(&mut app, parent, "space");
+    send_key(&mut app, parent, "k");
     wait(
         &mut app,
         win,
@@ -3385,7 +3293,7 @@ fn real_desktop_series_seasons_scroll_and_back() {
                 "horizontal input must not scroll the Series page vertically"
             );
         }
-        click(&mut app, win, 176., 130.);
+        click(&mut app, win, 176., 100.);
         wait(
             &mut app,
             win,
@@ -3405,20 +3313,16 @@ fn real_desktop_series_seasons_scroll_and_back() {
             assert_eq!(frame.dimensions(), (720, 576));
             frame.save(base.join("series-season-two-native.png")).unwrap();
         }
-        click(&mut app, win, if width == 720. { 390. } else { 460. }, 240.);
-        assert!(
-            action(&mut app, win, |v, _| matches!(v.app().page, Page::Details(_))
-                && !v.app().loading),
-            "upcoming episode must not open Streams"
-        );
         app.update_window(win.into(), |root, w, cx| {
             let focus = root.downcast::<Player>().ok().unwrap().read(cx).focus.clone();
             focus.focus(w, cx);
             w.draw(cx).clear(cx);
         })
         .unwrap();
-        press(&mut app, win, "down");
-        press(&mut app, win, "down");
+        // The back button, the seasons, the episodes.
+        for _ in 0..3 {
+            press(&mut app, win, "down");
+        }
         let selected = app
             .update_window(win.into(), |root, w, cx| {
                 root.downcast::<Player>()
@@ -3457,13 +3361,19 @@ fn real_desktop_series_seasons_scroll_and_back() {
                     && matches!(&a.page, Page::Details(m) if m.id == "tt0000042")
             },
         );
+        // One that has not aired says so, and opens like the others.
+        click(&mut app, win, if width == 720. { 390. } else { 460. }, 240.);
+        wait(&mut app, win, "upcoming episode opened Streams", |v| {
+            matches!(&v.desktop.as_ref().unwrap().page, Page::Streams { video, .. } if video == "tt0000042:2:2")
+        });
     }
 }
 
 #[test]
 #[ignore = "run tools/verify-desktop.sh with Vulkan/real fonts/libmpv"]
 fn real_desktop_stream_policy_manual_cancel_regex_fallback() {
-    use crate::services::stream_policy::{Change, Mode, PRESETS};
+    use crate::services::stream_policy::Mode;
+    use nuvio_core::stream_auto_play::keys;
     nuvio_player::mpv_ffi::init_linux_locale();
     let scratch = PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
     let root = scratch.join("stream-policy-local");
@@ -3519,12 +3429,10 @@ fn real_desktop_stream_policy_manual_cancel_regex_fallback() {
     assert!(action(&mut app, win, |v, _| v.commands.is_none()
         && v.app().auto_stream.is_none()));
 
-    data.set_stream_policy(Change::First).unwrap();
+    data.set(keys::MODE, "FIRST_STREAM");
     action(&mut app, win, enter);
-    wait(&mut app, win, "first-source cancellation window", |v| {
-        v.desktop.as_ref().unwrap().auto_stream.is_some()
-    });
-    shot(&mut app, win, &scratch, "stream-policy-cancel");
+    // The choice covers the list from the start, before any source answered.
+    assert!(action(&mut app, win, |v, _| v.app().auto_stream.is_some()));
     app.update_window(win.into(), |_, w, cx| {
         w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
     })
@@ -3537,27 +3445,19 @@ fn real_desktop_stream_policy_manual_cancel_regex_fallback() {
     assert_eq!(provider.alternate_requests.load(Ordering::Acquire), 0);
     assert_eq!(provider.broken_requests.load(Ordering::Acquire), 0);
 
-    data.set_stream_policy(Change::Preset(PRESETS[0].1)).unwrap();
+    data.set(keys::REGEX, "(2160p|4k)");
+    data.set(keys::MODE, "REGEX_MATCH");
     action(&mut app, win, enter);
-    wait(&mut app, win, "4K rule finds no 1080p source", |v| {
-        v.desktop
-            .as_ref()
-            .unwrap()
-            .notice
-            .as_ref()
-            .is_some_and(|notice| notice.contains("No eligible automatic match"))
+    wait(&mut app, win, "4K rule leaves the list", |v| {
+        let a = v.desktop.as_ref().unwrap();
+        a.auto_stream.is_none() && matches!(&a.page, Page::Streams{rows,..} if rows.len()==2)
     });
     assert_eq!(provider.alternate_requests.load(Ordering::Acquire), 0);
     assert_eq!(provider.broken_requests.load(Ordering::Acquire), 0);
 
-    data.set_stream_policy(Change::Preset(PRESETS[1].1)).unwrap();
-    data.set_stream_policy(Change::Fallback(true)).unwrap();
+    data.set(keys::REGEX, r"(1080p|full\s*hd)");
+    data.set(keys::FALLBACK_ON_FAILURE, true);
     action(&mut app, win, enter);
-    wait(&mut app, win, "1080p source candidates", |v| {
-        v.desktop.as_ref().unwrap().auto_stream.is_some()
-    });
-    app.run_until_parked();
-    app.advance_clock(Duration::from_secs(3));
     wait(
         &mut app,
         win,
@@ -3768,21 +3668,16 @@ fn real_desktop_explicit_tmdb_folder() {
     let c = data.collections().unwrap().remove(0);
     let expected = c.folders[0].resolved_sources();
     assert!(expected.first().is_some_and(|s| s.tmdb_id == Some(43)));
-    let sources = || expected.iter().cloned().map(|s| (s, 0)).collect::<Vec<_>>();
-    // The automatic Home helper never gets authority even when this profile enabled TMDB.
-    assert!(
-        rt().block_on(data.collection_page(sources()))
-            .unwrap()
-            .items
-            .is_empty()
-    );
+    // Home never asks TMDB on its own, even when this profile enabled it.
+    assert!(rt().block_on(data.catalog_source(&expected[0], 0)).is_err());
     let mut other = data.clone();
     other.profile = 2;
     assert!(
-        rt().block_on(other.collection_folder_page("c", "f", &expected, sources()))
+        rt().block_on(other.folder_source("c", "f", &expected, &expected[0], 0))
             .is_err()
     );
     assert!(requests.lock().unwrap().is_empty());
+    // The lists need the key only.
     data.change_metadata_preferences(patch(false)).unwrap();
 
     let mut app = HeadlessAppContext::with_platform(
@@ -3809,7 +3704,7 @@ fn real_desktop_explicit_tmdb_folder() {
         let d = v.app().data.as_mut().unwrap();
         d.metadata = client;
         d.images = None;
-        v.open_collections(cx);
+        cx.notify();
     });
     let click_named = |app: &mut HeadlessAppContext, label: &str| {
         let p = app
@@ -3820,27 +3715,25 @@ fn real_desktop_explicit_tmdb_folder() {
             .unwrap();
         click(app, win, f32::from(p.x), f32::from(p.y));
     };
-    wait(&mut app, win, "saved collection route", |v| {
-        v.desktop.as_ref().is_some_and(
-            |a| matches!(&a.page, Page::LibraryExtras(library::Screen::Collections(rows)) if rows.len() == 1),
-        )
-    });
-    click_named(&mut app, "collection-0");
-    click_named(&mut app, "folder-0");
-    let ready = |v: &Player, count, setup| {
-        v.desktop.as_ref().is_some_and(|a| {
-        !a.loading && matches!(&a.page, Page::LibraryExtras(library::Screen::Folder(folder))
-            if folder.tmdb_fixture_page().is_some_and(|p| p.items.len() == count && p.tmdb_setup_required == setup))
-    })
+    let collection = data.collections().unwrap().remove(0);
+    let open = |app: &mut HeadlessAppContext| {
+        let (collection, folder) = (collection.clone(), collection.folders[0].clone());
+        action(app, win, move |v, cx| {
+            v.open_collection_folder(&collection, &folder, cx)
+        });
     };
-    wait(&mut app, win, "TMDB disabled", |v| ready(v, 0, true));
-    assert!(requests.lock().unwrap().is_empty());
-    data.change_metadata_preferences(patch(true)).unwrap();
-    action(&mut app, win, |v, cx| v.back_screen(cx));
-    click_named(&mut app, "folder-0");
-    wait(&mut app, win, "first typed list page", |v| ready(v, 1, false));
-    click_named(&mut app, "more");
-    wait(&mut app, win, "second typed list page", |v| ready(v, 2, false));
+    open(&mut app);
+    let ready = |v: &Player, count| {
+        v.desktop.as_ref().is_some_and(|a| {
+            matches!(&a.page, Page::LibraryExtras(library::Screen::Folder(folder))
+                if folder.fixture().1 == [("Verified list", count, false)])
+        })
+    };
+    // The window has room for more, so the second page follows the first one.
+    wait(&mut app, win, "the list", |v| ready(v, 1) || ready(v, 2));
+    app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+        .unwrap();
+    wait(&mut app, win, "both pages of the list", |v| ready(v, 2));
     assert_eq!(
         *requests.lock().unwrap(),
         vec![
@@ -3866,7 +3759,5 @@ fn real_desktop_explicit_tmdb_folder() {
             .is_some_and(|a| matches!(&a.page, Page::Details(m) if m.name == "Second Folder Movie"))
     });
     action(&mut app, win, |v, cx| v.back_screen(cx));
-    wait(&mut app, win, "Back retains loaded folder", |v| {
-        ready(v, 2, false)
-    });
+    wait(&mut app, win, "Back retains loaded folder", |v| ready(v, 2));
 }

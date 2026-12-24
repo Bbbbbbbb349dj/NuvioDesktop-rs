@@ -24,6 +24,8 @@ pub(super) fn page<'a>(cx: &App, route: &'a str) -> &'a str {
             ("compose_settings_page_content_discovery", "Content & Discovery")
         }
         "Playback" => ("compose_settings_page_playback", "Playback"),
+        "Player" => ("settings_playback_page_player", "Player"),
+        "Stream selection" => ("settings_playback_page_stream_selection", "Stream selection"),
         "Player interface" => ("settings_playback_page_interface", "Player interface"),
         "Video" => ("settings_playback_page_video", "Video"),
         "Audio" => ("settings_playback_page_audio", "Audio"),
@@ -32,13 +34,20 @@ pub(super) fn page<'a>(cx: &App, route: &'a str) -> &'a str {
         "Up Next" => ("settings_playback_page_up_next", "Up Next"),
         "P2P streaming" => ("settings_playback_page_p2p", "P2P streaming"),
         "Integrations" => ("compose_settings_page_integrations", "Integrations"),
+        super::debrid::ROUTE => ("compose_settings_page_debrid", "Connected Services"),
+        super::metadata::TMDB => ("compose_settings_page_tmdb_enrichment", "TMDB Enrichment"),
+        super::metadata::RATINGS => ("compose_settings_page_mdblist_ratings", "MDBList Ratings"),
+        super::plugins::ROUTE => ("compose_settings_page_plugins", "Plugins"),
         "Tracking" => ("compose_settings_page_tracking", "Tracking"),
         "Media servers" => ("compose_settings_page_media_servers", "Media servers"),
-        "Usenet" => ("compose_settings_page_usenet", "Usenet"),
-        "Notifications" => ("compose_settings_page_notifications", "Notifications"),
+        super::servers::ONE => ("compose_settings_page_media_server", "Media server"),
+        super::usenet::ALL => ("compose_settings_page_usenet", "Usenet"),
+        super::usenet::SORTING => ("compose_settings_page_usenet_sorting", "Usenet sorting"),
+        super::usenet::STATS => ("compose_settings_page_usenet_stats", "Usenet statistics"),
+        super::usenet::DIAGNOSTICS => ("compose_settings_page_usenet_diagnostics", "Usenet diagnostics"),
         "Advanced" => ("compose_settings_page_advanced", "Advanced"),
         "About" => ("compose_settings_category_about", "About"),
-        "Supporters & contributors" => (
+        super::supporters::ROUTE => (
             "compose_settings_page_supporters_contributors",
             "Supporters & contributors",
         ),
@@ -51,20 +60,6 @@ pub(super) fn page<'a>(cx: &App, route: &'a str) -> &'a str {
         "Collections" => ("collections_header", "Collections"),
         "Watch party" => ("party_title", "Watch party"),
         _ => return route,
-    };
-    crate::locale::tr(cx, key, english)
-}
-
-/// Only use release descriptions that don't advertise unavailable native actions.
-pub(super) fn description(cx: &App, route: &str, english: &'static str) -> &'static str {
-    let key = match route {
-        "Content discovery" | "Content & Discovery" => "compose_settings_root_content_discovery_description",
-        "Switch Profile" => "compose_settings_root_switch_profile_description",
-        "Audio" => "settings_playback_page_audio_description",
-        "Subtitles" => "settings_playback_page_subtitles_description",
-        "Continue Watching" => "settings_appearance_continue_watching_description",
-        "Hover preview" => "settings_appearance_hover_preview_description",
-        _ => return english,
     };
     crate::locale::tr(cx, key, english)
 }

@@ -47,7 +47,7 @@ fn load_definitions(data: &Data) -> Result<Definitions> {
         }
         let name = addon.display_title();
         let Some(manifest) = addon.manifest else { continue };
-        for e in manifest.catalogs.iter().filter(|e| !e.has_required_extra()) {
+        for e in manifest.catalogs.iter().filter(|e| e.shows_on_home()) {
             let key = format!("{}:{}:{}", manifest.id, e.kind, e.id);
             if seen.insert(key.clone()) {
                 output.rows.push(Definition {
@@ -66,6 +66,11 @@ fn load_definitions(data: &Data) -> Result<Definitions> {
             }
         }
     }
+    let groups = output.rows.iter().filter_map(|row| row.addon_group).max();
+    let servers = data.server_definitions(groups.map_or(0, |last| last + 1))?;
+    output
+        .rows
+        .extend(servers.into_iter().filter(|row| seen.insert(row.key.clone())));
     for c in data.collections()? {
         if let Some(row) = collection_row(&c) {
             if !seen.insert(row.key.clone()) {
@@ -75,6 +80,33 @@ fn load_definitions(data: &Data) -> Result<Definitions> {
         }
     }
     Ok(output)
+}
+
+/// The keys of every row Home can show now.
+pub(crate) fn home_keys(data: &Data) -> Result<Vec<String>> {
+    let rows = load_definitions(data)?.rows;
+    Ok(rows.into_iter().map(|row| row.key).collect())
+}
+
+/// Whether two stored layouts show Home differently on the other devices: another order, other
+/// names, other hidden rows or other switches. The featured catalogs, following the addons' order
+/// and the rows of media servers are choices of this computer.
+pub(crate) fn differs_elsewhere(data: &Data, a: &Value, b: &Value) -> Result<bool> {
+    let definitions = load_definitions(data)?.rows;
+    let seen = |raw: &Value| -> Result<_> {
+        let settings = order::settings(raw)?;
+        let mut view = order::project(raw, &definitions)?;
+        view.stored.retain(|key| !key.starts_with("server:"));
+        let rows: BTreeMap<_, _> = view
+            .rows
+            .into_iter()
+            .filter(|row| !row.definition.key.starts_with("server:"))
+            .map(|row| (row.definition.key, (row.custom_title, row.enabled)))
+            .collect();
+        let switches = (settings.show_catalog_type, settings.hide_unreleased_content);
+        Ok((switches, view.stored, rows))
+    };
+    Ok(seen(a)? != seen(b)?)
 }
 
 fn load_raw(data: &Data) -> Result<Value> {
@@ -179,7 +211,7 @@ pub(crate) fn home_order(
     let mut seen = BTreeSet::new();
     let mut owners = BTreeMap::new();
     let mut definitions = Vec::new();
-    for c in catalogs.iter().filter(|c| !c.entry.has_required_extra()) {
+    for c in catalogs.iter().filter(|c| c.entry.shows_on_home()) {
         let key = super::settings::catalog_key(c);
         if !seen.insert(key.clone()) {
             continue;

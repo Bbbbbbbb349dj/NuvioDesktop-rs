@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Panel, services::settings::PlaybackSetting};
+use crate::Panel;
 
 const TITLE: &str = "tt0000001";
 
@@ -170,7 +170,7 @@ fn play_variant(app: &mut HeadlessAppContext, win: WindowHandle<Player>, alterna
                     .is_some_and(|url| url.ends_with(if alternate { "/alternate.mp4" } else { "/clip.mp4" }))
             })
             .expect("exact requested variant");
-        v.play_row(meta, video, row, cx);
+        v.play_row(meta, video, (*row).clone(), cx);
     });
 }
 // Embedded track id and language as reported by the running decoder.
@@ -202,11 +202,9 @@ fn real_desktop_explicit_embedded_tracks_survive_source_and_profile_reopen() {
     {
         let host = Host::configured(&config, "", "").unwrap();
         let data = rt().block_on(host.select(1, "")).unwrap();
-        data.set_native_playback(PlaybackSetting::PrimaryAudio("en"))
-            .unwrap();
-        data.set_native_playback(PlaybackSetting::Subtitle("en")).unwrap();
-        data.set_native_playback(PlaybackSetting::SubtitleUseForced(false))
-            .unwrap();
+        data.set(crate::services::settings::AUDIO, "en");
+        data.set(crate::services::settings::SUBTITLE, "en");
+        data.set(crate::services::settings::SUBTITLE_USE_FORCED, false);
         rt().block_on(
             data.addons()
                 .install(&data.client, &format!("{}/manifest.json", provider.base), true),
@@ -243,6 +241,8 @@ fn real_desktop_explicit_embedded_tracks_survive_source_and_profile_reopen() {
         // Existing fixture advertises an external caption. Select the first embedded
         // French row, never the download/caption row on the right.
         track_click(&mut app, win, "Subtitles", 0);
+        // The panel stays open after a choice.
+        press(&mut app, win, "escape");
         wait(&mut app, win, "pointer selected French embedded subtitles", |v| {
             v.output
                 .playback
@@ -301,6 +301,8 @@ fn real_desktop_explicit_embedded_tracks_survive_source_and_profile_reopen() {
             v.panel == Some(Panel::Subtitles)
         });
         track_click(&mut app, win, "Languages", 0);
+        // The panel stays open after a choice.
+        press(&mut app, win, "escape");
         wait(&mut app, win, "real explicit CC Off", |v| {
             v.output.playback.subtitle_tracks.iter().all(|t| !t.selected)
         });
@@ -334,7 +336,7 @@ fn real_desktop_explicit_embedded_tracks_survive_source_and_profile_reopen() {
                 .unwrap();
             let choice: serde_json::Value = serde_json::from_str(&record).unwrap();
             assert_eq!(choice["subtitleType"], "DISABLED");
-            assert!(choice.get("addonSubtitleUrl").is_none());
+            assert!(choice["addonSubtitleUrl"].is_null());
             assert!(
                 data.db
                     .get_setting(&nuvio_storage::profile_setting_key(&key, 2))

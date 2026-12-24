@@ -608,6 +608,17 @@ async fn describes_each_version() {
         candidate.description.as_deref(),
         Some("HEVC • DV P7.6 • eng TrueHD Atmos 7.1 • MKV")
     );
+    assert_eq!(candidate.media.resolution, Some(2160));
+    assert_eq!(candidate.media.video_codec.as_deref(), Some("HEVC"));
+    assert_eq!(
+        candidate.media.labels,
+        vec![
+            "HEVC • DV P7.6",
+            "eng TrueHD Atmos 7.1",
+            "Dolby TrueHD + Dolby Atmos",
+            "eng"
+        ]
+    );
 }
 
 #[tokio::test]

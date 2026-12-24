@@ -18,6 +18,9 @@ use super::models::{
     SimklMedia, SimklMediaType, SimklPlaybackEpisode, SimklPlaybackSession, SimklSeason, SimklSyncSnapshot,
 };
 use super::projections::parse_simkl_utc_epoch_ms;
+use super::rewatch::ALLOW_REWATCH_QUERY;
+use super::rewatch_runs::derive_rewatch_runs;
+use crate::completion::MIN_PROGRESS_QUERY_KEY;
 use crate::tracking_media::{
     TrackingEpisode, TrackingExternalIds, TrackingHistoryItem, TrackingListStatus, TrackingMediaKind,
     TrackingMediaReference, TrackingMutationResolution, TrackingMutationResult, TrackingScrobbleAction,
@@ -177,31 +180,18 @@ fn present(value: &Option<String>) -> Option<&str> {
 }
 
 fn comparable_match(left: &TrackingExternalIds, right: &TrackingExternalIds) -> Option<bool> {
-    if let (Some(a), Some(b)) = (left.simkl, right.simkl) {
-        return Some(a == b);
-    }
-    if let (Some(a), Some(b)) = (left.mal, right.mal) {
-        return Some(a == b);
-    }
-    if let (Some(a), Some(b)) = (left.anidb, right.anidb) {
-        return Some(a == b);
-    }
-    if let (Some(a), Some(b)) = (left.anilist, right.anilist) {
-        return Some(a == b);
-    }
-    if let (Some(a), Some(b)) = (left.kitsu, right.kitsu) {
-        return Some(a == b);
-    }
-    if let (Some(a), Some(b)) = (present(&left.tvdb), present(&right.tvdb)) {
-        return Some(a.eq_ignore_ascii_case(b));
-    }
-    if let (Some(a), Some(b)) = (present(&left.imdb), present(&right.imdb)) {
-        return Some(a.eq_ignore_ascii_case(b));
-    }
-    if let (Some(a), Some(b)) = (left.tmdb, right.tmdb) {
-        return Some(a == b);
-    }
-    None
+    let number = |a: Option<i64>, b: Option<i64>| Some(a? == b?);
+    let text = |a: &Option<String>, b: &Option<String>| Some(present(a)?.eq_ignore_ascii_case(present(b)?));
+    // The most trustworthy first. The anime-side ids come last: siblings of one show share them, so a
+    // row could be matched on the wrong one.
+    number(left.simkl, right.simkl)
+        .or_else(|| text(&left.imdb, &right.imdb))
+        .or_else(|| number(left.tmdb, right.tmdb))
+        .or_else(|| text(&left.tvdb, &right.tvdb))
+        .or_else(|| number(left.mal, right.mal))
+        .or_else(|| number(left.anidb, right.anidb))
+        .or_else(|| number(left.anilist, right.anilist))
+        .or_else(|| number(left.kitsu, right.kitsu))
 }
 
 // ---- Request bodies ----
@@ -263,12 +253,40 @@ pub fn build_history_mutation_body(items: &[TrackingHistoryItem]) -> String {
 pub fn build_history_removal_body(items: &[TrackingMediaReference]) -> String {
     let items: Vec<TrackingHistoryItem> = items
         .iter()
+        .map(|media| TrackingHistoryItem::new(media.clone(), None))
+        .collect();
+    build_history_request(&items, false)
+}
+
+/// `buildSimklRewatchRemovalBody`: the removal names the session, so the original watch stays.
+pub fn build_rewatch_removal_body(items: &[TrackingMediaReference], rewatch_id: i64) -> String {
+    let items: Vec<TrackingHistoryItem> = items
+        .iter()
         .map(|media| TrackingHistoryItem {
-            media: media.clone(),
-            watched_at_epoch_ms: None,
+            rewatch_id: Some(rewatch_id),
+            ..TrackingHistoryItem::new(media.clone(), None)
         })
         .collect();
     build_history_request(&items, false)
+}
+
+/// `buildSimklRewatchCloseBody`: the session and the state it moves to, and no watch. Without
+/// `is_rewatch` Simkl reads the same body as a plain history write and leaves the session alone.
+pub fn build_rewatch_close_body(media: &TrackingMediaReference, rewatch_id: i64) -> String {
+    buckets(
+        Vec::new(),
+        vec![history_item_object(
+            media,
+            HistoryItemFields {
+                rewatch: RewatchFields {
+                    is_rewatch: true,
+                    rewatch_id: Some(rewatch_id),
+                    status: Some("closed"),
+                },
+                ..HistoryItemFields::default()
+            },
+        )],
+    )
 }
 
 /// `buildSimklScrobbleBody`: anime with a season goes as a show (TVDB-style coordinates).
@@ -341,7 +359,17 @@ fn distinct_by_number(episodes: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
+/// `is_rewatch`, `rewatch_id` and `rewatch_status` of a movie or show entry.
+#[derive(Default)]
+struct RewatchFields {
+    is_rewatch: bool,
+    rewatch_id: Option<i64>,
+    status: Option<&'static str>,
+}
+
+#[derive(Default)]
 struct HistoryItemFields {
+    rewatch: RewatchFields,
     watched_at_epoch_ms: Option<i64>,
     status: Option<&'static str>,
     episodes: Vec<Value>,
@@ -366,6 +394,15 @@ fn history_item_object(reference: &TrackingMediaReference, fields: HistoryItemFi
     if fields.use_tvdb_anime_seasons {
         item.insert("use_tvdb_anime_seasons".into(), json!(true));
     }
+    if fields.rewatch.is_rewatch {
+        item.insert("is_rewatch".into(), json!(true));
+    }
+    if let Some(rewatch_id) = fields.rewatch.rewatch_id {
+        item.insert("rewatch_id".into(), json!(rewatch_id));
+    }
+    if let Some(status) = fields.rewatch.status {
+        item.insert("rewatch_status".into(), json!(status));
+    }
     Value::Object(item)
 }
 
@@ -378,10 +415,12 @@ fn build_history_request(items: &[TrackingHistoryItem], include_watched_at: bool
                 &item.media,
                 HistoryItemFields {
                     watched_at_epoch_ms: item.watched_at_epoch_ms.filter(|_| include_watched_at),
-                    status: None,
-                    episodes: Vec::new(),
-                    seasons: Vec::new(),
-                    use_tvdb_anime_seasons: false,
+                    rewatch: RewatchFields {
+                        is_rewatch: item.is_rewatch,
+                        rewatch_id: item.rewatch_id,
+                        status: None,
+                    },
+                    ..HistoryItemFields::default()
                 },
             )
         })
@@ -402,15 +441,28 @@ fn build_history_request(items: &[TrackingHistoryItem], include_watched_at: bool
 
 fn build_show_history_item(items: &[&TrackingHistoryItem], include_watched_at: bool) -> Value {
     let first = items[0];
+    // The session and the flag belong to the show entry, which has one answer: a group that mixes a
+    // repeat with a first watch travels as first watches, and only a group that agrees on its session
+    // names one. A removal carries no flag but still needs its session.
+    let is_rewatch = items.iter().all(|item| item.is_rewatch);
+    let mut sessions = items.iter().filter_map(|item| item.rewatch_id);
+    let rewatch_id = sessions
+        .next()
+        .filter(|id| sessions.all(|other| other == *id))
+        .filter(|_| is_rewatch || !include_watched_at);
+    let rewatch = RewatchFields {
+        is_rewatch,
+        rewatch_id,
+        status: None,
+    };
     if let Some(parent) = items.iter().rev().find(|item| item.media.episode.is_none()) {
         return history_item_object(
             &parent.media,
             HistoryItemFields {
                 watched_at_epoch_ms: parent.watched_at_epoch_ms.filter(|_| include_watched_at),
                 status: include_watched_at.then_some(TrackingListStatus::Completed.wire_value()),
-                episodes: Vec::new(),
-                seasons: Vec::new(),
-                use_tvdb_anime_seasons: false,
+                rewatch,
+                ..HistoryItemFields::default()
             },
         );
     }
@@ -453,11 +505,11 @@ fn build_show_history_item(items: &[&TrackingHistoryItem], include_watched_at: b
     history_item_object(
         &first.media,
         HistoryItemFields {
-            watched_at_epoch_ms: None,
-            status: None,
             episodes: flat_episodes,
             seasons,
             use_tvdb_anime_seasons: first.media.kind == TrackingMediaKind::Anime && has_seasons,
+            rewatch,
+            ..HistoryItemFields::default()
         },
     )
 }
@@ -574,6 +626,7 @@ fn to_tracking_mutation_result(
         resolutions: object_value(payload, "added")
             .map(to_mutation_resolutions)
             .unwrap_or_default(),
+        added_count: 0,
     }
 }
 
@@ -607,13 +660,16 @@ fn to_mutation_resolution(
         .or_else(|| string_value(object, "type").and_then(|value| to_tracking_media_kind(&value)))
         .or(fallback_kind);
     let provider_subtype = string_value(object, "anime_type");
-    if list_status.is_none() && media_kind.is_none() && provider_subtype.is_none() {
+    let rewatch_status = string_value(object, "rewatch_status");
+    if list_status.is_none() && media_kind.is_none() && provider_subtype.is_none() && rewatch_status.is_none()
+    {
         return None;
     }
     Some(TrackingMutationResolution {
         list_status,
         media_kind,
         provider_subtype,
+        rewatch_status,
     })
 }
 
@@ -695,6 +751,8 @@ pub enum SimklCommittedMutation {
     RemoveFromHistory {
         items: Vec<TrackingMediaReference>,
         deleted: SimklDeletedCounts,
+        /// The removal addressed one rewatch session, not the canonical watch.
+        rewatch_id: Option<i64>,
     },
 }
 
@@ -761,7 +819,14 @@ pub fn history_mutation_receipt(
     candidates: &[TrackingHistoryItem],
 ) -> SimklMutationReceipt {
     let payload = payload(response);
-    let result = to_tracking_mutation_result(&payload, candidates.len());
+    let result = TrackingMutationResult {
+        // `addedEpisodeCount`: a repeat folded into an existing watch leaves it at zero even when the
+        // answer names the session.
+        added_count: object_value(&payload, "added")
+            .and_then(|added| int_value(added, "episodes"))
+            .unwrap_or(0),
+        ..to_tracking_mutation_result(&payload, candidates.len())
+    };
     let not_found = not_found_targets(&payload);
     let statuses = history_statuses(&payload);
     let accepted: Vec<SimklResolvedHistoryMutation> = candidates
@@ -783,11 +848,9 @@ pub fn history_mutation_receipt(
             }
         })
         .collect();
-    let requires_reconciliation = accepted.iter().any(|resolved| {
-        resolved.status.is_none()
-            || (resolved.request.media.kind != TrackingMediaKind::Movie
-                && resolved.request.media.episode.is_none())
-    });
+    let requires_reconciliation = accepted
+        .iter()
+        .any(|resolved| resolved.status.is_none() || resolved.request.media.kind != TrackingMediaKind::Movie);
     SimklMutationReceipt {
         result,
         mutation: SimklCommittedMutation::AddToHistory(accepted),
@@ -799,6 +862,7 @@ pub fn history_mutation_receipt(
 pub fn history_removal_receipt(
     response: &SimklApiResponse,
     candidates: &[TrackingMediaReference],
+    rewatch_id: Option<i64>,
 ) -> SimklMutationReceipt {
     let payload = payload(response);
     let result = to_tracking_mutation_result(&payload, candidates.len());
@@ -825,6 +889,7 @@ pub fn history_removal_receipt(
                 shows: count("shows"),
                 episodes: count("episodes"),
             },
+            rewatch_id,
         },
         requires_reconciliation,
     }
@@ -840,6 +905,35 @@ pub enum SimklScrobbleOutcome {
     Scrobble,
 }
 
+/// `SimklRewatchStatus`: what Simkl did with a scrobble that asked for a rewatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimklRewatchStatus {
+    Active,
+    Completed,
+    Closed,
+    FirstWatch,
+    TooSoon,
+    NotEligible,
+    ProRequired,
+    Unknown,
+}
+
+impl SimklRewatchStatus {
+    /// `fromWire`.
+    fn from_wire(value: &str) -> Self {
+        match value.to_lowercase().as_str() {
+            "active" => Self::Active,
+            "completed" => Self::Completed,
+            "closed" => Self::Closed,
+            "first_watch" => Self::FirstWatch,
+            "too_soon" => Self::TooSoon,
+            "not_eligible" => Self::NotEligible,
+            "pro_required" => Self::ProRequired,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 /// `SimklScrobbleResult`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SimklScrobbleResult {
@@ -850,6 +944,8 @@ pub struct SimklScrobbleResult {
     pub media: SimklMedia,
     pub episode: Option<SimklPlaybackEpisode>,
     pub watched_at: Option<String>,
+    pub rewatch_id: Option<i64>,
+    pub rewatch_status: Option<SimklRewatchStatus>,
 }
 
 fn playback_episode_of(episode: &TrackingEpisode) -> SimklPlaybackEpisode {
@@ -866,6 +962,7 @@ pub fn scrobble_result(
     response: &SimklApiResponse,
     requested_action: TrackingScrobbleAction,
     event: &TrackingScrobbleEvent,
+    completion_threshold_percent: f64,
 ) -> SimklScrobbleResult {
     let payload = payload(response);
     let response_media_type = if payload.get("movie").is_some_and(Value::is_object) {
@@ -913,7 +1010,9 @@ pub fn scrobble_result(
             .unwrap_or(match requested_action {
                 TrackingScrobbleAction::Start => SimklScrobbleOutcome::Start,
                 TrackingScrobbleAction::Pause => SimklScrobbleOutcome::Pause,
-                TrackingScrobbleAction::Stop if progress >= 80.0 => SimklScrobbleOutcome::Scrobble,
+                TrackingScrobbleAction::Stop if progress >= completion_threshold_percent => {
+                    SimklScrobbleOutcome::Scrobble
+                }
                 TrackingScrobbleAction::Stop => SimklScrobbleOutcome::Pause,
             })
     };
@@ -929,6 +1028,9 @@ pub fn scrobble_result(
         episode,
         watched_at: string_value(&payload, "watched_at")
             .filter(|value| parse_simkl_utc_epoch_ms(Some(value)).is_some()),
+        rewatch_id: long_value(&payload, "rewatch_id"),
+        rewatch_status: string_value(&payload, "rewatch_status")
+            .map(|value| SimklRewatchStatus::from_wire(&value)),
     }
 }
 
@@ -950,6 +1052,11 @@ impl SimklSyncSnapshot {
             SimklCommittedMutation::AddToHistory(items) => {
                 self.with_history_mutations(items, committed_at_epoch_ms, preference)
             }
+            SimklCommittedMutation::RemoveFromHistory {
+                items,
+                rewatch_id: Some(rewatch_id),
+                ..
+            } => self.without_rewatched(items, *rewatch_id, preference),
             SimklCommittedMutation::RemoveFromHistory { items, .. } => self.without_history(items),
         };
         updated.reconcile_watched_playback(preference)
@@ -1054,6 +1161,8 @@ impl SimklSyncSnapshot {
                     media: to_simkl_media(&request.media),
                     episode: request.media.episode.as_ref().map(playback_episode_of),
                     watched_at: request.watched_at_epoch_ms.and_then(epoch_ms_to_utc_iso),
+                    rewatch_id: None,
+                    rewatch_status: None,
                 },
                 committed_at_epoch_ms,
                 preference,
@@ -1097,6 +1206,34 @@ impl SimklSyncSnapshot {
         }
     }
 
+    /// `withRewatchRemoval`: the episodes leave the named session; the original watch stays.
+    fn without_rewatched(
+        &self,
+        mutations: &[TrackingMediaReference],
+        rewatch_id: i64,
+        preference: SimklAnimeIdPreference,
+    ) -> SimklSyncSnapshot {
+        let mut sessions = self.rewatch_sessions.clone();
+        for mutation in mutations {
+            let target = to_simkl_media(mutation);
+            let Some(episode) = &mutation.episode else {
+                continue;
+            };
+            for entry in &mut sessions {
+                if entry.rewatch_id == Some(rewatch_id)
+                    && entry.media().is_some_and(|media| media.matches_target(&target))
+                {
+                    *entry = without_watched_episode(entry, episode.season, episode.number, true);
+                }
+            }
+        }
+        SimklSyncSnapshot {
+            rewatch_runs: derive_rewatch_runs(&sessions, !self.rewatch_runs.is_empty(), preference),
+            rewatch_sessions: sessions,
+            ..self.clone()
+        }
+    }
+
     fn without_history(&self, mutations: &[TrackingMediaReference]) -> SimklSyncSnapshot {
         if mutations.is_empty() {
             return self.clone();
@@ -1112,7 +1249,7 @@ impl SimklSyncSnapshot {
                         .into_iter()
                         .map(|entry| {
                             if matches(&entry) {
-                                without_watched_episode(&entry, episode.season, episode.number)
+                                without_watched_episode(&entry, episode.season, episode.number, false)
                             } else {
                                 entry
                             }
@@ -1237,8 +1374,19 @@ fn index_of_matching_entry(entries: &[SimklLibraryEntry], result: &SimklScrobble
         .or_else(|| index_of_matching_media(entries, &result.media))
 }
 
-fn without_watched_episode(entry: &SimklLibraryEntry, season: Option<i32>, number: i32) -> SimklLibraryEntry {
-    let target_season = season.unwrap_or(1);
+/// `withoutWatchedEpisode`. A flat anime reference has no season, and Simkl lists such an episode
+/// without one or in season 1. `drop_from_list` removes it from a rewatch session: with a null date
+/// it would be read as rewatched on the date of the session.
+fn without_watched_episode(
+    entry: &SimklLibraryEntry,
+    season: Option<i32>,
+    number: i32,
+    drop_from_list: bool,
+) -> SimklLibraryEntry {
+    let is_season = |candidate: Option<i32>| match season {
+        None => candidate.is_none_or(|candidate| candidate == 1),
+        Some(_) => candidate == season,
+    };
     let seasons: Vec<SimklSeason> = entry
         .seasons
         .iter()
@@ -1246,20 +1394,17 @@ fn without_watched_episode(entry: &SimklLibraryEntry, season: Option<i32>, numbe
             episodes: candidate_season
                 .episodes
                 .iter()
-                .map(|episode| {
-                    let matches_canonical =
-                        candidate_season.number == Some(target_season) && episode.number == Some(number);
-                    let matches_tvdb = episode.tvdb.as_ref().is_some_and(|tvdb| {
-                        tvdb.season == Some(target_season) && tvdb.episode == Some(number)
-                    });
-                    if matches_canonical || matches_tvdb {
-                        SimklEpisode {
-                            watched_at: None,
-                            ..episode.clone()
-                        }
-                    } else {
-                        episode.clone()
+                .filter_map(|episode| {
+                    let tvdb = episode.tvdb.as_ref();
+                    let matches = (is_season(candidate_season.number) && episode.number == Some(number))
+                        || tvdb.is_some_and(|tvdb| is_season(tvdb.season) && tvdb.episode == Some(number));
+                    if !matches {
+                        return Some(episode.clone());
                     }
+                    (!drop_from_list).then(|| SimklEpisode {
+                        watched_at: None,
+                        ..episode.clone()
+                    })
                 })
                 .collect(),
             ..candidate_season.clone()
@@ -1440,6 +1585,44 @@ fn episode_matches(
     season_number == Some(target_season) && episode.number == Some(target_number)
 }
 
+/// The date of the canonical watch of an episode (`priorWatchForScrobble`). An anime episode named by
+/// the catalogue's season also matches the TVDB mapping of a flat row; one without a season matches
+/// a number the entry has only once.
+pub(super) fn prior_episode_watch(
+    entry: &SimklLibraryEntry,
+    media_type: SimklMediaType,
+    season: Option<i32>,
+    number: i32,
+) -> Option<&str> {
+    let anime = media_type == SimklMediaType::Anime;
+    let mapping = season.filter(|_| anime).map(|season| SimklEpisodeMapping {
+        season: Some(season),
+        episode: Some(number),
+    });
+    let rows = || {
+        entry
+            .seasons
+            .iter()
+            .flat_map(|season| season.episodes.iter().map(|episode| (season.number, episode)))
+    };
+    rows()
+        .find(|(row_season, episode)| {
+            episode_matches(
+                episode,
+                season.unwrap_or(1),
+                number,
+                mapping.as_ref(),
+                *row_season,
+            )
+        })
+        .and_then(|(_, episode)| episode.watched_at.as_deref())
+        .or_else(|| {
+            let mut same = rows().filter(|(_, episode)| episode.number == Some(number));
+            let (_, only) = same.next().filter(|_| anime && season.is_none())?;
+            only.watched_at.as_deref().filter(|_| same.next().is_none())
+        })
+}
+
 fn merge_missing_episode(
     episode: &SimklPlaybackEpisode,
     fallback: Option<&SimklPlaybackEpisode>,
@@ -1491,6 +1674,11 @@ fn invalid_request(message: &str) -> SimklApiError {
     }
 }
 
+fn allow_rewatch_query() -> Vec<(String, String)> {
+    let (key, value) = ALLOW_REWATCH_QUERY;
+    vec![(key.to_owned(), value.to_owned())]
+}
+
 /// `SimklMutationService`: the requests; committing a receipt to the snapshot is the caller's
 /// (`onMutationCommitted`).
 pub struct SimklMutationService<E: SimklHttpEngine> {
@@ -1539,7 +1727,8 @@ impl<E: SimklHttpEngine> SimklMutationService<E> {
         Ok(Some(list_mutation_receipt(&response, items)))
     }
 
-    /// `addToHistory`.
+    /// `addToHistory`. With a repeat viewing among the items the request asks for rewatch recording,
+    /// and a conflict then means the session is there, as for a stop scrobble.
     pub async fn add_to_history(
         &self,
         items: &[TrackingHistoryItem],
@@ -1552,14 +1741,44 @@ impl<E: SimklHttpEngine> SimklMutationService<E> {
         if items.is_empty() {
             return Ok(None);
         }
+        let mut request = Self::write_request("/sync/history", build_history_mutation_body(items));
+        if items.iter().any(|item| item.is_rewatch) {
+            request.query = allow_rewatch_query();
+            request.scrobble_stop_conflict_is_success = true;
+        }
+        let response = self.client.execute(&request).await?;
+        Ok(Some(history_mutation_receipt(&response, items)))
+    }
+
+    /// `removeRewatchFromHistory`: one viewing leaves the named session.
+    pub async fn remove_rewatch_from_history(
+        &self,
+        items: &[TrackingMediaReference],
+        rewatch_id: i64,
+    ) -> Result<Option<SimklMutationReceipt>, SimklApiError> {
+        Self::validated(items)?;
+        if items.is_empty() {
+            return Ok(None);
+        }
+        let body = build_rewatch_removal_body(items, rewatch_id);
         let response = self
             .client
-            .execute(&Self::write_request(
-                "/sync/history",
-                build_history_mutation_body(items),
-            ))
+            .execute(&Self::write_request("/sync/history/remove", body))
             .await?;
-        Ok(Some(history_mutation_receipt(&response, items)))
+        Ok(Some(history_removal_receipt(&response, items, Some(rewatch_id))))
+    }
+
+    /// `closeRewatchSession`: the running session moves to `closed`, which keeps its episodes. What
+    /// the account keeps is read back from the sessions, nothing is committed from the answer.
+    pub async fn close_rewatch_session(
+        &self,
+        media: &TrackingMediaReference,
+        rewatch_id: i64,
+    ) -> Result<(), SimklApiError> {
+        Self::validated(std::slice::from_ref(media))?;
+        let mut request = Self::write_request("/sync/history", build_rewatch_close_body(media, rewatch_id));
+        request.query = allow_rewatch_query();
+        self.client.execute(&request).await.map(|_| ())
     }
 
     /// `removeFromHistory` (also `removeFromList`).
@@ -1578,14 +1797,17 @@ impl<E: SimklHttpEngine> SimklMutationService<E> {
                 build_history_removal_body(items),
             ))
             .await?;
-        Ok(Some(history_removal_receipt(&response, items)))
+        Ok(Some(history_removal_receipt(&response, items, None)))
     }
 
-    /// `scrobble`: never retried; the next player event tries again.
+    /// `scrobble`: never retried; the next player event tries again. The call carries the completion
+    /// threshold (`min_progress`), so a stop below it stays a resumable pause on the account.
     pub async fn scrobble(
         &self,
         action: TrackingScrobbleAction,
         event: &TrackingScrobbleEvent,
+        record_rewatch: bool,
+        completion_threshold_percent: i32,
     ) -> Result<SimklScrobbleResult, SimklApiError> {
         if !event.media.has_resolvable_identity() {
             return Err(invalid_request("Simkl scrobble requires a media ID or title"));
@@ -1597,11 +1819,23 @@ impl<E: SimklHttpEngine> SimklMutationService<E> {
             SimklHttpMethod::Post,
             format!("/scrobble/{}", action.wire_value()),
         );
+        request.query = vec![(
+            MIN_PROGRESS_QUERY_KEY.to_owned(),
+            completion_threshold_percent.to_string(),
+        )];
+        if record_rewatch {
+            request.query.extend(allow_rewatch_query());
+        }
         request.body = build_scrobble_body(event);
         request.retry_policy = SimklRetryPolicy::Never;
         request.scrobble_stop_conflict_is_success = action == TrackingScrobbleAction::Stop;
         let response = self.client.execute(&request).await?;
-        Ok(scrobble_result(&response, action, event))
+        Ok(scrobble_result(
+            &response,
+            action,
+            event,
+            f64::from(completion_threshold_percent),
+        ))
     }
 }
 

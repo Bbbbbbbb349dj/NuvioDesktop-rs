@@ -264,6 +264,8 @@ fn real_desktop_addon_delete_dialog() {
     wait(&mut app, win, "one real addon installed", |a| {
         !a.loading && a.addons.len() == 1
     });
+    // What came of it is told in a dialog.
+    super::settings::fixture::press(&mut app, win, "Done");
     let original = data.addon_list().unwrap();
     assert_eq!(original[0].manifest_url, url);
     assert!(server.queried("/delete-fixture/manifest.json"));
@@ -298,43 +300,45 @@ fn real_desktop_addon_delete_dialog() {
     save(&mut app, "before");
     click(&mut app, "trash");
     wait(&mut app, win, "delete dialog opened", |a| {
-        a.addon_remove.is_some()
+        a.native_settings.controls.modal()
     });
     save(&mut app, "open");
     assert_eq!(data.addon_list().unwrap(), original);
-    click(&mut app, "no");
+    super::settings::fixture::press(&mut app, win, "No");
     wait(&mut app, win, "No closes dialog", |a| {
-        a.addon_remove.is_none() && !a.loading
+        !a.native_settings.controls.modal() && !a.loading
     });
     save(&mut app, "dismissed");
     assert_eq!(data.addon_list().unwrap(), original);
 
     click(&mut app, "trash");
-    wait(&mut app, win, "dialog for keyboard", |a| a.addon_remove.is_some());
+    wait(&mut app, win, "dialog for keyboard", |a| {
+        a.native_settings.controls.modal()
+    });
     key(&mut app, "enter");
     assert!(
-        action(&mut app, win, |v, _| v.app().addon_remove.is_some()),
+        action(&mut app, win, |v, _| v.app().native_settings.controls.modal()),
         "default focus is not destructive"
     );
     key(&mut app, "tab");
     key(&mut app, "escape");
     wait(&mut app, win, "Escape dismisses without mutation", |a| {
-        a.addon_remove.is_none()
+        !a.native_settings.controls.modal()
     });
     assert_eq!(data.addon_list().unwrap(), original);
 
     click(&mut app, "trash");
     wait(&mut app, win, "dialog prior to concurrent edit", |a| {
-        a.addon_remove.is_some()
+        a.native_settings.controls.modal()
     });
     data.addons()
         .rename(&url, Some("Changed by a concurrent test writer"))
         .unwrap();
-    click(&mut app, "yes");
+    super::settings::fixture::press(&mut app, win, "Yes");
     wait(&mut app, win, "stale confirmation refused", |a| {
         !a.loading
-            && a.addon_remove.is_none()
-            && a.notice.as_deref().is_some_and(|s| s.contains("addon changed"))
+            && !a.native_settings.controls.modal()
+            && a.native_settings.addons.message().contains("addon changed")
     });
     assert_eq!(
         data.addon_list().unwrap()[0].user_set_name.as_deref(),
@@ -351,16 +355,16 @@ fn real_desktop_addon_delete_dialog() {
     data.db.save_addons(2, std::slice::from_ref(&other)).unwrap();
     click(&mut app, "trash");
     wait(&mut app, win, "updated confirmation opened", |a| {
-        a.addon_remove.is_some()
+        a.native_settings.controls.modal()
     });
-    click(&mut app, "yes");
+    super::settings::fixture::press(&mut app, win, "Yes");
     wait(
         &mut app,
         win,
         "Yes removes only confirmed addon and returns to list",
         |a| {
             matches!(a.page, Page::Section(Section::Addons))
-                && a.addon_remove.is_none()
+                && !a.native_settings.controls.modal()
                 && !a.loading
                 && a.addons.is_empty()
         },
@@ -414,6 +418,7 @@ fn real_desktop_search_and_addon_management() {
     wait(&mut app, win, "ordinary addon installed", |a| {
         a.addons.len() == 1 && !a.loading
     });
+    super::settings::fixture::press(&mut app, win, "Done");
     assert_eq!(data.addon_list().unwrap().len(), 1);
     draw(&mut app, win);
     app.capture_screenshot(win.into())
@@ -472,9 +477,7 @@ fn real_desktop_search_and_addon_management() {
     assert!(!server.queried("search=owl"), "debounce waits through 349 ms");
     app.advance_clock(Duration::from_millis(1));
     wait(&mut app, win, "typed Owl returns provider result", |a| {
-        a.rails
-            .iter()
-            .any(|r| r.items.iter().any(|m| m.name == "Owl in the Forest"))
+        a.discovery.completed_search() == Some(super::catalog::SearchCompletion::Results)
     });
     app.update_window(win.into(), |entity, w, cx| {
         entity.downcast::<Player>().ok().unwrap().update(cx, |v, cx| {
@@ -499,19 +502,13 @@ fn real_desktop_search_and_addon_management() {
         app.run_until_parked();
         std::thread::sleep(Duration::from_millis(12));
     }
-    action(&mut app, win, |v, cx| {
-        let c = v.app().data.as_ref().unwrap().catalogs().unwrap().remove(0);
-        v.discover_page(c, Some("Drama".into()), false, cx);
-    });
+    action(&mut app, win, |v, cx| v.discover_genre(Some("Drama"), cx));
     wait(&mut app, win, "real genre query", |a| {
-        !a.loading && server.queried("genre=Drama")
+        a.discovery.discover_settled() && server.queried("genre=Drama")
     });
-    action(&mut app, win, |v, cx| {
-        let c = v.app().data.as_ref().unwrap().catalogs().unwrap().remove(0);
-        v.discover_page(c, Some("Drama".into()), true, cx);
-    });
+    action(&mut app, win, |v, cx| v.discover_genre(None, cx));
     wait(&mut app, win, "real paged genre query", |a| {
-        !a.loading && server.queried("genre=Drama&skip=1")
+        a.discovery.discover_settled() && server.queried("genre=Drama&skip=1")
     });
     assert_eq!(data.search_history().unwrap(), ["owl"]);
     let type_query = |app: &mut HeadlessAppContext, text: &'static str| {
@@ -549,12 +546,15 @@ fn real_desktop_search_and_addon_management() {
     type_query(&mut app, "nothing");
     app.run_until_parked();
     draw(&mut app, win);
-    let pending = app.capture_screenshot(win.into()).unwrap();
-    assert_eq!(
-        pending.get_pixel(850, 200).0[..3],
-        [13, 13, 13],
-        "the empty card must not paint before debounce or a completed response"
+    // The last search is kept until the next one begins. Meanwhile the page shows waiting rows:
+    // neither the poster that was found nor the shorter card of an empty search.
+    assert_ne!(
+        action(&mut app, win, |v, _| v.app().discovery.completed_search()),
+        Some(super::catalog::SearchCompletion::Empty),
+        "nothing is known to be empty before debounce or a completed response"
     );
+    let waiting = app.capture_screenshot(win.into()).unwrap();
+    assert_eq!(waiting.get_pixel(120, 300).0[..3], [26, 26, 26]);
     assert!(!server.queried("search=nothing"));
     app.advance_clock(Duration::from_millis(350));
     wait(&mut app, win, "no results query", |a| {
@@ -621,9 +621,8 @@ fn real_desktop_search_and_addon_management() {
     assert_eq!(data.search_history().unwrap(), ["owl"]);
     action(&mut app, win, |v, cx| v.remove_recent("owl".into(), cx));
     wait(&mut app, win, "recent removed", |a| {
-        !a.loading && a.searches.is_empty()
+        a.searches.is_empty() && data.search_history().unwrap().is_empty()
     });
-    assert!(data.search_history().unwrap().is_empty());
     app.update_window(win.into(), |_, w, cx| {
         let position = point(px(984.), px(96.));
         w.simulate_mouse_move(position, cx);
@@ -667,21 +666,15 @@ fn real_desktop_search_and_addon_management() {
         v.app().fields.addon = format!("{}/tracking/manifest.json", server.base);
         v.install(cx);
     });
-    wait(&mut app, win, "consent gate", |a| {
-        matches!(a.page, Page::TrackingConsent(_, false))
-    });
+    wait(&mut app, win, "consent gate", |a| a.native_settings.addons.asks());
     assert_eq!(
         data.addon_list().unwrap().len(),
         1,
         "unapproved tracking manifest must never be stored"
     );
     action(&mut app, win, |v, cx| {
-        let Page::TrackingConsent(m, checked) = &mut v.app().page else {
-            panic!()
-        };
-        *checked = true;
-        let m = m.clone();
-        v.consent_install(m, cx)
+        v.app().native_settings.addons.agree();
+        v.accept_tracking_addon(cx)
     });
     wait(&mut app, win, "approved tracking installation", |a| {
         matches!(a.page, Page::Section(Section::Addons)) && a.addons.len() == 2 && !a.loading
@@ -714,13 +707,18 @@ fn real_desktop_search_and_addon_management() {
     wait(&mut app, win, "refresh preserves order", |a| {
         !a.loading && a.addons[0].manifest_url == tracking
     });
-    app.update_window(win.into(), |root, w, cx| {
-        root.downcast::<Player>().ok().unwrap().update(cx, |v, cx| {
-            v.begin_addon_removal(&tracking, w, cx);
-            v.remove_addon(w, cx);
-        })
-    })
-    .unwrap();
+    action(&mut app, win, |v, cx| {
+        let mut rows = v.app().addons.iter();
+        let row = rows.find(|row| row.manifest_url == tracking).unwrap();
+        let expected = nuvio_storage::StoredAddon {
+            manifest_url: row.manifest_url.clone(),
+            manifest: row.manifest.clone(),
+            user_set_name: row.user_set_name.clone(),
+            enabled: row.enabled,
+        };
+        v.drop_setting_dialog(cx);
+        v.remove_addon(expected, cx);
+    });
     wait(&mut app, win, "confirmed removal", |a| {
         !a.loading && a.addons.len() == 1
     });
@@ -798,8 +796,13 @@ fn real_desktop_catalog_paging_and_restoration() {
         })
         .unwrap();
     app.simulate_window_scale_factor_change(win.into(), 1.);
-    wait(&mut app, win, "initial profile", |a| {
-        a.data.is_some() && !a.loading
+    let second_pages = || {
+        let paths = server.paths.lock().unwrap();
+        paths.iter().filter(|p| p.contains("skip=40")).count()
+    };
+    // Home asks for the next page of its own row once, and leaves it at that when it fails.
+    wait(&mut app, win, "initial profile and Home's own row", |a| {
+        a.data.is_some() && !a.loading && second_pages() == 1
     });
     action(&mut app, win, |v, cx| {
         // The reference fixture passes the unadorned catalog title to CatalogScreen.
@@ -812,8 +815,9 @@ fn real_desktop_catalog_paging_and_restoration() {
         _ => panic!("expected catalog"),
     };
     assert_eq!(action(&mut app, win, |v, _| pos(v.app()).0), px(0.));
-    assert!(
-        !server.queried("skip=40"),
+    assert_eq!(
+        second_pages(),
+        1,
         "no automatic fetch at far start with a large catalog"
     );
     app.capture_screenshot(win.into())
@@ -979,9 +983,10 @@ fn real_desktop_discover_popup_keeps_results_in_place() {
     wait(&mut app, win, "ordinary addon installed", |a| {
         a.addons.len() == 1 && !a.loading
     });
+    super::settings::fixture::press(&mut app, win, "Done");
     action(&mut app, win, |v, cx| v.section(Section::Search, cx));
     wait(&mut app, win, "supplier Discover result", |a| {
-        !a.loading && server.queried("/catalog/movie/featured.json")
+        a.discovery.discover_settled() && server.queried("/catalog/movie/featured.json")
     });
     draw(&mut app, win);
     wait(&mut app, win, "guarded artwork decoded", |a| {
@@ -1057,7 +1062,7 @@ fn real_desktop_discover_popup_keeps_results_in_place() {
         &mut app,
         win,
         "genre chip really opened its anchored popup",
-        |a| a.discovery.menu_open(),
+        |a| a.dropdown.open(),
     );
     app.update_window(win.into(), |_, w, cx| {
         w.simulate_mouse_move(point(px(950.), px(460.)), cx)
@@ -1082,38 +1087,36 @@ fn real_desktop_discover_popup_keeps_results_in_place() {
         &mut app,
         win,
         "keyboard selected Drama through the real addon",
-        |a| !a.discovery.menu_open() && !a.loading && server.queried("genre=Drama"),
+        |a| !a.dropdown.open() && !a.loading && server.queried("genre=Drama"),
     );
     click(&mut app, 352., 227.);
-    wait(&mut app, win, "active genre chip opens", |a| {
-        a.discovery.menu_open()
-    });
+    wait(&mut app, win, "active genre chip opens", |a| a.dropdown.open());
     press(&mut app, "escape");
     assert!(
         action(&mut app, win, |v, _| {
-            !v.app().discovery.menu_open() && matches!(v.app().page, Page::Section(Section::Search))
+            !v.app().dropdown.open() && matches!(v.app().page, Page::Section(Section::Search))
         }),
         "Escape must dismiss the menu rather than leaving Search"
     );
     click(&mut app, 352., 227.);
     wait(&mut app, win, "popup can reopen after Escape", |a| {
-        a.discovery.menu_open()
+        a.dropdown.open()
     });
     click(&mut app, 350., 374.);
     wait(
         &mut app,
         win,
         "pointer selected Comedy through the real addon",
-        |a| !a.discovery.menu_open() && !a.loading && server.queried("genre=Comedy"),
+        |a| !a.dropdown.open() && !a.loading && server.queried("genre=Comedy"),
     );
     click(&mut app, 352., 227.);
     wait(&mut app, win, "selected genre popup opens again", |a| {
-        a.discovery.menu_open()
+        a.dropdown.open()
     });
     click(&mut app, 950., 460.);
     assert!(
         action(&mut app, win, |v, _| {
-            !v.app().discovery.menu_open() && matches!(v.app().page, Page::Section(Section::Search))
+            !v.app().dropdown.open() && matches!(v.app().page, Page::Section(Section::Search))
         }),
         "outside click dismisses without leaving Search"
     );
