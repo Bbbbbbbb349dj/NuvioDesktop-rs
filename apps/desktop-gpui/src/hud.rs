@@ -12,8 +12,8 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
     AnimationExt as _, Bounds, ClickEvent, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, NavigationDirection, ObjectFit, Pixels, Point, Role, Stateful, Window, canvas, div, img,
-    linear_color_stop, linear_gradient, prelude::*, px, relative, rgb, rgba, svg,
+    MouseUpEvent, ObjectFit, Pixels, Point, Role, Stateful, Window, canvas, div, img, linear_color_stop,
+    linear_gradient, prelude::*, px, relative, rgb, rgba, svg,
 };
 use nuvio_core::{AppTheme, theme};
 
@@ -1011,7 +1011,7 @@ impl Player {
             && self.output.error.is_none()
             && !detached;
         self.set_glass(window, is_main, through);
-        if self.desktop.is_some() && self.commands.is_none() && self.output.error.is_none() {
+        if self.shows_app() {
             return crate::desktop::render(self, window, cx);
         }
         if is_main && let Some(desktop) = &mut self.desktop {
@@ -1036,6 +1036,7 @@ impl Player {
             .font_family(crate::assets::ui_font_family())
             .text_color(rgb(0xffffff))
             .track_focus(&self.focus)
+            .child(crate::navigation_buttons(cx.listener(Self::mouse_seek)))
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(Self::key_up))
             .on_drop(cx.listener(Self::drop_files));
@@ -1127,14 +1128,6 @@ impl Player {
             .on_mouse_move(cx.listener(Self::pointer_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
-            .on_mouse_down(
-                MouseButton::Navigate(NavigationDirection::Back),
-                cx.listener(|v, _, _, cx| v.seek_ten(false, cx)),
-            )
-            .on_mouse_down(
-                MouseButton::Navigate(NavigationDirection::Forward),
-                cx.listener(|v, _, _, cx| v.seek_ten(true, cx)),
-            )
             .on_scroll(cx.listener(|v, e, _, cx| v.wheel(e, false, cx)))
             .when_some(self.output.frame.clone(), |root, frame| {
                 root.child(img(frame).absolute().size_full().object_fit(fit))

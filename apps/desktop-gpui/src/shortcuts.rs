@@ -318,15 +318,35 @@ impl Player {
         self.toast(format!("{:+}s", total_ms / 1000), None, cx);
     }
 
-    pub(crate) fn wheel(&mut self, e: &ScrollEvent, over_timeline: bool, cx: &mut Context<Self>) {
-        if self.output.error.is_some()
+    fn mouse_shortcuts_blocked(&self) -> bool {
+        self.output.error.is_some()
             || self.panel.is_some()
             || self.playback_panel_open()
             || self.still_watching_open()
             || self.pip_locked
-            || e.modifiers.control
-            || e.modifiers.platform
+    }
+
+    pub(crate) fn mouse_seek(
+        &mut self,
+        direction: &gpui::NavigationDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.commands.is_none()
+            || self.mouse_shortcuts_blocked()
+            || self.closing_pip
+            || self.pip.unwrap_or(self.main_window).window_id() != window.window_handle().window_id()
+            || (self.output.playback.loading && self.output.picture().is_none())
+            || self.failure(cx).is_some()
         {
+            return;
+        }
+        self.linger(cx);
+        self.seek_ten(*direction == gpui::NavigationDirection::Forward, cx);
+    }
+
+    pub(crate) fn wheel(&mut self, e: &ScrollEvent, over_timeline: bool, cx: &mut Context<Self>) {
+        if self.mouse_shortcuts_blocked() || e.modifiers.control || e.modifiers.platform {
             return;
         }
         let seeking = over_timeline || e.modifiers.shift;
