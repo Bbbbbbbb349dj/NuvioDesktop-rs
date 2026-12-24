@@ -614,12 +614,13 @@ async fn a_new_computer_gets_the_addons_and_reads_their_manifests() {
     let wanted = [here("one", true), here("broken", true), here("off", false)];
     assert_eq!(rig.addons_here(), wanted);
     // Each one that answers is told to the screens. The one that is off is not asked.
-    let news = tokio::time::timeout(Duration::from_secs(5), told.recv()).await;
     let addons = Pulled {
         addons: true,
         ..Pulled::default()
     };
-    assert_eq!(news.unwrap(), Some(Event::Changed(addons)));
+    // Other news may come first, such as that of the one that does not answer.
+    let news = async { while told.recv().await.unwrap() != Event::Changed(addons) {} };
+    tokio::time::timeout(Duration::from_secs(5), news).await.unwrap();
     let list = rig.data.addon_list().unwrap();
     assert_eq!(list[0].display_title(), "Mine");
     assert_eq!(list[0].manifest.as_ref().unwrap().name, "Addon one");
