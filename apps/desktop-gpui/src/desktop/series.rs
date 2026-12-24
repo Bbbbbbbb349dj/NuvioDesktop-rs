@@ -285,7 +285,7 @@ fn selector(
         *a.series_ui.chips_shown.borrow_mut() = Some(shown);
     }
     let ground = shell::colors(a).background_card.to_rgb_u32();
-    for n in available_seasons {
+    for (place, n) in available_seasons.into_iter().enumerate() {
         let active = n == season;
         let name = label(n, cx);
         let activate = move |v: &mut Player, cx: &mut Context<Player>| {
@@ -303,7 +303,8 @@ fn selector(
             FontWeight::SEMIBOLD
         };
         let item = div()
-            .id(("season", n as usize))
+            // Its place in the row, which the arrows go by, and not the season's number.
+            .id(("season", place))
             .role(Role::Button)
             .aria_label(name.clone())
             .aria_selected(active)

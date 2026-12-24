@@ -27,6 +27,8 @@ Notes from the first testers are in here too.
 | Hover preview | A poster of the page before could open its preview over the next page, when the pointer moved before that was drawn |
 | Downloads | A long press did not open the menu of a download |
 | Calendar | The list stood 10 px too low |
+| Arrow keys | Down from "Season 1" went to the second episode. After the wheel, the focus could begin on a card of which only an edge was on screen |
+| Page changes, again | A short press of a key changed the page without a fade; on Linux the back button did too |
 
 After this the texts of the pages below are within 1 to 5 px of the original. The rest is the font, which is not
 bundled, and GPUI, which rounds lengths down to whole pixels of the screen.

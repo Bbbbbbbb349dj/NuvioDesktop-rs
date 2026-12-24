@@ -267,6 +267,14 @@ impl State {
             .min_by(|a, b| a.view.width().total_cmp(&b.view.width()))
     }
 
+    /// Whether the middle of an item is out of sight, above or below what its page shows.
+    fn is_cut(&self, stop: &Stop) -> bool {
+        let (_, areas) = self.open();
+        let page = self.page(stop.rect, self.row(stop, areas), areas);
+        let (_, y) = stop.rect.center();
+        !stop.on_rail() && page.is_some_and(|page| !(page.view.top..page.view.bottom).contains(&y))
+    }
+
     fn items(&self) -> Vec<(Stop, Item)> {
         let (stops, areas) = self.open();
         let mut items: Vec<(Stop, Item)> = stops
@@ -846,7 +854,9 @@ impl Spatial {
                 return current != Some(next.key);
             }
             Plan::Enter(next) => {
-                self.focus_stop(&next, None, window, cx);
+                // The page stays where it is, unless only an edge of the item can be seen.
+                let cut = self.0.borrow().is_cut(&next);
+                self.focus_stop(&next, cut.then_some(Direction::Down), window, cx);
                 return true;
             }
             Plan::Turn(pane, by, from) => {
