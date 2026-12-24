@@ -1,5 +1,5 @@
-//! Native application adapter. Stores are the same SQLite databases as the Tauri client.
-//! No Tauri or renderer types; production never uses a test fixture or the Compose data folder.
+//! Native application adapter. Reuses the existing SQLite databases.
+//! Production never uses a test fixture or the Compose data folder.
 pub(crate) mod addon_config;
 pub(crate) mod addon_manifests;
 pub(crate) mod backend;
@@ -74,7 +74,7 @@ pub(crate) fn now() -> i64 {
         .as_millis() as i64
 }
 
-/// Same base-directory choice as the shipping Tauri client on each OS.
+/// Same base-directory choice as the previous desktop client on each OS.
 pub(crate) fn app_data_root() -> Result<std::path::PathBuf> {
     let os = HostOs::current();
     let base = match os {

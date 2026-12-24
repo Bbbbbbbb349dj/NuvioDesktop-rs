@@ -1,5 +1,7 @@
 # Migration baseline
 
+This document and `IMPORT_ASSETS.tsv` record the original import. The desktop fallback was subsequently removed. See the [current build guide](apps/desktop-gpui/README.md) for GPUI.
+
 This private repository starts from the project source of NuvioDesktop-rs M17, commit `ce51e1eda94bf6b13a13f87cba831d9e9dbceb82` (tree `d2a0861fe3986dcb761cd0e6a90c26942c769d47`). No history, previous workflows, real account data, credentials, or running installations were imported. The old repository and both its gpui and main branches remain unchanged. The native application, Rust crates, both dependency lockfiles and Tauri fallback **source** are included. This is a source-integrity checkpoint, not a new successful build or a final release.
 
 ## Shared core updates

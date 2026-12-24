@@ -1,5 +1,7 @@
 # Nuvio-rs — Milestone 2 tester checklist
 
+> Historical notes for the retired desktop client. See the [GPUI build guide](apps/desktop-gpui/README.md) for the current app.
+
 Build under test: **9c08fd1f**, 2026-12-19. Read [TESTERS_RELEASE_NOTES.md](TESTERS_RELEASE_NOTES.md)
 first: it lists the highlights, the data warnings and what to test first.
 

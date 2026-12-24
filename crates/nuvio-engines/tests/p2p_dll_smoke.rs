@@ -6,8 +6,7 @@ use std::path::Path;
 #[cfg(windows)]
 #[test]
 fn loads_staged_nuvio_engine_0_1_9_if_present() {
-    let staged =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/src-tauri/binaries/nuvio_engine.dll");
+    let staged = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-natives/nuvio_engine.dll");
     if !staged.is_file() {
         eprintln!("skipped: nuvio_engine.dll not staged at {}", staged.display());
         return;

@@ -1,5 +1,5 @@
 {
-  "_comment": "Shared by crates/nuvio-trackers (trakt::tests::comments_pages_follow_the_shared_vector) and tools/details-comments-paging.test.mjs: the Trakt response a page is built from, the page fetch_comments_page returns, and whether Details can load more (MetaDetailsScreen.kt:1474-1488, DetailCommentsSection.kt:62-73).",
+  "_comment": "Used by crates/nuvio-trackers (trakt::tests::comments_pages_follow_the_shared_vector) for the Trakt response a page is built from, the page fetch_comments_page returns, and whether Details can load more (MetaDetailsScreen.kt:1474-1488, DetailCommentsSection.kt:62-73).",
   "cases": [
     {
       "name": "first of three pages",

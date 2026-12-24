@@ -84,9 +84,8 @@ impl AssetSource for Assets {
         if let Some(name) = path.strip_prefix("material:") {
             return Ok(material_icon(name).map(|svg| Cow::Owned(svg.into_bytes())));
         }
-        // The mirrored HUD is the source of truth for the monochrome SVG paths.
-        // Extract just the requested symbol. No HTML or JavaScript is executed.
-        let symbols = include_str!("../../desktop/player-ui/controls.html");
+        // GPUI renders one standalone SVG per player control.
+        let symbols = include_str!("../assets/player.svg");
         let symbol = symbols
             .split_once(&format!("<symbol id=\"{path}\" "))
             .and_then(|(_, body)| body.split_once("</symbol>"));
@@ -146,11 +145,15 @@ fn choose_ui_font(names: &[String]) -> &'static str {
 
 /// `Icon.svelte`'s drawing of an icon in `icons.ts`, which is generated from the Material sources.
 fn material_icon(name: &str) -> Option<String> {
-    let icons = include_str!("../../desktop/ui/src/lib/icons.ts");
-    let (_, paths) = icons.split_once("export const ICON_PATHS")?;
-    let (_, entry) = paths.split_once(&format!("\n  {name}:"))?;
-    let path = entry.split('"').nth(1)?;
-    let rule = if name == "grid" { "evenodd" } else { "nonzero" };
+    let (rule, path) = include_str!("../assets/material-paths.tsv")
+        .lines()
+        .find_map(|line| {
+            let mut fields = line.splitn(3, '\t');
+            let key = fields.next()?;
+            let rule = fields.next()?;
+            let path = fields.next()?;
+            (key == name).then_some((rule, path))
+        })?;
     Some(format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"white\" fill-rule=\"{rule}\" d=\"{path}\"/></svg>"
     ))
@@ -159,11 +162,11 @@ fn material_icon(name: &str) -> Option<String> {
 /// The brands of the tracking services.
 fn tracking_logo(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "trakt.svg" => include_bytes!("../../desktop/ui/public/images/trakt_tv_favicon.svg"),
-        "trakt-word.svg" => include_bytes!("../../desktop/ui/public/images/trakt_logo_wordmark.svg"),
-        "simkl.svg" => include_bytes!("../../desktop/ui/public/images/simkl_logo_glyph.svg"),
-        "simkl-word.svg" => include_bytes!("../../desktop/ui/public/images/simkl_logo_wordmark.svg"),
-        "mdblist.svg" => include_bytes!("../../desktop/ui/public/images/mdblist_logo.svg"),
+        "trakt.svg" => include_bytes!("../assets/services/trakt_tv_favicon.svg"),
+        "trakt-word.svg" => include_bytes!("../assets/services/trakt_logo_wordmark.svg"),
+        "simkl.svg" => include_bytes!("../assets/services/simkl_logo_glyph.svg"),
+        "simkl-word.svg" => include_bytes!("../assets/services/simkl_logo_wordmark.svg"),
+        "mdblist.svg" => include_bytes!("../assets/services/mdblist_logo.svg"),
         _ => return None,
     })
 }
@@ -171,10 +174,10 @@ fn tracking_logo(name: &str) -> Option<&'static [u8]> {
 /// The logos of the media servers.
 fn server_logo(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "jellyfin.png" => include_bytes!("../../desktop/ui/public/images/jellyfin_logo.png"),
-        "emby.svg" => include_bytes!("../../desktop/ui/public/images/emby_logo.svg"),
-        "plex.svg" => include_bytes!("../../desktop/ui/public/images/plex_logo.svg"),
-        "silo.svg" => include_bytes!("../../desktop/ui/public/images/silo_logo.svg"),
+        "jellyfin.png" => include_bytes!("../assets/services/jellyfin_logo.png"),
+        "emby.svg" => include_bytes!("../assets/services/emby_logo.svg"),
+        "plex.svg" => include_bytes!("../assets/services/plex_logo.svg"),
+        "silo.svg" => include_bytes!("../assets/services/silo_logo.svg"),
         _ => return None,
     })
 }

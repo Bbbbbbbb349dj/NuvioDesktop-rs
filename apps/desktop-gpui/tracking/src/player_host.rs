@@ -1,4 +1,4 @@
-//! What plays, as the included modules see the fallback app's player.
+//! What plays, as seen by the shared service modules.
 //!
 //! `subtitles.rs` is that app's own file: which subtitle a video starts with, what is remembered of
 //! the last choice, the add-ons' lists, AutoSync and the speech fallback behind it. It works on the
@@ -14,7 +14,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-#[path = "../../../desktop/src-tauri/src/player_host/subtitles.rs"]
+#[path = "../../shared/src/player_host/subtitles.rs"]
 mod subtitles;
 
 /// What decides whether an external player can open what is playing.

@@ -1,4 +1,4 @@
-//! Transport subset of the mirrored player-ui/controls.{html,css,js}.
+//! Native player transport controls.
 pub(crate) mod caption_style;
 pub(crate) mod ink;
 mod panels;

@@ -1,7 +1,7 @@
 # Native localization and accessibility
 
 The GPUI build bundles selected string resources from the same
-`apps/desktop/ui/public/i18n` dictionaries used by the desktop release. It does
+`assets/i18n` dictionaries used by the desktop release. It does
 not add speculative translations. The ordinary locale loader reads the app
 language, then uses the device language when selected, and falls back to the
 release's English resource or the existing native English text if necessary.

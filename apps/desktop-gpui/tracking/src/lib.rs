@@ -1,9 +1,7 @@
 //! Trakt, Simkl, MDBList and external players for the native app.
 //!
-//! The modules marked `#[path]` are the fallback desktop app's own files, compiled here as they
-//! are. Both apps follow the same rules that way, and a fix there reaches the native app with the
-//! next core sync. `host.rs` and the small modules below stand in for the rest of that app: the open
-//! profile, its shared state, events and background tasks.
+//! The shared modules contain the original service implementations. `host.rs` supplies the
+//! native profile, shared state, events and background tasks without a WebView runtime.
 #![allow(dead_code, unused_imports, clippy::all)]
 // The included files say `tauri::` for what `host.rs` provides.
 #[cfg(target_os = "linux")]
@@ -42,54 +40,54 @@ pub use profile::{
     use_runtime,
 };
 
-macro_rules! fallback {
+macro_rules! shared_service {
     ($($name:ident $file:literal),* $(,)?) => {
         $(#[path = $file] pub mod $name;)*
     };
 }
-fallback! {
-    addon_events "../../../desktop/src-tauri/src/addon_events.rs",
-    audiosync "../../../desktop/src-tauri/src/audiosync.rs",
-    calendar "../../../desktop/src-tauri/src/calendar.rs",
-    controller_sound "../../../desktop/src-tauri/src/controller_sound.rs",
-    debrid "../../../desktop/src-tauri/src/debrid.rs",
-    external_player "../../../desktop/src-tauri/src/external_player.rs",
-    library_membership "../../../desktop/src-tauri/src/library_membership.rs",
-    library_status "../../../desktop/src-tauri/src/library_status.rs",
-    logging "../../../desktop/src-tauri/src/logging.rs",
-    mdblist "../../../desktop/src-tauri/src/mdblist.rs",
-    mdblist_library "../../../desktop/src-tauri/src/mdblist_library.rs",
-    mdblist_ratings "../../../desktop/src-tauri/src/mdblist_ratings.rs",
-    mdblist_tracking "../../../desktop/src-tauri/src/mdblist_tracking.rs",
-    media_roots "../../../desktop/src-tauri/src/media_roots.rs",
-    plugins "../../../desktop/src-tauri/src/plugins.rs",
-    related "../../../desktop/src-tauri/src/related.rs",
-    server_marks "../../../desktop/src-tauri/src/servers_watched.rs",
-    servers "../../../desktop/src-tauri/src/servers.rs",
-    servers_matcher "../../../desktop/src-tauri/src/servers_matcher.rs",
-    servers_plex "../../../desktop/src-tauri/src/servers_plex.rs",
-    servers_silo "../../../desktop/src-tauri/src/servers_silo.rs",
-    servers_streams "../../../desktop/src-tauri/src/servers_streams.rs",
-    shuffle "../../../desktop/src-tauri/src/shuffle.rs",
-    simkl "../../../desktop/src-tauri/src/simkl.rs",
-    simkl_library "../../../desktop/src-tauri/src/simkl_library.rs",
-    simkl_tracking "../../../desktop/src-tauri/src/simkl_tracking.rs",
-    skip_segments "../../../desktop/src-tauri/src/skip_segments.rs",
-    source_coordinator "../../../desktop/src-tauri/src/source_coordinator.rs",
-    tracking "../../../desktop/src-tauri/src/tracking.rs",
-    tracking_ratings "../../../desktop/src-tauri/src/tracking_ratings.rs",
-    tracking_scrobble "../../../desktop/src-tauri/src/tracking_scrobble.rs",
-    trakt "../../../desktop/src-tauri/src/trakt.rs",
-    trakt_episode_mapping "../../../desktop/src-tauri/src/trakt_episode_mapping.rs",
-    trakt_library "../../../desktop/src-tauri/src/trakt_library.rs",
-    trakt_progress "../../../desktop/src-tauri/src/trakt_progress.rs",
-    trakt_sync "../../../desktop/src-tauri/src/trakt_sync.rs",
-    trakt_watched "../../../desktop/src-tauri/src/trakt_watched.rs",
-    usenet "../../../desktop/src-tauri/src/usenet.rs",
-    usenet_platform "../../../desktop/src-tauri/src/usenet_platform.rs",
-    usenet_storage "../../../desktop/src-tauri/src/usenet_storage.rs",
-    watch_progress "../../../desktop/src-tauri/src/watch_progress.rs",
-    watched "../../../desktop/src-tauri/src/watched.rs",
+shared_service! {
+    addon_events "../../shared/src/addon_events.rs",
+    audiosync "../../shared/src/audiosync.rs",
+    calendar "../../shared/src/calendar.rs",
+    controller_sound "../../shared/src/controller_sound.rs",
+    debrid "../../shared/src/debrid.rs",
+    external_player "../../shared/src/external_player.rs",
+    library_membership "../../shared/src/library_membership.rs",
+    library_status "../../shared/src/library_status.rs",
+    logging "../../shared/src/logging.rs",
+    mdblist "../../shared/src/mdblist.rs",
+    mdblist_library "../../shared/src/mdblist_library.rs",
+    mdblist_ratings "../../shared/src/mdblist_ratings.rs",
+    mdblist_tracking "../../shared/src/mdblist_tracking.rs",
+    media_roots "../../shared/src/media_roots.rs",
+    plugins "../../shared/src/plugins.rs",
+    related "../../shared/src/related.rs",
+    server_marks "../../shared/src/servers_watched.rs",
+    servers "../../shared/src/servers.rs",
+    servers_matcher "../../shared/src/servers_matcher.rs",
+    servers_plex "../../shared/src/servers_plex.rs",
+    servers_silo "../../shared/src/servers_silo.rs",
+    servers_streams "../../shared/src/servers_streams.rs",
+    shuffle "../../shared/src/shuffle.rs",
+    simkl "../../shared/src/simkl.rs",
+    simkl_library "../../shared/src/simkl_library.rs",
+    simkl_tracking "../../shared/src/simkl_tracking.rs",
+    skip_segments "../../shared/src/skip_segments.rs",
+    source_coordinator "../../shared/src/source_coordinator.rs",
+    tracking "../../shared/src/tracking.rs",
+    tracking_ratings "../../shared/src/tracking_ratings.rs",
+    tracking_scrobble "../../shared/src/tracking_scrobble.rs",
+    trakt "../../shared/src/trakt.rs",
+    trakt_episode_mapping "../../shared/src/trakt_episode_mapping.rs",
+    trakt_library "../../shared/src/trakt_library.rs",
+    trakt_progress "../../shared/src/trakt_progress.rs",
+    trakt_sync "../../shared/src/trakt_sync.rs",
+    trakt_watched "../../shared/src/trakt_watched.rs",
+    usenet "../../shared/src/usenet.rs",
+    usenet_platform "../../shared/src/usenet_platform.rs",
+    usenet_storage "../../shared/src/usenet_storage.rs",
+    watch_progress "../../shared/src/watch_progress.rs",
+    watched "../../shared/src/watched.rs",
 }
 
 pub(crate) mod auth {

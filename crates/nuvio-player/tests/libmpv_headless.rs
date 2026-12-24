@@ -1,7 +1,7 @@
 //! Exercises the real libmpv through `mpv_ffi` + `MpvSession` with `vo=null`/`ao=null`.
 //!
 //! The library is looked up via `NUVIO_LIBMPV_PATH`, the dev staging folder
-//! (`apps/desktop/src-tauri/binaries/`) or a sibling NuvioDesktop checkout (loaded read-only).
+//! (`target/test-natives/`) or a sibling NuvioDesktop checkout (loaded read-only).
 //! On Linux the system loader can also resolve libmpv.so.2. If not installed, skip with a message.
 
 use std::io::{BufRead, BufReader, Write};
@@ -17,7 +17,7 @@ use nuvio_player::mpv_session::{MpvOptionsProfile, MpvSession};
 
 fn search_dirs() -> Vec<PathBuf> {
     let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut dirs = vec![workspace.join("apps/desktop/src-tauri/binaries")];
+    let mut dirs = vec![workspace.join("target/test-natives")];
     let desktop = std::env::var_os("NUVIO_DESKTOP_REPO")
         .map(PathBuf::from)
         .unwrap_or_else(|| workspace.join("../NuvioDesktop"));
@@ -351,7 +351,6 @@ fn headless_session_loads_plays_and_tears_down() {
     let (wav_path, srt_path) = write_fixtures();
     let cfg = PlayerInitConfig {
         source_url: wav_path.to_string_lossy().into_owned(),
-        controls_page_url: "http://127.0.0.1:1/controls.html".into(),
         play_when_ready: false,
         initial_position_ms: 1_000,
         ..PlayerInitConfig::default()

@@ -3,9 +3,7 @@
 
 Locates libmpv (libmpv-2.dll / libmpv.2.dylib / libmpv.so.2) and the P2P engine
 (nuvio_engine.dll / .dylib / .so) inside a NuvioDesktop checkout and copies them into
-apps/desktop/src-tauri/binaries/ (git-ignored). The desktop app also discovers the same
-files at runtime without staging (see crates/nuvio-player/src/mpv_ffi.rs), so this step
-is optional; staging just makes the dev build independent from the reference checkout.
+target/test-natives/ for the shared Rust integration tests. This staging step is optional.
 
 The NuvioDesktop checkout is only read, never modified.
 
@@ -25,7 +23,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DEST = ROOT / "apps" / "desktop" / "src-tauri" / "binaries"
+DEFAULT_DEST = ROOT / "target" / "test-natives"
 
 NATIVE_ROOT = Path("composeApp") / "src" / "desktopMain" / "native"
 
@@ -99,7 +97,7 @@ def main() -> int:
             expected = pin["files"][platform_keys[platform.system()]]["sha256"]
             actual = hashlib.sha256(source.read_bytes()).hexdigest()
             if actual != expected:
-                print(f"{key}: SHA-256 mismatch (expected engine {pin["version"]} {expected}, got {actual}); update the NuvioDesktop checkout first")
+                print(f"{key}: SHA-256 mismatch (expected engine {pin['version']} {expected}, got {actual}); update the NuvioDesktop checkout first")
                 missing += 1
                 continue
         args.dest.mkdir(parents=True, exist_ok=True)

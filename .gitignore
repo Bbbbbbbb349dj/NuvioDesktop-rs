@@ -2,17 +2,8 @@
 /target/
 **/target/
 
-# Node / Vite
+# Local tools
 node_modules/
-/apps/desktop/dist/
-*.tsbuildinfo
-.svelte-kit/
-.vite/
-
-# Tauri generated schemas and staged native binaries
-/apps/desktop/src-tauri/gen/
-/apps/desktop/src-tauri/binaries/*
-!/apps/desktop/src-tauri/binaries/.gitkeep
 
 # Local configuration and secrets (never commit)
 .env

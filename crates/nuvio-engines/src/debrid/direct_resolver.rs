@@ -1094,7 +1094,7 @@ mod tests {
     // STR-13: the next-episode toast uses the upstream string resources of `toastMessage`.
     #[test]
     fn toast_message_keys_name_the_upstream_string_resources() {
-        let en = include_str!("../../../../apps/desktop/ui/public/i18n/en.json");
+        let en = include_str!("../../../../assets/i18n/en.json");
         let strings: serde_json::Value = serde_json::from_str(en).unwrap();
         for result in [
             DirectDebridPlayableResult::MissingApiKey,

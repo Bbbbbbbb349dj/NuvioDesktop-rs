@@ -1574,8 +1574,7 @@ mod tests {
             |_, _| Some(vec![video.clone()]),
         )
         .remove(0);
-        // `isWatched` keeps the card's own thumbnail unblurred (`shouldBlurContinueWatchingArtwork`,
-        // checked in `tools/continue-watching-card-text.test.mjs`).
+        // `isWatched` keeps the card's own thumbnail unblurred.
         assert!(item.is_watched);
         assert_eq!(item.episode_thumbnail, video.thumbnail);
     }

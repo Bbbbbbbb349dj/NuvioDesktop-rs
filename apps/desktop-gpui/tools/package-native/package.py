@@ -13,7 +13,7 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[4]
-ICONS = ROOT / "apps/desktop/src-tauri/icons"
+ICONS = ROOT / "apps/desktop-gpui/assets/icons"
 VERSION = tomllib.loads((ROOT / "apps/desktop-gpui/Cargo.toml").read_text())["package"]["version"]
 APP = "io.github.kernexshadow.NuvioGPUI"
 SCHEME = "nuvio-gpui"

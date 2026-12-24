@@ -62,7 +62,7 @@ function printed(call) {
 function offending(forbidden, applies = () => true) {
   const found = [];
   let calls = 0;
-  for (const folder of ["crates", "apps/desktop/src-tauri/src"]) {
+  for (const folder of ["crates", "apps/desktop-gpui/shared/src"]) {
     for (const path of rustFiles(join(root, folder))) {
       const source = readFileSync(path, "utf8");
       for (const call of logCalls(source).filter(({ text }) => applies(text))) {
@@ -84,7 +84,7 @@ test("no log call above debug names a release or a media server library", () => 
   const forbidden = new RegExp(`(?<![a-z0-9_])(?:${FORBIDDEN_NAMES})(?![a-z0-9_])`, "i");
   assert.deepEqual(offending(forbidden, (call) => !/^log::(?:debug|trace)!/.test(call)), []);
   // Nor a label written for one.
-  for (const folder of ["crates", "apps/desktop/src-tauri/src"]) {
+  for (const folder of ["crates", "apps/desktop-gpui/shared/src"]) {
     for (const path of rustFiles(join(root, folder))) {
       const runtime = readFileSync(path, "utf8").split("#[cfg(test)]")[0];
       assert.doesNotMatch(runtime, /release=\\"\{/, relative(root, path));
@@ -107,7 +107,7 @@ test("the guard sees inline captures, fields and calls over several lines", () =
 });
 
 test("the log file is written by the redacting sink only", () => {
-  const source = readFileSync(join(root, "apps/desktop/src-tauri/src/logging.rs"), "utf8");
+  const source = readFileSync(join(root, "apps/desktop-gpui/shared/src/logging.rs"), "utf8");
   const runtime = source.slice(0, source.indexOf("#[cfg(test)]"));
   assert.equal(runtime.match(/\.write_line\(/g)?.length, 1);
   assert.match(runtime, /redact_line\(&replace_home\(/);

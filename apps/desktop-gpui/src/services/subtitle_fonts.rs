@@ -1,5 +1,4 @@
-//! Fonts the user added for subtitles. The store is the fallback app's own file: both apps give a
-//! font the same id, and so does every device.
+//! Fonts the user added for subtitles. The shared store gives a font the same ID on every device.
 use super::{Result, app_data_root, err};
 use std::{
     collections::HashMap,
@@ -7,7 +6,7 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-#[path = "../../../desktop/src-tauri/src/player_host/styling/fonts.rs"]
+#[path = "../../shared/src/player_host/styling/fonts.rs"]
 #[allow(dead_code)]
 mod store;
 pub(crate) use store::Font;

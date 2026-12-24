@@ -15,7 +15,8 @@ class Boundaries(unittest.TestCase):
         self.assertFalse(CHECK["gpui"]("my-gpui-format"))
 
     def test_framework_and_webview_wrappers(self):
-        for name in ("tauri", "tauri-runtime-wry", "wry", "webkit2gtk-sys", "webview2_com", "webview2-com-sys"):
+        for name in ("tauri", "tauri-runtime-wry", "wry", "webkit2gtk-sys", "webview2_com", "webview2-com-sys",
+                     "objc2-web-kit", "javascriptcore-rs-sys"):
             self.assertTrue(CHECK["webview"](name), name)
         for name in ("windows", "objc2", "web-sys", "my-tauri-format"):
             self.assertFalse(CHECK["webview"](name), name)

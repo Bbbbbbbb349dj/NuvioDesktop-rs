@@ -37,6 +37,10 @@ jobs:
           file target/release/nuvio-gpui
           sha256sum target/release/nuvio-gpui
           target/release/nuvio-gpui --help
+      - name: Check shared crates and GPUI for WebView dependencies
+        run: |
+          python3 tools/test_architecture.py
+          RUSTUP_TOOLCHAIN="$RUST_VERSION" python3 tools/check-architecture.py
       - name: Real generated fixtures through libmpv
         run: |
           scratch="$(mktemp -d "$RUNNER_TEMP/nuvio-decoder.XXXXXXXX")"

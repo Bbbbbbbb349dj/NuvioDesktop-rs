@@ -1812,8 +1812,7 @@ mod tests {
     }
 
     /// RDC-01: the page count and item count come from `X-Pagination-Page-Count` /
-    /// `X-Pagination-Item-Count` (`TraktCommentsRepository.kt:96-101`); the same vector drives
-    /// the Details paging test (`tools/details-comments-paging.test.mjs`).
+    /// `X-Pagination-Item-Count` (`TraktCommentsRepository.kt:96-101`).
     #[tokio::test]
     async fn comments_pages_follow_the_shared_vector() {
         let vector: Value =

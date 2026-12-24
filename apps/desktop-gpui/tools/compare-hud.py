@@ -1,11 +1,13 @@
 """Measure the GPUI captures against the local 0.1.44-beta overlay, without network access."""
 
+import argparse
 import base64
 import json
 import math
 import os
 import shutil
 import subprocess
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -16,8 +18,6 @@ from visual_pair import measure_pair
 
 APP = Path(__file__).resolve().parents[1]
 OUT = Path(os.environ.get("NUVIO_HUD_CAPTURE_DIR", APP / "target/hud"))
-UI = APP.parent / "desktop/player-ui"
-FONTS = APP.parent / "desktop/ui/public/fonts"
 # Git blobs from NuvioMedia/NuvioDesktop at e0625970a7e5770780c90afb5daf435492607394.
 BLOBS = {
     "controls.html": "bfd388da5d4cd81da66a8364f54ce49e33e3ac8f",
@@ -27,20 +27,22 @@ BLOBS = {
 SELECTORS = ".header-button,#title,#seek,.action,.volume-button,#volumeSlider,#timeLabel"
 
 
-def serve(route):
+def serve(route, *, reference_dir, fonts):
     name = Path(urlsplit(route.request.url).path).name
     if name == "controls.css":
-        # Reproduce the font-face injection in nuvio-player's local HUD server.
+        # Use locally supplied fonts when available.
         faces = ""
         for weight, style in [("400", "regular"), ("600", "semibold"), ("700 900", "bold")]:
+            if fonts is None or not (fonts / f'jetbrains_sans_{style}.ttf').is_file():
+                continue
             faces += ('@font-face {font-family:"Nuvio JetBrains Sans";'
                       f'src:url("fonts/jetbrains_sans_{style}.ttf");font-weight:{weight};}}')
-        css = (UI / name).read_text().replace("/* __NUVIO_PLAYER_FONT_FACES__ */", faces)
+        css = (reference_dir / name).read_text().replace("/* __NUVIO_PLAYER_FONT_FACES__ */", faces)
         route.fulfill(content_type="text/css", body=css)
     elif name in BLOBS or name in ("party.js", "party.css", "loading-indicator.js"):
-        route.fulfill(path=UI / name)
-    elif name.startswith("jetbrains_sans_") and name.endswith(".ttf"):
-        route.fulfill(path=FONTS / name)
+        route.fulfill(path=reference_dir / name)
+    elif fonts is not None and name.startswith("jetbrains_sans_") and name.endswith(".ttf"):
+        route.fulfill(path=fonts / name)
     else:
         route.abort()
 
@@ -194,8 +196,15 @@ def write_report():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--reference", type=Path, required=True, help="Local 0.1.44-beta overlay directory")
+    parser.add_argument("--fonts", type=Path, help="Optional directory of JetBrains Sans TTFs")
+    args = parser.parse_args()
+    reference_dir = args.reference
     for name, expected in BLOBS.items():
-        actual = subprocess.check_output(["git", "hash-object", UI / name], text=True).strip()
+        if not (reference_dir / name).is_file():
+            parser.error(f"Missing reference file {reference_dir / name}")
+        actual = subprocess.check_output(["git", "hash-object", reference_dir / name], text=True).strip()
         if actual != expected:
             raise SystemExit(f"{name} differs from 0.1.44-beta. Review the reference before comparing.")
     with sync_playwright() as playwright:
@@ -204,7 +213,7 @@ if __name__ == "__main__":
         executable = os.getenv("NUVIO_HUD_CHROMIUM") or executable
         browser = playwright.chromium.launch(executable_path=executable, chromium_sandbox=True)
         page = browser.new_page(reduced_motion="reduce")
-        page.route("**/*", serve)
+        page.route("**/*", partial(serve, reference_dir=reference_dir, fonts=args.fonts))
         page.goto("http://hud.invalid/controls.html")
         page.add_style_tag(content="html {background: rgb(68,80,92) !important;}")
         results = [compare(page, width) for width in WIDTHS]

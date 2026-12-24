@@ -5,9 +5,9 @@ the live native tree. **Supported** means the stated native scope has isolated
 evidence, not that every release state matches. **Partial** means a real native
 route misses the behavior in the last column. **Open** means the user-facing
 route is absent or not functional in GPUI. **Host/service gate** means code or
-isolated proof exists, but an independent environment is still needed. The fallback
-paths below refer to the existing Tauri app under `apps/desktop`; those tests are
-not GPUI evidence. Named fixtures use disposable SQLite, generated media and/or
+isolated proof exists, but an independent environment is still needed. Historical fallback
+paths below refer to the retired desktop app at `06c23b6`. Its tests only
+cover that earlier client. Named fixtures use disposable SQLite, generated media and/or
 loopback HTTP. See [GPUI_PLAN](../../../GPUI_PLAN.md) for frozen-run status.
 
 | Ledger domain | Native scope and evidence | Missing user-visible scope, fallback and reproducible next proof |
@@ -45,7 +45,6 @@ loopback HTTP. See [GPUI_PLAN](../../../GPUI_PLAN.md) for frozen-run status.
 5. Exercise real compositors, native Windows/macOS builds, media hardware and installed entry points when those hosts are available.
 
 Carry currently failing integrated checks as regressions, not roadmap features.
-Keep the Tauri fallback usable until those gaps and actual host gates are resolved.
 
 
 ## Current source and targeted Linux verification (2026-12-21)

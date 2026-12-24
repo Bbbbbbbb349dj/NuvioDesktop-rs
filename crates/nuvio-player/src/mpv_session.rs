@@ -571,8 +571,6 @@ pub struct MpvSession {
     // The Linux render context must keep its mpv_handle alive even if the host times out
     // waiting for GTK to disconnect the surface. Other session calls retain the read lock.
     handle: RwLock<Option<Arc<MpvHandle>>>,
-    #[cfg(target_os = "linux")]
-    software_gl: AtomicBool,
     initial_start_seconds: f64,
     rtx_super_resolution: bool,
     rtx_hdr: bool,
@@ -735,8 +733,6 @@ impl MpvSession {
         let rtx_hdr = cfg.nvidia_rtx_hdr && profile.d3d11_available;
         Ok(Self {
             handle: RwLock::new(Some(Arc::new(handle))),
-            #[cfg(target_os = "linux")]
-            software_gl: AtomicBool::new(false),
             initial_start_seconds: cfg.start_seconds().unwrap_or(0.0),
             rtx_super_resolution,
             rtx_hdr,
@@ -756,12 +752,6 @@ impl MpvSession {
     /// Start loading on the client thread once the render thread has attached.
     pub fn start_prepared(&self, cfg: &PlayerInitConfig) -> Result<(), PlayerError> {
         self.with(|handle| {
-            // The render thread only reports the detected GL driver. Change properties
-            // on this worker before loadfile, not in GtkGLArea's realize callback.
-            #[cfg(target_os = "linux")]
-            if self.software_gl.load(Ordering::Acquire) {
-                let _ = handle.set_property_string("gpu-dumb-mode", "yes");
-            }
             // A P2P player opens without a source; `load_source` loads the route once it is ready.
             if !cfg.source_url.is_empty() {
                 // SEC-05: `prepare` refused this source already; the Linux host calls this
@@ -787,11 +777,6 @@ impl MpvSession {
             Ok(())
         })
         .ok_or(PlayerError::Disposed)?
-    }
-
-    #[cfg(all(feature = "native-host", target_os = "linux"))]
-    pub(crate) fn set_software_gl(&self, enabled: bool) {
-        self.software_gl.store(enabled, Ordering::Release);
     }
 
     pub(crate) fn render_handle(&self) -> Result<Arc<MpvHandle>, PlayerError> {
@@ -1417,7 +1402,6 @@ mod tests {
     fn config() -> PlayerInitConfig {
         PlayerInitConfig {
             source_url: "https://example.invalid/movie.mkv".into(),
-            controls_page_url: "http://127.0.0.1:1/controls.html".into(),
             ..PlayerInitConfig::default()
         }
     }

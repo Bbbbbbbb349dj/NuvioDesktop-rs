@@ -4,7 +4,7 @@
 import { readdirSync, writeFileSync } from "node:fs";
 
 const here = new URL(".", import.meta.url);
-const codes = readdirSync(new URL("../../desktop/ui/public/i18n", here)).map((file) => file.replace(".json", ""));
+const codes = readdirSync(new URL("../../../assets/i18n", here)).map((file) => file.replace(".json", ""));
 const range = (count) => Array.from({ length: count }, (_, n) => n);
 const date = (month, day) => new Date(Date.UTC(2026, month, day));
 // 5 January 2026 is a Monday.

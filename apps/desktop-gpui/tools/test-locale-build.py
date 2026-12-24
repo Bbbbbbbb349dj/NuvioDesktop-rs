@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 def run(helper: Path, crate: Path, key: str, word: str, *, missing=False):
     crate.mkdir(parents=True)
-    data = crate.parent / "desktop/ui/public/i18n"
+    data = crate.parents[1] / "assets/i18n"
     data.mkdir(parents=True)
     (crate / "locales.keys").write_text(key + "\n", encoding="utf-8")
     (data / "en.json").write_text(json.dumps({key: word} if not missing else {}), encoding="utf-8")

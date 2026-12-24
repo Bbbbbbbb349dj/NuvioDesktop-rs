@@ -176,7 +176,7 @@ mod tests {
             }
         }
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let english = root.join("../desktop/ui/public/i18n/en.json");
+        let english = root.join("../../assets/i18n/en.json");
         let english: serde_json::Map<String, serde_json::Value> =
             serde_json::from_slice(&std::fs::read(english).unwrap()).unwrap();
         let mut source = String::new();
@@ -189,7 +189,7 @@ mod tests {
             shared.push(code);
         }
         for name in ["usenet_platform.rs", "servers.rs", "party.rs"] {
-            let file = root.join("../desktop/src-tauri/src").join(name);
+            let file = root.join("shared/src").join(name);
             shared.push(std::fs::read_to_string(file).unwrap());
         }
         source.extend(shared);

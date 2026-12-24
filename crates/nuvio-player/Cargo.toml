@@ -1,35 +1,12 @@
 [package]
 name = "nuvio-player"
-description = "Embedded libmpv player with the player-ui overlay for NuvioDesktop-rs."
+description = "Shared libmpv playback and rendering for Nuvio."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-
-[features]
-# Standalone render clients can use the same session without a platform WebView.
-default = ["native-host"]
-native-host = [
-    "dep:nuvio-platform",
-    "dep:gtk",
-    "dep:gdkx11",
-    "dep:gdkwayland-sys",
-    "dep:glib",
-    "dep:javascriptcore-rs",
-    "dep:webkit2gtk",
-    "dep:webview2-com",
-    "dep:windows-core",
-    "dep:windows",
-    "dep:objc2",
-    "dep:objc2-foundation",
-    "dep:objc2-app-kit",
-    "dep:objc2-quartz-core",
-    "dep:objc2-web-kit",
-    "dep:dispatch2",
-    "dep:block2",
-]
 
 [dependencies]
 nuvio-core.workspace = true
@@ -46,45 +23,5 @@ reqwest.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
-nuvio-platform = { workspace = true, optional = true }
-gtk = { optional = true, version = "0.19" }
-# RLX-03: the native X11 / Wayland display for libmpv's hardware-decoding interop.
-gdkx11 = { optional = true, version = "0.19" }
-gdkwayland-sys = { optional = true, version = "0.19" }
-glib = { optional = true, version = "0.22" }
-javascriptcore-rs = { optional = true, version = "2.1" }
-webkit2gtk = { optional = true, version = "3.1", features = ["v2_40"] }
-
-[target.'cfg(windows)'.dependencies]
-webview2-com = { workspace = true, optional = true }
-windows-core = { workspace = true, optional = true }
-windows = { optional = true, workspace = true, features = [
-    "Win32_Foundation",
-    "Win32_Graphics_Direct3D",
-    "Win32_Graphics_Direct3D11",
-    "Win32_Graphics_Dxgi",
-    "Win32_Graphics_Gdi",
-    "Win32_System_Com",
-    "Win32_System_LibraryLoader",
-    "Win32_System_Ole",
-    "Win32_System_Threading",
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_Shell",
-    "Win32_UI_WindowsAndMessaging",
-] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = { optional = true, version = "0.6.5" }
-objc2-foundation = { optional = true, version = "0.3.2", features = ["NSObject", "NSThread", "NSGeometry", "NSString", "NSValue", "NSNotification", "NSLock", "NSURL", "NSURLRequest", "NSJSONSerialization", "NSData", "NSDictionary", "NSError"] }
-objc2-app-kit = { optional = true, version = "0.3.2", features = ["NSView", "NSResponder", "NSWindow", "NSEvent", "NSColor", "NSScreen", "NSApplication"] }
-objc2-quartz-core = { optional = true, version = "0.3.2", features = ["CAOpenGLLayer", "CALayer", "CATransaction"] }
-objc2-web-kit = { optional = true, version = "0.3.2", features = ["WKWebView", "WKWebViewConfiguration", "WKUserContentController", "WKScriptMessageHandler", "WKScriptMessage", "WKNavigation", "WKNavigationDelegate", "WKNavigationAction", "WKFrameInfo", "WKSecurityOrigin"] }
-dispatch2 = { optional = true, version = "0.3.1" }
-block2 = { optional = true, version = "0.6.2" }
-
 [lints]
 workspace = true
-
-[build-dependencies]
-sha2 = "0.10"

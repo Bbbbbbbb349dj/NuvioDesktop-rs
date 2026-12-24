@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-/// Errors raised by the embedded player stack (libmpv, native host, overlay WebView).
+/// Errors raised by the embedded player stack.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum PlayerError {
     /// The dynamic libmpv library could not be found or loaded.
@@ -19,15 +19,9 @@ pub enum PlayerError {
     /// The native host window/view handle is not valid.
     #[error("invalid native host: {0}")]
     InvalidHost(String),
-    /// The overlay WebView could not be created or used.
-    #[error("webview error: {0}")]
-    WebView(String),
     /// A platform (OS) call failed.
     #[error("platform error: {0}")]
     Platform(String),
-    /// The local player UI server failed.
-    #[error("player ui server error: {0}")]
-    Server(String),
     /// An operation did not complete within its bounded timeout.
     #[error("timed out: {0}")]
     Timeout(String),

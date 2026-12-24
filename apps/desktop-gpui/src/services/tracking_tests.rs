@@ -179,13 +179,13 @@ fn every_answer_of_the_services_has_its_text() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     let read = |path: &str| std::fs::read_to_string(format!("{root}/{path}")).unwrap();
     let texts: serde_json::Map<String, Value> =
-        serde_json::from_str(&read("apps/desktop/ui/public/i18n/en.json")).unwrap();
+        serde_json::from_str(&read("assets/i18n/en.json")).unwrap();
     let shipped: Vec<_> = include_str!("../../locales.keys").lines().collect();
     for source in [
-        "apps/desktop/src-tauri/src/library_membership.rs",
-        "apps/desktop/src-tauri/src/mdblist.rs",
-        "apps/desktop/src-tauri/src/trakt.rs",
-        "apps/desktop/src-tauri/src/trakt_progress.rs",
+        "apps/desktop-gpui/shared/src/library_membership.rs",
+        "apps/desktop-gpui/shared/src/mdblist.rs",
+        "apps/desktop-gpui/shared/src/trakt.rs",
+        "apps/desktop-gpui/shared/src/trakt_progress.rs",
         "crates/nuvio-trackers/src/mdblist/http.rs",
         "crates/nuvio-trackers/src/trakt_library.rs",
     ] {

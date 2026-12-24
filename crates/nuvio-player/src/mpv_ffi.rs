@@ -493,13 +493,9 @@ pub enum MpvEvent {
     Other(i32),
 }
 
-/// Call once at process startup, before GTK or any workers. Preserve the user's locale
-/// for text, dates, etc. but prevent gtk_init's later setlocale(LC_ALL, "") from
-/// replacing the C number format libmpv requires. Never mutate the locale per video.
+/// Call once at startup, before spawning workers. Keep the C number format required by libmpv.
 #[cfg(target_os = "linux")]
 pub fn init_linux_locale() {
-    #[cfg(feature = "native-host")]
-    gtk::disable_setlocale();
     const LC_ALL: c_int = 6;
     unsafe extern "C" {
         fn setlocale(category: c_int, locale: *const c_char) -> *mut c_char;
@@ -1089,7 +1085,7 @@ pub(crate) mod render {
             let free: Free = symbol!(library, "mpv_render_context_free");
             let mut raw = ptr::null_mut();
             // SAFETY: the client is initialized, params is terminated and points into its
-            // caller's stack. The only callback passed to create is a static GL resolver.
+            // caller's stack.
             let code = unsafe { create(&mut raw, handle.raw, params.as_mut_ptr()) };
             if code < 0 {
                 return Err(handle.api.error("mpv_render_context_create", code));
@@ -1116,11 +1112,6 @@ pub(crate) mod render {
                 return Err(self.handle.api.error("mpv_render_context_render", code));
             }
             Ok(())
-        }
-
-        #[cfg(all(feature = "native-host", target_os = "linux"))]
-        pub(crate) fn draw_gl(&self, fbo: i32, width: i32, height: i32) -> Result<(), PlayerError> {
-            self.draw_gl_as(fbo, [width, height], 0, true)
         }
 
         /// `flipped` is for a target whose first row is at the bottom, as that of a window.

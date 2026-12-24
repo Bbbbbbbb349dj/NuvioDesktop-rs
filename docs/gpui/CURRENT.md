@@ -1,6 +1,6 @@
 # Native desktop migration: current acceptance status
 
-**Not release-ready.** Launching the GPUI executable without arguments enters the application, not the standalone player. There is a native shell, profile flow and working paths across Home, Details, Streams, Player, Library and Settings. Reachability is not full feature or visual parity. The Tauri client remains separate.
+**Not release-ready.** Launching the GPUI executable without arguments enters the application, not the standalone player. There is a native shell, profile flow and working paths across Home, Details, Streams, Player, Library and Settings. Reachability is not full feature or visual parity. GPUI is the only desktop client in this repository.
 
 | Area | Evidence to use | Not established |
 | --- | --- | --- |

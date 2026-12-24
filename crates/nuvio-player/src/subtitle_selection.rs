@@ -1,14 +1,9 @@
 //! Port of NuvioDesktop's `SubtitleSelectionModel.kt` and `buildPlayerControlSubtitleSelection`
 //! for container and addon subtitle tracks.
-//!
-//! `controls.js` renders its subtitle modal from `subtitleLanguageItems`, `subtitleOptionItems`,
-//! `selectedSubtitleLanguageKey` and `selectedSubtitleOptionId` in `window.playerControls(...)`,
-//! not from the raw `subtitleTracks` of `window.playerUpdate(...)`.
 
 use nuvio_core::MpvTrack;
 use nuvio_core::streams::AddonSubtitle;
 use serde::Serialize;
-use serde_json::{Map, Value};
 
 use crate::languages::{language_label, normalize_language_code};
 
@@ -364,28 +359,6 @@ impl SubtitleSelection {
             selected_option_id,
         }
     }
-
-    /// The `window.playerControls(...)` fields `controls.js` reads for its subtitle modal.
-    pub fn to_controls_fields(&self) -> Map<String, Value> {
-        let mut fields = Map::new();
-        fields.insert(
-            "subtitleLanguageItems".into(),
-            serde_json::to_value(&self.languages).unwrap_or(Value::Array(Vec::new())),
-        );
-        fields.insert(
-            "subtitleOptionItems".into(),
-            serde_json::to_value(&self.options).unwrap_or(Value::Array(Vec::new())),
-        );
-        fields.insert(
-            "selectedSubtitleLanguageKey".into(),
-            Value::String(self.selected_language_key.clone()),
-        );
-        fields.insert(
-            "selectedSubtitleOptionId".into(),
-            Value::String(self.selected_option_id.clone()),
-        );
-        fields
-    }
 }
 
 /// A cheap structural signature of the track lists, used to emit
@@ -472,10 +445,7 @@ mod tests {
         assert!(selection.languages[1].is_selected);
         assert!(!selection.languages[0].is_selected);
         assert!(selection.options[1].is_selected);
-        let fields = selection.to_controls_fields();
-        assert_eq!(fields["selectedSubtitleOptionId"], "internal:1:4");
-        assert_eq!(fields["subtitleOptionItems"][1]["isSelected"], true);
-        assert_eq!(fields["subtitleLanguageItems"][1]["key"], "en");
+        assert_eq!(selection.languages[1].key, "en");
     }
 
     #[test]
@@ -513,7 +483,7 @@ mod tests {
         assert_eq!(selected.format_badge, "ASS");
         assert_eq!(selection.selected_option_id, selected.id);
         assert!(
-            !serde_json::to_string(&selection.to_controls_fields())
+            !serde_json::to_string(&(&selection.options, &selection.languages))
                 .unwrap()
                 .contains("private")
         );

@@ -122,7 +122,7 @@ def stage(output, copies=(), root=ROOT):
         path.write_bytes(data)
         print(f"{name}: {len(data)} bytes, as pinned")
     unpack(tool, output / "nsis")
-    shutil.copytree(root / "apps/desktop/src-tauri/resources/licenses", output / "licenses")
+    shutil.copytree(root / "licenses", output / "licenses")
 
 
 def main():

@@ -1,13 +1,11 @@
 //! Watch Party for the native app.
 //!
-//! `party.rs` is the fallback desktop app's own file, compiled here as it is: the room, the chat,
-//! what keeps the player in step with the others and what the player's panel says. The small modules
-//! beside it stand in for the parts of that app it speaks to. It has a crate of its own because the
-//! tracking services must not reach the account, and this one has to.
+//! The shared `party.rs` owns the room, chat and player synchronization. This adapter is
+//! separate because tracking services must not reach the account, and Watch Party has to.
 #![allow(dead_code, unused_imports, clippy::all)]
 extern crate nuvio_gpui_tracking as tauri;
 
-#[path = "../../../desktop/src-tauri/src/party.rs"]
+#[path = "../../shared/src/party.rs"]
 mod party;
 
 mod room;

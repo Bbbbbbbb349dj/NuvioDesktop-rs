@@ -6,7 +6,7 @@ The installed Addons manager now uses the release's wide Settings drawer or comp
 
 Sign-in and profile selection now follow the release's narrow-window geometry. Across seven matched real release/component viewports the sign-in primary was within 2 px, and the five-profile picker scrolls to Manage. Signed-in add-on restore is a **separate open functional defect**, not fixed by this UI milestone. [Measured results and boundaries](docs/gpui/native-account-aspects.md).
 
-**Current dedicated-repository status:** [native acceptance dashboard](docs/gpui/CURRENT.md). Older M1–M17 entries below retain their original scope; newer source-only milestones are not evidence of a current packaged runtime.
+**Current dedicated-repository status:** [native acceptance dashboard](docs/gpui/CURRENT.md). References to the Tauri fallback describe the retired client at `06c23b6`. Older M1–M17 entries retain their original scope. Newer source-only milestones are not evidence of a current packaged runtime.
 
 Person now uses actual native responsive profile/credit layouts. At two matched viewports versus fresh 0.1.44-beta captures, 40/40 measured artwork geometry edges were within 2 px, but only 33/60 measured text edges were. [Evidence, limitations and reproduction](docs/gpui/native-person.md).
 
