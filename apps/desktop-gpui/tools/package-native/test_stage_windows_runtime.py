@@ -80,10 +80,12 @@ class Staging(unittest.TestCase):
             self.assertRegex(expected, "^[0-9a-f]{64}$")
 
     def test_the_libraries_for_speech_are_those_the_player_is_built_for(self):
-        source = (mod.ROOT / "crates/nuvio-player/build.rs").read_text(encoding="utf-8")
+        source = (mod.ROOT / "crates/nuvio-player/src/audiosync/sherpa.rs").read_text(encoding="utf-8")
         url, expected, _ = mod.pins()["speech.tar.bz2"]
-        self.assertEqual(re.search(r'const URL: &str = "([^"]+)"', source)[1], url)
-        self.assertEqual(re.search(r'const SHA256: &str = "([^"]+)"', source)[1], expected)
+        version = re.search(r'const RUNTIME_VERSION: &str =\s*"([^"]+)"', source)[1]
+        self.assertIn(f"/download/v{version}/sherpa-onnx-v{version}-", url)
+        self.assertEqual(re.search(r'const WINDOWS_RUNTIME_URL: &str =\s*"([^"]+)"', source)[1], url)
+        self.assertEqual(re.search(r'const WINDOWS_RUNTIME_SHA256: &str =\s*"([^"]+)"', source)[1], expected)
 
     def test_an_archive_without_a_library_is_refused(self):
         empty = io.BytesIO()

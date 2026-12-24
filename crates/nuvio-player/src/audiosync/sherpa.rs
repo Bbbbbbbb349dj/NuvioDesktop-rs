@@ -12,6 +12,16 @@ use libloading::Library;
 use crate::audiosync::asr::{AsrTokens, SpeechToText};
 use crate::audiosync::spot::AudioSyncRecognizers;
 
+/// ABI version supported by the hand-written C API bindings.
+pub const RUNTIME_VERSION: &str = "1.13.8";
+
+/// Windows archive supplying this ABI. Packaging must use these exact pins.
+/// The installer stages and verifies it; Cargo does not download the runtime.
+pub const WINDOWS_RUNTIME_URL: &str =
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-no-tts-lib.tar.bz2";
+pub const WINDOWS_RUNTIME_SHA256: &str =
+    "a1253e665c4f236119c443c8932a8acfca32a546c78c05962d483c9a0eae21b7";
+
 const SPEECH_SAMPLE_RATE: i32 = 16_000;
 const KEEP_AFTER_LAST_USE: Duration = Duration::from_secs(3 * 60);
 
@@ -395,8 +405,10 @@ fn load_api() -> Result<SherpaApi, String> {
         let version: unsafe extern "C" fn() -> *const c_char =
             unsafe { symbol(&c_api, b"SherpaOnnxGetVersionStr\0") }?;
         let version = unsafe { version() };
-        if version.is_null() || unsafe { CStr::from_ptr(version) }.to_bytes() != b"1.13.8" {
-            return Err("AudioSync requires sherpa-onnx 1.13.8".into());
+        if version.is_null()
+            || unsafe { CStr::from_ptr(version) }.to_bytes() != RUNTIME_VERSION.as_bytes()
+        {
+            return Err(format!("AudioSync requires sherpa-onnx {RUNTIME_VERSION}"));
         }
     }
     let create_offline_recognizer = unsafe { symbol(&c_api, b"SherpaOnnxCreateOfflineRecognizer\0") }?;
