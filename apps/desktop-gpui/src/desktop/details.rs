@@ -37,6 +37,8 @@ pub(super) struct Ui {
     tabs: HashMap<i32, MetaScreenSectionKey>,
     waiting: Cell<Option<Instant>>,
     ratings: Option<services::ratings::TitleRatings>,
+    /// What IMDb has for the episodes, in place of the addon's own.
+    pub(super) episode_ratings: Arc<services::episode_ratings::Ratings>,
     /// The similar titles of the service chosen for them, in place of the title's own.
     related: Option<(Vec<MetaPreview>, Option<nuvio_core::meta::MoreLikeThisSource>)>,
     /// The wide pictures of the titles in the collection, by title.
@@ -102,6 +104,10 @@ impl Player {
                 let (data, title) = (data.clone(), title.as_ref().clone());
                 async move { data.related_titles(title).await }
             });
+            let episodes = rt().spawn({
+                let (data, title) = (data.clone(), title.clone());
+                async move { data.episode_ratings(&title).await }
+            });
             let ratings = rt().spawn(async move { data.title_ratings(&title).await });
             cx.background_executor().timer(LATER).await;
             let here = |v: &mut Player| matches!(&v.app().page, Page::Details(m) if Arc::ptr_eq(m, &shown));
@@ -128,6 +134,13 @@ impl Player {
             let _ = this.update(cx, |v, cx| {
                 if here(v) {
                     v.app().details_ui.ratings = ratings;
+                    cx.notify();
+                }
+            });
+            let episodes = episodes.await.unwrap_or_default();
+            let _ = this.update(cx, |v, cx| {
+                if here(v) && !episodes.is_empty() {
+                    v.app().details_ui.episode_ratings = episodes;
                     cx.notify();
                 }
             });

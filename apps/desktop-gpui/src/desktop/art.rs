@@ -6,52 +6,43 @@ use gpui::{
     App, Bounds, Canvas, DevicePixels, ObjectFit, Pixels, Point, RenderImage, Size, Window, canvas, point,
     prelude::*, px, size,
 };
+use kept::{Entry, Key, MAX_RGBA, PLACE, State, Used, WIDE_EDGE, after_failure};
+use nuvio_metadata::tmdb::images::original_tmdb_image_url;
 use nuvio_net::ImageCache;
 use std::{
     cell::RefCell,
-    collections::{HashSet, VecDeque},
     io::Cursor,
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
+use tokio::sync::Semaphore;
 
+mod kept;
 mod moving;
 mod scale;
 mod vector;
 
-/// How much stays of what is out of sight. What is on screen always does: a page with more pictures
-/// than this would otherwise load them again and again.
-const MAX_ITEMS: usize = 320;
-/// Room for a few pages of posters next to the pictures as wide as the window.
-const MAX_RGBA: usize = 80 * 1024 * 1024;
-/// How many pictures as wide as the window stay once they are out of sight: the featured title before,
-/// and the page that was open. One takes 8 MB here and more on the graphics card, and the next featured
-/// title gets its picture ready while the one before it shows.
-const WIDE: usize = 2;
 /// How large the blurred picture behind a panel of glass is, and how much it is blurred: 33 dp of a
 /// picture about 1,400 dp wide, which is `blurRadius = 56.dp` as Skia counts it.
 const GLASS_EDGE: u32 = 256;
 const GLASS_BLUR: f32 = 6.;
-/// How large a picture as wide as the window is, in a window that is not wider than that. In a wider
-/// one it is as large as the window needs it, up to `WIDEST`, but not larger than it came.
-const WIDE_EDGE: u32 = 1920;
-const WIDEST: u32 = 3840;
-/// How large the picture of a card is where the usual ones are too small for it
-/// (`NuvioImageSize.Card`).
-const CARD_EDGE: u32 = 640;
-/// How many pictures are on their way at a time, which is mostly waiting for servers.
-const PENDING: usize = 16;
-/// How many are decoded at a time, which takes a processor core and the whole picture's memory.
-static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-/// The logos of titles do not stand behind the posters: there are few, and the page is empty where
-/// they go.
-static LOGOS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-/// An address, the edge of the square its picture fits in, and whether it is blurred.
-type Key = (String, u32, bool);
-/// Instead of an edge: the picture is made for one place on screen, as wide and as tall as the rest of
-/// it says, so that it is drawn pixel by pixel.
-const PLACE: u32 = 1 << 31;
+/// How many pictures are on their way at a time, which is mostly waiting for servers, and how many while
+/// one is asked for that is not on screen yet.
+const PENDING: usize = 24;
+const AHEAD: usize = 8;
+/// How far from the window a picture is made ready, in the window's own pixels: about four posters, or
+/// two rows (`prefetchDesktopPosterItems`: six posters and two rows).
+const NEAR: f32 = 750.;
+/// How many are decoded at a time, which takes a processor core and the whole picture's memory
+/// (`DesktopSkiaDecodeDispatcher`).
+static DECODERS: LazyLock<Semaphore> = LazyLock::new(|| {
+    let cores = std::thread::available_parallelism().map_or(4, usize::from);
+    Semaphore::new(cores.saturating_sub(2).clamp(2, 8))
+});
+/// The logos of titles and the backdrops do not stand behind the posters: there are few, and the page is
+/// empty where they go.
+static FIRST: Semaphore = Semaphore::const_new(2);
 /// The place these bounds are on a screen of this scale.
 fn place_of(bounds: Bounds<Pixels>, scale: f32) -> u32 {
     let side = |length: Pixels, most: f32| (f32::from(length) * scale).floor().clamp(1., most) as u32;
@@ -71,40 +62,6 @@ fn on_pixels(placed: Bounds<Pixels>, picture: Size<DevicePixels>, scale: f32) ->
         point(whole(placed.origin.x), whole(placed.origin.y)),
         size(side(picture.width), side(picture.height)),
     )
-}
-struct Entry {
-    key: Key,
-    /// The last frame it was drawn in, or missed in.
-    frame: u64,
-    image: Option<Arc<RenderImage>>,
-    bytes: usize,
-    dominant_rgb: Option<u32>,
-    /// The file of a picture that moves.
-    moving: Option<Arc<[u8]>>,
-    /// When one that failed is asked for again if it is still drawn, and how often it failed. One with a
-    /// picture failed to come larger.
-    again: Option<(Instant, u32)>,
-    /// The room it was made for, when it came larger than that.
-    room: Option<u32>,
-}
-/// A server that was away may be back soon. An address without a picture is seldom asked again.
-fn after_failure(times: u32) -> (Instant, u32) {
-    let wait = Duration::from_secs(15) * 4_u32.pow(times.min(4));
-    (Instant::now() + wait, times + 1)
-}
-#[derive(Default)]
-struct State {
-    ready: VecDeque<Entry>,
-    pending: HashSet<Key>,
-    bytes: usize,
-    frame: u64,
-    /// The window, and the longest sides of a poster and of a card of Continue Watching, in pixels of
-    /// the screen.
-    window: u32,
-    cards: [u32; 2],
-    players: Vec<(Key, moving::Player)>,
-    /// When the next frame of one of them is due.
-    alarm: Option<Instant>,
 }
 /// `NuvioDesktopAnimation`: when a picture that moves does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -161,59 +118,6 @@ fn contain_left(frame: Bounds<Pixels>, picture: Size<DevicePixels>) -> Bounds<Pi
     placed.origin.x = frame.origin.x;
     placed
 }
-impl State {
-    /// Makes room for a picture, but not of one that is on screen: the least used goes first.
-    fn make_room(&mut self, bytes: usize) -> Vec<Arc<RenderImage>> {
-        let mut gone = Vec::new();
-        let frame = self.frame;
-        let unseen = |old: &Entry| old.frame + 1 < frame;
-        let wide = |old: &Entry| old.key.1 == WIDE_EDGE && old.image.is_some() && unseen(old);
-        let mut extra = self
-            .ready
-            .iter()
-            .filter(|old| wide(old))
-            .count()
-            .saturating_sub(WIDE);
-        while extra > 0
-            && let Some(old) = self.ready.iter().position(wide)
-        {
-            gone.extend(self.ready.remove(old));
-            extra -= 1;
-        }
-        let mut left = self.bytes.saturating_sub(gone.iter().map(|old| old.bytes).sum());
-        while self.ready.len() >= MAX_ITEMS || left + bytes > MAX_RGBA {
-            let Some(old) = self.ready.pop_front_if(|old| unseen(old)) else {
-                break;
-            };
-            left = left.saturating_sub(old.bytes);
-            gone.push(old);
-        }
-        self.bytes = left;
-        gone.into_iter().filter_map(|old| old.image).collect()
-    }
-}
-impl State {
-    /// What the last frame would have shown, had it not failed, and is asked for again now.
-    fn missed(&self, now: Instant) -> Vec<Key> {
-        let late = |entry: &&Entry| entry.again.is_some_and(|(again, _)| again <= now);
-        let missed = self.ready.iter().filter(late);
-        let missed = missed.filter(|entry| entry.image.is_none() && entry.frame + 1 >= self.frame);
-        missed.map(|entry| entry.key.clone()).collect()
-    }
-    /// The edge of the square that such a picture is made for now.
-    fn room(&self, edge: u32) -> u32 {
-        match edge {
-            WIDE_EDGE => match self.window {
-                0..=WIDE_EDGE => WIDE_EDGE,
-                1921..=2560 => 2560,
-                _ => WIDEST,
-            },
-            384 if self.cards[0] > edge => CARD_EDGE,
-            512 if self.cards[1] > edge => CARD_EDGE,
-            _ => edge,
-        }
-    }
-}
 impl Artwork {
     /// A frame begins, which draws all that is on screen again. `cards` are the longest sides of a
     /// poster and of a card of Continue Watching.
@@ -245,7 +149,7 @@ impl Artwork {
     /// The connection is back: what failed is asked for as soon as it is drawn.
     pub(super) fn try_again(&self) {
         let now = Instant::now();
-        for entry in &mut self.0.borrow_mut().ready {
+        for entry in self.0.borrow_mut().ready.values_mut() {
             if let Some((again, _)) = &mut entry.again {
                 *again = now;
             }
@@ -258,24 +162,16 @@ impl Artwork {
 
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     pub(super) fn has_image(&self) -> bool {
-        self.0.borrow().ready.iter().any(|e| e.image.is_some())
+        self.0.borrow().ready.values().any(|e| e.image.is_some())
     }
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     pub(super) fn has_variant(&self, url: &str, edge: u32) -> bool {
-        self.0
-            .borrow()
-            .ready
-            .iter()
-            .any(|entry| entry.key.0 == url && entry.key.1 == edge && !entry.key.2 && entry.image.is_some())
+        self.there(&(url.to_owned(), edge, false))
     }
 
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     pub(super) fn has_blurred_variant(&self, url: &str, edge: u32) -> bool {
-        self.0
-            .borrow()
-            .ready
-            .iter()
-            .any(|entry| entry.key.0 == url && entry.key.1 == edge && entry.key.2 && entry.image.is_some())
+        self.there(&(url.to_owned(), edge, true))
     }
     #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
     pub(super) fn resource_counts(&self) -> (usize, usize, usize) {
@@ -288,7 +184,7 @@ impl Artwork {
         // opens the same URL immediately. A visible old canvas may briefly retain the old Rc.
         let previous = std::mem::take(&mut self.0);
         let old = std::mem::take(&mut *previous.borrow_mut());
-        for e in old.ready {
+        for e in old.ready.into_values() {
             if let Some(i) = e.image {
                 cx.drop_image(i, None)
             }
@@ -301,7 +197,7 @@ impl Artwork {
     fn frame(&self, key: &Key, still: Arc<RenderImage>, plays: bool, cx: &mut App) -> Arc<RenderImage> {
         let now = Instant::now();
         let mut state = self.0.borrow_mut();
-        let entry = state.ready.iter().find(|entry| entry.key == *key);
+        let entry = state.ready.get(key);
         let Some(file) = entry.and_then(|entry| entry.moving.clone()).filter(|_| plays) else {
             return still;
         };
@@ -382,10 +278,9 @@ impl Artwork {
     pub(super) fn variant_outcome(&self, url: &str, edge: u32) -> Option<bool> {
         let mut state = self.0.borrow_mut();
         let frame = state.frame;
-        let mut entries = state.ready.iter_mut();
-        let entry = entries.find(|e| !e.key.2 && e.key.1 == edge && e.key.0 == url)?;
+        let entry = state.ready.get_mut(&(url.to_owned(), edge, false))?;
         if entry.image.is_none() {
-            entry.frame = frame;
+            entry.used = Used(frame, true);
         }
         Some(entry.image.is_some())
     }
@@ -396,129 +291,77 @@ impl Artwork {
     /// Details uses an artwork swatch computed by the same guarded image
     /// decode that paints its backdrop. Reading it cannot start a second request.
     pub(super) fn detail_swatch(&self, url: &str) -> Option<u32> {
-        self.0
-            .borrow()
-            .ready
-            .iter()
-            .find(|e| e.key.1 == WIDE_EDGE && !e.key.2 && e.key.0 == url)
-            .and_then(|e| e.dominant_rgb)
+        let state = self.0.borrow();
+        state.ready.get(&(url.to_owned(), WIDE_EDGE, false))?.dominant_rgb
     }
     /// The best image of this artwork already decoded for the profile. Starts no request.
     pub(super) fn decoded(&self, url: &str) -> Option<Arc<RenderImage>> {
         let state = self.0.borrow();
         let images = state.ready.iter();
-        let images = images.filter(|e| !e.key.2 && e.key.1 & PLACE == 0 && e.key.0 == url);
+        let images = images.filter(|(key, _)| !key.2 && key.1 & PLACE == 0 && key.0 == url);
         images
-            .filter_map(|e| Some((e.key.1, e.image.clone()?)))
+            .filter_map(|(key, e)| Some((key.1, e.image.clone()?)))
             .max_by_key(|(edge, _)| *edge)
             .map(|(_, image)| image)
     }
     /// Width over height of an image already decoded for this profile.
     pub(super) fn aspect(&self, url: &str, edge: u32) -> Option<f32> {
         let state = self.0.borrow();
-        let image = state
-            .ready
-            .iter()
-            .find(|e| !e.key.2 && e.key.1 == edge && e.key.0 == url)?
-            .image
-            .as_ref()?;
+        let image = state.ready.get(&(url.to_owned(), edge, false))?.image.as_ref()?;
         let size = image.size(0);
         Some(i32::from(size.width) as f32 / i32::from(size.height).max(1) as f32)
     }
-    fn lookup(&self, key: Key, cache: &ImageCache, cx: &mut App) -> Option<Arc<RenderImage>> {
-        self.look_for(key, false, cache, cx)
+    /// Whether that picture is there.
+    fn there(&self, key: &Key) -> bool {
+        let state = self.0.borrow();
+        state.ready.get(key).is_some_and(|entry| entry.image.is_some())
     }
-    fn look_for(&self, key: Key, logo: bool, cache: &ImageCache, cx: &mut App) -> Option<Arc<RenderImage>> {
-        let mut state = self.0.borrow_mut();
+    fn lookup(&self, key: Key, cache: &ImageCache, cx: &mut App) -> Option<Arc<RenderImage>> {
+        self.look_for(key, Need::Drawn, 0, cache, cx)
+    }
+    /// The picture as it is now. One that is not there, or smaller than its place needs it, is asked for;
+    /// `side` is the longest one of that place, in pixels of the screen.
+    fn look_for(
+        &self,
+        key: Key,
+        need: Need,
+        side: u32,
+        cache: &ImageCache,
+        cx: &mut App,
+    ) -> Option<Arc<RenderImage>> {
+        let mut guard = self.0.borrow_mut();
+        let state = &mut *guard;
+        let used = Used(state.frame, need != Need::Ahead);
+        let room = if key.2 { key.1 } else { state.room(key.1, side) };
         let mut still = None;
-        if let Some(i) = state.ready.iter().position(|e| e.key == key) {
-            let mut entry = state.ready.remove(i)?;
-            entry.frame = state.frame;
-            let image = entry.image.clone();
+        if let Some(entry) = state.ready.get_mut(&key) {
+            entry.used = entry.used.max(used);
             let due = entry.again.is_none_or(|(again, _)| again <= Instant::now());
             // The window is wider than it was, or on a finer screen.
-            let small = !key.2 && entry.room.is_some_and(|room| room < state.room(key.1));
-            state.ready.push_back(entry);
-            if !due || image.is_some() && !small {
-                return image;
+            let small = entry.rough || !key.2 && entry.room.is_some_and(|had| had < room);
+            if !due || entry.image.is_some() && !small {
+                return entry.image.clone();
             }
-            still = image;
+            still = entry.image.clone();
         }
-        if state.pending.len() >= PENDING && !logo || !state.pending.insert(key.clone()) {
+        let first = need == Need::First || key.1 == WIDE_EDGE;
+        let most = match need {
+            Need::Ahead if !first => AHEAD,
+            _ if first => usize::MAX,
+            _ => PENDING,
+        };
+        if state.pending.len() >= most || !state.pending.insert(key.clone()) {
             return still;
         }
-        let room = if key.2 { key.1 } else { state.room(key.1) };
-        let cache = cache.clone();
         let weak = Rc::downgrade(&self.0);
-        let jobkey = key.clone();
-        let job = rt().spawn(async move {
-            let file = cache.get(&jobkey.0).await.ok()?;
-            let turns = if logo { &LOGOS } else { &DECODERS };
-            let _turn = turns.acquire().await.ok()?;
-            tokio::task::spawn_blocking(move || decode(file.bytes, jobkey.1, room, jobkey.2))
-                .await
-                .ok()
-                .flatten()
-        });
+        let job = rt().spawn(made(cache.clone(), key.clone(), room, first, still.is_some()));
         cx.spawn(async move |cx| {
-            let decoded = job.await.ok().flatten();
+            let made = job.await.ok().flatten();
             let Some(cache) = weak.upgrade() else { return };
             cx.update(|cx| {
-                let mut s = cache.borrow_mut();
-                if !s.pending.remove(&key) {
-                    return;
+                if cache.borrow_mut().arrived(key, room, made, cx) {
+                    cx.refresh_windows();
                 }
-                let known = s.ready.iter().position(|entry| entry.key == key);
-                if decoded.is_none()
-                    && let Some(old) = known.and_then(|at| s.ready.get_mut(at))
-                    && old.image.is_some()
-                {
-                    // It stays as it was.
-                    old.again = Some(after_failure(old.again.map_or(0, |(_, times)| times)));
-                    return;
-                }
-                let before = known.and_then(|at| s.ready.remove(at));
-                s.bytes = s.bytes.saturating_sub(before.as_ref().map_or(0, |old| old.bytes));
-                let failures = before.as_ref().and_then(|old| old.again);
-                let failures = failures.map_or(0, |(_, times)| times);
-                if decoded.is_none() && failures > 0 {
-                    // Nothing on screen is different.
-                    let frame = s.frame;
-                    return s.ready.push_back(Entry {
-                        key,
-                        frame,
-                        image: None,
-                        bytes: 0,
-                        dominant_rgb: None,
-                        moving: None,
-                        again: Some(after_failure(failures)),
-                        room: None,
-                    });
-                }
-                if let Some(old) = before.and_then(|old| old.image) {
-                    cx.drop_image(old, None);
-                }
-                let larger = decoded.as_ref().is_some_and(|d| d.larger);
-                let again = decoded.is_none().then(|| after_failure(0));
-                let bytes = decoded.as_ref().map_or(0, |d| d.bytes);
-                let dominant_rgb = decoded.as_ref().and_then(|d| d.dominant_rgb);
-                let moving = decoded.as_ref().and_then(|d| d.moving.clone());
-                for old in s.make_room(bytes) {
-                    cx.drop_image(old, None);
-                }
-                s.bytes += bytes;
-                let frame = s.frame;
-                s.ready.push_back(Entry {
-                    key,
-                    frame,
-                    image: decoded.map(|d| d.image),
-                    bytes,
-                    dominant_rgb,
-                    moving,
-                    again,
-                    room: larger.then_some(room),
-                });
-                cx.refresh_windows();
             });
         })
         .detach();
@@ -539,10 +382,10 @@ impl Artwork {
                     .borrow()
                     .ready
                     .iter()
-                    .filter(|entry| entry.key.0 == url && !entry.key.2 && entry.image.is_some())
-                    .filter(|entry| entry.key.1 & PLACE == 0)
-                    .max_by_key(|entry| entry.key.1)
-                    .and_then(|entry| entry.image.clone());
+                    .filter(|(key, entry)| key.0 == url && !key.2 && entry.image.is_some())
+                    .filter(|(key, _)| key.1 & PLACE == 0)
+                    .max_by_key(|(key, _)| key.1)
+                    .and_then(|(_, entry)| entry.image.clone());
                 if let Some(image) = image {
                     let placement = ObjectFit::Cover.get_bounds(bounds, image.size(0));
                     let _ = window.paint_image(bounds, placement, corners, image, 0, false);
@@ -612,12 +455,15 @@ impl Artwork {
                 if !window.content_mask().bounds.intersects(&bounds) {
                     return;
                 }
-                if let Some(picture) = state.lookup(key.clone(), &cache, cx) {
-                    let top = bounds.top() - px(piece.above);
-                    let frame = Bounds::new(
-                        point(bounds.left(), top),
-                        size(bounds.size.width, px(piece.height)),
-                    );
+                let top = bounds.top() - px(piece.above);
+                let frame = Bounds::new(
+                    point(bounds.left(), top),
+                    size(bounds.size.width, px(piece.height)),
+                );
+                // As large as it covers the frame, before it moves.
+                let still = Pan { zoom: 1., ..pan };
+                let covers = |picture: Size<DevicePixels>| still.cover(frame, picture);
+                if let Some(picture) = state.sized(&key, frame, covers, &cache, window, cx) {
                     let place = pan.cover(frame, picture.size(0));
                     let fade = piece.fade.map(|(from, to)| (top + px(from), top + px(to)));
                     exact::paint(picture, place, bounds, fade, window);
@@ -665,9 +511,7 @@ impl Artwork {
     }
     /// Whether that picture is there.
     pub(super) fn has_glass(&self, url: &str) -> bool {
-        let state = self.0.borrow();
-        let mut ready = state.ready.iter();
-        ready.any(|e| e.key.2 && e.key.1 == GLASS_EDGE && e.key.0 == url && e.image.is_some())
+        self.there(&(url.to_owned(), GLASS_EDGE, true))
     }
 
     /// A title's logo, against the left edge.
@@ -699,7 +543,7 @@ impl Artwork {
                     return;
                 }
                 let key = (url.clone(), edge, false);
-                let Some(still) = state.look_for(key.clone(), true, &cache, cx) else {
+                let Some(still) = state.look_for(key.clone(), Need::First, 0, &cache, cx) else {
                     return;
                 };
                 let scale = window.scale_factor();
@@ -719,7 +563,7 @@ impl Artwork {
 
     fn moves(&self, key: &Key) -> bool {
         let state = self.0.borrow();
-        state.ready.iter().any(|e| e.key == *key && e.moving.is_some())
+        state.ready.get(key).is_some_and(|e| e.moving.is_some())
     }
 
     /// The picture made for this place and whether it is that one, not one for a place of another
@@ -735,16 +579,17 @@ impl Artwork {
         let ask = {
             let state = self.0.borrow();
             let busy = || state.pending.iter().any(|key| key.0 == url && key.1 & PLACE != 0);
-            state.ready.iter().any(|e| e.key == key) || !busy()
+            state.ready.contains_key(&key) || !busy()
         };
-        if ask && let Some(image) = self.look_for(key, true, cache, cx) {
+        if ask && let Some(image) = self.look_for(key, Need::First, 0, cache, cx) {
             return Some((image, true));
         }
         let mut state = self.0.borrow_mut();
         let frame = state.frame;
-        let mut others = state.ready.iter_mut().rev();
-        let other = others.find(|e| e.key.0 == url && e.key.1 & PLACE != 0 && e.image.is_some())?;
-        other.frame = frame;
+        let others = state.ready.iter_mut();
+        let others = others.filter(|(key, e)| key.0 == url && key.1 & PLACE != 0 && e.image.is_some());
+        let (_, other) = others.max_by_key(|(_, e)| e.used)?;
+        other.used = Used(frame, true);
         Some((other.image.clone()?, false))
     }
 
@@ -754,7 +599,7 @@ impl Artwork {
         canvas(
             |_, _, _| (),
             move |_, (), _, cx| {
-                state.lookup((url, edge, false), &cache, cx);
+                state.look_for((url, edge, false), Need::Ahead, 0, &cache, cx);
             },
         )
         .absolute()
@@ -766,11 +611,32 @@ impl Artwork {
         canvas(
             |_, _, _| (),
             move |_, (), _, cx| {
-                state.look_for((url, edge, false), true, &cache, cx);
+                state.look_for((url, edge, false), Need::First, 0, &cache, cx);
             },
         )
         .absolute()
         .size_0()
+    }
+
+    /// The picture for this frame, where `place` says how large it is drawn: that can be more than the
+    /// frame, which cuts what does not fit.
+    fn sized(
+        &self,
+        key: &Key,
+        frame: Bounds<Pixels>,
+        place: impl Fn(Size<DevicePixels>) -> Bounds<Pixels>,
+        cache: &ImageCache,
+        window: &Window,
+        cx: &mut App,
+    ) -> Option<Arc<RenderImage>> {
+        let scale = window.scale_factor();
+        let side = longest(frame, scale);
+        let picture = self.look_for(key.clone(), Need::Drawn, side, cache, cx)?;
+        let drawn = longest(place(picture.size(0)), scale);
+        if drawn > side && !key.2 {
+            return self.look_for(key.clone(), Need::Drawn, drawn, cache, cx);
+        }
+        Some(picture)
     }
 
     fn placed(
@@ -785,9 +651,15 @@ impl Artwork {
             |_, _, _| (),
             move |bounds, _, window: &mut Window, cx| {
                 if !window.content_mask().bounds.intersects(&bounds) {
+                    let shown = Bounds::new(Point::default(), window.viewport_size());
+                    if shown.dilate(px(NEAR)).intersects(&bounds) {
+                        let side = longest(bounds, window.scale_factor());
+                        state.look_for(key.clone(), Need::Ahead, side, &cache, cx);
+                    }
                     return;
                 }
-                if let Some(still) = state.lookup(key.clone(), &cache, cx) {
+                let fits = |picture| place(bounds, picture);
+                if let Some(still) = state.sized(&key, bounds, fits, &cache, window, cx) {
                     let plays = match state.1 {
                         Plays::Never => false,
                         Plays::Under => bounds.contains(&window.mouse_position()),
@@ -817,7 +689,7 @@ pub(super) fn bundled(path: &'static str) -> Canvas<()> {
                 let file = cx.asset_source().load(path).ok()??;
                 let picture = image::load_from_memory(&file).ok()?;
                 let to = scale::fit((picture.width(), picture.height()), room_of(place));
-                let made = drawable(scale::scaled(picture, to));
+                let made = drawable(scale::scaled(picture, to)?);
                 BUNDLED.with_borrow_mut(|all| all.insert((path, place), made.clone()));
                 Some(made)
             };
@@ -836,8 +708,107 @@ fn drawable(mut picture: image::RgbaImage) -> Arc<RenderImage> {
     }
     Arc::new(RenderImage::new([image::Frame::new(picture)]))
 }
+/// The longest side of a place on a screen of this scale, in the screen's pixels.
+fn longest(place: Bounds<Pixels>, scale: f32) -> u32 {
+    let side = place.size.width.max(place.size.height);
+    (f32::from(side) * scale).round().max(0.) as u32
+}
+/// What a picture is asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Need {
+    Drawn,
+    /// The page is empty where it goes.
+    First,
+    /// It is not on screen yet.
+    Ahead,
+}
+/// Gets the picture and makes it, as large as `room` and not larger than it came.
+///
+/// A backdrop comes from TMDB in 1280 x 720 or as it is (`originalTmdbImageUrl`), which is ten times the
+/// file. Until that is there the small one shows, unless one is there already.
+async fn made(cache: ImageCache, key: Key, room: u32, first: bool, known: bool) -> Option<Decoded> {
+    let (address, edge, blur) = key;
+    let whole = original_tmdb_image_url(&address);
+    let has_whole = whole != address && cache.has(&whole);
+    let wide = edge == WIDE_EDGE && whole != address;
+    let rough = wide && !known && !has_whole;
+    let from = if wide && !rough || blur && has_whole && !cache.has(&address) {
+        whole
+    } else {
+        if rough {
+            let cache = cache.clone();
+            tokio::spawn(async move { cache.get(&whole).await.is_ok() });
+        }
+        address
+    };
+    let file = cache.get(&from).await.ok()?;
+    let turns = if first { &FIRST } else { &*DECODERS };
+    let turn = turns.acquire().await.ok()?;
+    let (stored, bytes) = (file.from_cache, file.bytes);
+    let decoded = tokio::task::spawn_blocking(move || decode(bytes, edge, room, blur));
+    let decoded = decoded.await.ok().flatten();
+    drop(turn);
+    if decoded.is_none() && stored {
+        cache.forget(&from);
+    }
+    decoded.map(|decoded| Decoded { rough, ..decoded })
+}
+impl State {
+    /// Takes in a picture that was asked for, or that there is none. Returns whether the page is another
+    /// one with it.
+    fn arrived(&mut self, key: Key, room: u32, made: Option<Decoded>, cx: &mut App) -> bool {
+        if !self.pending.remove(&key) {
+            return false;
+        }
+        let before = self.ready.remove(&key);
+        let used = before.as_ref().map_or(Used(self.frame, false), |old| old.used);
+        let failures = before
+            .as_ref()
+            .and_then(|old| old.again)
+            .map_or(0, |(_, times)| times);
+        let Some(made) = made else {
+            let again = Some(after_failure(failures));
+            let (news, entry) = match before {
+                // It stays as it was.
+                Some(old) if old.image.is_some() => (false, Entry { again, ..old }),
+                _ => (failures == 0, Entry::missing(used, again)),
+            };
+            self.ready.insert(key, entry);
+            return news;
+        };
+        // The page keeps the color it took from the small file.
+        let dominant_rgb = before
+            .as_ref()
+            .and_then(|old| old.dominant_rgb)
+            .or(made.dominant_rgb);
+        if let Some(old) = before {
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+            if let Some(image) = old.image {
+                cx.drop_image(image, None);
+            }
+        }
+        for old in self.make_room(made.bytes) {
+            cx.drop_image(old, None);
+        }
+        self.bytes += made.bytes;
+        let entry = Entry {
+            used,
+            image: Some(made.image),
+            bytes: made.bytes,
+            dominant_rgb,
+            moving: made.moving,
+            again: None,
+            room: made.larger.then_some(room),
+            rough: made.rough,
+        };
+        self.ready.insert(key, entry);
+        true
+    }
+}
 struct Decoded {
     bytes: usize,
+    /// It is made from the small file of a larger picture.
+    rough: bool,
     /// It came larger than it was made.
     larger: bool,
     moving: Option<Arc<[u8]>>,
@@ -856,7 +827,8 @@ fn detail_swatch(image: &impl image::GenericImageView<Pixel = image::Rgba<u8>>) 
 /// The picture as it is meant to be seen: a camera writes its pictures lying down, and says so.
 fn upright(file: &Arc<[u8]>) -> Option<image::DynamicImage> {
     use image::ImageDecoder;
-    const MOST: u64 = 96 * 1024 * 1024;
+    // One of 7680 x 4320.
+    const MOST: u64 = 128 * 1024 * 1024;
     let mut reader = image::ImageReader::new(Cursor::new(file.clone()))
         .with_guessed_format()
         .ok()?;
@@ -886,6 +858,7 @@ fn decode(bytes: Vec<u8>, edge: u32, room: u32, blur: bool) -> Option<Decoded> {
         let bytes = image.as_raw().len();
         return Some(Decoded {
             bytes,
+            rough: false,
             larger: true,
             moving: None,
             image: drawable(if blur {
@@ -900,9 +873,9 @@ fn decode(bytes: Vec<u8>, edge: u32, room: u32, blur: bool) -> Option<Decoded> {
     let original = upright(&file)?;
     let from = (original.width(), original.height());
     let mut to = scale::fit(from, room_of(room));
-    if edge == WIDE_EDGE && to.0 > from.0 {
+    if edge & PLACE == 0 && to.0 > from.0 {
         // More pixels than it came with only help up to the usual size.
-        let usual = scale::fit(from, room_of(WIDE_EDGE));
+        let usual = scale::fit(from, room_of(edge));
         to = if usual.0 > from.0 { usual } else { from };
     }
     let larger = !blur && from.0 > to.0;
@@ -912,7 +885,7 @@ fn decode(bytes: Vec<u8>, edge: u32, room: u32, blur: bool) -> Option<Decoded> {
     let mut image = if blur {
         original.thumbnail(edge, edge).into_rgba8()
     } else {
-        scale::scaled(original, to)
+        scale::scaled(original, to)?
     };
     let dominant_rgb = own.or_else(|| counts.then(|| detail_swatch(&image))).flatten();
     if blur {
@@ -929,6 +902,7 @@ fn decode(bytes: Vec<u8>, edge: u32, room: u32, blur: bool) -> Option<Decoded> {
     let bytes = image.as_raw().len() + moving.as_ref().map_or(0, |file| file.len());
     Some(Decoded {
         bytes,
+        rough: false,
         larger,
         moving,
         image: drawable(image),
@@ -939,18 +913,6 @@ fn decode(bytes: Vec<u8>, edge: u32, room: u32, blur: bool) -> Option<Decoded> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn failed(url: &str, frame: u64, again: Instant) -> Entry {
-        Entry {
-            key: (url.into(), 640, false),
-            frame,
-            image: None,
-            bytes: 0,
-            dominant_rgb: None,
-            moving: None,
-            again: Some((again, 1)),
-            room: None,
-        }
-    }
     #[test]
     fn only_what_the_page_misses_is_asked_for_again() {
         let art = Artwork::default();
@@ -959,20 +921,23 @@ mod tests {
         {
             let mut state = art.0.borrow_mut();
             state.frame = 8;
-            state.ready.push_back(failed("shown", 7, now));
-            state.ready.push_back(failed("elsewhere", 3, now));
-            state.ready.push_back(failed("soon", 7, later));
+            for (url, frame, again) in [("shown", 7, now), ("elsewhere", 3, now), ("soon", 7, later)] {
+                let entry = Entry::missing(Used(frame, true), Some((again, 1)));
+                state.ready.insert((url.into(), 640, false), entry);
+            }
         }
         let missed = |now| -> Vec<_> {
             let missed = art.0.borrow().missed(now);
-            missed.into_iter().map(|key| key.0.to_string()).collect()
+            let mut missed: Vec<_> = missed.into_iter().map(|key| key.0).collect();
+            missed.sort();
+            missed
         };
         assert_eq!(missed(now), ["shown"]);
         // The name in the place of a logo asks whether it is there, and that keeps it wanted.
         let url = "elsewhere".to_owned();
         assert_eq!(art.logo_url(Some(&url), 640), None);
-        assert_eq!(missed(now), ["shown", "elsewhere"]);
-        assert_eq!(missed(later), ["shown", "elsewhere", "soon"]);
+        assert_eq!(missed(now), ["elsewhere", "shown"]);
+        assert_eq!(missed(later), ["elsewhere", "shown", "soon"]);
         art.0.borrow_mut().frame = 20;
         assert!(missed(later).is_empty());
     }
@@ -1029,70 +994,6 @@ mod tests {
         let turned = written(6);
         assert_eq!(turned.dimensions(), (32, 64));
         assert!(turned.get_pixel(16, 8).0[0] > 200 && turned.get_pixel(16, 56).0[2] > 200);
-    }
-    #[test]
-    fn what_is_on_screen_is_not_loaded_again_and_again() {
-        let mut state = State {
-            frame: 10,
-            ..State::default()
-        };
-        let add = |state: &mut State, n: usize, frame| {
-            state.make_room(1024);
-            state.bytes += 1024;
-            state.ready.push_back(Entry {
-                key: (n.to_string(), 384, false),
-                frame,
-                image: None,
-                bytes: 1024,
-                dominant_rgb: None,
-                moving: None,
-                again: None,
-                room: None,
-            });
-        };
-        for n in 0..MAX_ITEMS + 50 {
-            add(&mut state, n, 10);
-        }
-        assert_eq!(state.ready.len(), MAX_ITEMS + 50);
-        // Another page takes their place.
-        state.frame = 12;
-        add(&mut state, 9_999, 12);
-        assert_eq!(state.ready.len(), MAX_ITEMS);
-        assert_eq!(state.bytes, MAX_ITEMS * 1024);
-    }
-    #[test]
-    fn few_pictures_as_wide_as_the_window_stay_once_they_are_out_of_sight() {
-        let picture = |edge: u32| {
-            let pixels = image::RgbaImage::new(2, 2);
-            Entry {
-                key: (String::new(), edge, false),
-                frame: 0,
-                image: Some(Arc::new(RenderImage::new([image::Frame::new(pixels)]))),
-                bytes: 16,
-                dominant_rgb: None,
-                moving: None,
-                again: None,
-                room: None,
-            }
-        };
-        let mut state = State::default();
-        for n in 0..6_u64 {
-            let (mut wide, mut card) = (picture(WIDE_EDGE), picture(384));
-            // The last two are on screen.
-            (wide.frame, card.frame) = (n, n);
-            (wide.key.0, card.key.0) = (n.to_string(), n.to_string());
-            state.ready.extend([wide, card]);
-            state.bytes += 32;
-        }
-        state.frame = 5;
-        assert_eq!(state.make_room(16).len(), 2);
-        assert_eq!(state.bytes, 10 * 16);
-        let left = |edge| {
-            let kept = state.ready.iter().filter(move |entry| entry.key.1 == edge);
-            kept.map(|entry| entry.key.0.as_str()).collect::<Vec<_>>()
-        };
-        assert_eq!(left(WIDE_EDGE), ["2", "3", "4", "5"]);
-        assert_eq!(left(384), ["0", "1", "2", "3", "4", "5"]);
     }
     #[test]
     fn episode_spoiler_decode_blurs_without_mutating_the_original() {

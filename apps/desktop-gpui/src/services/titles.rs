@@ -4,7 +4,7 @@ use nuvio_core::meta::MetaDetails;
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError, Weak},
     time::{Duration, Instant},
 };
 
@@ -19,14 +19,32 @@ struct Title {
     stamp: u64,
 }
 
+type Turn = tokio::sync::Mutex<()>;
 #[derive(Default)]
-pub(super) struct Titles(Mutex<HashMap<(String, String), Title>>);
+pub(super) struct Titles(
+    Mutex<HashMap<(String, String), Title>>,
+    Mutex<HashMap<(String, String), Weak<Turn>>>,
+);
 impl Titles {
     /// What the details depend on besides the title.
     pub(super) fn stamp(parts: impl Hash) -> u64 {
         let mut hasher = DefaultHasher::new();
         parts.hash(&mut hasher);
         hasher.finish()
+    }
+
+    /// Held while a title is read. The banner, a preview and its page can want one at once: the others
+    /// wait, and then find it here (`MetaDetailsRepository`: "Request already in flight").
+    pub(super) fn turn(&self, kind: &str, id: &str) -> Arc<Turn> {
+        let mut turns = self.1.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (kind.to_owned(), id.to_owned());
+        if let Some(turn) = turns.get(&key).and_then(Weak::upgrade) {
+            return turn;
+        }
+        turns.retain(|_, turn| turn.strong_count() > 0);
+        let turn = Arc::new(Turn::default());
+        turns.insert(key, Arc::downgrade(&turn));
+        turn
     }
 
     pub(super) fn get(&self, kind: &str, id: &str, stamp: u64) -> Option<MetaDetails> {
@@ -79,6 +97,25 @@ mod tests {
         assert!(titles.get("movie", "tt1", others).is_none());
         // It is gone for good: the page would show what the old settings gave.
         assert!(titles.get("movie", "tt1", addons).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_title_that_is_wanted_twice_at_once_is_read_once() {
+        let titles = Titles::default();
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let read = async || {
+            let turn = titles.turn("movie", "tt1");
+            let _turn = turn.lock().await;
+            if titles.get("movie", "tt1", 1).is_none() {
+                reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                titles.keep("movie", "tt1", 1, &MetaDetails::default());
+            }
+        };
+        tokio::join!(read(), read(), read());
+        assert_eq!(reads.into_inner(), 1);
+        let (one, other) = (titles.turn("movie", "tt1"), titles.turn("movie", "tt2"));
+        assert!(!Arc::ptr_eq(&one, &other) && Arc::ptr_eq(&one, &titles.turn("movie", "tt1")));
     }
 
     #[test]

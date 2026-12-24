@@ -44,7 +44,7 @@ impl MetadataClient {
     }
 }
 
-fn bundled_key() -> &'static str {
+pub(super) fn bundled_key() -> &'static str {
     option_env!("TMDB_API_KEY").unwrap_or_default().trim()
 }
 
@@ -61,7 +61,7 @@ fn supports_metadata(kind: &str) -> bool {
 }
 
 impl Data {
-    fn tmdb_settings(&self) -> Result<TmdbSettings> {
+    pub(super) fn tmdb_settings(&self) -> Result<TmdbSettings> {
         // Check the scoped profile handle before metadata can be returned from memory caches.
         self.db
             .get_setting(&profile_setting_key("tmdb_enabled", self.profile))

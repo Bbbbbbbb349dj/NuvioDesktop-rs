@@ -9,10 +9,11 @@
 //! It lives in `nuvio-net` because it is an HTTP response cache, not user data: deleting it is
 //! always safe. `apps/desktop/src-tauri` exposes it through the `nuvio-img` custom protocol.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::{Duration, SystemTime};
 
 use image::{GenericImageView, ImageEncoder};
 
@@ -21,6 +22,13 @@ use crate::{BinaryResponse, HttpClient, NetError};
 
 /// Default budget for the image cache (512 MiB), matching the plan's "keep the WebView small".
 pub const DEFAULT_IMAGE_CACHE_BYTES: u64 = 512 * 1024 * 1024;
+/// How exactly the LRU knows when an entry was used last: a page draws the same images many times.
+const TOUCHED: Duration = Duration::from_secs(10 * 60);
+/// A download that was never finished is this old at least.
+const ABANDONED: Duration = Duration::from_secs(60 * 60);
+
+/// Held while one image is on its way. Whoever else wants it waits, and then finds it on disk.
+type Turn = tokio::sync::Mutex<()>;
 
 /// A cached image: its bytes and the content type the server sent.
 #[derive(Debug, Clone)]
@@ -56,6 +64,20 @@ struct ImageActivity {
     peak_in_flight_bytes: AtomicU64,
     /// Written to the folder since it was last looked through.
     added_bytes: AtomicU64,
+    turns: Mutex<HashMap<String, Weak<Turn>>>,
+}
+
+impl ImageActivity {
+    fn turn(&self, key: &str) -> Arc<Turn> {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(turn) = turns.get(key).and_then(Weak::upgrade) {
+            return turn;
+        }
+        turns.retain(|_, turn| turn.strong_count() > 0);
+        let turn = Arc::new(Turn::default());
+        turns.insert(key.to_owned(), Arc::downgrade(&turn));
+        turn
+    }
 }
 
 struct ImageActivityGuard<'a> {
@@ -127,6 +149,13 @@ impl ImageCache {
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            if path.extension().is_some_and(|extension| extension == "part") {
+                let written = entry.metadata().and_then(|metadata| metadata.modified());
+                if written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > ABANDONED)) {
+                    let _ = std::fs::remove_file(&path);
+                }
+                continue;
+            }
             if path.extension().is_none_or(|extension| extension != "img") {
                 continue;
             }
@@ -169,36 +198,78 @@ impl ImageCache {
                 .map_err(|blocked| NetError::Request(blocked.to_string()))?;
         }
         let key = cache_key(url);
-        let image_path = self.dir.join(format!("{key}.img"));
-        let mime_path = self.dir.join(format!("{key}.mime"));
-        if let Ok(bytes) = std::fs::read(&image_path) {
-            if !bytes.is_empty() {
-                touch(&image_path);
-                let content_type = std::fs::read_to_string(&mime_path).ok();
-                return Ok(CachedImage {
-                    bytes,
-                    content_type,
-                    from_cache: true,
-                });
-            }
-            // A zero-byte entry is poison: treat it as a miss and drop it.
-            let _ = std::fs::remove_file(&image_path);
-            let _ = std::fs::remove_file(&mime_path);
+        if let Some(image) = self.on_disk(&key) {
+            return Ok(image);
+        }
+        let turn = self.activity.turn(&key);
+        let _turn = turn.lock().await;
+        // Whoever had the turn before may have brought it.
+        if let Some(image) = self.on_disk(&key) {
+            return Ok(image);
         }
         let BinaryResponse { bytes, content_type } = self.client.get_binary(url, &[]).await?;
         if bytes.is_empty() {
             return Err(NetError::Request(format!("empty image response: {url}")));
         }
-        let _ = std::fs::write(&image_path, &bytes);
-        if let Some(content_type) = &content_type {
-            let _ = std::fs::write(&mime_path, content_type);
-        }
-        self.stored(bytes.len() as u64);
+        self.store(&key, &bytes, content_type.as_deref());
         Ok(CachedImage {
             bytes,
             content_type,
             from_cache: false,
         })
+    }
+
+    /// Whether the image is on disk, so that no request is needed for it.
+    pub fn has(&self, url: &str) -> bool {
+        let path = self.dir.join(format!("{}.img", cache_key(url)));
+        path.metadata().is_ok_and(|metadata| metadata.len() > 0)
+    }
+
+    /// Removes an image that turned out to be damaged; it is downloaded again when it is asked for.
+    pub fn forget(&self, url: &str) {
+        self.remove(&cache_key(url));
+    }
+
+    fn remove(&self, key: &str) {
+        let _ = std::fs::remove_file(self.dir.join(format!("{key}.img")));
+        let _ = std::fs::remove_file(self.dir.join(format!("{key}.mime")));
+    }
+
+    fn on_disk(&self, key: &str) -> Option<CachedImage> {
+        let path = self.dir.join(format!("{key}.img"));
+        let bytes = std::fs::read(&path).ok()?;
+        if bytes.is_empty() {
+            // A zero-byte entry is poison: treat it as a miss and drop it.
+            self.remove(key);
+            return None;
+        }
+        touch(&path);
+        Some(CachedImage {
+            bytes,
+            content_type: std::fs::read_to_string(self.dir.join(format!("{key}.mime"))).ok(),
+            from_cache: true,
+        })
+    }
+
+    /// Puts the image in its place once all of it is written: one that was cut off would be shown as a
+    /// broken image forever.
+    fn store(&self, key: &str, bytes: &[u8], content_type: Option<&str>) {
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+        let write = WRITES.fetch_add(1, Ordering::Relaxed);
+        let part = self
+            .dir
+            .join(format!("{key}.{}-{write}.part", std::process::id()));
+        if let Some(content_type) = content_type {
+            let _ = std::fs::write(self.dir.join(format!("{key}.mime")), content_type);
+        }
+        let written = std::fs::write(&part, bytes);
+        if written
+            .and_then(|()| std::fs::rename(&part, self.dir.join(format!("{key}.img"))))
+            .is_err()
+        {
+            let _ = std::fs::remove_file(&part);
+        }
+        self.stored(bytes.len() as u64);
     }
 
     /// Returns the image resized so its long edge is at most `max_long_edge` pixels. The resized
@@ -212,23 +283,10 @@ impl ImageCache {
         let source = self.get_untracked(url).await?;
         guard.set_bytes(source.bytes.len() as u64);
         let variant_key = cache_key(&format!("{url}#nuvio-w={max_edge}"));
-        let image_path = self.dir.join(format!("{variant_key}.img"));
-        let mime_path = self.dir.join(format!("{variant_key}.mime"));
-        if let Ok(bytes) = std::fs::read(&image_path) {
-            if !bytes.is_empty() {
-                touch(&image_path);
-                let content_type = std::fs::read_to_string(&mime_path)
-                    .ok()
-                    .or_else(|| source.content_type.clone());
-                guard.set_bytes(bytes.len() as u64);
-                return Ok(CachedImage {
-                    bytes,
-                    content_type,
-                    from_cache: true,
-                });
-            }
-            let _ = std::fs::remove_file(&image_path);
-            let _ = std::fs::remove_file(&mime_path);
+        if let Some(mut image) = self.on_disk(&variant_key) {
+            image.content_type = image.content_type.or_else(|| source.content_type.clone());
+            guard.set_bytes(image.bytes.len() as u64);
+            return Ok(image);
         }
         let content_type = source
             .content_type
@@ -244,9 +302,7 @@ impl ImageCache {
             return Ok(source);
         };
         guard.set_bytes(bytes.len() as u64);
-        let _ = std::fs::write(&image_path, &bytes);
-        let _ = std::fs::write(&mime_path, mime);
-        self.stored(bytes.len() as u64);
+        self.store(&variant_key, &bytes, Some(mime));
         Ok(CachedImage {
             bytes,
             content_type: Some(mime.to_string()),
@@ -340,6 +396,10 @@ impl ImageCache {
 
 /// Tells the LRU that this entry is in use, without writing its bytes again.
 fn touch(path: &Path) {
+    let used = path.metadata().and_then(|metadata| metadata.modified());
+    if used.is_ok_and(|at| at.elapsed().is_ok_and(|age| age < TOUCHED)) {
+        return;
+    }
     let file = std::fs::File::options().write(true).open(path);
     let _ = file.and_then(|file| file.set_modified(SystemTime::now()));
 }
@@ -543,6 +603,47 @@ mod tests {
         assert!(second.from_cache);
         assert_eq!(second.bytes, first.bytes);
         server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_image_that_is_asked_for_twice_at_once_is_downloaded_once() {
+        let (base, server) = serve(1);
+        let dir = temp_dir("once");
+        let cache = cache(&dir, 1024 * 1024);
+        let url = format!("{base}/backdrop.jpg");
+        assert!(!cache.has(&url));
+        let (one, two) = (cache.clone(), cache.clone());
+        let (one, two, three) = tokio::join!(one.get(&url), two.get(&url), cache.get(&url));
+        for image in [one, two, three] {
+            assert_eq!(image.unwrap().bytes, b"fake-image-bytes");
+        }
+        assert_eq!(server.join().unwrap(), 1);
+        assert!(cache.has(&url));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_damaged_image_is_downloaded_again_and_an_unfinished_one_is_not_used() {
+        let (base, server) = serve(2);
+        let dir = temp_dir("damaged");
+        let cache = cache(&dir, 1024 * 1024);
+        let url = format!("{base}/logo.png");
+        cache.get(&url).await.unwrap();
+        cache.forget(&url);
+        assert!(!cache.has(&url));
+        assert!(!cache.get(&url).await.unwrap().from_cache);
+        server.join().unwrap();
+        // What was being written when the app was closed goes, unless it may still be written.
+        let old = dir.join("old.1-1.part");
+        std::fs::write(&old, b"half").unwrap();
+        let file = std::fs::File::options().write(true).open(&old).unwrap();
+        file.set_modified(SystemTime::now() - 2 * ABANDONED).unwrap();
+        drop(file);
+        std::fs::write(dir.join("new.1-2.part"), b"half").unwrap();
+        cache.remove_poisoned_entries();
+        assert!(!old.exists() && dir.join("new.1-2.part").exists());
+        assert_eq!(cache.stats().1, 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

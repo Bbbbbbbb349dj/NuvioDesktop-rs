@@ -209,7 +209,13 @@ impl Card {
             ),
             _ => String::new(),
         };
-        let rating = episode.rating.filter(|value| value.is_finite() && *value > 0.);
+        let known = &a.details_ui.episode_ratings;
+        let known = episode
+            .season
+            .zip(episode.episode)
+            .and_then(|pair| known.get(&pair));
+        let rating = known.copied().or(episode.rating);
+        let rating = rating.filter(|value| value.is_finite() && *value > 0.);
         let rating = rating
             .filter(|_| data.is_none_or(|d| d.meta_screen.episode_ratings_visibility.show_rating(watched)));
         let picture = episode

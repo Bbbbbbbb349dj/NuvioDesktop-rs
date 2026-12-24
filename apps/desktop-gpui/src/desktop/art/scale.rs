@@ -1,6 +1,7 @@
 //! Makes pictures smaller and larger without steps in their lines. `thumbnail` of `image` takes the
 //! nearest pixel when it makes one larger, by up to twice, and a title's logo has 500.
-use image::{DynamicImage, RgbaImage, imageops::FilterType};
+use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer, images::Image};
+use image::{DynamicImage, RgbImage, RgbaImage};
 
 /// The size of a picture that fits in `room`, whatever its own size is.
 pub(super) fn fit((width, height): (u32, u32), room: (u32, u32)) -> (u32, u32) {
@@ -9,48 +10,32 @@ pub(super) fn fit((width, height): (u32, u32), room: (u32, u32)) -> (u32, u32) {
     (to(width), to(height))
 }
 
-/// What is clear has a color too, which must not get into the edges: it is taken out before and put
-/// back after.
-fn colors_by_alpha(picture: &mut RgbaImage, change: impl Fn(u32, u32) -> u32) {
-    for pixel in picture.pixels_mut() {
-        let alpha = u32::from(pixel.0[3]);
-        for color in &mut pixel.0[..3] {
-            *color = change(u32::from(*color), alpha).min(255) as u8;
-        }
-    }
-}
-
-pub(super) fn scaled(picture: DynamicImage, (width, height): (u32, u32)) -> RgbaImage {
+pub(super) fn scaled(picture: DynamicImage, to: (u32, u32)) -> Option<RgbaImage> {
     let from = (picture.width(), picture.height());
-    if from == (width, height) {
-        return picture.into_rgba8();
+    if from == to {
+        return Some(picture.into_rgba8());
     }
-    let clear = picture.color().has_alpha();
-    let mut picture = if clear {
-        let mut picture = picture.into_rgba8();
-        colors_by_alpha(&mut picture, |color, alpha| (color * alpha + 127) / 255);
-        DynamicImage::from(picture)
+    let (pixels, bytes) = if picture.color().has_alpha() {
+        (PixelType::U8x4, picture.into_rgba8().into_raw())
     } else {
-        DynamicImage::from(picture.into_rgb8())
+        (PixelType::U8x3, picture.into_rgb8().into_raw())
     };
-    // Most of a much larger picture goes the quick way, down to twice the size.
-    let near = (width.saturating_mul(2), height.saturating_mul(2));
-    if from.0 > near.0 && from.1 > near.1 {
-        picture = picture.thumbnail_exact(near.0, near.1);
-    }
-    let larger = width > from.0 || height > from.1;
+    let picture = Image::from_vec_u8(from.0, from.1, bytes, pixels).ok()?;
+    let mut made = Image::new(to.0, to.1, pixels);
+    let larger = to.0 > from.0 || to.1 > from.1;
     let filter = if larger {
         FilterType::CatmullRom
     } else {
         FilterType::Lanczos3
     };
-    let mut picture = picture.resize_exact(width, height, filter).into_rgba8();
-    if clear {
-        colors_by_alpha(&mut picture, |color, alpha| {
-            (color * 255 + alpha / 2) / alpha.max(1)
-        });
+    // What is clear has a color too, which must not get into the edges: by itself this takes it out
+    // before and puts it back after.
+    let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter));
+    Resizer::new().resize(&picture, &mut made, &options).ok()?;
+    if pixels == PixelType::U8x4 {
+        return RgbaImage::from_raw(to.0, to.1, made.into_vec());
     }
-    picture
+    RgbImage::from_raw(to.0, to.1, made.into_vec()).map(|made| DynamicImage::from(made).into_rgba8())
 }
 
 #[cfg(test)]
@@ -78,7 +63,7 @@ mod tests {
     #[test]
     fn a_line_stays_white_and_gets_no_steps() {
         for to in [(150, 60), (45, 18), (30, 12)] {
-            let made = scaled(line(100, 40), to);
+            let made = scaled(line(100, 40), to).unwrap();
             assert_eq!(made.dimensions(), to);
             // Its edges are clear in part, and white all the same.
             let edges = || made.pixels().filter(|pixel| (40..215).contains(&pixel.0[3]));

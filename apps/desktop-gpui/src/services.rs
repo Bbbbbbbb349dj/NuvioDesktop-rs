@@ -13,6 +13,7 @@ pub(crate) mod debrid;
 pub(crate) mod details;
 pub(crate) mod downloads;
 pub(crate) mod engine;
+pub(crate) mod episode_ratings;
 pub(crate) mod external_player;
 pub(crate) mod fresh_link;
 pub(crate) mod home;
@@ -56,7 +57,7 @@ use nuvio_sync::{Accounts, AuthError, ProfileState, Server};
 use nuvio_trackers::progress::resolve_stream_resume_state;
 use nuvio_trackers::{StreamResumeState, WatchProgressPlaybackSession, WatchProgressState, WatchedState};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -258,7 +259,7 @@ impl Host {
                 .map_err(err)?;
             dir = dir.join(id);
         }
-        let dir = dir.join(format!("profile-{index}"));
+        let dir = pictures(&dir, index);
         let mut data = Data::new(db, index, addon)?;
         data.plugin_profile = plugin_profile;
         let database = Arc::downgrade(&data.db);
@@ -284,6 +285,33 @@ impl Host {
         );
         Ok(data)
     }
+}
+/// Where the pictures of an account are. Its profiles see mostly the same ones and share them, as in the
+/// release. Earlier versions had a folder for each: that of this profile stays, and the others go.
+fn pictures(account: &Path, profile: i32) -> PathBuf {
+    let shared = account.join("shared");
+    if !shared.exists() {
+        let _ = std::fs::rename(account.join(format!("profile-{profile}")), &shared);
+    }
+    let old: Vec<_> = std::fs::read_dir(account)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    let old = old.into_iter().filter(|entry| {
+        let name = entry.file_name();
+        let number = name.to_str().and_then(|name| name.strip_prefix("profile-"));
+        number.is_some_and(|number| number.parse::<i32>().is_ok())
+    });
+    let old: Vec<_> = old.map(|entry| entry.path()).collect();
+    if !old.is_empty() {
+        std::thread::spawn(move || {
+            for folder in old {
+                let _ = std::fs::remove_dir_all(folder);
+            }
+        });
+    }
+    shared
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Appearance {
@@ -592,6 +620,11 @@ impl Data {
             .metadata_preferences()
             .map(|settings| format!("{settings:?}"));
         let stamp = titles::Titles::stamp((sources, metadata.ok()));
+        if let Some(known) = self.titles.get(kind, id, stamp) {
+            return Ok(known);
+        }
+        let turn = self.titles.turn(kind, id);
+        let _turn = turn.lock().await;
         if let Some(known) = self.titles.get(kind, id, stamp) {
             return Ok(known);
         }

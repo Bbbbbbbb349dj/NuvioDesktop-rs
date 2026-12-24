@@ -157,3 +157,23 @@ fn opening_waits_for_an_app_that_is_still_closing() {
     assert!(start.elapsed() < std::time::Duration::from_secs(4));
     closing.join().unwrap();
 }
+
+#[test]
+fn the_profiles_of_an_account_share_their_pictures() {
+    let account = tempfile::tempdir().unwrap();
+    let folder = |name: &str| account.path().join(name);
+    for (name, picture) in [("profile-1", "one"), ("profile-2", "two"), ("profiles", "faces")] {
+        std::fs::create_dir(folder(name)).unwrap();
+        std::fs::write(folder(name).join("a.img"), picture).unwrap();
+    }
+    let shared = pictures(account.path(), 2);
+    assert_eq!(std::fs::read_to_string(shared.join("a.img")).unwrap(), "two");
+    assert_eq!(pictures(account.path(), 1), shared);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while folder("profile-1").exists() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!folder("profile-1").exists() && !folder("profile-2").exists());
+    assert_eq!(std::fs::read_to_string(shared.join("a.img")).unwrap(), "two");
+    assert!(folder("profiles").join("a.img").exists());
+}

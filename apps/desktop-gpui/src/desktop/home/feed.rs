@@ -13,6 +13,27 @@ pub(super) struct Row {
     loaded: Loaded,
     /// The same titles as the profile's layout shows them.
     shown: Arc<Rail>,
+    /// How many titles it came with. The featured ones are chosen of those, and stay when it grows.
+    first: usize,
+}
+impl Row {
+    /// The row as it came.
+    fn first(&self, settings: &HomeCatalogSettings) -> Arc<Rail> {
+        let whole = &self.loaded.rail;
+        if self.first >= whole.items.len() {
+            return self.shown.clone();
+        }
+        let items = whole.items[..self.first].to_vec();
+        let first = Rail {
+            query: whole.query.clone(),
+            genre: whole.genre.clone(),
+            catalog: whole.catalog.clone(),
+            items,
+            more: whole.more,
+            skip: whole.skip,
+        };
+        presented(&Arc::new(first), settings)
+    }
 }
 
 #[derive(Default)]
@@ -52,10 +73,7 @@ fn presented(rail: &Arc<Rail>, settings: &HomeCatalogSettings) -> Arc<Rail> {
 }
 
 impl Feed {
-    /// The catalogs with a title to show, in the layout's order.
-    fn rows(&self) -> impl Iterator<Item = (&Definition, &Arc<Rail>)> {
-        self.shown(&self.definitions)
-    }
+    /// Those of these catalogs that have a title to show.
     fn shown<'a>(&'a self, of: &'a [Definition]) -> impl Iterator<Item = (&'a Definition, &'a Arc<Rail>)> {
         of.iter()
             .filter_map(|d| Some((d, &self.loaded.get(&d.id)?.shown)))
@@ -243,8 +261,10 @@ impl Player {
         match event {
             HomeEvent::Loaded(id, loaded) => {
                 let shown = presented(&loaded.rail, &home.settings);
-                home.feed.loaded.insert(id, Row { loaded, shown });
                 let loading = home.feed.loading;
+                let grows = home.feed.loaded.get(&id).filter(|_| !loading);
+                let first = grows.map_or(loaded.rail.items.len(), |row| row.first);
+                home.feed.loaded.insert(id, Row { loaded, shown, first });
                 self.publish_home_rows();
                 // A row that grows later must not change the featured titles.
                 if loading {
@@ -283,12 +303,10 @@ impl Player {
         if !home.feed.hero_settled() {
             return;
         }
-        home.hero_rails = home
-            .feed
-            .rows()
-            .filter(|(d, _)| d.hero)
-            .map(|(_, rail)| rail.clone())
-            .collect();
+        let (feed, settings) = (&home.feed, &home.settings);
+        let rows = feed.definitions.iter().filter(|d| d.hero);
+        let rails = rows.filter_map(|d| Some(feed.loaded.get(&d.id)?.first(settings)));
+        home.hero_rails = rails.filter(|rail| !rail.items.is_empty()).collect();
         let items = slides(&home.hero_rails, &home.settings);
         if !items.is_empty() || home.feed.loading {
             self.set_home_slides(items, cx);
@@ -389,6 +407,7 @@ mod tests {
         });
         let row = Row {
             loaded: Loaded::of(rail.clone()),
+            first: rail.items.len(),
             shown: rail,
         };
         feed.loaded.insert(name.into(), row);
@@ -414,6 +433,18 @@ mod tests {
         assert_eq!(names(&mut feed), ["a", "b", "e"]);
         answer(&mut feed, "f", 1);
         assert_eq!(names(&mut feed), ["a", "b", "e", "f"]);
+    }
+
+    #[test]
+    fn a_row_that_grew_still_has_the_titles_it_came_with() {
+        let mut feed = feed(&["a"]);
+        answer(&mut feed, "a", 5);
+        let settings = HomeCatalogSettings::default();
+        let row = feed.loaded.get_mut("a").unwrap();
+        assert!(Arc::ptr_eq(&row.first(&settings), &row.shown));
+        row.first = 2;
+        let ids = |rail: Arc<Rail>| rail.items.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(row.first(&settings)), ["a-0", "a-1"]);
     }
 
     #[test]

@@ -262,11 +262,24 @@ impl Profile {
         else {
             return Vec::new();
         };
+        // `ParentalGuideRepository.cache`: they do not change from one episode to the next.
+        static KNOWN: Mutex<Vec<(String, Vec<guide::ParentalWarning>)>> = Mutex::new(Vec::new());
+        let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, warnings)) = known().iter().find(|(title, _)| *title == imdb) {
+            return warnings.clone();
+        }
         let base = crate::build_env::runtime_override("PARENTAL_GUIDE_API_BASE")
             .map(|base| base.trim().to_owned())
             .filter(|base| !base.is_empty());
         let base = base.unwrap_or_else(|| guide::PARENTAL_GUIDE_BASE_URL.to_owned());
         let found = guide::fetch_parental_guide(self.api.addon_client().http(), &base, &imdb).await;
+        if let Some(found) = &found {
+            let mut known = known();
+            if known.len() >= 64 {
+                known.remove(0);
+            }
+            known.push((imdb, found.clone()));
+        }
         found.unwrap_or_default()
     }
     /// Whether IntroDB knows this key.
