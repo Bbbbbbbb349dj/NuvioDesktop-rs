@@ -424,7 +424,7 @@ pub(super) fn sheet(
         .occlude()
         .w_full()
         .max_w(px(620.))
-        .max_h(window.viewport_size().height - px(20.))
+        .max_h(crate::title_bar::room(window).height - px(20.))
         .flex()
         .flex_col()
         .p(px(1.))

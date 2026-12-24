@@ -308,7 +308,7 @@ pub(super) fn chip(
     }
     let menu = open.map(|open| {
         let menu = anchored()
-            .snap_to_window_with_margin(px(8.))
+            .snap_to_window_with_margin(crate::title_bar::menu_margin())
             .child(panel(open, a, cx));
         deferred(div().absolute().top(px(35.44)).left_0().child(menu))
     });

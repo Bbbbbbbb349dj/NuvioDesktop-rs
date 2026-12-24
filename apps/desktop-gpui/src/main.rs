@@ -26,6 +26,7 @@ mod services;
 #[cfg(target_os = "linux")]
 mod shared_video;
 mod shortcuts;
+mod title_bar;
 mod ui_scale;
 mod video_surface;
 
@@ -36,6 +37,9 @@ use gpui::{
 use player::{Command, Output};
 use std::time::{Duration, Instant};
 
+const TITLE: &str = "Nuvio • GPUI";
+/// What a Linux desktop knows the window by, and the name of its entry in the menu.
+const APP_ID: &str = "io.github.kernexshadow.NuvioGPUI";
 /// How long the player's controls stay after the last sign of the pointer.
 const SHOWN: Duration = Duration::from_millis(3_500);
 
@@ -250,11 +254,13 @@ where
             window_bounds: Some(bounds),
             window_min_size: Some(min_size),
             display_id,
-            app_id: Some("io.github.kernexshadow.NuvioGPUI".into()),
+            app_id: Some(APP_ID.into()),
             ..Default::default()
         },
         move |window, cx| {
-            window.set_window_title("Nuvio • GPUI");
+            window.set_window_title(TITLE);
+            #[cfg(target_os = "linux")]
+            title_bar::main_window(window);
             let player = cx.new(|cx| {
                 let mut player = Player::new(window, cx);
                 if let Some(saved) = saved {

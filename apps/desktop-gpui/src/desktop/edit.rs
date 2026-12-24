@@ -396,9 +396,8 @@ impl EntityInputHandler for Player {
     ) -> Option<Bounds<Pixels>> {
         let fields = &self.desktop.as_ref()?.fields;
         // Asked only by the system, to place its candidate list, so in the display's own pixels.
-        let scale = crate::ui_scale::current();
         let bounds = fields.layout.borrow().as_ref()?.range(fields.focus?, r)?;
-        Some(bounds.map(|length| length * scale))
+        Some(crate::ui_scale::to_display(bounds))
     }
     fn character_index_for_point(
         &mut self,
@@ -407,7 +406,7 @@ impl EntityInputHandler for Player {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         let fields = &self.desktop.as_ref()?.fields;
-        let p = p / crate::ui_scale::current();
+        let p = crate::ui_scale::from_display(p);
         fields.layout.borrow().as_ref()?.index(fields.focus?, p)
     }
     fn set_selected_text_range(&mut self, r: Range<usize>, _: &mut Window, cx: &mut Context<Self>) {

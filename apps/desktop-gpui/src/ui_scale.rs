@@ -62,6 +62,27 @@ pub(crate) fn current() -> f32 {
     MAIN_SCALE.get()
 }
 
+/// From where the main window was laid out to the display's own pixels in it, for the system.
+pub(crate) fn to_display(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut bounds = bounds.map(|length| length * current());
+    #[cfg(target_os = "linux")]
+    {
+        bounds.origin.y += gpui::px(crate::title_bar::frame().bar);
+    }
+    bounds
+}
+/// And back.
+pub(crate) fn from_display(position: Point<Pixels>) -> Point<Pixels> {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut position = position;
+    #[cfg(target_os = "linux")]
+    {
+        position.y -= gpui::px(crate::title_bar::frame().bar);
+    }
+    position / current()
+}
+
 macro_rules! forward {
     ($($(#[$meta:meta])* fn $name:ident(&self $(, $arg:ident: $ty:ty)* $(,)?) $(-> $out:ty)?;)*) => {
         $($(#[$meta])* fn $name(&self $(, $arg: $ty)*) $(-> $out)? { self.0.$name($($arg),*) })*
@@ -180,7 +201,13 @@ struct ScaledWindow(Box<dyn PlatformWindow>);
 
 impl ScaledWindow {
     fn scale(&self) -> f32 {
-        let scale = for_window(self.0.content_size(), APP_SHOWN.get());
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut content = self.0.content_size();
+        #[cfg(target_os = "linux")]
+        {
+            content.height -= gpui::px(crate::title_bar::measure(&*self.0).bar);
+        }
+        let scale = for_window(content, APP_SHOWN.get());
         MAIN_SCALE.set(scale);
         scale
     }
@@ -252,18 +279,29 @@ impl PlatformWindow for ScaledWindow {
         self.0.visual_viewport_bounds().map(|length| length / scale)
     }
     fn mouse_position(&self) -> Point<Pixels> {
-        self.0.mouse_position() / self.scale()
+        let scale = self.scale();
+        let position = self.0.mouse_position();
+        #[cfg(target_os = "linux")]
+        let position = crate::title_bar::inward(position);
+        position / scale
     }
     fn resize(&mut self, size: Size<Pixels>) {
         let scale = self.scale();
         self.0.resize(size.map(|length| length * scale));
     }
     fn show_window_menu(&self, position: Point<Pixels>) {
-        self.0.show_window_menu(position * self.scale());
+        let position = position * self.scale();
+        #[cfg(target_os = "linux")]
+        let position = crate::title_bar::outward(position);
+        self.0.show_window_menu(position);
     }
     fn on_input(&self, mut callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
-        self.0
-            .on_input(Box::new(move |event| callback(input(event, MAIN_SCALE.get()))));
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        self.0.on_input(Box::new(move |mut event| {
+            #[cfg(target_os = "linux")]
+            crate::title_bar::turn(&mut event);
+            callback(input(event, MAIN_SCALE.get()))
+        }));
     }
     fn on_resize(&self, mut callback: Box<dyn FnMut(Size<Pixels>, f32)>) {
         self.0.on_resize(Box::new(move |size, factor| {
@@ -282,6 +320,23 @@ impl PlatformWindow for ScaledWindow {
     ) -> Option<Box<dyn std::any::Any>> {
         // SAFETY: the caller's guarantees about `view` go on to the same window.
         unsafe { self.0.attach_native_view(id, view) }
+    }
+
+    fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>) {
+        #[cfg(target_os = "linux")]
+        let callback = crate::title_bar::closing(callback);
+        self.0.on_should_close(callback);
+    }
+    fn draw(&self, scene: &Scene) {
+        #[cfg(target_os = "linux")]
+        {
+            let bar = crate::title_bar::frame().bar * self.0.scale_factor();
+            gpui_renderer_wgpu::title_bar::title_bar(bar.round() as u32);
+        }
+        self.0.draw(scene);
+        // The floating window draws on the same thread.
+        #[cfg(target_os = "linux")]
+        gpui_renderer_wgpu::title_bar::title_bar(0);
     }
 
     forward! {
@@ -315,7 +370,6 @@ impl PlatformWindow for ScaledWindow {
         fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>);
         fn on_moved(&self, callback: Box<dyn FnMut()>);
         fn on_display_changed(&self, callback: Box<dyn FnMut()>);
-        fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>);
         fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>);
         fn on_close(&self, callback: Box<dyn FnOnce()>);
         fn set_focused_native_view(&self, id: Option<NativeViewId>);
@@ -323,7 +377,6 @@ impl PlatformWindow for ScaledWindow {
         fn on_key_down_before_native_view(&self, callback: Box<dyn FnMut(gpui::KeyDownEvent) -> bool>);
         fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
         fn on_button_layout_changed(&self, callback: Box<dyn FnMut()>);
-        fn draw(&self, scene: &Scene);
         fn schedule_frame(&self);
         fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
         fn is_subpixel_rendering_supported(&self) -> bool;

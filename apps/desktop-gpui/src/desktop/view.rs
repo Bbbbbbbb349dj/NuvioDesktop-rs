@@ -217,7 +217,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         state.input_handles = Some(super::focus::Inputs::new(window, cx));
     }
     let width = f32::from(window.viewport_size().width);
-    let height = f32::from(window.viewport_size().height);
+    let height = f32::from(crate::title_bar::room(window).height);
     let sidebar = super::shell::uses_sidebar(state, width);
     let rail = if sidebar { super::shell::reserved(state) } else { 0. };
     let narrow = width < 700.;

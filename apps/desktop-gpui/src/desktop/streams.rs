@@ -1566,7 +1566,7 @@ fn result_row(
             }
             cx.stop_propagation();
             if let Some(binding) = &binding {
-                let size = window.viewport_size();
+                let size = crate::title_bar::room(window);
                 v.open_stream_menu(
                     binding,
                     gpui::point(size.width / 2., size.height / 2.),

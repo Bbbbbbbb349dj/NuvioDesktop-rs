@@ -267,7 +267,7 @@ impl Player {
             }
             return;
         }
-        let viewport = window.viewport_size();
+        let viewport = crate::title_bar::room(window);
         let height = home::banner_height(viewport.width.into(), viewport.height.into());
         let Some((key, wanted)) = a.wanted_trailer(height).filter(|_| !busy) else {
             if a.home.trailer_preview.key.is_some() || a.home.trailer_preview.frame.is_some() {

@@ -338,7 +338,7 @@ fn header(
     let mut anchor = div().relative().flex_none().child(button);
     if a.details_ui.trailer_menu {
         let list = anchored()
-            .snap_to_window_with_margin(px(8.))
+            .snap_to_window_with_margin(crate::title_bar::menu_margin())
             .child(menu(kinds, shown, a, cx));
         anchor = anchor.child(deferred(
             div()

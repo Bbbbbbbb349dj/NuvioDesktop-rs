@@ -114,7 +114,7 @@ impl Player {
         if self.hold_speed.keyboard {
             return;
         }
-        let viewport = window.viewport_size();
+        let viewport = crate::title_bar::room(window);
         let outside = e.position.x < px(0.)
             || e.position.x >= viewport.width
             || e.position.y < px(0.)

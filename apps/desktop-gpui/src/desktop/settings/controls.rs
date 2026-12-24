@@ -1244,7 +1244,7 @@ fn asked(ask: &Ask, a: &Desktop, window: &Window, cx: &Context<Player>) -> State
             .min_h_0()
             .flex()
             .flex_col()
-            .child(content.max_h(window.viewport_size().height * 0.8))
+            .child(content.max_h(crate::title_bar::room(window).height * 0.8))
             .children(pinned);
         return dialog::sheet(
             "setting-sheet",

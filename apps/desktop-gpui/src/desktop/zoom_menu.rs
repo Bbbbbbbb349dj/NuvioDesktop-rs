@@ -211,7 +211,7 @@ pub(super) fn overlay(a: &Desktop, window: &mut Window, cx: &mut Context<Player>
         }
     }
     let pose = menu.pose(cx.background_executor().now(), cx.reduce_motion());
-    let viewport = window.viewport_size();
+    let viewport = crate::title_bar::room(window);
     let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
     let has_subtitle = !menu.subtitle.trim().is_empty();
     let row_height = 32. + lines::height(16.2, 23.76);

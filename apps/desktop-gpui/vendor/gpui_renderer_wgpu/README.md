@@ -16,6 +16,8 @@ and the dependency of that. GPUI draws with it on Linux. The changes are marked 
   `write_instances` asks it, and the shader of the pictures knows them by `pad`.
 - `dithered` in `src/shaders.wgsl` takes the place of the dither of GPUI's gradients, which showed bands over
   dark pictures.
+- `src/title_bar.rs` is new. Where the app draws its own title bar it is laid out below the pages, and this puts
+  it first as the frame is shown. `draw` calls it, too.
 
 libmpv draws the player's picture that way (`src/shared_video.rs`). Images without a registered picture take
 the same path as before.

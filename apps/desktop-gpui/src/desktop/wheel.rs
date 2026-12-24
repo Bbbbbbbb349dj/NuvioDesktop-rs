@@ -147,7 +147,7 @@ impl Wheel {
                         let list = spatial.list_under(event.position, row);
                         let shows = list.map_or_else(
                             || {
-                                let window = window.viewport_size();
+                                let window = crate::title_bar::room(window);
                                 f32::from(if row { window.width } else { window.height })
                             },
                             |list| list.shows(row),

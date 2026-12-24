@@ -129,7 +129,7 @@ fn backdrop(
     window: &Window,
 ) -> Div {
     let home = &a.home;
-    let calm = 1. - ultrawide(stage.width, window.viewport_size().height.into());
+    let calm = 1. - ultrawide(stage.width, crate::title_bar::room(window).height.into());
     let offset = home.scrolled().min(stage.height);
     // The picture lags behind the page, grows a little and fades.
     let (behind, growth) = lag(offset, calm);

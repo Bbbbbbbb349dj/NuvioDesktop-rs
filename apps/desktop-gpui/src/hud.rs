@@ -981,6 +981,13 @@ impl Player {
 
 impl Render for Player {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = self.content(window, cx);
+        crate::title_bar::around(content, window, cx)
+    }
+}
+
+impl Player {
+    fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let window_id = window.window_handle().window_id();
         let is_main = self.main_window.window_id() == window_id;
         if is_main {
@@ -1010,7 +1017,7 @@ impl Render for Player {
         if is_main && let Some(desktop) = &mut self.desktop {
             desktop.page_fade.forget();
         }
-        let viewport = window.viewport_size();
+        let viewport = crate::title_bar::room(window);
         let width: f32 = viewport.width.into();
         let height: f32 = viewport.height.into();
         let ink = match &self.desktop {
@@ -1078,6 +1085,8 @@ impl Render for Player {
         let picture = self.output.picture().is_some();
         // The controls stay for as long as the pointer rests on them, or the keyboard is on one.
         let pointer = window.mouse_position();
+        // The window's own bar comes after the picture (`title_bar.rs`).
+        let over = pointer.y < viewport.height;
         let held = !self.output.playback.loading
             && self.chrome.get().is_some_and(|chrome| chrome.goal() == 1.)
             && if window.last_input_was_keyboard() {
@@ -1085,6 +1094,7 @@ impl Render for Player {
             } else {
                 window.is_window_active()
                     && window.is_window_hovered()
+                    && over
                     && self
                         .control_areas
                         .iter()
@@ -1098,7 +1108,7 @@ impl Render for Player {
             || self.output.playback.ended
             || self.volume_drag.is_some()
             || self.scrub_ms.is_some();
-        if !visible && picture && self.output.error.is_none() {
+        if !visible && picture && over && self.output.error.is_none() {
             crate::pointer::hide(window, cx);
         }
         let m = metrics(width);

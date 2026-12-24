@@ -229,6 +229,7 @@ struct WgpuRendererCore {
     shown: Vec<Arc<()>>,
     /// Nuvio: the last picture of the window, for a page that fades into another.
     last_frames: crate::last_frame::LastFrames,
+    turned: crate::title_bar::Turned,
     /// Read by the headless renderer to create its render target.
     #[cfg(all(
         not(target_family = "wasm"),
@@ -1163,9 +1164,19 @@ impl WgpuRenderer {
             width: DevicePixels(frame.texture.width() as i32),
             height: DevicePixels(frame.texture.height() as i32),
         };
-        let frame_view = frame
+        let window_view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        // Nuvio: the window's own title bar comes first only when everything is drawn.
+        let bar = crate::title_bar::rows();
+        let (drawn, frame_view) = if bar == 0 {
+            core.turned.forget();
+            (frame.texture.clone(), window_view.clone())
+        } else {
+            let drawn = core.turned.frame(&core.resources.device, &frame.texture);
+            let view = drawn.create_view(&wgpu::TextureViewDescriptor::default());
+            (drawn, view)
+        };
         if let Err(error) =
             core.render_frame(scene, &frame_view, size, wgpu::Color::TRANSPARENT, None)
         {
@@ -1177,14 +1188,18 @@ impl WgpuRenderer {
         core.last_frames.lay(
             device,
             queue,
-            &frame.texture,
+            &drawn,
             &frame_view,
             crate::last_frame::asked(),
         );
         if crate::last_frame::kept() {
-            core.last_frames.keep(device, queue, &frame.texture);
+            core.last_frames.keep(device, queue, &drawn);
         } else {
             core.last_frames.forget();
+        }
+        if bar > 0 {
+            core.turned
+                .show(device, queue, &frame.texture, &window_view, bar);
         }
 
         core.resources.queue.present(frame);
@@ -1323,6 +1338,7 @@ impl WgpuRendererCore {
             depth_texture: None,
             shown: Vec::new(),
             last_frames: Default::default(),
+            turned: Default::default(),
             #[cfg(all(
                 not(target_family = "wasm"),
                 any(test, feature = "bench-support", feature = "test-support")

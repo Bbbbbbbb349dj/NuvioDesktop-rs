@@ -189,7 +189,7 @@ fn menu(a: &Desktop, window: &Window, cx: &Context<Player>) -> Option<Stateful<D
             Player::download_listed_stream,
         ));
     }
-    let viewport = window.viewport_size();
+    let viewport = crate::title_bar::room(window);
     let height = items.len() as f32 * ITEM + 10.;
     let ring = rgb(crate::desktop::shell::colors(a).focus_ring.to_rgb_u32());
     let panel = div()
