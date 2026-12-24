@@ -16,15 +16,16 @@ pub(super) struct Plugins {
     base: Vec<String>,
 }
 
-fn stored(link: &Link) -> Step<Vec<Known>> {
+/// Nothing if the list cannot be read, which does not mean that all of them were removed.
+fn stored(link: &Link) -> Step<Option<Vec<Known>>> {
     let key = stored_plugin_state_key(link.data.plugin_profile);
-    let Some(raw) = link.data.db.get_setting(&key)? else {
-        return Ok(vec![]);
-    };
-    // One that cannot be read is empty for the module that keeps it too.
-    let state: StoredPluginsState = serde_json::from_str(raw.trim()).unwrap_or_default();
-    let known = state.repositories.into_iter();
-    Ok(known.map(|one| (one.manifest_url, one.name)).collect())
+    let raw = link.data.db.get_setting(&key)?.unwrap_or_default();
+    if raw.trim().is_empty() {
+        return Ok(Some(vec![]));
+    }
+    let state: Option<StoredPluginsState> = serde_json::from_str(raw.trim()).ok();
+    let known = state.map(|state| state.repositories.into_iter());
+    Ok(known.map(|known| known.map(|one| (one.manifest_url, one.name)).collect()))
 }
 fn addresses(known: &[Known]) -> Vec<String> {
     known.iter().map(|(address, _)| address.clone()).collect()
@@ -71,7 +72,7 @@ impl Plugins {
     pub fn open(link: &Link) -> Step<Self> {
         Ok(Self {
             ready: false,
-            base: addresses(&stored(link)?),
+            base: addresses(&stored(link)?.unwrap_or_default()),
         })
     }
 
@@ -92,7 +93,9 @@ impl Plugins {
 
     /// Whether the account has other repositories than those here.
     async fn send_edits(&mut self, link: &Link) -> Step<bool> {
-        let ours = stored(link)?;
+        let Some(ours) = stored(link)? else {
+            return Ok(true); // The account's list replaces it.
+        };
         let now = addresses(&ours);
         let changed = |address: &&String| !(self.base.contains(address) && now.contains(address));
         if self.base.iter().chain(&now).filter(changed).count() == 0 {
@@ -118,7 +121,7 @@ impl Plugins {
         let plugins = link.data.plugin_repositories();
         let read = link.ask(async { Ok(plugins.pull(&link.accounts).await) }).await?;
         read.map_err(|_| Halt::Failed("the plugin repositories could not be read"))?;
-        self.base = addresses(&stored(link)?);
+        self.base = addresses(&stored(link)?.unwrap_or_default());
         self.ready = true;
         Ok(())
     }

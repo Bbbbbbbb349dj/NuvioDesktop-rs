@@ -74,14 +74,15 @@ fn on_pixels(placed: Bounds<Pixels>, picture: Size<DevicePixels>, scale: f32) ->
 }
 struct Entry {
     key: Key,
-    /// The last frame it was drawn in.
+    /// The last frame it was drawn in, or missed in.
     frame: u64,
     image: Option<Arc<RenderImage>>,
     bytes: usize,
     dominant_rgb: Option<u32>,
     /// The file of a picture that moves.
     moving: Option<Arc<[u8]>>,
-    /// When one that failed is asked for again if it is still drawn, and how often it failed.
+    /// When one that failed is asked for again if it is still drawn, and how often it failed. One with a
+    /// picture failed to come larger.
     again: Option<(Instant, u32)>,
     /// The room it was made for, when it came larger than that.
     room: Option<u32>,
@@ -192,6 +193,13 @@ impl State {
     }
 }
 impl State {
+    /// What the last frame would have shown, had it not failed, and is asked for again now.
+    fn missed(&self, now: Instant) -> Vec<Key> {
+        let late = |entry: &&Entry| entry.again.is_some_and(|(again, _)| again <= now);
+        let missed = self.ready.iter().filter(late);
+        let missed = missed.filter(|entry| entry.image.is_none() && entry.frame + 1 >= self.frame);
+        missed.map(|entry| entry.key.clone()).collect()
+    }
     /// The edge of the square that such a picture is made for now.
     fn room(&self, edge: u32) -> u32 {
         match edge {
@@ -215,6 +223,24 @@ impl Artwork {
         state.frame += 1;
         state.window = (f32::from(window.viewport_size().width) * scale).round() as u32;
         state.cards = cards.map(|side| (side * scale).round() as u32);
+    }
+    /// Asks again for what failed and has something else in its place, which nothing else does. What the
+    /// pages before left goes if it is too much.
+    pub(super) fn look_again(&self, cache: &ImageCache, cx: &mut App) {
+        let mut state = self.0.borrow_mut();
+        let due = state.missed(Instant::now());
+        let gone = if state.bytes > MAX_RGBA {
+            state.make_room(0)
+        } else {
+            Vec::new()
+        };
+        drop(state);
+        for image in gone {
+            cx.drop_image(image, None);
+        }
+        for key in due {
+            self.lookup(key, cache, cx);
+        }
     }
     /// The connection is back: what failed is asked for as soon as it is drawn.
     pub(super) fn try_again(&self) {
@@ -351,14 +377,17 @@ impl Artwork {
         .detach();
     }
     /// Observe this profile's existing decoded variant without starting I/O or changing LRU order.
-    /// None denotes an unattempted/queued/in-flight variant, Some(false) a cached failure.
+    /// None denotes an unattempted/queued/in-flight variant, Some(false) a cached failure, which is
+    /// asked for again as if it was drawn.
     pub(super) fn variant_outcome(&self, url: &str, edge: u32) -> Option<bool> {
-        self.0
-            .borrow()
-            .ready
-            .iter()
-            .find(|e| !e.key.2 && e.key.1 == edge && e.key.0 == url)
-            .map(|e| e.image.is_some())
+        let mut state = self.0.borrow_mut();
+        let frame = state.frame;
+        let mut entries = state.ready.iter_mut();
+        let entry = entries.find(|e| !e.key.2 && e.key.1 == edge && e.key.0 == url)?;
+        if entry.image.is_none() {
+            entry.frame = frame;
+        }
+        Some(entry.image.is_some())
     }
     /// The address of a logo, unless it is known that it cannot be shown: the name stands there then.
     pub(super) fn logo_url<'a>(&self, url: Option<&'a String>, edge: u32) -> Option<&'a String> {
@@ -406,16 +435,14 @@ impl Artwork {
             let mut entry = state.ready.remove(i)?;
             entry.frame = state.frame;
             let image = entry.image.clone();
-            let again = entry.again.is_some_and(|(again, _)| again <= Instant::now());
+            let due = entry.again.is_none_or(|(again, _)| again <= Instant::now());
             // The window is wider than it was, or on a finer screen.
             let small = !key.2 && entry.room.is_some_and(|room| room < state.room(key.1));
             state.ready.push_back(entry);
-            if !again && !small {
+            if !due || image.is_some() && !small {
                 return image;
             }
-            if small {
-                still = image;
-            }
+            still = image;
         }
         if state.pending.len() >= PENDING && !logo || !state.pending.insert(key.clone()) {
             return still;
@@ -447,7 +474,7 @@ impl Artwork {
                     && old.image.is_some()
                 {
                     // It stays as it was.
-                    old.room = None;
+                    old.again = Some(after_failure(old.again.map_or(0, |(_, times)| times)));
                     return;
                 }
                 let before = known.and_then(|at| s.ready.remove(at));
@@ -495,7 +522,7 @@ impl Artwork {
             });
         })
         .detach();
-        None
+        still
     }
     /// Paint only the current profile's already decoded artwork. No new request or LRU mutation.
     pub(super) fn cached_panel(&self, url: String, radius: f32) -> Canvas<()> {
@@ -912,6 +939,43 @@ fn decode(bytes: Vec<u8>, edge: u32, room: u32, blur: bool) -> Option<Decoded> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn failed(url: &str, frame: u64, again: Instant) -> Entry {
+        Entry {
+            key: (url.into(), 640, false),
+            frame,
+            image: None,
+            bytes: 0,
+            dominant_rgb: None,
+            moving: None,
+            again: Some((again, 1)),
+            room: None,
+        }
+    }
+    #[test]
+    fn only_what_the_page_misses_is_asked_for_again() {
+        let art = Artwork::default();
+        let now = Instant::now();
+        let later = now + Duration::from_secs(60);
+        {
+            let mut state = art.0.borrow_mut();
+            state.frame = 8;
+            state.ready.push_back(failed("shown", 7, now));
+            state.ready.push_back(failed("elsewhere", 3, now));
+            state.ready.push_back(failed("soon", 7, later));
+        }
+        let missed = |now| -> Vec<_> {
+            let missed = art.0.borrow().missed(now);
+            missed.into_iter().map(|key| key.0.to_string()).collect()
+        };
+        assert_eq!(missed(now), ["shown"]);
+        // The name in the place of a logo asks whether it is there, and that keeps it wanted.
+        let url = "elsewhere".to_owned();
+        assert_eq!(art.logo_url(Some(&url), 640), None);
+        assert_eq!(missed(now), ["shown", "elsewhere"]);
+        assert_eq!(missed(later), ["shown", "elsewhere", "soon"]);
+        art.0.borrow_mut().frame = 20;
+        assert!(missed(later).is_empty());
+    }
     #[test]
     fn a_banner_covers_its_frame_and_moves_with_the_page() {
         let frame = Bounds::new(point(px(10.), px(20.)), size(px(1000.), px(500.)));

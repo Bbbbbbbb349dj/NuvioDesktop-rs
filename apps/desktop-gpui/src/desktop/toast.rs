@@ -51,6 +51,8 @@ fn shows_progress(a: &Desktop) -> bool {
             a.stream_fetch == streams::status::FetchState::Loading || a.stream_opening.is_some()
         }
         Page::Section(Section::Search) | Page::EditProfile(_) => true,
+        // The four dots of the PIN are full while it is checked.
+        Page::Profiles(_) => a.selected_profile.is_some(),
         page => library::own_page(page),
     }
 }

@@ -1010,29 +1010,19 @@ mod native_fixture {
         let start = Instant::now();
         loop {
             app.run_until_parked();
-            if action(&mut app, win, |v, _| {
-                v.app()
-                    .rails
-                    .iter()
-                    .any(|r| r.catalog.manifest.id == "fixture.fast")
-            }) {
+            if action(&mut app, win, |v, _| v.app().home.feed.loaded.len() == 1) {
                 break;
             }
             assert!(
                 start.elapsed() < Duration::from_secs(6),
-                "Fast shelf was blocked by the unreleased slow request"
+                "The fast catalog was blocked by the unreleased slow request"
             );
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(action(&mut app, win, |v, _| {
             let a = v.app();
-            let shelf = a
-                .rails
-                .iter()
-                .find(|r| r.catalog.manifest.id == "fixture.fast")
-                .unwrap();
-            // The featured titles give every one of their catalogs time to answer.
-            a.home.feed.loading && a.home.hero_rails.is_empty() && !shelf.items.is_empty()
+            // The rows and the featured titles give every one of their first catalogs time to answer.
+            a.home.feed.loading && a.home.hero_rails.is_empty() && a.rails.is_empty()
         }));
         app.advance_clock(Duration::from_secs(8));
         app.run_until_parked();

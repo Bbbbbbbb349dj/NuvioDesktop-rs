@@ -525,6 +525,14 @@ impl Render for Ghost {
             .child(self.0.clone())
     }
 }
+/// The row that was dragged last, of which the drag has the only strong handle.
+struct Dragged(gpui::WeakEntity<Ghost>);
+impl gpui::Global for Dragged {}
+/// Whether a row is dragged now, and not a file over the window.
+pub(super) fn is_dragged(cx: &gpui::App) -> bool {
+    let last = cx.try_global::<Dragged>();
+    cx.has_active_drag() && last.is_some_and(|last| last.0.upgrade().is_some())
+}
 /// `NuvioDragHandle`: moves its row to where it is let go, or a step with the arrow keys.
 pub(super) fn handle(
     list: &'static str,
@@ -561,7 +569,11 @@ pub(super) fn handle(
                 .size(px(24.))
                 .text_color(rgb(dialog::MUTED)),
         )
-        .on_drag(held, |held, _, _, cx| cx.new(|_| Ghost(held.title.clone())))
+        .on_drag(held, |held, _, _, cx| {
+            let ghost = cx.new(|_| Ghost(held.title.clone()));
+            cx.set_global(Dragged(ghost.downgrade()));
+            ghost
+        })
         .on_key_down(cx.listener(move |v, event: &KeyDownEvent, _, cx| {
             let earlier = match event.keystroke.key.as_str() {
                 "up" => true,

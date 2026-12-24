@@ -256,6 +256,9 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     let watching = super::continue_watching::card::size(a, width);
     a.artwork
         .begin([posters, watching.0.max(watching.1)].map(grown), window);
+    if let Some(cache) = a.data.as_ref().and_then(|data| data.images.as_ref()) {
+        a.artwork.look_again(cache, cx);
+    }
     super::exact::begin();
     a.spatial.begin(a, window, cx);
     let mut root = div()
@@ -557,6 +560,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .children(modal(super::library::manage::overlay(a, height, cx)))
         .children(modal(super::library::editor::overlay(a, height, cx)))
         .children(modal(super::library::editor::delete_dialog(a, window, cx)))
+        .children(modal(super::profile_picker::overlay(a, cx)))
         .children(modal(super::profile_editor::overlay(a, window, cx)))
         .children(modal(super::profile_switcher::popup(a, width, height, cx)))
         .children(super::toast::busy(a))

@@ -46,6 +46,10 @@ pub(crate) struct Loaded {
     pages: u8,
 }
 impl Loaded {
+    #[cfg(test)]
+    pub(crate) fn of(rail: Arc<Rail>) -> Self {
+        Self { rail, pages: 1 }
+    }
     fn unfinished(&self) -> bool {
         self.rail.more
             && !self.rail.items.is_empty()

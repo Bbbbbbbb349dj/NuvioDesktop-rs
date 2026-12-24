@@ -5,11 +5,11 @@ use std::collections::HashMap;
 
 /// `HOME_CATALOG_INITIAL_FETCH_BATCH_SIZE`.
 const FIRST: usize = 4;
-/// How long the featured titles wait for all of their catalogs. After that they come from the
-/// ones that have answered, so that one slow source does not hold the page's first screen.
+/// How long the featured titles and the first rows wait for all of their catalogs. After that they come
+/// from the ones that have answered, so that one slow source does not hold the page's first screen.
 const HERO_WAIT: Duration = Duration::from_secs(8);
 
-struct Row {
+pub(super) struct Row {
     loaded: Loaded,
     /// The same titles as the profile's layout shows them.
     shown: Arc<Rail>,
@@ -20,7 +20,7 @@ pub(in crate::desktop) struct Feed {
     /// The addons in use, with their versions.
     addons: Vec<(String, String)>,
     definitions: Vec<Definition>,
-    loaded: HashMap<Arc<str>, Row>,
+    pub(super) loaded: HashMap<Arc<str>, Row>,
     pub(super) failed: HashSet<Arc<str>>,
     /// Some catalog has not answered yet.
     pub(in crate::desktop) loading: bool,
@@ -29,6 +29,8 @@ pub(in crate::desktop) struct Feed {
     load: u64,
     worker: Option<tokio::task::AbortHandle>,
     hero_waited: bool,
+    /// The first rows were shown, so from now on each one comes as soon as it is there.
+    opened: bool,
     /// The featured titles taken from collections, with what they were chosen for.
     from_collections: Option<(String, Vec<MetaPreview>)>,
 }
@@ -52,21 +54,28 @@ fn presented(rail: &Arc<Rail>, settings: &HomeCatalogSettings) -> Arc<Rail> {
 impl Feed {
     /// The catalogs with a title to show, in the layout's order.
     fn rows(&self) -> impl Iterator<Item = (&Definition, &Arc<Rail>)> {
-        self.definitions
-            .iter()
+        self.shown(&self.definitions)
+    }
+    fn shown<'a>(&'a self, of: &'a [Definition]) -> impl Iterator<Item = (&'a Definition, &'a Arc<Rail>)> {
+        of.iter()
             .filter_map(|d| Some((d, &self.loaded.get(&d.id)?.shown)))
             .filter(|(_, rail)| !rail.items.is_empty())
     }
+    /// Where the first of the first four rows is that has not answered yet.
+    fn awaited(&self) -> Option<usize> {
+        let shelves = self.definitions.iter().enumerate().filter(|(_, d)| d.shelf);
+        let mut first = shelves.take(FIRST).filter(|_| self.loading && !self.opened);
+        let known = |d: &Definition| self.loaded.contains_key(&d.id) || self.failed.contains(&d.id);
+        first.find(|(_, d)| !known(d)).map(|(at, _)| at)
+    }
     /// The rows of the page. The first four come in their order, so that none that is read moves down
     /// (`HomeRepository` waits for all four).
-    fn shelves(&self) -> impl Iterator<Item = &Arc<Rail>> {
-        let answered = |d: &&Definition| self.loaded.contains_key(&d.id) || self.failed.contains(&d.id);
-        let mut first = self.definitions.iter().filter(|d| d.shelf).take(FIRST);
-        let awaited = first.find(|d| self.loading && !answered(d)).map(|d| &d.id);
-        self.rows()
-            .take_while(move |(d, _)| Some(&d.id) != awaited)
-            .filter(|(d, _)| d.shelf)
-            .map(|(_, rail)| rail)
+    fn shelves(&mut self) -> Vec<Arc<Rail>> {
+        let awaited = self.awaited();
+        self.opened |= awaited.is_none() && self.definitions.iter().any(|d| d.shelf);
+        let before = &self.definitions[..awaited.unwrap_or(self.definitions.len())];
+        let shelves = self.shown(before).filter(|(d, _)| d.shelf);
+        shelves.map(|(_, rail)| rail.clone()).collect()
     }
     fn hero_settled(&self) -> bool {
         self.hero_waited
@@ -207,10 +216,13 @@ impl Player {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(HERO_WAIT).await;
                 let _ = this.update(cx, |v, cx| {
-                    if let Some(a) = v.desktop.as_mut().filter(|a| a.home.feed.load == token)
-                        && !a.home.feed.hero_settled()
+                    let feed = v.desktop.as_mut().map(|a| &mut a.home.feed);
+                    if let Some(feed) = feed.filter(|feed| feed.load == token)
+                        && (!feed.hero_settled() || feed.awaited().is_some())
                     {
-                        a.home.feed.hero_waited = true;
+                        feed.hero_waited = true;
+                        feed.opened = true;
+                        v.publish_home_rows();
                         v.publish_home_hero(cx);
                         cx.notify();
                     }
@@ -258,7 +270,7 @@ impl Player {
 
     fn publish_home_rows(&mut self) {
         let a = self.app();
-        a.rails = a.home.feed.shelves().cloned().collect();
+        a.rails = a.home.feed.shelves();
         update_shelves(a);
     }
 
@@ -339,5 +351,93 @@ impl Player {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::Catalog;
+
+    fn catalogs(names: &[&str]) -> Vec<Definition> {
+        let one = |name: &&str| Definition {
+            id: (*name).into(),
+            catalog: Catalog::named("test", "Test", name, (*name).into()),
+            shelf: !name.starts_with("hero"),
+            hero: name.starts_with("hero"),
+        };
+        names.iter().map(one).collect()
+    }
+    fn feed(names: &[&str]) -> Feed {
+        let mut feed = Feed::default();
+        feed.definitions = catalogs(names);
+        feed.loading = true;
+        feed
+    }
+    fn answer(feed: &mut Feed, name: &str, titles: usize) {
+        let titles = (0..titles).map(|n| MetaPreview {
+            id: format!("{name}-{n}"),
+            ..Default::default()
+        });
+        let rail = Arc::new(Rail {
+            query: String::new(),
+            genre: None,
+            catalog: Catalog::named("test", "Test", name, name.into()),
+            items: titles.collect(),
+            more: false,
+            skip: 0,
+        });
+        let row = Row {
+            loaded: Loaded::of(rail.clone()),
+            shown: rail,
+        };
+        feed.loaded.insert(name.into(), row);
+    }
+    fn names(feed: &mut Feed) -> Vec<String> {
+        let shelves = feed.shelves();
+        shelves.iter().map(|rail| rail.catalog.entry.id.clone()).collect()
+    }
+
+    #[test]
+    fn the_first_rows_come_in_their_order_whichever_answers_first() {
+        let mut feed = feed(&["a", "hero", "b", "c", "d", "e", "f"]);
+        answer(&mut feed, "e", 1);
+        answer(&mut feed, "b", 1);
+        assert!(names(&mut feed).is_empty());
+        answer(&mut feed, "a", 1);
+        // The featured titles' own catalog is not waited for, and neither is an empty one.
+        assert_eq!(names(&mut feed), ["a", "b"]);
+        answer(&mut feed, "d", 0);
+        assert_eq!(names(&mut feed), ["a", "b"]);
+        feed.failed.insert("c".into());
+        // From the fifth on they come as they are.
+        assert_eq!(names(&mut feed), ["a", "b", "e"]);
+        answer(&mut feed, "f", 1);
+        assert_eq!(names(&mut feed), ["a", "b", "e", "f"]);
+    }
+
+    #[test]
+    fn rows_that_were_shown_stay_when_an_addon_comes_before_them() {
+        let mut feed = feed(&["a", "b"]);
+        assert!(names(&mut feed).is_empty());
+        for name in ["b", "a"] {
+            answer(&mut feed, name, 1);
+        }
+        assert_eq!(names(&mut feed), ["a", "b"]);
+        feed.definitions = catalogs(&["new", "a", "b"]);
+        assert_eq!(names(&mut feed), ["a", "b"]);
+        answer(&mut feed, "new", 1);
+        assert_eq!(names(&mut feed), ["new", "a", "b"]);
+    }
+
+    #[test]
+    fn a_home_without_catalogs_yet_does_not_count_as_shown() {
+        let mut feed = feed(&[]);
+        feed.loading = false;
+        assert!(names(&mut feed).is_empty());
+        feed.definitions = catalogs(&["a", "b"]);
+        feed.loading = true;
+        answer(&mut feed, "b", 1);
+        assert!(names(&mut feed).is_empty());
     }
 }

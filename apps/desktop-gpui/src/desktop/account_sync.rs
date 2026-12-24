@@ -331,7 +331,7 @@ impl Player {
         let opening = opening.clone();
         let read = rt().spawn(async move { data.reloaded() });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(fresh)) = read.await else { return };
+            let fresh = read.await.ok().and_then(Result::ok);
             let _ = this.update(cx, |v, cx| {
                 let Some(a) = v.desktop.as_mut() else { return };
                 let Some(data) = a
@@ -341,8 +341,11 @@ impl Player {
                 else {
                     return;
                 };
-                a.appearance = fresh.appearance;
-                *data = fresh;
+                // Without them the rest of what came is still news.
+                if let Some(fresh) = fresh {
+                    a.appearance = fresh.appearance;
+                    *data = fresh;
+                }
                 v.show_synced(news, cx);
             });
         })

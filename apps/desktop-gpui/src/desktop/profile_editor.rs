@@ -445,14 +445,14 @@ pub(super) struct PinDialog<'a> {
     pub(super) filled: usize,
     pub(super) error: Option<String>,
     pub(super) focus: Option<&'a FocusHandle>,
+    pub(super) digit: fn(&mut Player, char, &mut Context<Player>),
+    pub(super) erase: fn(&mut Player, &mut Context<Player>),
+    pub(super) close: fn(&mut Player, &mut Window, &mut Context<Player>),
 }
-pub(super) fn pin_dialog(
-    dialog: PinDialog<'_>,
-    digit: fn(&mut Player, char, &mut Context<Player>),
-    erase: fn(&mut Player, &mut Context<Player>),
-    a: &Desktop,
-    cx: &Context<Player>,
-) -> Div {
+pub(super) fn pin_dialog(dialog: PinDialog<'_>, a: &Desktop, cx: &Context<Player>) -> AnyElement {
+    let PinDialog {
+        digit, erase, close, ..
+    } = dialog;
     let colors = shell::colors(a);
     let accent = colors.secondary.to_rgb_u32();
     let failed = dialog.error.is_some();
@@ -545,14 +545,19 @@ pub(super) fn pin_dialog(
         .child(div().mt(px(28.)).flex().gap(px(16.)).children(dots))
         .children(error)
         .child(keys);
+    // Beside the dialog is the way out, as with the other dialogs.
     div()
-        .size_full()
+        .id("pin-beside")
+        .absolute()
+        .inset_0()
         .flex()
         .items_center()
         .justify_center()
         .occlude()
         .bg(rgba(0x000000b3))
+        .on_click(cx.listener(move |v, _, window, cx| close(v, window, cx)))
         .child(panel)
+        .into_any_element()
 }
 
 /// What is open over the editor.
@@ -574,14 +579,13 @@ pub(super) fn overlay(a: &Desktop, window: &Window, cx: &Context<Player>) -> Opt
             filled: pin.digits.len(),
             error: pin.error.clone(),
             focus: Some(&pin.focus),
+            digit: Player::form_pin_digit,
+            erase: Player::erase_form_pin,
+            close: |v, window, cx| {
+                v.close_profile_dialog(window, cx);
+            },
         };
-        let digits = pin_dialog(shown, Player::form_pin_digit, Player::erase_form_pin, a, cx);
-        let close = cx.listener(|v, _, window, cx| {
-            v.close_profile_dialog(window, cx);
-        });
-        // Beside the dialog is the way out, as with the other dialogs.
-        let layer = div().id("profile-pin").absolute().inset_0().on_click(close);
-        return Some(layer.child(digits).into_any_element());
+        return Some(pin_dialog(shown, a, cx));
     }
     let focus = form.deleting.as_ref()?;
     let close = |v: &mut Player, window: &mut Window, cx: &mut Context<Player>| {

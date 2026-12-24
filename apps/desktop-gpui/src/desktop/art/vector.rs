@@ -16,7 +16,8 @@ fn has(bytes: &[u8], word: &[u8]) -> bool {
     bytes.windows(word.len()).any(|part| part == word)
 }
 pub(super) fn is_svg(bytes: &[u8]) -> bool {
-    let start = &bytes[..bytes.len().min(1_024)];
+    // Editors write a comment, their licence or a list of names first.
+    let start = &bytes[..bytes.len().min(16 * 1_024)];
     let start = start.strip_prefix(b"\xef\xbb\xbf").unwrap_or(start);
     start.trim_ascii_start().starts_with(b"<") && has(start, b"<svg")
 }
@@ -64,6 +65,8 @@ mod tests {
         };
         let red = logo(r##"<rect width="10" height="10" fill="#ff0000"/>"##);
         assert!(is_svg(red.as_bytes()));
+        let licence = format!("<?xml version=\"1.0\"?><!--{}-->{red}", "x".repeat(3_000));
+        assert!(is_svg(licence.as_bytes()));
         assert!(!is_svg(b"<html><body>gone</body></html>") && !is_svg(b"\x89PNG"));
         let drawn = draw(red.as_bytes(), (200, 200)).unwrap();
         assert_eq!(drawn.dimensions(), (200, 100));

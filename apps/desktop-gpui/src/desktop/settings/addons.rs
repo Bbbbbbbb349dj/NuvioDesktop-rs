@@ -1,7 +1,7 @@
 //! Settings → Content & Discovery → Addons (`AddonsPage.svelte`): the addons of the profile, in the
 //! order they are asked, with built-in Usenet at its place among them once it is set up.
 use super::controls::{Dialog, fill, label, say, words};
-use super::pieces::{badge, handle, landing, lone_switch, primary_button, surface_card};
+use super::pieces::{badge, handle, is_dragged, landing, lone_switch, primary_button, surface_card};
 use super::*;
 use crate::locale_format::Arg;
 use gpui::{AnyElement, ObjectFit, rgba, svg};
@@ -510,7 +510,7 @@ fn moved(addons: &[String], usenet: Option<&Option<Vec<String>>>, moving: &str, 
 
 pub(in crate::desktop) fn screen(a: &Desktop, cx: &Context<Player>) -> Div {
     let ui = &a.native_settings.addons;
-    let compact = cx.has_active_drag();
+    let compact = is_dragged(cx);
     let part = |key: &str| label(say(cx, key)).px(px(0.));
     let empty = a.addons.is_empty() && !a.loading;
     let empty = empty.then(|| {

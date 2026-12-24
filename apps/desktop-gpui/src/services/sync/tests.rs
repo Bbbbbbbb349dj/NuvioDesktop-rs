@@ -588,6 +588,16 @@ async fn only_added_and_removed_plugin_repositories_go_over_the_newest_list() {
     assert_eq!(rig.server().sent(), ["sync_push_plugins"]);
     session.send().await.unwrap();
     assert_eq!(rig.server().sent().len(), 1);
+    // A list that cannot be read is no list without repositories: the account's takes its place.
+    let key = nuvio_core::plugins::stored_plugin_state_key(PROFILE);
+    for mut session in [session, rig.session()] {
+        rig.data.db.set_setting(&key, "{\"repositories\": [").unwrap();
+        session.send().await.unwrap();
+        session.pull().await.unwrap();
+        assert_eq!(stored(), 3);
+        assert_eq!(list(&rig.server().plugins), ["two", "three", "four"]);
+        assert_eq!(rig.server().sent().len(), 1);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

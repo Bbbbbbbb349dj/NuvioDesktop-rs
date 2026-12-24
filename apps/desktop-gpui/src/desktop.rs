@@ -955,12 +955,8 @@ impl Player {
         if a.selected_profile.is_some() && matches!(a.page, Page::Profiles(_)) {
             match key {
                 "escape" => {
-                    a.selected_profile = None;
-                    a.fields.pin.clear();
-                    a.fields.focus = None;
-                    a.notice = None;
+                    self.close_profile_pin(cx);
                     cx.stop_propagation();
-                    cx.notify();
                     return;
                 }
                 "backspace" | "delete" => {

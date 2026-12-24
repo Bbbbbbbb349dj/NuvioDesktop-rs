@@ -169,7 +169,7 @@ fn real_desktop_local_cc_auto_sync() {
         win,
         "invalid SRT leaves active track and manual offset alone",
         |v| {
-            v.local_sync.message == Some("The selected file is not a supported UTF-8 SRT.")
+            v.local_sync.message == Some("The selected file is not a supported SRT.")
                 && v.output
                     .playback
                     .subtitle_tracks

@@ -37,6 +37,9 @@ impl Player {
                 .map_err(|why| why.to_string())
         };
         self.job(check, cx, move |v, answer, cx| {
+            if v.app().selected_profile != Some(index) {
+                return; // The dialog was closed before the answer.
+            }
             if answer.unlocked {
                 return v.enter_profile(index, name, true, cx);
             }
@@ -47,6 +50,15 @@ impl Player {
         });
     }
 
+    /// The profile stays locked.
+    pub(super) fn close_profile_pin(&mut self, cx: &mut Context<Self>) {
+        let a = self.app();
+        a.selected_profile = None;
+        a.fields.pin.clear();
+        a.fields.focus = None;
+        a.notice = None;
+        cx.notify()
+    }
     pub(super) fn erase_profile_pin(&mut self, cx: &mut Context<Self>) {
         let a = self.app();
         if !a.loading {

@@ -5,7 +5,9 @@ use super::{
     profile_editor::{PinDialog, pin_dialog},
     *,
 };
-use gpui::{App, Div, FontWeight, RenderImage, Role, Stateful, Window, canvas, div, px, rgb, rgba};
+use gpui::{
+    AnyElement, App, Div, FontWeight, RenderImage, Role, Stateful, Window, canvas, div, px, rgb, rgba,
+};
 use nuvio_core::theme::Rgba;
 use nuvio_sync::NuvioProfile;
 use std::{
@@ -329,28 +331,6 @@ pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Co
             }),
             cx,
         ));
-    let flow = if let Some(index) = a.selected_profile
-        && let Some(profile) = state
-            .profiles
-            .iter()
-            .find(|p| p.profile_index == index && p.pin_enabled)
-    {
-        let dialog = PinDialog {
-            prompt: profile.name.clone(),
-            filled: if a.loading { 4 } else { a.fields.pin.len() },
-            error: a.notice.clone(),
-            focus: None,
-        };
-        pin_dialog(
-            dialog,
-            Player::profile_pin_digit,
-            Player::erase_profile_pin,
-            a,
-            cx,
-        )
-    } else {
-        flow
-    };
     div()
         .size_full()
         .relative()
@@ -407,6 +387,25 @@ pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Co
                 .steer(gpui::Axis::Vertical, cx)
                 .child(flow),
         )
+}
+
+/// What asks for the PIN of the profile that was picked, over the others.
+pub(super) fn overlay(a: &Desktop, cx: &Context<Player>) -> Option<AnyElement> {
+    let (Page::Profiles(state), Some(index)) = (&a.page, a.selected_profile) else {
+        return None;
+    };
+    let mut locked = state.profiles.iter().filter(|p| p.pin_enabled);
+    let profile = locked.find(|p| p.profile_index == index)?;
+    let dialog = PinDialog {
+        prompt: profile.name.clone(),
+        filled: if a.loading { 4 } else { a.fields.pin.len() },
+        error: a.notice.clone(),
+        focus: None,
+        digit: Player::profile_pin_digit,
+        erase: Player::erase_profile_pin,
+        close: |v, _, cx| v.close_profile_pin(cx),
+    };
+    Some(pin_dialog(dialog, a, cx))
 }
 
 // The released Compose mesh is static at rest. Only its tint interpolates, using a
