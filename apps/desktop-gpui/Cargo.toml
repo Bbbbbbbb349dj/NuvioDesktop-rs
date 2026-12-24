@@ -6,7 +6,7 @@ rust-version = "1.100"
 license = "GPL-3.0-only"
 publish = false
 
-# Keep the prototype's renderer dependencies out of the shipping app and its lockfile.
+# GPUI uses its own Rust toolchain and lockfile, separate from the shared crates.
 [workspace]
 resolver = "2"
 
@@ -22,7 +22,7 @@ image = { version = "0.25", default-features = false }
 nuvio-core = { path = "../../crates/nuvio-core" }
 nuvio-controller = { path = "../../crates/nuvio-controller" }
 nuvio-discord = { path = "../../crates/nuvio-discord" }
-nuvio-player = { path = "../../crates/nuvio-player", default-features = false }
+nuvio-player = { path = "../../crates/nuvio-player" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 nuvio-party = { path = "../../crates/nuvio-party" }
 nuvio-engines = { path = "../../crates/nuvio-engines" }

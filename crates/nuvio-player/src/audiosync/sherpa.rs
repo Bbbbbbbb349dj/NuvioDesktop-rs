@@ -362,19 +362,6 @@ fn runtime_library_dir() -> Result<PathBuf, String> {
     if let Some(dir) = RUNTIME_DIR.get() {
         return Ok(dir.clone());
     }
-    // The build machine's copy serves `cargo run` and tests only. A release build neither embeds
-    // nor reads a path of the machine that built it (it names the user's folder), like the
-    // debug-only path overrides of RSEC-03; it uses the packaged `audiosync-runtime` folder.
-    #[cfg(debug_assertions)]
-    {
-        let compiled = env!("NUVIO_SHERPA_RUNTIME_DIR");
-        if !compiled.is_empty() {
-            let path = PathBuf::from(compiled);
-            if path.is_dir() {
-                return Ok(path);
-            }
-        }
-    }
     Ok(std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(PathBuf::from))

@@ -3,9 +3,7 @@
 The installed 0.1.44-beta package includes the original Settings classes
 SupportersContributorsPageKt and SupporterMembershipCardKt, and the companion
 MemberAccessRemoteDataSource, MembershipOverviewRemoteDataSource, and
-ProfileBackgroundRepository. The Tauri fallback opens Supporters & Contributors
-from Settings → About and shows a membership status card and Refresh. Its other
-supporter/contributor listings and billing actions are separate features.
+ProfileBackgroundRepository.
 
 Native Settings → About → Supporters & Contributors opens a read-only membership
 card. An explicit Refresh uses the existing authenticated member-access and

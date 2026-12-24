@@ -1,10 +1,9 @@
 //! Text shown in the user's language where upstream reads a Compose string resource but the port
 //! builds the message in Rust (command errors, status lines).
 //!
-//! Rust returns a *marker* instead of English text: `\u{2}key\u{1f}arg…\u{3}`. The main UI
-//! resolves markers with `localizeMessage` (`apps/desktop/ui/src/lib/i18n.svelte.ts`) wherever it
-//! shows shell text; arguments fill the resource's `%1$s` / `%1$d` placeholders in order. A marker
-//! can sit inside a longer message, like upstream's `"$defaultMessage ($status)"`.
+//! Rust returns a marker of the form `\u{2}key\u{1f}arg…\u{3}`. The UI looks up the key and
+//! fills the resource's `%1$s` / `%1$d` placeholders in order. A marker can sit inside a
+//! longer message, like upstream's `"$defaultMessage ($status)"`.
 
 /// Starts a marker.
 pub const START: char = '\u{2}';

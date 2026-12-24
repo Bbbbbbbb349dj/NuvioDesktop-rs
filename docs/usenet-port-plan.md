@@ -1,5 +1,7 @@
 # Built-in Usenet port plan
 
+> Historical notes for the retired desktop client. See the [GPUI build guide](../apps/desktop-gpui/README.md) for the current app.
+
 Port of NuvioDesktop's built-in Usenet (`841a190fb`, PR #1440, merged in `f12021ddc`) to
 NuvioDesktop-rs, 1:1. Upstream reference for Usenet: `upstream/Dev` @ `5e5ed53cd`.
 

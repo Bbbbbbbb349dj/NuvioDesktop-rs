@@ -2,9 +2,9 @@
 
 `apps/desktop-gpui/tools/check-architecture.py` inspects every shared crate manifest,
 including target-specific, dev/build and renamed workspace dependencies, to catch GPUI
-dependencies escaping the frontend. From the separate locked GPUI workspace it checks
+and WebView dependencies in shared services. From the separate locked GPUI workspace it checks
 that the selected production graph includes GPUI and does not include Tauri, Wry,
-WebKitGTK, or the WebView2 wrapper. The existing Tauri fallback is a different workspace.
+WebKitGTK, the Apple WebKit bindings or the WebView2 wrapper.
 
 Local offline checks on the recovered M9 workspace (2026-12-21, Rust 1.100.1):
 

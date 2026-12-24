@@ -1146,9 +1146,7 @@ mod tests {
 
     #[test]
     fn settings_that_land_in_storage_after_state_change_are_pushed() {
-        // 0db3aa2c5: the port push computes export_blob() from storage after the 500ms debounce
-        // (apps/desktop/src-tauri/src/cloud.rs:214-243,707-729), so writes that land in storage
-        // after the state change are included in the pushed blob.
+        // Export from storage after the debounce to include writes after the state change.
         let store = Memory::default();
         store.set("theme.key", Some("GOLD"));
         let base = export_blob(&store, None);

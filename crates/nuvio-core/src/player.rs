@@ -68,7 +68,7 @@ impl ResizeMode {
         }
     }
 
-    /// The default English label shown by `controls.js` (`resizeModeLabel`).
+    /// Default English resize mode label.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Fit => "Fit",
@@ -119,8 +119,7 @@ impl ResizeMode {
     }
 }
 
-/// One audio or subtitle track, in the JSON shape `controls.js` expects in
-/// `window.playerUpdate({ audioTracks, subtitleTracks })`.
+/// One audio or subtitle track reported by libmpv.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MpvTrack {
@@ -262,8 +261,6 @@ pub struct PlayerInitConfig {
     /// Resume by percentage (`initialProgressFraction`): without a position, mpv loads the file at
     /// `start=<percent>%` (`windows/player_bridge.cpp:1929-1938`).
     pub initial_progress_fraction: Option<f32>,
-    /// URL of `controls.html` served by the loopback player UI server.
-    pub controls_page_url: String,
     pub decoder_priority: DecoderPriority,
     pub nvidia_rtx_super_resolution: bool,
     pub nvidia_rtx_hdr: bool,
@@ -283,7 +280,6 @@ impl Default for PlayerInitConfig {
             play_when_ready: true,
             initial_position_ms: 0,
             initial_progress_fraction: None,
-            controls_page_url: String::new(),
             decoder_priority: DecoderPriority::Auto,
             nvidia_rtx_super_resolution: false,
             nvidia_rtx_hdr: false,
@@ -297,9 +293,6 @@ impl PlayerInitConfig {
     pub fn validate(&self) -> Result<(), crate::PlayerError> {
         if self.source_url.trim().is_empty() && !self.deferred_source {
             return Err(crate::PlayerError::InvalidHost("source URL is empty".into()));
-        }
-        if self.controls_page_url.trim().is_empty() {
-            return Err(crate::PlayerError::WebView("controls page URL is empty".into()));
         }
         Ok(())
     }
@@ -378,8 +371,7 @@ impl PlayerPlaybackSnapshot {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum PlayerEvent {
-    /// A `{ type, value }` message from `controls.js`/`party.js`, or a native event
-    /// (`toggleFullscreen` from F11, `mpvEndFileError`, ...).
+    /// A named native event such as `mpvEndFileError`.
     Control { name: String, value: f64 },
     /// A libmpv log line (`info` level and above).
     Log {
@@ -419,126 +411,10 @@ impl PlayerEvent {
     }
 }
 
-/// Event names exchanged with `player-ui/controls.js` and `party.js`.
+/// Playback errors reported by the libmpv session.
 pub mod events {
-    pub const CONTROLS_READY: &str = "controlsReady";
-    pub const SET_PLAYBACK_STATE: &str = "setPlaybackState";
-    pub const SET_PLAYBACK_STATE_QUIET: &str = "setPlaybackStateQuiet";
-    pub const SELECT_SUBTITLE_TRACK: &str = "selectSubtitleTrack";
-    pub const DRAG_WINDOW: &str = "dragWindow";
-    pub const RESIZE_WINDOW: &str = "resizeWindow";
-    pub const BACK: &str = "back";
-    pub const TOGGLE_FULLSCREEN: &str = "toggleFullscreen";
     pub const MPV_END_FILE_ERROR: &str = "mpvEndFileError";
     pub const MPV_END_FILE_AUDIO_ERROR: &str = "mpvEndFileAudioError";
-
-    /// Handled inside the native bridge with zero latency (some are also forwarded).
-    pub const BRIDGE_INTERNAL: [&str; 6] = [
-        CONTROLS_READY,
-        SET_PLAYBACK_STATE,
-        SET_PLAYBACK_STATE_QUIET,
-        SELECT_SUBTITLE_TRACK,
-        DRAG_WINDOW,
-        RESIZE_WINDOW,
-    ];
-
-    /// Forwarded to the session controller (Rust) as [`crate::PlayerEvent::Control`].
-    pub const FORWARDED: [&str; 85] = [
-        "back",
-        "backToEpisodes",
-        "toggleFullscreen",
-        "pictureInPicture",
-        "pip",
-        "scrubChange",
-        "scrubFinish",
-        "seekBack",
-        "seekForward",
-        "setPlaybackSpeed",
-        "volumeChange",
-        "volumeChangeTemporary",
-        "selectAudioTrack",
-        "selectBuiltInSubtitleTrack",
-        "selectAddonSubtitle",
-        "selectChapter",
-        "selectEpisode",
-        "selectEpisodeStream",
-        "selectSource",
-        "sources",
-        "episodes",
-        "reloadSources",
-        "reloadEpisodeStreams",
-        "streamInfo",
-        "skipInterval",
-        "playNextEpisode",
-        "dismissNextEpisode",
-        "exitStillWatching",
-        "parentalGuideComplete",
-        "toggleChrome",
-        "hideChrome",
-        "keepChromeVisible",
-        "cursorActivity",
-        "enableP2pForPlayerControls",
-        "cancelP2pForPlayerControls",
-        "submitIntroSegment",
-        "submitIntroStart",
-        "submitIntroEnd",
-        "submitIntroCommit",
-        "subtitleVisibility",
-        "subtitleDelayDelta",
-        "subtitleDelayReset",
-        "subtitleCustomStyleToggle",
-        "subtitleFontSizeDelta",
-        "subtitleFont",
-        "subtitleFontImport",
-        "subtitleFontRemove",
-        "subtitleBoldToggle",
-        "subtitleTextOpacity",
-        "subtitleBackgroundOpacity",
-        "subtitleOutlineToggle",
-        "subtitleShadowToggle",
-        "subtitleShadowSizeDelta",
-        "subtitleShadowOpacityDelta",
-        "subtitleBottomOffsetDelta",
-        "subtitleStyleReset",
-        "subtitleAutoSyncCapture",
-        "subtitleAutoSyncCue",
-        "subtitleAutoSyncReload",
-        "partyStart",
-        "partySwitch",
-        "partyCopyInvite",
-        "partyChatVisible",
-        "partyHostOnly",
-        "partySharing",
-        "partyLeave",
-        "partyEnd",
-        "partyCatchUp",
-        "partyWatch",
-        "toggle",
-        "keyboardToggle",
-        "keyboardSeekBack",
-        "keyboardSeekForward",
-        "keyboardVolumeDown",
-        "keyboardVolumeUp",
-        "resize",
-        "speed",
-        "subtitles",
-        "audio",
-        "external",
-        "submitIntro",
-        "videoSettings",
-        "mpvEndFileError",
-        "mpvEndFileAudioError",
-        "setPlaybackState",
-    ];
-
-    /// Whether `name` is a known bridge-internal or forwarded event. Dynamic party events
-    /// (`partyChatSend:<text>`, `partyRemoveMember:<id>`, ...) are matched by prefix.
-    pub fn is_known(name: &str) -> bool {
-        const DYNAMIC_PREFIXES: [&str; 3] = ["partyChatSend:", "partyChatRetry:", "partyRemoveMember:"];
-        BRIDGE_INTERNAL.contains(&name)
-            || FORWARDED.contains(&name)
-            || DYNAMIC_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
-    }
 }
 
 fn clamp_f64(value: f64, min: f64, max: f64) -> f64 {
@@ -607,12 +483,10 @@ mod tests {
     }
 
     #[test]
-    fn init_config_validation_requires_source_and_controls() {
+    fn init_config_requires_a_source_unless_deferred() {
         let mut config = PlayerInitConfig::default();
         assert!(config.validate().is_err());
         config.source_url = "C:/video.mkv".into();
-        assert!(config.validate().is_err());
-        config.controls_page_url = "http://127.0.0.1:1/controls.html".into();
         assert!(config.validate().is_ok());
         config.source_url.clear();
         assert!(config.validate().is_err());
@@ -730,20 +604,5 @@ mod tests {
         assert!(snapshot.is_playing());
         snapshot.ended = true;
         assert!(!snapshot.is_playing());
-    }
-
-    #[test]
-    fn known_events_include_internal_forwarded_and_dynamic() {
-        assert!(events::is_known("controlsReady"));
-        assert!(events::is_known("subtitleAutoSyncReload"));
-        assert!(events::is_known("partyChatSend:aGVsbG8"));
-        assert!(events::is_known("partyChatRetry:id:4"));
-        assert!(events::is_known("partyRemoveMember:m2"));
-        assert!(events::is_known("partyHostOnly"));
-        assert!(events::is_known("partyLeave"));
-        assert!(events::is_known("partyEnd"));
-        assert!(events::is_known("partyCatchUp"));
-        assert!(events::is_known("partyWatch"));
-        assert!(!events::is_known("definitelyNotAnEvent"));
     }
 }

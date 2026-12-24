@@ -1,5 +1,7 @@
 # Updater design proposal (M4)
 
+> Historical notes for the retired desktop client. See the [GPUI build guide](../apps/desktop-gpui/README.md) for the current app.
+
 Status: proposal only. No release feed, signing key, tag, artifact or updater
 implementation is published by this document.
 

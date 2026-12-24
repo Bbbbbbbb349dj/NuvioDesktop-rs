@@ -9,7 +9,7 @@ fn main() {
     // Build scripts can be reused by Cargo across worktrees. Read resources from the
     // crate being built at execution time, not the crate which compiled this helper.
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"));
-    let root = manifest.join("../desktop/ui/public/i18n");
+    let root = manifest.join("../../assets/i18n");
     let keys_path = manifest.join("locales.keys");
     let source_keys = fs::read_to_string(&keys_path).expect("native translation keys");
     let keys = source_keys

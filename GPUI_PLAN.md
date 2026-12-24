@@ -1,6 +1,6 @@
 # Native GPUI migration checklist
 
-**Current dedicated-repository status:** [native acceptance dashboard](docs/gpui/CURRENT.md). Older M1–M17 entries below retain their original scope; newer source-only milestones are not evidence of a current packaged runtime.
+**Current dedicated-repository status:** [native acceptance dashboard](docs/gpui/CURRENT.md). References to the Tauri fallback describe the retired client at `06c23b6`. Older M1–M17 entries retain their original scope. Newer source-only milestones are not evidence of a current packaged runtime.
 
 Person now uses actual native responsive profile/credit layouts. At two matched viewports versus fresh 0.1.44-beta captures, 40/40 measured artwork geometry edges were within 2 px, but only 33/60 measured text edges were. [Evidence, limitations and reproduction](docs/gpui/native-person.md).
 

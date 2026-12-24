@@ -1,5 +1,7 @@
 # Installer configuration review (proposal, M4)
 
+> Historical notes for the retired desktop client. See the [GPUI build guide](../apps/desktop-gpui/README.md) for the current app.
+
 Static review only: no installer was built, published, run or installed on
 this machine. Linux packaging belongs to the other contributor and is excluded.
 

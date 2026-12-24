@@ -1,4 +1,4 @@
-//! Transport subset of the mirrored player-ui/controls.{html,css,js}.
+//! Native player transport controls.
 mod panels;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 pub(crate) use panels::{cue_button_center, track_fixture_bounds};

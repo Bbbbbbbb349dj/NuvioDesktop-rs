@@ -1,13 +1,8 @@
 //! Disk cache for images (`nuvio-img://`).
 //!
-//! Home, Catalog, Search and Library show hundreds of posters; downloading them per view would
-//! both saturate the connection and keep the WebView's memory high, so every image is fetched once
-//! through [`HttpClient`] and kept in `<cache>/images` under a hash of its URL. The cache is an LRU
-//! by last use (a hit rewrites the file, which updates its mtime) with a byte budget; when it is
-//! exceeded the oldest entries are removed down to 90 % of the budget.
-//!
-//! It lives in `nuvio-net` because it is an HTTP response cache, not user data: deleting it is
-//! always safe. `apps/desktop/src-tauri` exposes it through the `nuvio-img` custom protocol.
+//! Images fetched through [`HttpClient`] are kept in `<cache>/images` under a hash of the URL.
+//! A hit updates the file's mtime. When usage exceeds the byte budget, the least recently
+//! used entries are removed until usage falls to 90% of the budget. The cache is disposable.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,7 +14,7 @@ use image::{GenericImageView, ImageEncoder};
 use crate::target_guard::LocalTargetGuard;
 use crate::{BinaryResponse, HttpClient, NetError};
 
-/// Default budget for the image cache (512 MiB), matching the plan's "keep the WebView small".
+/// Default budget for the image cache (512 MiB).
 pub const DEFAULT_IMAGE_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 
 /// A cached image: its bytes and the content type the server sent.

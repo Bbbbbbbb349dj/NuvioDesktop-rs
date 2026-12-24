@@ -466,13 +466,9 @@ pub enum MpvEvent {
     Other(i32),
 }
 
-/// Call once at process startup, before GTK or any workers. Preserve the user's locale
-/// for text, dates, etc. but prevent gtk_init's later setlocale(LC_ALL, "") from
-/// replacing the C number format libmpv requires. Never mutate the locale per video.
+/// Call once at startup, before spawning workers. Keep the C number format required by libmpv.
 #[cfg(target_os = "linux")]
 pub fn init_linux_locale() {
-    #[cfg(feature = "native-host")]
-    gtk::disable_setlocale();
     const LC_ALL: c_int = 6;
     unsafe extern "C" {
         fn setlocale(category: c_int, locale: *const c_char) -> *mut c_char;
@@ -970,25 +966,6 @@ pub(crate) mod render {
         }
     }
 
-    #[cfg(all(feature = "native-host", target_os = "linux"))]
-    pub(crate) type GetProc = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void;
-
-    #[cfg(all(feature = "native-host", target_os = "linux"))]
-    #[repr(C)]
-    struct GlInit {
-        get_proc_address: GetProc,
-        get_proc_address_ctx: *mut c_void,
-    }
-
-    #[cfg(all(feature = "native-host", target_os = "linux"))]
-    #[repr(C)]
-    struct GlFbo {
-        fbo: c_int,
-        width: c_int,
-        height: c_int,
-        internal_format: c_int,
-    }
-
     type Raw = *mut c_void;
     type Create = unsafe extern "C" fn(*mut Raw, *mut RawMpvHandle, *mut Param) -> c_int;
     type SetUpdate = unsafe extern "C" fn(Raw, Option<unsafe extern "C" fn(Raw)>, Raw);
@@ -1019,41 +996,6 @@ pub(crate) mod render {
             Self::new(handle, wake, &mut [Param::text(1, c"sw"), Param::END])
         }
 
-        /// The caller keeps this GL context current for creation, rendering and destruction.
-        /// `display` is the native X11 `Display*` or Wayland `wl_display*` of the GDK display the
-        /// GL context belongs to (RLX-03); the caller keeps it alive until this context is dropped
-        /// (`render.h`: valid for the lifetime of the render context).
-        #[cfg(all(feature = "native-host", target_os = "linux"))]
-        pub(crate) fn opengl(
-            handle: Arc<MpvHandle>,
-            wake: Sender<()>,
-            get_proc_address: GetProc,
-            display: Option<(RenderDisplay, NonNull<c_void>)>,
-        ) -> Result<Self, PlayerError> {
-            let mut gl = GlInit {
-                get_proc_address,
-                get_proc_address_ctx: ptr::null_mut(),
-            };
-            let native = match display {
-                // `render.h` / `libmpv_gl.c`: the param data is the display pointer itself.
-                Some((kind, pointer)) => Param {
-                    kind: kind.render_param(),
-                    data: pointer.as_ptr(),
-                },
-                None => Param::END,
-            };
-            Self::new(
-                handle,
-                wake,
-                &mut [
-                    Param::text(MPV_RENDER_PARAM_API_TYPE, c"opengl"),
-                    Param::value(MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &mut gl),
-                    native,
-                    Param::END,
-                ],
-            )
-        }
-
         fn new(handle: Arc<MpvHandle>, wake: Sender<()>, params: &mut [Param]) -> Result<Self, PlayerError> {
             let library = &handle.api._library;
             let create: Create = symbol!(library, "mpv_render_context_create");
@@ -1062,7 +1004,7 @@ pub(crate) mod render {
             let free: Free = symbol!(library, "mpv_render_context_free");
             let mut raw = ptr::null_mut();
             // SAFETY: the client is initialized, params is terminated and points into its
-            // caller's stack. The only callback passed to create is a static GL resolver.
+            // caller's stack.
             let code = unsafe { create(&mut raw, handle.raw, params.as_mut_ptr()) };
             if code < 0 {
                 return Err(handle.api.error("mpv_render_context_create", code));
@@ -1089,22 +1031,6 @@ pub(crate) mod render {
                 return Err(self.handle.api.error("mpv_render_context_render", code));
             }
             Ok(())
-        }
-
-        #[cfg(all(feature = "native-host", target_os = "linux"))]
-        pub(crate) fn draw_gl(&self, fbo: i32, width: i32, height: i32) -> Result<(), PlayerError> {
-            let mut target = GlFbo {
-                fbo,
-                width,
-                height,
-                internal_format: 0,
-            };
-            self.draw(&mut [
-                Param::value(3, &mut target), // OPENGL_FBO
-                Param::value(4, &mut 1_i32),  // FLIP_Y
-                Param::value(12, &mut 0_i32), // BLOCK_FOR_TARGET_TIME
-                Param::END,
-            ])
         }
 
         pub(crate) fn skip(&self) -> Result<(), PlayerError> {

@@ -30,8 +30,8 @@ def gpui(name):
 
 def webview(name):
     value = name.replace("_", "-")
-    return (value in {"tauri", "wry", "webkit2gtk", "webview2-com"}
-            or value.startswith(("tauri-", "webkit2gtk-", "webview2-com-")))
+    return (value in {"tauri", "wry", "webkit2gtk", "webview2-com", "objc2-web-kit", "javascriptcore-rs"}
+            or value.startswith(("tauri-", "webkit2gtk-", "webview2-com-", "javascriptcore-rs-")))
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -42,7 +42,8 @@ def main():
     manifests = sorted((ROOT / "crates").glob("*/Cargo.toml"))
     if not manifests:
         parser.error("no shared manifests found")
-    leaks = {str(p.relative_to(ROOT)): sorted(set(n for n in dependency_names(manifest(p), inherited) if gpui(n))) for p in manifests}
+    leaks = {str(p.relative_to(ROOT)): sorted(set(n for n in dependency_names(manifest(p), inherited) if gpui(n) or webview(n)))
+             for p in manifests}
     leaks = {p: names for p,names in leaks.items() if names}
     cmd = [args.cargo, "tree", "--locked", "--offline", "--edges", "normal,build",
            "--prefix", "none", "--format", "{p}"]

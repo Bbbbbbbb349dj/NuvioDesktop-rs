@@ -17,7 +17,7 @@ use nuvio_player::mpv_session::{MpvOptionsProfile, MpvSession};
 
 fn load_api() -> Option<&'static mpv_ffi::MpvApi> {
     let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let dirs = vec![workspace.join("apps/desktop/src-tauri/binaries")];
+    let dirs = vec![workspace.join("target/test-natives")];
     let override_path = std::env::var_os(LIBMPV_PATH_ENV).map(PathBuf::from);
     let candidates = mpv_ffi::library_candidates(override_path.as_deref(), &dirs);
     let existing = mpv_ffi::find_library(&candidates)?;
@@ -81,7 +81,6 @@ fn serve(entry: impl Fn(&str) -> String + Send + 'static) -> String {
 fn play(api: &'static mpv_ffi::MpvApi, url: &str, max_ends: usize) -> (bool, Vec<String>) {
     let cfg = PlayerInitConfig {
         source_url: url.into(),
-        controls_page_url: "http://127.0.0.1:1/controls.html".into(),
         play_when_ready: false,
         ..PlayerInitConfig::default()
     };

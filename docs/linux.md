@@ -1,5 +1,7 @@
 # Linux desktop
 
+> Historical notes for the retired desktop client. See the [GPUI build guide](../apps/desktop-gpui/README.md) for the current app.
+
 This is the Linux port of the Rust desktop app. The app and its Svelte shell run on
 Linux directly. Playback stays inside the same window and uses the existing player HUD,
 not an external mpv process, Wine, or a separately hosted browser.

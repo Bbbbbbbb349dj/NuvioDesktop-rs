@@ -61,9 +61,8 @@ impl AssetSource for Assets {
         if path == "brand-mark.png" {
             return Ok(Some(Cow::Borrowed(include_bytes!("../assets/brand-mark.png"))));
         }
-        // The mirrored HUD is the source of truth for the monochrome SVG paths.
-        // Extract just the requested symbol. No HTML or JavaScript is executed.
-        let symbols = include_str!("../../desktop/player-ui/controls.html");
+        // GPUI renders one standalone SVG per player control.
+        let symbols = include_str!("../assets/player.svg");
         let symbol = symbols
             .split_once(&format!("<symbol id=\"{path}\" "))
             .and_then(|(_, body)| body.split_once("</symbol>"));

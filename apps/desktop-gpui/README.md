@@ -1,10 +1,10 @@
 # Nuvio native GPUI desktop
 
-**Dedicated repository build:** Native code selects the installed JetBrains Sans family if available, then an already installed Inter family, otherwise the platform UI font. Neither font is downloaded or bundled. Inter is [SIL OFL 1.1](https://github.com/rsms/inter/blob/master/LICENSE.txt) and is an optional approximation rather than reference typography. Historical original-vs-GPUI measurements in this guide are not reproduced automatically on a system-font host. See [font policy](../desktop/ui/public/fonts/README.md).
+**Dedicated repository build:** Native code selects the installed JetBrains Sans family if available, then an already installed Inter family, otherwise the platform UI font. Neither font is downloaded or bundled. Inter is [SIL OFL 1.1](https://github.com/rsms/inter/blob/master/LICENSE.txt) and is an optional approximation rather than reference typography. Historical original-vs-GPUI measurements in this guide are not reproduced automatically on a system-font host.
 
 The startup, authentication, profile picker and idle-player brand lockup uses the cleared square app mark plus readable system-font product text. This native fallback is not the original wide wordmark, and neither its pixels nor the installed font imply original-release visual parity.
 
-Run with no arguments to start the native application. This is a migration in progress, **not** a production replacement. The Tauri client remains available. The GPUI app uses the same Rust services, profile-scoped SQLite data and compile-time server configuration. Changes to the library, addons, recent searches and watch progress are real changes, visible to the existing client. Use an isolated OS account or the disposable fixture when testing.
+Run with no arguments to start the native application. This migration is still in progress. GPUI reuses the existing Rust services, profile-scoped SQLite data and compile-time server configuration. Changes to the library, addons, recent searches and watch progress persist. Use an isolated OS account or the disposable fixture when testing.
 
 ## Run
 
@@ -59,11 +59,11 @@ Drag the timeline to seek. The bottom controls switch between Fit and Fill and o
 
 ## Video path and limitations
 
-The prototype uses the same source policy, dynamically loaded libmpv, session, track labels and playback snapshots as Nuvio. It opts out of `nuvio-player`'s default `native-host` feature, which normally builds the OS-specific video and WebView hosts. GPUI only appears in this separate Cargo workspace.
+GPUI renders the player and its controls. The shared `nuvio-player` crate handles dynamically loaded libmpv, session state, track labels and playback snapshots.
 
 A client thread handles mpv commands and events. A separate render thread owns the software render context. A capacity-one notification and a latest-value channel keep frames bounded. GPUI composites the image and controls, releasing old atlas entries. Picture-in-picture shares the session. Window placement and stacking depend on the window manager.
 
-**This path is for verifying integration and controls.** The portable fallback asks mpv for a copy-capable hardware decoder and allows software fallback. It renders to the active window’s physical pixel size (including HiDPI and picture-in-picture), retaining the source display aspect and never upscaling decoded pixels. A sufficiently large surface can receive 3840×2160 or DCI 4K; frames are bounded to 4096 pixels per edge and 4096×2160 pixels in area, including for pathological source dimensions. Until layout is available, the fallback limits the longest edge to 1280 pixels. Frames are still uploaded as opaque 8-bit BGRA: this path is neither zero-copy nor HDR, Dolby Vision or RTX processing. Native resolution is not a measurement of sustained 4K playback performance. The full overlay, account features, library and trailer surfaces remain in the existing desktop app.
+**This path is for verifying integration and controls.** The portable fallback asks mpv for a copy-capable hardware decoder and allows software fallback. It renders to the active window’s physical pixel size (including HiDPI and picture-in-picture), retaining the source display aspect and never upscaling decoded pixels. A sufficiently large surface can receive 3840×2160 or DCI 4K; frames are bounded to 4096 pixels per edge and 4096×2160 pixels in area, including for pathological source dimensions. Until layout is available, the fallback limits the longest edge to 1280 pixels. Frames are still uploaded as opaque 8-bit BGRA: this path is neither zero-copy nor HDR, Dolby Vision or RTX processing. Native resolution is not a measurement of sustained 4K playback performance.
 
 - `NUVIO_GPUI_DIAGNOSTICS=1` prints first frame timing, source and output dimensions, mpv's reported hardware decoder, playback state changes and renderer shutdown. At shutdown it reports prepared frame/byte counts, total and worst CPU frame-preparation time, and counts in ≤4, ≤8, ≤16.667, ≤33.333 and >33.333 ms buckets. These include the portable draw and alpha preparation, not GPU uploads or on-screen frame timing. It omits filenames and URLs.
 - `NUVIO_GPUI_HWDEC=no` forces software decoding for diagnostics. Without this override the player requests `auto-copy`. Check `hwdec-current` during playback to verify which decoder actually ran. Both modes use the same portable presentation path.
@@ -86,10 +86,10 @@ On Linux, use the debug build from the previous step. The first script needs FFm
 
 ```sh
 bash tools/test-window.sh
-python3 tools/compare-hud.py
+python3 tools/compare-hud.py --reference /path/to/player-ui
 ```
 
-The window test plays a neutral clip on a private X display, seeks to five seconds and captures the actual GPUI client area. It checks that playback survives moving to picture-in-picture, returning, resizing and seeking again. The comparison checks the release Git blobs of the mirrored HTML, CSS and JavaScript. It renders those files locally with the same fonts, English title and playback state. Playwright intercepts all requests.
+The window test plays a neutral clip on a private X display, seeks to five seconds and captures the actual GPUI client area. It checks that playback survives moving to picture-in-picture, returning, resizing and seeking again. For this optional comparison, supply a local copy of the 0.1.44-beta overlay containing `controls.html`, `controls.css`, `controls.js` and their companion files. The script checks the controls against the release Git blobs and renders them locally with the same English title and playback state. Playwright intercepts all requests. Pass `--fonts /path/to/fonts` to supply JetBrains Sans TTFs.
 
 Open `target/hud/compare.html` to move the divider between the two screenshots and inspect the measured centers. The report is self-contained. The same directory contains each pair of PNGs and its `points-*.json` coordinates. The test compares the centers of the bright foreground pixels inside the release control bounds. The tolerance per axis is three pixels, or five at 640px where the labels truncate. This measures the paused controls at 1× scale. It does not check every pixel, animation, hover state or panel.
 
@@ -103,7 +103,7 @@ No X server or compositor is needed for this additional fixture. It uses GPUI’
 ```sh
 export NUVIO_HUD_CAPTURE_DIR="$PWD/target/headless-hud"
 cargo test --locked --features offscreen-fixtures hud_capture::capture_release_hud_states -- --ignored --test-threads=1
-NUVIO_HUD_STRICT=1 python3 tools/compare-hud.py
+NUVIO_HUD_STRICT=1 python3 tools/compare-hud.py --reference /path/to/player-ui
 python3 -m unittest discover -s tools -p 'test_visual_pair.py'
 ```
 

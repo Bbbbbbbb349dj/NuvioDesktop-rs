@@ -15,7 +15,6 @@ members = [
     "crates/nuvio-secret-store",
     "crates/nuvio-player",
     "crates/nuvio-engines",
-    "apps/desktop/src-tauri",
 ]
 
 [workspace.package]
@@ -46,8 +45,6 @@ thiserror = "2"
 log = "0.4"
 libloading = "0.8"
 windows = "0.62"
-windows-core = "0.62"
-webview2-com = "0.39"
 url = "2"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "charset", "http2", "system-proxy", "gzip", "brotli", "deflate"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }

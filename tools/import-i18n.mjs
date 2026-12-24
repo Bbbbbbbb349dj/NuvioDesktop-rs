@@ -1,5 +1,5 @@
 // Imports the NuvioDesktop Compose string resources (`3bc13a527`) into the desktop UI JSON
-// dictionaries (`apps/desktop/ui/public/i18n/<language>.json`).
+// dictionaries (`assets/i18n/<language>.json`).
 //
 // Usage: node tools/import-i18n.mjs [upstreamRepoPath] [commit] [language]
 
@@ -120,7 +120,7 @@ const PORT_ONLY_EN = {
   settings_account_downloads_deleted_warning: "The downloaded videos on this device will be deleted.",
 };
 
-const outDir = resolve("apps/desktop/ui/public/i18n");
+const outDir = resolve("assets/i18n");
 mkdirSync(outDir, { recursive: true });
 
 for (const [code, directory] of Object.entries(LANGUAGES)) {
