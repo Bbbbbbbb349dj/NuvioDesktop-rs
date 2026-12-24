@@ -17,6 +17,8 @@ mod launch;
 mod locale;
 mod locale_format;
 mod main_window_state;
+#[cfg(target_os = "linux")]
+mod menu_entry;
 mod player;
 mod player_volume;
 mod pointer;
@@ -87,6 +89,8 @@ fn main() -> std::process::ExitCode {
         }
         // The release's own log, with its folder and what it leaves out.
         nuvio_gpui_tracking::logging::init();
+        #[cfg(target_os = "linux")]
+        menu_entry::install(APP_ID);
     }
 
     let failed = std::sync::Arc::new(StartupStatus::default());
