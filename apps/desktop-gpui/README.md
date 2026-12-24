@@ -35,11 +35,13 @@ gamepad was used in the tests.
 
 ## Controls
 
-| Key | Action |
+| Input | Action |
 | --- | --- |
 | O | Choose a video |
 | Space | Play, pause or restart at the end |
 | Left / Right | Seek backward or forward 10 seconds |
+| Mouse Back / Forward during playback | Seek backward or forward 10 seconds per press |
+| Mouse Back while browsing | Dismiss the active dialog or menu, then go back one screen per press. Forward has no browsing action. |
 | Up / Down | Adjust volume by 10 percentage points |
 | M | Mute or restore volume |
 | A / S | Choose an audio or subtitle track |

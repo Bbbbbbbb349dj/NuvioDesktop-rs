@@ -2499,6 +2499,7 @@ mod hold_speed;
 mod hover;
 mod introdb;
 mod long_home;
+mod mouse_navigation;
 #[path = "smoke/remembered_tracks.rs"]
 mod remembered_tracks;
 mod resize;
