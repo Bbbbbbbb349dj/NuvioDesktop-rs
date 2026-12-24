@@ -331,19 +331,25 @@ PreparedBackground prepare_background(Background background) {
     return output;
 }
 
-// Ordered (Bayer 4x4) dither threshold, remapped to [-1, +1].
-float dither_offset(float2 position) {
-    uint2 cell = uint2(position) & 3u;
-    uint z = cell.x ^ cell.y;
-    uint threshold = ((z & 1u) << 3)
-        | ((cell.y & 1u) << 2)
-        | (z & 2u)
-        | ((cell.y & 2u) >> 1);
-    return (float(threshold) + 0.5) * (1.0 / 8.0) - 1.0;
+// Nuvio: what comes of a shade over a picture is rounded to one of 256 steps, and each step is a band as
+// soon as the shade is long. This adds up to one step before that, another amount for every pixel, so that
+// the steps go over into each other. It is added to what is drawn and not to its alpha: over a dark picture
+// a little more or less alpha changes nothing. `seed` tells shades that lie on each other apart, whose
+// patterns would add up.
+float4 dithered(float4 color, float2 position, uint seed) {
+    float2 at = position + 5.588238 * float(seed & 63u);
+    float noise = frac(52.9829189 * frac(dot(at, float2(0.06711056, 0.00583715))));
+    float3 drawn = color.rgb * color.a * 255.0;
+    // Nothing is drawn darker than black or lighter than white.
+    float below = min(drawn.r, min(drawn.g, drawn.b));
+    float above = color.a * 255.0 - max(drawn.r, max(drawn.g, drawn.b));
+    float down = above < 0.5 ? 1.0 - above : min(below, 0.5);
+    color.rgb += (noise - down) / (max(color.a, 1.0 / 255.0) * 255.0);
+    return color;
 }
 
 float4 background_color(PreparedBackground prepared, Background background, Bounds bounds,
-                        float2 position) {
+                        float2 position, uint seed) {
     float4 color = prepared.color0;
     if (prepared.tag == 0u) {
         return color;
@@ -389,10 +395,8 @@ float4 background_color(PreparedBackground prepared, Background background, Boun
                 color = oklab_to_srgb(color);
             }
 
-            // Dither to reduce banding in gradients (especially dark/alpha).
-            float dither = dither_offset(position);
-            color.rgb += dither * 1.0 / 255.0;
-            color.a   += dither * 1.5 / 255.0;
+            // Nuvio: GPUI's own dither went by the alpha.
+            color = dithered(color, position, seed);
             break;
         }
         case 2: {
@@ -561,7 +565,7 @@ float4 quad_fragment(QuadFragmentInput input): SV_Target {
 
     Quad quad = quads[input.quad_id];
     float4 background =
-        background_color(input.background, quad.background, quad.bounds, input.position.xy);
+        background_color(input.background, quad.background, quad.bounds, input.position.xy, input.quad_id);
     bool unrounded = !has_rounded_corners(quad.corner_radii);
 
     float2 size = quad.bounds.size;
@@ -1175,7 +1179,7 @@ float4 path_tile_fragment(PathTileFragmentInput input): SV_Target {
     }
 
     float4 color =
-        background_color(input.background, paint.color, paint.bounds, input.position.xy);
+        background_color(input.background, paint.color, paint.bounds, input.position.xy, 0u);
     return float4(color.rgb, color.a * coverage);
 }
 
@@ -1398,7 +1402,8 @@ PolychromeSpriteFragmentInput polychrome_sprite_vertex(uint vertex_id: SV_Vertex
     PolychromeSpriteFragmentInput output;
     output.position = device_position;
     output.tile_position = tile_position;
-    bool simple = !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
+    // Nuvio: `pad` is 1 for a picture of `exact.rs`.
+    bool simple = sprite.pad == 0u && !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
     output.sprite_id = sprite_id | (simple ? SIMPLE_PRIMITIVE_FLAG : 0u);
     output.opacity = sprite.opacity;
     return output;
@@ -1411,6 +1416,18 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     }
 
     PolychromeSprite sprite = poly_sprites[input.sprite_id];
+    // Nuvio: it has no corners, and between these two heights it fades out.
+    if (sprite.pad == 1u) {
+        float start = sprite.corner_radii.top_left;
+        float end = sprite.corner_radii.top_right;
+        color.a *= input.opacity;
+        if (end > start && input.position.y > start) {
+            float t = saturate((input.position.y - start) / (end - start));
+            color.a *= 1.0 - t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+            color = dithered(color, input.position.xy, input.sprite_id);
+        }
+        return color;
+    }
     if (sprite.grayscale != 0u) {
         color.rgb = dot(color.rgb, GRAYSCALE_FACTORS);
     }

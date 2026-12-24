@@ -250,6 +250,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .draw(&state.page, ground, window, cx.reduce_motion());
     let a: &Desktop = state;
     a.artwork.begin();
+    super::exact::begin();
     a.spatial.begin(a, window, cx);
     let mut root = div()
         .id("nuvio-desktop")
@@ -374,10 +375,13 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         );
     }
     let top = main.filter(|_| !side);
-    if top.is_some()
-        && !(top == Some(Section::Home) && super::home::shows_hero_slot(a))
-    {
-        root = root.child(div().h(px(super::topbar::CHROME)).flex_none());
+    match top {
+        // They go on under the bar when they scroll. The banner begins there.
+        Some(Section::Home) if super::home::shows_hero_slot(a) => {}
+        Some(Section::Home) => page = col().pt(px(super::topbar::CHROME)).child(page),
+        Some(_) if settings && !standalone_addons => {}
+        Some(_) => root = root.child(div().h(px(super::topbar::CHROME)).flex_none()),
+        None => {}
     }
     if a.data.is_some() {
         if !a.back.is_empty()
@@ -518,7 +522,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             r.relative().child(super::shell::sidebar(a, selected, height, cx))
         })
         .when_some(top, |r, selected| {
-            r.relative().child(super::topbar::render(a, selected, width, cx))
+            r.relative().child(super::topbar::render(a, selected, width, window.scale_factor(), cx))
         });
     let root = root
         .relative()

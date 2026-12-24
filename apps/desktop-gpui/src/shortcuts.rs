@@ -345,6 +345,8 @@ impl Player {
         if self.playback_panel_open() {
             self.clear_playback_panel();
         } else if self.panel.take().is_some() {
+        } else if self.on_controls_ground(e.position()) {
+            self.shortcuts.tap = None;
         } else if e.click_count().is_multiple_of(2) {
             self.shortcuts.tap = None;
             if self.pip.is_some() {

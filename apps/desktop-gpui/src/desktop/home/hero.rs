@@ -4,7 +4,8 @@ use super::pager::{Layer, swipes, wrapped};
 use super::*;
 use crate::desktop::{
     art::Pan,
-    backdrop::{BANNER_SIDE, blurred, lag, side_shade, striped, stripes, ultrawide},
+    backdrop::{BANNER_SIDE, blurred, lag, picture, side_shade, stripes, ultrawide},
+    frame_clock,
     hero_fade::HeroSlot,
     hero_placeholder::{PlaceholderOptions, pending_kind, placeholder},
     motion, shell, spatial,
@@ -69,7 +70,7 @@ pub(in crate::desktop) fn hero_background_color(a: &Desktop) -> u32 {
     if mode(a) == Mode::Normal {
         return base;
     }
-    let (at, _) = a.home.pager.position(Instant::now());
+    let (at, _) = a.home.pager.position(frame_clock::now());
     let (page, part) = (at.floor(), at - at.floor());
     let first = swatch(a, page);
     if part == 0. {
@@ -90,7 +91,7 @@ pub(in crate::desktop) fn persistent_background(a: &Desktop) -> Option<Div> {
     if mode == Mode::DominantColor {
         return Some(div().absolute().inset_0().bg(rgb(hero_background_color(a))));
     }
-    let (at, _) = a.home.pager.position(Instant::now());
+    let (at, _) = a.home.pager.position(frame_clock::now());
     let pictures: Vec<_> = [(at.floor(), 1.), (at.floor() + 1., at - at.floor())]
         .into_iter()
         .filter(|(_, alpha)| *alpha > 0.)
@@ -192,10 +193,13 @@ fn backdrop(
                 zoom: growth * stretched,
                 from_top: stage.stretch > 0.01,
             };
-            view = view.children(striped(&stripes, layer.alpha, |above| {
-                let frame = (above, stage.backdrop);
-                a.artwork.banner(cache.clone(), url.clone(), pan, frame)
-            }));
+            view = view.children(picture(
+                stage.backdrop,
+                cinematic,
+                window.scale_factor(),
+                layer.alpha,
+                |piece| a.artwork.banner(cache.clone(), url.clone(), pan, piece),
+            ));
         }
         if still && arrived && count > 1 {
             // The titles next to it have to be there when the banner turns.
@@ -211,10 +215,13 @@ fn backdrop(
         }
     }
     if plays {
-        view = view.children(striped(&stripes, trailer, |above| {
-            let piece = preview.piece(above, stage.backdrop);
-            piece.expect("a trailer that plays has a frame")
-        }));
+        view = view.children(picture(
+            stage.backdrop,
+            cinematic,
+            window.scale_factor(),
+            trailer,
+            |piece| preview.piece(piece).expect("a trailer that plays has a frame"),
+        ));
     }
     let fall = |from: f32, to: f32| {
         linear_gradient(
@@ -450,7 +457,7 @@ pub(in crate::desktop) fn hero(
         // Settled Home with real rows reserves the slot after the skeleton exits.
         return Some(slot.h(px(h)).children(metadata_overlay));
     }
-    let now = Instant::now();
+    let now = frame_clock::now();
     let at = f32::from(home.scroll.offset().y);
     if home.moved.get().0 != at {
         home.moved.set((at, Some(now)));

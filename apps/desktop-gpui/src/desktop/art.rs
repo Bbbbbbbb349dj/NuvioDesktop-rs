@@ -1,6 +1,6 @@
 //! Viewport-driven artwork. Only visible rectangles request data; fetch and decode never run
 //! on the GPUI thread. A profile owns the resulting atlas entries; failures are cached too.
-use super::rt;
+use super::{backdrop::Piece, exact, rt};
 use gpui::{
     App, Bounds, Canvas, DevicePixels, ObjectFit, Pixels, Point, RenderImage, Size, Window, canvas, point,
     prelude::*, px, size,
@@ -478,25 +478,26 @@ impl Artwork {
         })
     }
 
-    /// The piece of a banner's picture that this canvas shows: the whole picture covers a frame that
-    /// is `height` tall and starts `above` the canvas.
-    pub(super) fn banner(
-        &self,
-        cache: ImageCache,
-        url: String,
-        pan: Pan,
-        (above, height): (f32, f32),
-    ) -> Canvas<()> {
-        self.placed(
-            cache,
-            (url, WIDE_EDGE, false),
-            px(0.).into(),
-            move |bounds, picture| {
-                let frame = Bounds::new(
-                    bounds.origin - point(px(0.), px(above)),
-                    size(bounds.size.width, px(height)),
-                );
-                pan.cover(frame, picture)
+    /// The piece of a banner's picture that this canvas shows.
+    pub(super) fn banner(&self, cache: ImageCache, url: String, pan: Pan, piece: Piece) -> Canvas<()> {
+        let state = self.clone();
+        let key: Key = (url, WIDE_EDGE, false);
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window: &mut Window, cx| {
+                if !window.content_mask().bounds.intersects(&bounds) {
+                    return;
+                }
+                if let Some(picture) = state.lookup(key.clone(), &cache, cx) {
+                    let top = bounds.top() - px(piece.above);
+                    let frame = Bounds::new(
+                        point(bounds.left(), top),
+                        size(bounds.size.width, px(piece.height)),
+                    );
+                    let place = pan.cover(frame, picture.size(0));
+                    let fade = piece.fade.map(|(from, to)| (top + px(from), top + px(to)));
+                    exact::paint(picture, place, bounds, fade, window);
+                }
             },
         )
     }

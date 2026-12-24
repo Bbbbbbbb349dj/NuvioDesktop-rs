@@ -479,7 +479,7 @@ impl State {
             pane,
             from,
             to,
-            since: Instant::now(),
+            since: frame_clock::now(),
             length,
             curve,
         });
@@ -666,7 +666,7 @@ impl Spatial {
         state.fence = None;
 
         // Lists on their way to what got the focus.
-        let now = Instant::now();
+        let now = frame_clock::now();
         state.glides.retain(|glide| {
             let t = now.duration_since(glide.since).as_secs_f32() / glide.length.as_secs_f32();
             let moved = (glide.to - glide.from) * (glide.curve)(t.min(1.));

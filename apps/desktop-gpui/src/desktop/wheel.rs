@@ -1,6 +1,7 @@
 //! The mouse wheel, as Compose has it on a desktop: a notch moves a list by a part of what the list
-//! shows (`WindowsWinUIConfig`), and the list glides there. GPUI goes on by lines of text, at once.
-use super::spatial::Spatial;
+//! shows (`WindowsWinUIConfig`), and the list goes there at an even pace (`MouseWheelScrollingLogic`).
+//! GPUI goes on by lines of text, at once.
+use super::{frame_clock, spatial::Spatial};
 use gpui::{
     App, Canvas, Modifiers, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, TouchPhase, Window,
     canvas, point, prelude::*, px,
@@ -13,11 +14,20 @@ use std::{
 
 /// A line of the wheel is this part of the list's height.
 const LINES: f32 = 20.;
-/// The time in which two thirds of the way are done.
-const PACE: Duration = Duration::from_millis(55);
-/// The first and the longest frame it goes by.
-const FRAME: Duration = Duration::from_millis(8);
-const SLOWEST: Duration = Duration::from_millis(50);
+/// What Windows makes of a notch.
+const NOTCH: f32 = 3.;
+/// `AnimationThreshold`: this much of the way is done at once.
+const JUMP: f32 = 6.;
+/// `MaxAnimationDuration`. A shorter way takes a millisecond for each pixel (`AnimationSpeed`).
+const LONGEST: f32 = 100.;
+
+/// The way from the last notch on.
+struct Run {
+    since: Instant,
+    length: Duration,
+    /// What was to go at its start, without the jump.
+    from: Point<f32>,
+}
 
 #[derive(Default)]
 struct Way {
@@ -25,26 +35,41 @@ struct Way {
     left: Point<f32>,
     at: Point<Pixels>,
     modifiers: Modifiers,
-    /// When it last went on, while it does.
-    since: Option<Instant>,
+    run: Option<Run>,
 }
 impl Way {
-    /// Another notch. One the other way ends what was still to go.
-    fn add(&mut self, by: Point<f32>) {
-        let on = |left: f32, by: f32| if left * by < 0. { by } else { left + by };
-        self.left = point(on(self.left.x, by.x), on(self.left.y, by.y));
+    /// Another notch. What was still to go is added to it.
+    fn add(&mut self, by: Point<f32>, now: Instant) {
+        self.left = point(self.left.x + by.x, self.left.y + by.y);
+        let far = self.left.x.abs().max(self.left.y.abs());
+        let rest = (1. - JUMP / far.max(JUMP)).max(0.);
+        self.run = Some(Run {
+            since: now,
+            length: Duration::from_millis((far * rest).round().min(LONGEST) as u64),
+            from: point(self.left.x * rest, self.left.y * rest),
+        });
     }
-    /// The part of the way that `elapsed` does, and whether that is all of it.
-    fn go(&mut self, elapsed: Duration) -> (Point<f32>, bool) {
-        let share = 1. - (-elapsed.as_secs_f32() / PACE.as_secs_f32()).exp();
-        let part = point(self.left.x * share, self.left.y * share);
-        let rest = point(self.left.x - part.x, self.left.y - part.y);
-        if rest.x.abs().max(rest.y.abs()) < 0.5 {
+    /// The next part of the way, and whether that is all of it.
+    fn go(&mut self, now: Instant) -> (Point<f32>, bool) {
+        let Some(run) = &self.run else {
+            return (std::mem::take(&mut self.left), true);
+        };
+        let gone = now.saturating_duration_since(run.since);
+        if gone >= run.length {
+            self.run = None;
             return (std::mem::take(&mut self.left), true);
         }
-        self.left = rest;
+        let rest = 1. - gone.as_secs_f32() / run.length.as_secs_f32();
+        let left = point(run.from.x * rest, run.from.y * rest);
+        let part = point(self.left.x - left.x, self.left.y - left.y);
+        self.left = left;
         (part, false)
     }
+}
+
+/// How far a notch moves a list of this height.
+pub(super) fn notch(height: f32) -> f32 {
+    height * NOTCH / LINES
 }
 
 #[derive(Clone, Default)]
@@ -74,11 +99,10 @@ impl Wheel {
                     let still = cx.reduce_motion();
                     let started = {
                         let mut way = wheel.0.borrow_mut();
-                        way.add(point(step(lines.x), step(lines.y)));
+                        let started = way.run.is_none();
+                        way.add(point(step(lines.x), step(lines.y)), frame_clock::now());
                         way.at = event.position;
                         way.modifiers = keys;
-                        let started = way.since.is_none();
-                        way.since.get_or_insert_with(Instant::now);
                         started
                     };
                     if started {
@@ -93,17 +117,13 @@ impl Wheel {
     }
 
     fn go(self, still: bool, window: &mut Window, cx: &mut App) {
+        frame_clock::begin();
         let (event, done) = {
             let mut way = self.0.borrow_mut();
-            let now = Instant::now();
-            let since = way.since.unwrap_or(now);
-            let elapsed = now.saturating_duration_since(since).clamp(FRAME, SLOWEST);
-            let (part, done) = if still {
-                (std::mem::take(&mut way.left), true)
-            } else {
-                way.go(elapsed)
-            };
-            way.since = (!done).then_some(now);
+            if still {
+                way.run = None;
+            }
+            let (part, done) = way.go(frame_clock::now());
             let event = ScrollEvent {
                 position: way.at,
                 delta: ScrollDelta::Pixels(point(px(part.x), px(part.y))),
@@ -124,30 +144,40 @@ impl Wheel {
 mod tests {
     use super::*;
 
+    const FRAME: Duration = Duration::from_micros(16_667);
+
     #[test]
-    fn a_notch_is_done_in_steps_that_add_up_to_it() {
-        let mut way = Way::default();
-        way.add(point(0., -120.));
-        let (mut gone, mut frames) = (0., 0);
-        loop {
-            let (part, done) = way.go(Duration::from_millis(16));
-            gone += part.y;
-            frames += 1;
+    fn a_notch_goes_at_an_even_pace_and_ends_where_it_should() {
+        let (mut way, start) = (Way::default(), Instant::now());
+        way.add(point(0., -120.), start);
+        let mut parts = Vec::new();
+        for n in 1.. {
+            let (part, done) = way.go(start + FRAME * n);
+            parts.push(part.y);
             if done {
                 break;
             }
         }
-        assert!((gone + 120.).abs() < 0.001 && (10..30).contains(&frames));
-        assert_eq!(way.left, point(0., 0.));
+        assert!((parts.iter().sum::<f32>() + 120.).abs() < 0.001);
+        // 6 at once, and 114 in 100 ms: 19 in each frame.
+        assert!(parts.len() == 6 || parts.len() == 7);
+        assert!((parts[0] + 25.).abs() < 0.01);
+        assert!(parts[1..5].iter().all(|part| (part + 19.).abs() < 0.01));
+        assert!(way.run.is_none() && way.left == point(0., 0.));
     }
 
     #[test]
-    fn notches_add_up_and_one_the_other_way_turns_at_once() {
-        let mut way = Way::default();
-        way.add(point(0., -120.));
-        way.add(point(0., -120.));
-        assert_eq!(way.left.y, -240.);
-        way.add(point(0., 120.));
-        assert_eq!(way.left.y, 120.);
+    fn notches_add_up_and_a_small_one_is_done_at_once() {
+        let (mut way, start) = (Way::default(), Instant::now());
+        way.add(point(0., -120.), start);
+        way.go(start + FRAME);
+        way.add(point(0., -120.), start + FRAME);
+        assert!((way.left.y + 215.).abs() < 0.01);
+        assert_eq!(way.run.as_ref().unwrap().length, Duration::from_millis(100));
+        way.add(point(0., 175.), start + FRAME);
+        assert_eq!(way.run.as_ref().unwrap().length, Duration::from_millis(34));
+        let mut small = Way::default();
+        small.add(point(0., 5.), start);
+        assert_eq!(small.go(start), (point(0., 5.), true));
     }
 }

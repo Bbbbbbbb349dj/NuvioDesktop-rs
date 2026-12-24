@@ -1,4 +1,4 @@
-# gpui_renderer_wgpu 0.3.0, with shared pictures and a last frame
+# gpui_renderer_wgpu 0.3.0, with shared pictures, a last frame and exact places
 
 This is the published crate (Apache-2.0, `LICENSE-APACHE`) without its lockfile, `Cargo.toml.orig`, benchmark
 and the dependency of that. GPUI draws with it on Linux. The changes are marked with `Nuvio:`.
@@ -11,6 +11,11 @@ and the dependency of that. GPUI draws with it on Linux. The changes are marked 
 - `src/wgpu_context.rs` says which card GPUI uses.
 - `src/last_frame.rs` is new. It lays the last picture of the window over the next ones, so that a page can
   fade into another. `draw` in `src/wgpu_renderer.rs` calls it, and the window can be read from for it.
+- `src/exact.rs` is new. A picture that grows or moves slowly, like the banner behind a page that is pulled, is
+  drawn where it is and not on the next whole pixel, and it can fade out towards its bottom.
+  `write_instances` asks it, and the shader of the pictures knows them by `pad`.
+- `dithered` in `src/shaders.wgsl` takes the place of the dither of GPUI's gradients, which showed bands over
+  dark pictures.
 
 libmpv draws the player's picture that way (`src/shared_video.rs`). Images without a registered picture take
 the same path as before.

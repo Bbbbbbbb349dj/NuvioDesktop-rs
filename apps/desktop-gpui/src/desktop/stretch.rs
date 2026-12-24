@@ -1,4 +1,5 @@
 //! Pulling a page past its top stretches the banner there (`HeroStretchOverscroll`).
+use super::frame_clock;
 use gpui::{
     Canvas, DispatchPhase, Hitbox, HitboxBehavior, ScrollDelta, ScrollEvent, ScrollHandle, canvas, point,
     prelude::*, px,
@@ -96,20 +97,20 @@ impl State {
 pub(super) struct Stretch(Rc<RefCell<State>>);
 impl Stretch {
     pub(super) fn now(&self) -> (f32, bool) {
-        self.0.borrow_mut().at(Instant::now())
+        self.0.borrow_mut().at(frame_clock::now())
     }
     /// A held pointer pulls the page `by` past its top.
     pub(super) fn pull(&self, by: f32) {
         let mut state = self.0.borrow_mut();
         state.wheel = None;
-        state.pull(by, Instant::now());
+        state.pull(by, frame_clock::now());
     }
     pub(super) fn slacken(&self, by: f32) -> f32 {
-        self.0.borrow_mut().slacken(by, Instant::now())
+        self.0.borrow_mut().slacken(by, frame_clock::now())
     }
     /// The pointer lets go. Returns whether there was a stretch to let go of.
     pub(super) fn release(&self, velocity: f32) -> bool {
-        let now = Instant::now();
+        let now = frame_clock::now();
         let mut state = self.0.borrow_mut();
         let held = state.at(now).0 > 0.5;
         if held {
@@ -119,7 +120,7 @@ impl Stretch {
     }
     /// A rolling page would have gone `by` past its top in this frame.
     pub(super) fn hit(&self, by: f32) {
-        let now = Instant::now();
+        let now = frame_clock::now();
         let mut state = self.0.borrow_mut();
         state.at(now);
         state.settle(by * FRAMES, BOUNCED, now);
@@ -152,12 +153,13 @@ impl Stretch {
                     if by == 0. || aside.abs() > by.abs() {
                         return;
                     }
-                    let now = Instant::now();
+                    let now = frame_clock::now();
                     let mut state = stretch.borrow_mut();
                     let at = f32::from(page.offset().y);
                     if by > 0. {
                         if at >= 0. {
-                            state.pull(by / 100. * NOTCH, now);
+                            let notch = super::wheel::notch(page.bounds().size.height.into()).max(1.);
+                            state.pull(by / notch * NOTCH, now);
                             cx.stop_propagation();
                         } else if at + by > 0. {
                             // The rest of this turn, after the page has reached its top.

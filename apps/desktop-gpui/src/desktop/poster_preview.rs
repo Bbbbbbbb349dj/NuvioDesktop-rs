@@ -360,7 +360,7 @@ pub(super) fn overlay(
         trailer.fit_now(w - 2., art_h, window.scale_factor(), true);
         let (share, moving) = trailer.share_now(cx);
         fading = moving;
-        let frame = trailer.rounded_piece(0., art_h, top);
+        let frame = trailer.rounded_piece(art_h, top);
         art = art.children(frame.map(|frame| {
             let frame = frame.absolute().inset_0().size_full();
             div().absolute().inset_0().opacity(share).child(frame)

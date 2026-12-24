@@ -322,7 +322,14 @@ pub(super) fn layout(
         Page::Section(Section::Addons) => Category::Watch,
         _ => a.native_settings.category,
     };
-    let top = if sidebar { 112. } else { 60. };
+    // `topOffset`: below the top bar, and as far down without one.
+    let top = if wide {
+        112.
+    } else if sidebar {
+        12.
+    } else {
+        super::topbar::CHROME + 12.
+    };
     let inset = if wide { 40. } else { 16. };
     let external_header = matches!(&a.page,Page::Setting(name) if !handles(name));
     let scroll_id = match &a.page {
@@ -344,7 +351,7 @@ pub(super) fn layout(
         .h_full()
         .gap(px(18.))
         .px(px(inset))
-        .pt(px(if wide { top } else { 12. }))
+        .pt(px(top))
         .pb(px(40.))
         .overflow_y_scroll()
         .track_scroll(&scroll)
@@ -369,7 +376,6 @@ pub(super) fn layout(
     } else {
         pane
     };
-    // `topOffset`: the wide pane starts below the page heading.
     let bar = super::scrollbar::vertical("settings-scrollbar", &scroll, super::scrollbar::Tone::themed(a));
     let pane = div()
         .relative()
@@ -379,7 +385,7 @@ pub(super) fn layout(
         .min_h_0()
         .h_full()
         .child(pane)
-        .child(bar.top(if wide { 112. } else { 8. }));
+        .child(bar.top(if wide { top } else { top - 4. }));
     if !wide {
         return div().size_full().min_h_0().flex().child(pane);
     }

@@ -46,6 +46,8 @@ mod library;
 mod library_lists;
 pub(crate) mod lines;
 use lines::Lines;
+mod exact;
+pub(crate) mod frame_clock;
 mod links;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod localized_stream_details_fixture;

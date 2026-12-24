@@ -73,7 +73,7 @@ pub(crate) fn glide(
     curve: fn(f32) -> f32,
     cx: &App,
 ) -> (f32, bool) {
-    let now = cx.background_executor().now();
+    let now = super::frame_clock::steady(cx.background_executor().now());
     let next = match slot.get() {
         Some(old) if old.to == goal => old,
         Some(old) if !cx.reduce_motion() => Glide {

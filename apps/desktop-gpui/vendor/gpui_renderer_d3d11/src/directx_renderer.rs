@@ -804,10 +804,12 @@ impl D3D11Renderer {
         }
 
         if !scene.polychrome_sprites.is_empty() {
+            // Nuvio: see `exact.rs`.
+            let placed = crate::exact::placed(&scene.polychrome_sprites);
             self.pipelines.poly_sprites.update_buffer(
                 &devices.device,
                 &devices.device_context,
-                &scene.polychrome_sprites,
+                placed.as_deref().unwrap_or(&scene.polychrome_sprites),
             )?;
         }
 

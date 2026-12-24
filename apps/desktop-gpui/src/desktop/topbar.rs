@@ -154,7 +154,33 @@ fn paint_glow(
     }
 }
 
-pub(super) fn render(a: &Desktop, selected: Section, viewport: f32, cx: &Context<Player>) -> Stateful<Div> {
+/// Where the bar is, and where things in it are once they are on whole pixels of the screen. Each of them
+/// is rounded once, from where it really is: rounded one after the other they tremble while the bar grows.
+#[derive(Clone, Copy)]
+struct Grid {
+    left: f32,
+    scale: f32,
+}
+impl Grid {
+    fn whole(self, x: f32) -> f32 {
+        (x * self.scale).round() / self.scale
+    }
+    fn origin(self) -> f32 {
+        self.whole(self.left)
+    }
+    /// From the bar's left edge as it is drawn.
+    fn at(self, x: f32) -> f32 {
+        self.whole(self.left + x) - self.origin()
+    }
+}
+
+pub(super) fn render(
+    a: &Desktop,
+    selected: Section,
+    viewport: f32,
+    scale: f32,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
     let bar = &a.topbar;
     let popup = a.switcher.shows(Place::TopBar);
     let hovered = a.topbar_hovered || popup;
@@ -197,7 +223,7 @@ pub(super) fn render(a: &Desktop, selected: Section, viewport: f32, cx: &Context
     if !jelly.dragging && jelly.goal() != index as f32 {
         jelly.select(index);
     }
-    let now = cx.background_executor().now();
+    let now = super::frame_clock::steady(cx.background_executor().now());
     if cx.reduce_motion() && !jelly.dragging {
         jelly.settle();
     } else if jelly.running {
@@ -212,10 +238,19 @@ pub(super) fn render(a: &Desktop, selected: Section, viewport: f32, cx: &Context
 
     let accent = shell::colors(a).secondary.to_rgb_u32();
     let slot = (width - INSET * 2.) / 4.;
+    let grid = Grid {
+        left: (viewport - width) / 2. + frame.lean,
+        scale,
+    };
     let pill = {
         let (w, h) = (slot * frame.pill_width, (height - INSET * 2.) * frame.pill_height);
         let middle = INSET + (frame.position + 0.5) * slot;
-        (middle - w / 2., (height - h) / 2., w, h)
+        (
+            middle - w / 2. + grid.left - grid.origin(),
+            (height - h) / 2.,
+            w,
+            h,
+        )
     };
     let pill_radius = pill.2.min(pill.3) / 2.;
     let swell = (frame.track - 1.) / 2.;
@@ -225,11 +260,11 @@ pub(super) fn render(a: &Desktop, selected: Section, viewport: f32, cx: &Context
     let track = div()
         .id("top-navigation-track")
         .role(Role::TabList)
-        .w(px(width))
-        .h(px(height))
-        .left(px(frame.lean))
+        .absolute()
+        .left(px(grid.origin()))
         .top(px(frame.drop))
-        .relative()
+        .w(px(grid.at(width)))
+        .h(px(height))
         .occlude()
         .on_hover(cx.listener(|v, hovered: &bool, _, cx| {
             let a = v.app();
@@ -259,7 +294,7 @@ pub(super) fn render(a: &Desktop, selected: Section, viewport: f32, cx: &Context
             canvas(
                 |_, _, _| (),
                 move |bounds, (), window, _| {
-                    let press = f32::from(bounds.left()) + frame.press_x;
+                    let press = f32::from(bounds.left()) + grid.left - grid.origin() + frame.press_x;
                     if strength > 0. {
                         paint_glow(bounds, press, px(height / 2.), accent, strength, window);
                     }
@@ -278,14 +313,16 @@ pub(super) fn render(a: &Desktop, selected: Section, viewport: f32, cx: &Context
             .inset_0(),
         );
     let can_switch = a.data.is_some() && !a.switcher.profiles.is_empty();
-    let mut tabs = div().absolute().inset_0().px(px(INSET)).flex();
+    let mut tabs = div().absolute().inset_0();
     for (i, (tab, asset)) in TABS.into_iter().enumerate() {
         let caption = tab.caption(cx);
         let profile_button = tab == Section::Settings && can_switch;
         let covered = (1. - (frame.position - i as f32).abs()).clamp(0., 1.);
         let grown = 1. + (frame.content - 1.) * covered;
         let label_width = bar.widths.borrow()[i].min(LABEL_WIDEST);
-        let content = (icon + (label_width + LABEL_GAP) * labels).min((slot - 16.).max(0.));
+        let content = (icon + (label_width + LABEL_GAP) * labels).min((slot - 16.).max(0.)) * grown;
+        let (from, to) = (INSET + slot * i as f32, INSET + slot * (i + 1) as f32);
+        let tall = icon * grown;
         let tone = |to| rgb(blend(0x969ca3, to, covered));
         let picture = match a.topbar_profile.as_ref().filter(|_| tab == Section::Settings) {
             Some(profile) => {
@@ -311,20 +348,17 @@ pub(super) fn render(a: &Desktop, selected: Section, viewport: f32, cx: &Context
             } else {
                 caption.to_owned()
             })
-            .flex_none()
-            .w(px(slot))
-            .h(px(height))
+            .size_full()
             .rounded_full()
-            .flex()
-            .justify_center()
-            .items_center()
             .cursor_pointer()
             .focus_visible(|s| s.border_2().border_color(rgb(0xf5f7f8)))
             .child(
                 div()
-                    .flex_none()
-                    .w(px(content * grown))
-                    .h(px(icon * grown))
+                    .absolute()
+                    .left(px(grid.at((from + to - content) / 2.) - grid.at(from)))
+                    .top(px(grid.whole((height - tall) / 2.)))
+                    .w(px(content))
+                    .h(px(tall))
                     .flex()
                     .items_center()
                     .gap(px(LABEL_GAP * grown))
@@ -402,7 +436,15 @@ pub(super) fn render(a: &Desktop, selected: Section, viewport: f32, cx: &Context
         let place = spatial::Place::Rail {
             chosen: tab == selected,
         };
-        tabs = tabs.child(spatial::framed(item, format!("nav:{i}"), place, a, cx, action));
+        tabs = tabs.child(
+            div()
+                .absolute()
+                .top_0()
+                .left(px(grid.at(from)))
+                .w(px(grid.at(to) - grid.at(from)))
+                .h(px(height))
+                .child(spatial::framed(item, format!("nav:{i}"), place, a, cx, action)),
+        );
     }
     let track = track.child(tabs).child(gestures(bar, can_switch, cx));
     div()
@@ -411,8 +453,7 @@ pub(super) fn render(a: &Desktop, selected: Section, viewport: f32, cx: &Context
         .top(px(10.))
         .left_0()
         .right_0()
-        .flex()
-        .justify_center()
+        .h(px(height))
         .children(motion::next_frame(growing || frosting || glowing || sliding))
         .child(track)
 }
@@ -559,6 +600,26 @@ mod tests {
         assert!(expanded(NavBarStyle::Adaptive, false, true, false, false));
         assert!(!expanded(NavBarStyle::Compact, false, false, true, false));
         assert!(expanded(NavBarStyle::Expanded, true, true, false, false));
+    }
+    #[test]
+    fn nothing_goes_back_while_the_bar_grows() {
+        let places = |labels: f32| {
+            let width = track_width(1_534., labels);
+            let grid = Grid {
+                left: (1_534. - width) / 2.,
+                scale: 1.25,
+            };
+            let slot = (width - INSET * 2.) / 4.;
+            [0., 1., 2., 3.].map(|i| ((grid.origin() + grid.at(INSET + slot * i)) * grid.scale).round())
+        };
+        let mut last = places(0.);
+        for step in 1..=400 {
+            let next = places(step as f32 / 400.);
+            // The two on the left go left, the last one right, and the third stays in the middle.
+            assert!(next[0] <= last[0] && next[1] <= last[1] && next[3] >= last[3]);
+            assert!((next[2] - last[2]).abs() <= 1. && (next[2] - 959.).abs() <= 1.);
+            last = next;
+        }
     }
     #[test]
     fn disappearing_topbar_cancels_the_transient_press() {

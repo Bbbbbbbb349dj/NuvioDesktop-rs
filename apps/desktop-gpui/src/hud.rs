@@ -11,9 +11,9 @@ pub(crate) use rails::track_fixture_bounds;
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
-    AnimationExt as _, ClickEvent, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, NavigationDirection, ObjectFit, Role, Stateful, Window, div, img, linear_color_stop,
-    linear_gradient, prelude::*, px, relative, rgb, rgba, svg,
+    AnimationExt as _, Bounds, ClickEvent, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, NavigationDirection, ObjectFit, Pixels, Point, Role, Stateful, Window, canvas, div, img,
+    linear_color_stop, linear_gradient, prelude::*, px, relative, rgb, rgba, svg,
 };
 use nuvio_core::{AppTheme, theme};
 
@@ -151,7 +151,37 @@ fn gradient(top: bool) -> Div {
     }
 }
 
+/// `isControlsSurfaceEvent`: from the top down to the header's buttons, from the seek bar down, and on
+/// the texts between, a click is for the controls and not for the picture.
+fn controls_ground(
+    at: Point<Pixels>,
+    header: Bounds<Pixels>,
+    seek: Bounds<Pixels>,
+    texts: &[Bounds<Pixels>],
+) -> bool {
+    let there = |area: Bounds<Pixels>| !area.is_empty();
+    there(header) && at.y <= header.bottom() + px(10.)
+        || there(seek) && at.y >= seek.top() - px(6.)
+        || texts.iter().any(|text| text.contains(&at))
+}
+
 impl Player {
+    pub(crate) fn on_controls_ground(&self, at: Point<Pixels>) -> bool {
+        let header = self.control_areas[0].get();
+        controls_ground(at, header, self.seek_area.get(), &self.text_areas.borrow())
+    }
+
+    /// Notes where a text of the player is, as the last thing in it.
+    fn text_area(&self) -> gpui::Canvas<()> {
+        let texts = self.text_areas.clone();
+        canvas(
+            move |bounds, _, _| texts.borrow_mut().push(bounds),
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
     /// `PipPlaceholder.svelte`: what the main window has while the video is in the floating one.
     fn floating_elsewhere(&self, cx: &Context<Self>) -> Div {
         let palette = theme::palette_for(AppTheme::default(), &Default::default());
@@ -416,6 +446,7 @@ impl Player {
                 .when(fraction(ms) >= 0.996, |fill| fill.rounded_full())
                 .bg(color)
         };
+        let area = self.seek_area.clone();
         div()
             .id("seek")
             .overflow_hidden()
@@ -431,6 +462,11 @@ impl Player {
             .aria_numeric_value(current as f64)
             .aria_min_numeric_value(0.)
             .aria_max_numeric_value(state.duration_ms.max(0) as f64)
+            .child(
+                canvas(move |bounds, _, _| area.set(bounds), |_, (), _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
             .child(fill(state.buffered_position_ms, ink::alpha(ink.accent, 0.35)))
             .child(fill(current, rgb(ink.accent)).when_some(two_ends(ink), |fill, colors| fill.bg(colors)))
             .when(self.pip.is_none() && self.has_playback_chapters(), |line| {
@@ -721,6 +757,7 @@ impl Player {
     }
 
     fn progress(&self, m: Metrics, width: f32, height: f32, cx: &Context<Self>) -> Div {
+        self.text_areas.borrow_mut().clear();
         let state = &self.output.playback;
         let label = clock(
             self.scrub_ms.unwrap_or(state.position_ms),
@@ -766,16 +803,23 @@ impl Player {
                         .relative()
                         .children(self.note_heading())
                         .child(
-                            div()
-                                .max_w(px(760.))
-                                .whole(m.title, m.title * 1.16)
-                                .relative()
-                                .top(px(-1.))
-                                .font_weight(FontWeight::BOLD)
-                                .line_clamp(2)
-                                .child(self.title.clone()),
+                            div().flex().child(
+                                div()
+                                    .max_w(px(760.))
+                                    .whole(m.title, m.title * 1.16)
+                                    .relative()
+                                    .top(px(-1.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .line_clamp(2)
+                                    .child(self.title.clone())
+                                    .child(self.text_area()),
+                            ),
                         )
-                        .children(self.playing_lines(m.episode, m.meta, cx))
+                        .children(
+                            self.playing_lines(m.episode, m.meta, cx)
+                                .into_iter()
+                                .map(|line| div().flex().child(line.relative().child(self.text_area()))),
+                        )
                         .child(div().h(px(10.))),
                 )
             })
@@ -939,6 +983,9 @@ impl Render for Player {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let window_id = window.window_handle().window_id();
         let is_main = self.main_window.window_id() == window_id;
+        if is_main {
+            crate::desktop::frame_clock::begin();
+        }
         let is_current_child = self.pip.is_some_and(|handle| handle.window_id() == window_id);
         if !is_main && (!is_current_child || self.closing_pip || self.commands.is_none()) {
             // GPUI may draw a closing or superseded window once more. Never
@@ -1223,6 +1270,7 @@ impl Render for Player {
                 root.child(
                     div()
                         .id("native-chapter-title")
+                        .child(self.text_area())
                         .absolute()
                         .right(px(24.))
                         .bottom(px(120.))
@@ -1271,6 +1319,21 @@ impl Render for Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_on_the_shades_and_texts_of_the_controls_is_not_one_on_the_picture() {
+        let area =
+            |x: f32, y: f32, w: f32, h: f32| Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h)));
+        let (header, seek) = (area(1_500., 28., 390., 44.), area(28., 900., 1_864., 10.));
+        let texts = [area(28., 820., 300., 32.), area(28., 856., 120., 20.)];
+        let on = |x: f32, y: f32| controls_ground(gpui::point(px(x), px(y)), header, seek, &texts);
+        // Beside the header's buttons, on the title, just over the seek bar and among the buttons under it.
+        assert!(on(200., 60.) && on(100., 830.) && on(900., 895.) && on(900., 960.));
+        // The picture, beside the title too.
+        assert!(!on(900., 500.) && !on(900., 830.) && !on(200., 90.));
+        let none = Bounds::default();
+        assert!(!controls_ground(gpui::point(px(5.), px(5.)), none, none, &[]));
+    }
 
     #[test]
     fn volume_slider_includes_boost_and_clamps_outside_drags() {

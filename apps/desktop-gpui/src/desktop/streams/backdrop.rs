@@ -2,7 +2,7 @@
 //! at the left, and it fades into a color of its own under the list.
 use super::super::{
     art::Pan,
-    backdrop::{side_shade, stripes},
+    backdrop::{Piece, side_shade, stripes},
     details::backdrop_tint,
     shell, *,
 };
@@ -71,7 +71,7 @@ pub(super) fn view(m: &MetaDetails, a: &Desktop, (width, height): (f32, f32)) ->
                 zoom: 1.,
                 from_top: false,
             };
-            a.artwork.banner(cache, url, pan, (0., height))
+            a.artwork.banner(cache, url, pan, Piece::whole(height))
         };
         art.absolute().inset_0().size_full()
     });

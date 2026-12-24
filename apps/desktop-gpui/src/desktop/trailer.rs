@@ -1,7 +1,7 @@
 //! The small player behind trailers: over the picture of a featured title (`HomeHeroTrailerLayer`),
 //! over the one of a title's page, and in the sheet of its trailers. The film's own player closes
 //! it, and nothing it plays reaches the watch history.
-use super::{detail_trailer::Modal, *};
+use super::{backdrop::Piece, detail_trailer::Modal, *};
 use crate::{
     player::{Command, Connection, open_config},
     presentation::Viewport,
@@ -142,13 +142,25 @@ impl TrailerPreview {
             .as_ref()
             .is_some_and(|commands| commands.try_send(command).is_ok())
     }
-    /// The frame over a piece of an area `height` tall, `above` from the area's top.
-    pub(super) fn piece(&self, above: f32, height: f32) -> Option<Canvas<()>> {
-        self.rounded_piece(above, height, px(0.).into())
+    /// The frame over a piece of an area.
+    pub(super) fn piece(&self, piece: Piece) -> Option<Canvas<()>> {
+        let frame = self.frame.clone()?;
+        Some(canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let top = bounds.top() - px(piece.above);
+                let whole = gpui::Bounds::new(
+                    point(bounds.left(), top),
+                    gpui::size(bounds.size.width, px(piece.height)),
+                );
+                let place = ObjectFit::Cover.get_bounds(whole, frame.size(0));
+                let fade = piece.fade.map(|(from, to)| (top + px(from), top + px(to)));
+                exact::paint(frame, place, bounds, fade, window);
+            },
+        ))
     }
     pub(super) fn rounded_piece(
         &self,
-        above: f32,
         height: f32,
         corners: gpui::Corners<gpui::Pixels>,
     ) -> Option<Canvas<()>> {
@@ -156,10 +168,7 @@ impl TrailerPreview {
         Some(canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
-                let whole = gpui::Bounds::new(
-                    bounds.origin - point(px(0.), px(above)),
-                    gpui::size(bounds.size.width, px(height)),
-                );
+                let whole = gpui::Bounds::new(bounds.origin, gpui::size(bounds.size.width, px(height)));
                 let placed = ObjectFit::Cover.get_bounds(whole, frame.size(0));
                 let _ = window.paint_image(bounds, placed, corners, frame, 0, false);
             },

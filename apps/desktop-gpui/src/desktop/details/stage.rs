@@ -2,7 +2,7 @@
 //! scrolls over it and the page's color covers it.
 use crate::desktop::{
     art::Pan,
-    backdrop::{BANNER_SIDE, blurred, lag, side_shade, striped, stripes, ultrawide},
+    backdrop::{self, BANNER_SIDE, Piece, blurred, lag, side_shade, stripes, ultrawide},
     *,
 };
 use gpui::{Div, div, linear_color_stop, linear_gradient, px, rgb, rgba};
@@ -124,7 +124,8 @@ pub(in crate::desktop) fn backdrop(
             zoom: growth * (1. + stretch * calm / tall),
             from_top: stretch > 0.01,
         };
-        let pieces = stripes(tall, true, window.scale_factor());
+        let scale = window.scale_factor();
+        let pieces = stripes(tall, true, scale);
         let faded = if height > hero {
             (offset / hero).powi(2)
         } else {
@@ -139,17 +140,16 @@ pub(in crate::desktop) fn backdrop(
             .overflow_hidden()
             .opacity(1. - faded);
         if let Some((cache, url)) = cache.zip(picture) {
-            stage = stage.children(striped(&pieces, 1., |above| {
-                a.artwork.banner(cache.clone(), url.clone(), pan, (above, tall))
+            stage = stage.children(backdrop::picture(tall, true, scale, 1., |piece| {
+                a.artwork.banner(cache.clone(), url.clone(), pan, piece)
             }));
         }
         if alone {
             preview.fit(width, tall, window.scale_factor(), true);
         }
         if plays {
-            stage = stage.children(striped(&pieces, share, |above| {
-                let piece = preview.piece(above, tall);
-                piece.expect("a trailer that plays has a frame")
+            stage = stage.children(backdrop::picture(tall, true, scale, share, |piece| {
+                preview.piece(piece).expect("a trailer that plays has a frame")
             }));
         }
         let top = linear_gradient(
@@ -185,14 +185,15 @@ pub(in crate::desktop) fn backdrop(
                 a.artwork
                     .fitted(cache.clone(), url.clone(), 1920, 0., gpui::ObjectFit::Contain)
             } else {
-                a.artwork.banner(cache.clone(), url.clone(), pan, (0., height))
+                a.artwork
+                    .banner(cache.clone(), url.clone(), pan, Piece::whole(height))
             };
             art = art.child(picture.absolute().inset_0().size_full());
         }
         if alone {
             preview.fit(wide, height, window.scale_factor(), true);
         }
-        if plays && let Some(piece) = preview.piece(0., height) {
+        if plays && let Some(piece) = preview.piece(Piece::whole(height)) {
             art = art.child(div().absolute().inset_0().opacity(share).child(piece.size_full()));
         }
         let pieces = stripes(height, false, 1.);

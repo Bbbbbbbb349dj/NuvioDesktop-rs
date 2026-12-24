@@ -30,6 +30,18 @@ Notes from the first testers are in here too.
 | Arrow keys | Down from "Season 1" went to the second episode. After the wheel, the focus could begin on a card of which only an edge was on screen |
 | Page changes, again | A short press of a key changed the page without a fade; on Linux the back button did too |
 
+A second round of notes from the testers, 2026-12-24. The movements were measured with a GPUI that writes down
+where every picture and icon is in each frame it shows.
+
+| Where | What |
+|---|---|
+| Settings, top bar | The page began under the bar, 112 px too low. It goes on behind the bar, as Home without the banner does too |
+| Top bar | Its icons trembled by up to 3 px while it grew: the width of a tab was rounded, and then added up. `Grid` in `desktop/topbar.rs` |
+| Banner, pulled or scrolled | Its picture trembled, since GPUI cuts whole pixels out of a picture. `desktop/exact.rs`, and `exact.rs` in both renderers |
+| Scrolling | The wheel had a long end that the original does not have: it goes at an even pace for 100 ms at most (`MouseWheelScrollingLogic` of Compose 1.13). What rolls on moved by the clock on the wall and while the page was being drawn. `desktop/frame_clock.rs` |
+| Player | A click on the shades, the texts and the ground of the controls paused (`isControlsSurfaceEvent`) |
+| Shades over pictures | They showed bands. GPUI's dither went by the alpha, which does nothing over a dark picture, and the fade of the Cinematic mode was made of 32 stripes. `dithered` in both shaders |
+
 After this the texts of the pages below are within 1 to 5 px of the original. The rest is the font, which is not
 bundled, and GPUI, which rounds lengths down to whole pixels of the screen.
 
@@ -45,6 +57,9 @@ behind them.
 - SBS-02: a side panel of the player closes at once. The original slides it out in 240 ms.
 - SBS-03: the cards of episodes do not grow under the pointer, and a change of season has no animation.
 - SBS-04: a web page has its own scrollbar in the player's panels. This app draws the one it has everywhere.
+- SBS-05: over a title's picture the original has a faint round shade at the bottom left (`bottomSpread`, 12 % at
+  most). GPUI has no round shades.
+- SBS-06: a card that grows under the pointer is still cut out in whole pixels, for 0.2 s.
 - Not compared yet: collection folders, rows of downloads, editing a profile, comments, most dialogs, and other
   screen scales. The Linux interface tests were not run on these changes; they compile.
 

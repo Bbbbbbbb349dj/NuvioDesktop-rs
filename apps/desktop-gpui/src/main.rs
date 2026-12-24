@@ -330,6 +330,9 @@ struct Player {
     last_press: Instant,
     /// Where the header and the bottom controls are. They stay while the pointer rests there.
     control_areas: std::rc::Rc<[std::cell::Cell<gpui::Bounds<gpui::Pixels>>; 2]>,
+    /// The seek bar, and the texts above it.
+    seek_area: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    text_areas: std::rc::Rc<std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
     /// How much of the controls is seen.
     chrome: std::cell::Cell<Option<desktop::motion::Glide>>,
     idle: Option<Task<()>>,
@@ -469,6 +472,8 @@ impl Player {
             last_input: Instant::now(),
             last_press: Instant::now(),
             control_areas: Default::default(),
+            seek_area: Default::default(),
+            text_areas: Default::default(),
             chrome: Default::default(),
             idle: None,
             scrub_ms: None,

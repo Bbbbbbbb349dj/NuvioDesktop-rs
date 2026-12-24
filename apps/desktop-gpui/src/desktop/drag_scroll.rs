@@ -1,9 +1,9 @@
 //! Lists that follow a held pointer and roll on when it lets go (`nuvioDesktopDragScroll`), and the
 //! arrows that turn a row's pages.
 use super::fling::{Estimator, Fling};
-use super::motion;
 use super::scrollbar::Target;
 use super::stretch::Stretch;
+use super::{frame_clock, motion};
 use gpui::{
     AnyElement, App, Axis, Canvas, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, ScrollEvent, ScrollHandle, Window, canvas, div, point, prelude::*, px, rgb,
@@ -150,7 +150,7 @@ impl Mover {
         }
         self.0.borrow_mut().rolling = Some(Rolling {
             from,
-            since: Instant::now(),
+            since: frame_clock::now(),
             way: Roll::Turn(by),
         });
     }
@@ -159,7 +159,7 @@ impl Mover {
         let Some(rolling) = self.0.borrow().rolling else {
             return false;
         };
-        let elapsed = rolling.since.elapsed();
+        let elapsed = frame_clock::now().saturating_duration_since(rolling.since);
         let (far, length) = match rolling.way {
             Roll::Fling(fling) => (fling.at(elapsed), fling.length),
             Roll::Turn(by) => {
@@ -178,6 +178,21 @@ impl Mover {
             self.0.borrow_mut().rolling = None;
         }
         true
+    }
+
+    /// Rolls on in the next frame, before anything of it is drawn: what goes by where the list is, like the
+    /// banner behind a page, is then in the same place as the list.
+    fn roll_on(&self, moved: Moved, stretch: Option<Stretch>, view: gpui::EntityId, window: &Window) {
+        if self.0.borrow().rolling.is_none() {
+            return;
+        }
+        let mover = self.clone();
+        window.on_next_frame(move |_, cx| {
+            frame_clock::begin();
+            if mover.roll(&moved, stretch.as_ref()) {
+                cx.notify(view);
+            }
+        });
     }
 
     /// Listens over the area of its parent. It belongs under the scroll container, in a `relative`
@@ -227,9 +242,7 @@ impl Mover {
         let on_drag = Rc::new(on_drag);
         canvas(
             move |bounds, window, _| {
-                if roller.roll(&rolled, hit.as_ref()) {
-                    window.request_animation_frame();
-                }
+                roller.roll_on(rolled.clone(), hit.clone(), window.current_view(), window);
                 let place = if inside { rolled.view() } else { bounds };
                 window.insert_hitbox(place, HitboxBehavior::Normal)
             },
@@ -318,7 +331,7 @@ impl Mover {
                 });
                 let released = mover.clone();
                 let (scrolled, let_go) = (list.clone(), stretch.clone());
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if !phase.capture() || event.button != MouseButton::Left {
                         return;
                     }
@@ -331,9 +344,11 @@ impl Mover {
                     let sprung = let_go.as_ref().is_some_and(|stretch| stretch.release(velocity));
                     state.rolling = Fling::new(velocity).filter(|_| !sprung).map(|fling| Rolling {
                         from,
-                        since: Instant::now(),
+                        since: frame_clock::now(),
                         way: Roll::Fling(fling),
                     });
+                    drop(state);
+                    released.roll_on(scrolled.clone(), let_go.clone(), view, window);
                     // The card under the pointer was not clicked.
                     cx.stop_propagation();
                     cx.notify(view);

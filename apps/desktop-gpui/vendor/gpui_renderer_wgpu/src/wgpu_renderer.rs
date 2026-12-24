@@ -1645,6 +1645,8 @@ impl WgpuRendererCore {
         scene: &Scene,
         instance_offset: &mut u64,
     ) -> Result<InstanceBindings> {
+        // Nuvio: see `exact.rs`.
+        let placed = crate::exact::placed(&scene.polychrome_sprites);
         Ok(InstanceBindings {
             quads: self.write_instance_binding(
                 "quads_bind_group",
@@ -1675,7 +1677,7 @@ impl WgpuRendererCore {
             polychrome_sprites: self.write_instance_binding(
                 "polychrome_sprites_bind_group",
                 instance_offset,
-                &scene.polychrome_sprites,
+                placed.as_deref().unwrap_or(&scene.polychrome_sprites),
             )?,
         })
     }

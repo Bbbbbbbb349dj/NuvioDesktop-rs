@@ -422,19 +422,25 @@ fn prepare_background(background: Background) -> PreparedBackground {
     return result;
 }
 
-// Ordered (Bayer 4x4) dither threshold, remapped to [-1, +1].
-fn dither_offset(position: vec2<f32>) -> f32 {
-    let cell = vec2<u32>(position) & vec2<u32>(3u);
-    let z = cell.x ^ cell.y;
-    let threshold = ((z & 1u) << 3u)
-        | ((cell.y & 1u) << 2u)
-        | (z & 2u)
-        | ((cell.y & 2u) >> 1u);
-    return (f32(threshold) + 0.5) * (1.0 / 8.0) - 1.0;
+// Nuvio: what comes of a shade over a picture is rounded to one of 256 steps, and each step is a band as
+// soon as the shade is long. This adds up to one step before that, another amount for every pixel, so that
+// the steps go over into each other. It is added to what is drawn and not to its alpha: over a dark picture
+// a little more or less alpha changes nothing. `seed` tells shades that lie on each other apart, whose
+// patterns would add up.
+fn dithered(color: vec4<f32>, position: vec2<f32>, seed: u32) -> vec4<f32> {
+    let at = position + 5.588238 * f32(seed & 63u);
+    let noise = fract(52.9829189 * fract(dot(at, vec2<f32>(0.06711056, 0.00583715))));
+    let drawn = color.rgb * color.a * 255.0;
+    // Nothing is drawn darker than black or lighter than white.
+    let below = min(drawn.r, min(drawn.g, drawn.b));
+    let above = color.a * 255.0 - max(drawn.r, max(drawn.g, drawn.b));
+    let down = select(min(below, 0.5), 1.0 - above, above < 0.5);
+    let step = (noise - down) / (max(color.a, 1.0 / 255.0) * 255.0);
+    return vec4<f32>(color.rgb + step, color.a);
 }
 
 fn background_color(prepared: PreparedBackground, background: Background, bounds: Bounds,
-    position: vec2<f32>) -> vec4<f32> {
+    position: vec2<f32>, seed: u32) -> vec4<f32> {
     var color = prepared.color0;
     if (prepared.tag == 0u) {
         return color;
@@ -480,9 +486,8 @@ fn background_color(prepared: PreparedBackground, background: Background, bounds
                 color = srgba_to_linear(color);
             }
 
-            // Dither to reduce banding in gradients (especially dark/alpha).
-            let dither = dither_offset(position);
-            color = vec4<f32>(color.rgb + dither * 1.0 / 255.0, color.a + dither * 1.5 / 255.0);
+            // Nuvio: GPUI's own dither went by the alpha.
+            color = dithered(color, position, seed);
         }
         case 2u: {
             // pattern slash
@@ -603,7 +608,7 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     let quad = load_quad(input.quad_id);
     let prepared = PreparedBackground(input.background_color0, input.background_color1,
         input.background_tag);
-    let background = background_color(prepared, quad.background, quad.bounds, input.position.xy);
+    let background = background_color(prepared, quad.background, quad.bounds, input.position.xy, input.quad_id);
     let unrounded = !has_rounded_corners(quad.corner_radii);
 
     let size = quad.bounds.size;
@@ -1300,7 +1305,7 @@ fn fs_path_tile(input: PathTileVarying) -> @location(0) vec4<f32> {
 
     let prepared = PreparedBackground(input.background_color0, input.background_color1,
         input.background_tag);
-    let color = background_color(prepared, paint.color, paint.bounds, input.position.xy);
+    let color = background_color(prepared, paint.color, paint.bounds, input.position.xy, 0u);
     return blend_color(color, coverage);
 }
 
@@ -1439,7 +1444,8 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     let clipped = clip_to_mask(unit_vertex, sprite.bounds, sprite.content_mask);
     out.position = to_device_position_impl(clipped.position);
     out.tile_position = to_tile_position(clipped.unit_vertex, sprite.tile);
-    let simple = !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
+    // Nuvio: `pad` is 1 for a picture of `exact.rs`.
+    let simple = sprite.pad == 0u && !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
     out.sprite_id = instance_id | select(0u, SIMPLE_PRIMITIVE_FLAG, simple);
     out.opacity = sprite.opacity;
     return out;
@@ -1453,6 +1459,18 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
     }
 
     let sprite = load_poly_sprite(input.sprite_id);
+    // Nuvio: it has no corners, and between these two heights it fades out.
+    if (sprite.pad == 1u) {
+        let start = sprite.corner_radii.top_left;
+        let end = sprite.corner_radii.top_right;
+        color.a *= input.opacity;
+        if (end > start && input.position.y > start) {
+            let t = saturate((input.position.y - start) / (end - start));
+            color.a *= 1.0 - t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+            color = dithered(color, input.position.xy, input.sprite_id);
+        }
+        return blend_color(color, 1.0);
+    }
     if (sprite.grayscale != 0u) {
         color = vec4<f32>(vec3<f32>(dot(color.rgb, GRAYSCALE_FACTORS)), color.a);
     }

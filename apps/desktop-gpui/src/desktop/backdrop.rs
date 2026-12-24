@@ -5,7 +5,9 @@ use gpui::{Canvas, Div, canvas, div, linear_color_stop, linear_gradient, point, 
 
 /// Where the Cinematic background starts to take the picture over, out of its height.
 const FEATHER: f32 = 0.58;
+/// So many stripes make the fade of a picture where it cannot fade by itself, and that of the shade over it.
 const FEATHERS: u8 = 32;
+const SHADES: u8 = 96;
 
 /// `ultrawideViewportProgress`: 0 at 16:9, 1 at 32:9.
 pub(super) fn ultrawide(width: f32, height: f32) -> f32 {
@@ -27,9 +29,12 @@ pub(super) struct Stripe {
     pub(super) alpha: f32,
 }
 
-/// `featherArtworkMask`: in the Cinematic mode the picture fades into the page's backdrop towards its
-/// bottom. An element has one opacity, so the fade is made of stripes.
+/// `featherArtwork`: in the Cinematic mode the picture fades into the page's backdrop towards its bottom,
+/// with the shade over it. The shade already goes from side to side, so it fades in stripes.
 pub(super) fn stripes(height: f32, feathered: bool, scale: f32) -> Vec<Stripe> {
+    stripes_of(SHADES, height, feathered, scale)
+}
+fn stripes_of(count: u8, height: f32, feathered: bool, scale: f32) -> Vec<Stripe> {
     if !feathered {
         return vec![Stripe {
             top: 0.,
@@ -38,7 +43,7 @@ pub(super) fn stripes(height: f32, feathered: bool, scale: f32) -> Vec<Stripe> {
         }];
     }
     let edge = |n: u8| {
-        let part = FEATHER + (1. - FEATHER) * f32::from(n) / f32::from(FEATHERS);
+        let part = FEATHER + (1. - FEATHER) * f32::from(n) / f32::from(count);
         (height * part * scale).round() / scale
     };
     let upper = Stripe {
@@ -47,8 +52,8 @@ pub(super) fn stripes(height: f32, feathered: bool, scale: f32) -> Vec<Stripe> {
         alpha: 1.,
     };
     std::iter::once(upper)
-        .chain((0..FEATHERS).map(|n| {
-            let t = (f32::from(n) + 0.5) / f32::from(FEATHERS);
+        .chain((0..count).map(|n| {
+            let t = (f32::from(n) + 0.5) / f32::from(count);
             Stripe {
                 top: edge(n),
                 height: edge(n + 1) - edge(n),
@@ -58,9 +63,42 @@ pub(super) fn stripes(height: f32, feathered: bool, scale: f32) -> Vec<Stripe> {
         .collect()
 }
 
-/// A picture in its stripes; `draw` gets how far a stripe is from the top.
-pub(super) fn striped(stripes: &[Stripe], alpha: f32, draw: impl Fn(f32) -> Canvas<()>) -> Vec<Div> {
-    stripes
+/// The part of a picture that a canvas shows.
+#[derive(Clone, Copy)]
+pub(super) struct Piece {
+    /// How far the canvas is below the top of the picture's area, and how high all of that is.
+    pub(super) above: f32,
+    pub(super) height: f32,
+    /// Between these heights of the area the picture fades out.
+    pub(super) fade: Option<(f32, f32)>,
+}
+impl Piece {
+    pub(super) fn whole(height: f32) -> Self {
+        Self {
+            above: 0.,
+            height,
+            fade: None,
+        }
+    }
+}
+
+/// `alpha` of a picture over an area of this height, which fades out in the Cinematic mode.
+pub(super) fn picture(
+    height: f32,
+    feathered: bool,
+    scale: f32,
+    alpha: f32,
+    draw: impl Fn(Piece) -> Canvas<()>,
+) -> Vec<Div> {
+    if super::exact::FADES || !feathered {
+        let piece = Piece {
+            fade: feathered.then_some((height * FEATHER, height)),
+            ..Piece::whole(height)
+        };
+        let area = div().absolute().left_0().right_0().top_0().h(px(height));
+        return vec![area.opacity(alpha).child(draw(piece).size_full())];
+    }
+    stripes_of(FEATHERS, height, feathered, scale)
         .iter()
         .map(|stripe| {
             div()
@@ -70,7 +108,13 @@ pub(super) fn striped(stripes: &[Stripe], alpha: f32, draw: impl Fn(f32) -> Canv
                 .top(px(stripe.top))
                 .h(px(stripe.height))
                 .opacity(alpha * stripe.alpha)
-                .child(draw(stripe.top).size_full())
+                .child(
+                    draw(Piece {
+                        above: stripe.top,
+                        ..Piece::whole(height)
+                    })
+                    .size_full(),
+                )
         })
         .collect()
 }
@@ -107,6 +151,9 @@ pub(super) fn side_shade(
                 let top = bounds.top() + px(stripe.top);
                 for pair in stops.windows(2) {
                     let ((start, from), (end, to)) = (pair[0], pair[1]);
+                    if from.max(to) * strength * stripe.alpha < 0.002 {
+                        continue;
+                    }
                     let place = gpui::Bounds::from_corners(
                         point(edge(width * start), top),
                         point(edge(width * end), top + px(stripe.height)),
@@ -145,7 +192,7 @@ mod tests {
     #[test]
     fn the_feathered_picture_has_no_gaps() {
         let stripes = stripes(1_175., true, 1.5);
-        assert_eq!(stripes.len(), usize::from(FEATHERS) + 1);
+        assert_eq!(stripes.len(), usize::from(SHADES) + 1);
         for pair in stripes.windows(2) {
             assert!((pair[0].top + pair[0].height - pair[1].top).abs() < 1e-2);
             assert!(pair[0].alpha >= pair[1].alpha);

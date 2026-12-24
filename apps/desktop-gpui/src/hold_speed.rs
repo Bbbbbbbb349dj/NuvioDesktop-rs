@@ -50,6 +50,7 @@ impl Player {
         self.cancel_hold_speed();
         self.hold_speed.swallow_click = false;
         if !self.can_hold_speed(window)
+            || self.on_controls_ground(e.position)
             || e.click_count != 1
             || e.modifiers.alt
             || e.modifiers.control
