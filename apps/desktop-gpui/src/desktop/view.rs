@@ -261,6 +261,19 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     }
     super::exact::begin();
     a.spatial.begin(a, window, cx);
+    // Forward has no browsing action. Give Back to the focused sheet first, then
+    // the page, exactly as for Escape. Recheck the route after mouse dispatch.
+    let player = cx.weak_entity();
+    let navigation = crate::navigation_buttons(move |direction, window, cx| {
+        if *direction == gpui::NavigationDirection::Back {
+            let player = player.clone();
+            window.defer(cx, move |window, cx| {
+                if player.upgrade().is_some_and(|entity| entity.read(cx).shows_app()) {
+                    window.dispatch_keystroke(gpui::Keystroke::parse("escape").expect("fixed key"), cx);
+                }
+            });
+        }
+    });
     let mut root = div()
         .id("nuvio-desktop")
         .size_full()
@@ -272,6 +285,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .tab_group()
         .tab_stop(false)
         .track_focus(&v.focus)
+        .child(navigation)
         .on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, window, cx| {
             if v.switcher_key(event, cx) {
                 cx.stop_propagation();

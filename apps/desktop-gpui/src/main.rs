@@ -306,6 +306,37 @@ enum Panel {
     Party,
 }
 
+// Mount before the controls. Window capture also covers occluding menus and prevents
+// their outside-click handlers from dismissing a second layer or stealing focus.
+fn navigation_buttons(
+    on_press: impl Fn(&gpui::NavigationDirection, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, cx| {
+                if phase.capture()
+                    && let gpui::MouseButton::Navigate(direction) = event.button
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    if !window.has_active_prompt() {
+                        on_press(&direction, window, cx);
+                    }
+                }
+            });
+            window.on_mouse_event(|event: &gpui::MouseUpEvent, phase, window, cx| {
+                if phase.capture() && matches!(event.button, gpui::MouseButton::Navigate(_)) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 struct Player {
     pending_link: Option<nuvio_core::deep_link::AppDeepLink>,
     desktop: Option<desktop::Desktop>,
