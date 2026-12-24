@@ -12,7 +12,7 @@ Notes from the first testers are in here too.
 | Where | What |
 |---|---|
 | Every page | Compose trims a line of text to its letters. This app did not, so rows, headers and cards were 4 to 20 px too high. `desktop/lines.rs` |
-| Page changes | A page took the place of the other at once. Now one fades into the next, for 700 ms, and 160 ms for the results. `desktop/page_fade.rs`, and `last_frame.rs` in both renderers. Not on macOS |
+| Page changes | A page took the place of the other at once. So it does in the original on a computer; only the results fade, for 160 ms (see [the review of 24 December](2026-12-24-cumulative-review.md)). `desktop/page_fade.rs`, and `last_frame.rs` in both renderers. Not on macOS |
 | From Home to a title | There was a wait for a title that had been read before. Details are kept for 30 min, and the page before stays for up to 150 ms |
 | Logos of titles | The name showed until the logo came, and logos waited behind posters |
 | Series | Season chips, posters, the episode cards of both layouts and the bar under them |

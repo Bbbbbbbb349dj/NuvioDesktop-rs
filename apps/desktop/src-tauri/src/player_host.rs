@@ -575,6 +575,7 @@ impl PlayerHost {
                 source.clone()
             },
             deferred_source: torrent.is_some(),
+            audio_url: None,
             header_lines,
             lavf_options,
             play_when_ready: true,

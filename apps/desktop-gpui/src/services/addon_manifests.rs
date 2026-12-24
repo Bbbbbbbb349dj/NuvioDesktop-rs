@@ -6,7 +6,7 @@ use nuvio_storage::Database;
 use std::{
     collections::HashSet,
     future::Future,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 /// Why an addon that did not follow the user keeps its old manifest.
@@ -14,6 +14,9 @@ const ASKS: &str = "This addon now asks to follow what you watch. Remove it and 
 
 /// The addons whose manifest could not be read the last time.
 pub(super) type Failed = Arc<Mutex<HashSet<String>>>;
+fn known(failed: &Failed) -> MutexGuard<'_, HashSet<String>> {
+    failed.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// What the addons that are on can be asked for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,6 +58,11 @@ impl Data {
     /// The Refresh button of an addon.
     pub(crate) async fn refresh_addon(&self, address: &str) -> Result<()> {
         let done = read(&self.db, &self.client, self.addon_profile, address, true).await;
+        let mut failed = known(&self.unread);
+        match done {
+            Ok(_) => failed.remove(address),
+            Err(_) => failed.insert(address.to_owned()),
+        };
         done.map(|_| ())
     }
 
@@ -67,9 +75,6 @@ impl Data {
         let (db, client, owner) = (self.db.clone(), self.client.clone(), self.addon_profile);
         let screens = Arc::downgrade(&self.tracking);
         let failed = self.unread.clone();
-        fn known(failed: &Failed) -> std::sync::MutexGuard<'_, HashSet<String>> {
-            failed.lock().unwrap_or_else(PoisonError::into_inner)
-        }
         known(&failed).retain(|address| !addresses.contains(address));
         async move {
             let ask = |address: &String| {
@@ -104,7 +109,7 @@ impl Data {
     pub(crate) fn installed_addons(&self) -> Result<Installed> {
         let mut addons = self.addon_list()?;
         addons.retain(|addon| addon.enabled);
-        let failed = self.unread.lock().unwrap_or_else(PoisonError::into_inner);
+        let failed = known(&self.unread);
         Ok(if addons.is_empty() {
             Installed::Nothing
         } else if addons.iter().any(|addon| addon.manifest.is_some()) {
