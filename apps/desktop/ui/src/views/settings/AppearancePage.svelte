@@ -76,11 +76,7 @@
     return t(icon.labelKey);
   }
   function appIconSrc(key: string): string {
-    return appIconPreviewUrls[key] ?? (key === "copper"
-      ? "/images/app_icons/app_icon_copper.png"
-      : key === "arctic_blue"
-        ? "/images/app_icons/app_icon_arctic_blue_transparent.png"
-        : "/images/default-app-mark.png");
+    return appIconPreviewUrls[key] ?? `/images/app_icons/app_icon_${key}_transparent.png`;
   }
   let appIcon = $state<AppIconState | null>(null);
   let appIconPreviewUrls = $state<Record<string, string>>({});

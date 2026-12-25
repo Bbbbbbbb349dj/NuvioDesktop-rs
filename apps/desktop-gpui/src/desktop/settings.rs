@@ -1473,6 +1473,14 @@ fn root_group_rows(category: Category, cloud: bool, wide: bool, a: &Desktop, cx:
     }
 }
 
+fn settings_wordmark(a: &Desktop, cx: &Context<Player>) -> Div {
+    row()
+        .justify_center()
+        .py(px(20.))
+        .flex_none()
+        .child(crate::assets::wordmark(cx, a.brand_theme(), 30.))
+}
+
 pub(super) fn root(a: &Desktop, available_width: f32, cx: &Context<Player>) -> Div {
     let wide = available_width >= 960.;
     let cloud = matches!(a.host, Some(Host::Cloud(_)));
@@ -1578,7 +1586,12 @@ pub(super) fn root(a: &Desktop, available_width: f32, cx: &Context<Player>) -> D
             body = body.child(root_group_rows(category, cloud, wide, a, cx));
         }
     }
-    col().w_full().gap(px(18.)).child(head).child(body)
+    col()
+        .w_full()
+        .gap(px(18.))
+        .child(head)
+        .child(body)
+        .when(query.trim().is_empty(), |p| p.child(settings_wordmark(a, cx)))
 }
 
 pub(super) fn theme_picker(a: &Desktop, cx: &Context<Player>) -> Div {
@@ -2040,7 +2053,8 @@ pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context
                 "Licenses & attributions",
                 "Application, service and playback notices",
                 cx,
-            )),
+            ))
+            .child(settings_wordmark(a, cx)),
         "Supporters & contributors" => membership::view(p, a, cx),
         "Licenses & attributions" => attributions::screen(p, a, cx),
 

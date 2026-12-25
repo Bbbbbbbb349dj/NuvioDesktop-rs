@@ -51,6 +51,5 @@ export function wordmarkIconKey(): string {
 }
 
 export function wordmarkSrc(): string {
-  // Until the reference wordmarks are cleared, use the same local default for every theme.
-  return "/images/default-app-mark.png";
+  return `/images/wordmark/${wordmarkIconKey()}.png`;
 }

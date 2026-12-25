@@ -57,7 +57,7 @@
 
 <div class="splash-animation" bind:this={container}>
   {#if fallback}
-    <img src="/images/default-app-mark.png" width="220" height="220" alt="" />
+    <img src="/splash/launch_symbol.png" width="220" height="220" alt="" />
   {/if}
 </div>
 

@@ -113,7 +113,7 @@ const ICONS: &[AppIconDef] = &[
         icns: Some(include_bytes!(
             "../resources/app-icons/app-icon-original-transparent.icns"
         )),
-        png: include_bytes!("../icons/128x128.png"),
+        png: include_bytes!("../../ui/public/images/app_icons/app_icon_original_transparent.png"),
     },
     AppIconDef {
         key: "gold",
@@ -122,7 +122,7 @@ const ICONS: &[AppIconDef] = &[
             "../resources/app-icons/app-icon-gold-transparent.ico"
         )),
         icns: None,
-        png: include_bytes!("../icons/128x128.png"),
+        png: include_bytes!("../../ui/public/images/app_icons/app_icon_gold_transparent.png"),
     },
     AppIconDef {
         key: "arctic_blue",
@@ -144,7 +144,7 @@ const ICONS: &[AppIconDef] = &[
         icns: Some(include_bytes!(
             "../resources/app-icons/app-icon-emerald-transparent.icns"
         )),
-        png: include_bytes!("../icons/128x128.png"),
+        png: include_bytes!("../../ui/public/images/app_icons/app_icon_emerald_transparent.png"),
     },
     AppIconDef {
         key: "rose_gold",
@@ -155,7 +155,7 @@ const ICONS: &[AppIconDef] = &[
         icns: Some(include_bytes!(
             "../resources/app-icons/app-icon-rose_gold-transparent.icns"
         )),
-        png: include_bytes!("../icons/128x128.png"),
+        png: include_bytes!("../../ui/public/images/app_icons/app_icon_rose_gold_transparent.png"),
     },
     AppIconDef {
         key: "copper",
@@ -166,7 +166,7 @@ const ICONS: &[AppIconDef] = &[
         icns: Some(include_bytes!(
             "../resources/app-icons/app-icon-copper-transparent.icns"
         )),
-        png: include_bytes!("../../ui/public/images/app_icons/app_icon_copper.png"),
+        png: include_bytes!("../../ui/public/images/app_icons/app_icon_copper_transparent.png"),
     },
     AppIconDef {
         key: "graphite",
@@ -177,7 +177,7 @@ const ICONS: &[AppIconDef] = &[
         icns: Some(include_bytes!(
             "../resources/app-icons/app-icon-graphite-transparent.icns"
         )),
-        png: include_bytes!("../icons/128x128.png"),
+        png: include_bytes!("../../ui/public/images/app_icons/app_icon_graphite_transparent.png"),
     },
 ];
 

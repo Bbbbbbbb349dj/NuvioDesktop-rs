@@ -235,7 +235,11 @@ pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Co
         .size_full()
         .relative()
         .when(!tablet, |p| p.justify_start().pt(px(60.)))
-        .child(crate::assets::brand_lockup(148., if tablet { 42. } else { 34. }))
+        .child(crate::assets::wordmark(
+            cx,
+            a.brand_theme(),
+            if tablet { 42. } else { 34. },
+        ))
         .child(div().h(px(if tablet { 22. } else { 18. })).flex_none())
         .child(
             text("Who’s watching?".into(), 32.4, 38., FontWeight::BOLD, TEXT)

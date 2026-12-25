@@ -36,7 +36,7 @@ struct StartupClock {
 pub(super) fn screen(a: &Desktop, cx: &Context<Player>) -> Div {
     let waiting = a.loading && a.notice.is_none();
     let ink = rgb(shell::colors(a).secondary.to_rgb_u32());
-    let mark = crate::assets::brand_lockup(155., 49.)
+    let mark = crate::assets::wordmark(cx, a.brand_theme(), 49.)
         .relative()
         .left(px(1.))
         .top(px(1.));

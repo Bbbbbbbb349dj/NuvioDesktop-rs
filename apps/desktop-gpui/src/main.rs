@@ -65,6 +65,7 @@ fn main() -> std::process::ExitCode {
         }
     });
     app.run(move |cx: &mut App| {
+        assets::load_branding(cx);
         let placement = if matches!(launch, launch::Launch::App(_)) {
             services::app_data_root()
                 .ok()

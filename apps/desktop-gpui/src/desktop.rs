@@ -358,6 +358,10 @@ impl Drop for Desktop {
     }
 }
 impl Desktop {
+    pub(crate) fn brand_theme(&self) -> nuvio_core::AppTheme {
+        self.data.as_ref().map(|d| d.theme.selected).unwrap_or_default()
+    }
+
     fn new() -> Self {
         Self {
             media_servers: Default::default(),

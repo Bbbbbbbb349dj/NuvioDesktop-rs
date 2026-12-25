@@ -632,7 +632,7 @@ pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>)
             .text_center(),
         );
 
-    let mark = crate::assets::brand_lockup;
+    let mark = |height| crate::assets::wordmark(cx, a.brand_theme(), height);
     let palette = background(width, height, large);
     let frame = div()
         .relative()
@@ -661,7 +661,7 @@ pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>)
                                 cx.notify()
                             }),
                         )
-                        .child(mark(190. * scale, 60. * scale))
+                        .child(mark(60. * scale))
                         .child(gap(32. * scale))
                         .child(
                             line(
@@ -715,7 +715,7 @@ pub(super) fn render(a: &Desktop, width: f32, height: f32, cx: &Context<Player>)
                         .items_center()
                         .pt(px(48.))
                         .pb(px(24.))
-                        .child(mark(135., 38.))
+                        .child(mark(38.))
                         .child(gap(12.))
                         .child(line(
                             crate::locale::tr(cx, "compose_auth_tagline", "Watch your library, anywhere"),
