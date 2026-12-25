@@ -165,7 +165,6 @@ impl ExpiringLink {
     fn session(&self, api: &'static mpv_ffi::MpvApi, initial_position_ms: i64) -> MpvSession {
         let cfg = PlayerInitConfig {
             source_url: self.url.clone(),
-            controls_page_url: "http://127.0.0.1:1/controls.html".into(),
             play_when_ready: true,
             initial_position_ms,
             ..PlayerInitConfig::default()
