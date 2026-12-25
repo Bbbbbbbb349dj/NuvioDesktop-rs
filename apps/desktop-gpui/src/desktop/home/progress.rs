@@ -15,6 +15,10 @@ pub(in crate::desktop) struct Progress {
 impl Player {
     /// Reads the rows of Continue Watching again.
     pub(in crate::desktop) fn refresh_continue_watching(&mut self, cx: &mut Context<Self>) {
+        self.read_continue_watching(false, cx);
+    }
+
+    pub(super) fn read_continue_watching(&mut self, force: bool, cx: &mut Context<Self>) {
         let a = self.app();
         let Some(data) = a.data.clone() else { return };
         let writes = a.finishing.clone();
@@ -22,7 +26,7 @@ impl Player {
         a.home.progress.reading = token;
         let read = rt().spawn(async move {
             futures::future::join_all(writes).await;
-            data.continue_watching(false)
+            data.continue_watching(force)
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(rows)) = read.await else { return };

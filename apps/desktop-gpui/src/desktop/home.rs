@@ -159,7 +159,11 @@ impl Shuffle {
         }
     }
 }
-fn slides(rails: &[Arc<Rail>], settings: &HomeCatalogSettings) -> Vec<MetaPreview> {
+fn slides(
+    rails: &[Arc<Rail>],
+    settings: &HomeCatalogSettings,
+    current: Option<&MetaPreview>,
+) -> Vec<MetaPreview> {
     if !settings.hero_enabled {
         return vec![];
     }
@@ -182,6 +186,17 @@ fn slides(rails: &[Arc<Rail>], settings: &HomeCatalogSettings) -> Vec<MetaPrevie
     for i in (1..items.len()).rev() {
         let swap = rnd.below((i + 1) as u32);
         items.swap(i, swap)
+    }
+    // Adding the other catalog changes the shuffle. Keep the current title
+    // in the eight as long as it is still eligible, using its fresh metadata.
+    if items.len() > 8
+        && let Some(current) = current
+        && let Some(at) = items
+            .iter()
+            .position(|m| m.kind == current.kind && m.id == current.id)
+        && at >= 8
+    {
+        items.swap(at, 7);
     }
     items.into_iter().take(8).cloned().collect()
 }
@@ -436,6 +451,7 @@ impl Player {
             let place = new.iter().position(|key| Some(key) == shown.as_ref());
             home.pager.place(place.unwrap_or(0));
         }
+        home.remember_hero();
         self.load_hero_details(cx);
     }
 }
@@ -1021,8 +1037,10 @@ mod native_fixture {
         }
         assert!(action(&mut app, win, |v, _| {
             let a = v.app();
-            // The rows and the featured titles give every one of their first catalogs time to answer.
-            a.home.feed.loading && a.home.hero_rails.is_empty() && a.rails.is_empty()
+            // The banner can already show the second catalog while shelf order waits for the first.
+            a.home.feed.loading
+                && a.home.featured().is_some_and(|item| item.id == "tt-Fast")
+                && a.rails.is_empty()
         }));
         app.advance_clock(Duration::from_secs(8));
         app.run_until_parked();

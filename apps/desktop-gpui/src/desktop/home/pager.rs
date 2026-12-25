@@ -227,6 +227,7 @@ impl Player {
         } else {
             home.pager.turn(page, length, Instant::now());
         }
+        home.remember_hero();
         cx.notify();
     }
 
@@ -329,6 +330,7 @@ pub(super) fn swipes(a: &Desktop, width: f32, cx: &Context<Player>) -> Canvas<Hi
                 let turned = released.update(cx, |v, cx| {
                     let turned = v.app().home.pager.release(event.position, Instant::now());
                     if turned {
+                        v.app().home.remember_hero();
                         cx.notify();
                     }
                     turned

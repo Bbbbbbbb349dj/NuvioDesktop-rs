@@ -9,6 +9,8 @@ use nuvio_core::{
 };
 use std::{collections::HashSet, hash::Hasher, sync::Arc};
 use tokio::sync::mpsc::Sender;
+mod hero_cache;
+pub(crate) use hero_cache::HeroCache;
 const COLLECTION_SOURCE_LIMIT: usize = 6;
 const COLLECTION_ITEMS_PER_SOURCE: usize = 8;
 const REQUESTS_AT_ONCE: usize = 4;
@@ -31,6 +33,7 @@ pub(crate) struct HomeSpec {
     pub installed: super::addon_manifests::Installed,
     pub settings: HomeCatalogSettings,
     pub collections: Vec<Collection>,
+    pub collection_sources: Vec<CollectionSource>,
     pub catalog_order: Vec<String>,
     pub collection_error: bool,
     pub trailers: bool,
@@ -181,7 +184,14 @@ impl Data {
                 collection.title = title.into();
             }
         }
+        let mut filled: Vec<_> = collections.iter().filter(|c| !c.folders.is_empty()).collect();
+        filled.sort_by_cached_key(|c| {
+            let key = format!("collection_{}", c.id);
+            catalog_order.iter().position(|k| *k == key).unwrap_or(usize::MAX)
+        });
+        let collection_sources = hero_sources(filled.into_iter());
         Ok(HomeSpec {
+            collection_sources,
             has_catalog_sources,
             installed: self.installed_addons()?,
             settings,
@@ -200,7 +210,11 @@ impl Data {
 
     /// Loads the first page of every catalog, four at a time, then the rest of the rows shown.
     pub(crate) async fn home_feed(self, requests: Vec<Request>, tx: Sender<HomeEvent>) {
-        let first = requests.iter().filter(|r| r.loaded.is_none()).map(|r| {
+        // Start both featured sources in the first batch, even when their shelves
+        // are far down the page. A shared shelf still has just one request.
+        let mut pending: Vec<_> = requests.iter().filter(|r| r.loaded.is_none()).collect();
+        pending.sort_by_key(|r| !r.definition.hero);
+        let first = pending.into_iter().map(|r| {
             let (d, catalog, id) = (
                 self.clone(),
                 r.definition.catalog.clone(),
@@ -394,6 +408,49 @@ pub(crate) mod fixture {
             loaded: None,
         };
         plan.definitions.into_iter().map(request).collect()
+    }
+
+    #[tokio::test]
+    async fn featured_shelf_starts_even_behind_four_blocked_rows() {
+        let data = Data::new(Arc::new(nuvio_storage::Database::open_in_memory().unwrap()), 1, 1).unwrap();
+        let mut releases = Vec::new();
+        let mut servers = Vec::new();
+        for n in 0..REQUESTS_AT_ONCE {
+            let (release, gate) = mpsc::channel();
+            releases.push(release);
+            servers.push(source(&data, &format!("fixture.slow{n}"), "Slow", Some(gate)));
+        }
+        servers.push(source(&data, "fixture.fast", "Fast", None));
+        let mut plan = data.native_home_spec().unwrap();
+        for row in &mut plan.definitions {
+            row.hero = row.catalog.manifest.id == "fixture.fast";
+        }
+        plan.definitions.sort_by_key(|row| row.hero);
+        assert_eq!(plan.definitions.len(), REQUESTS_AT_ONCE + 1);
+        let hero = plan.definitions.last().unwrap().id.clone();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let work = tokio::spawn(data.home_feed(requests(plan), tx));
+        let first = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap();
+        assert!(matches!(first, Some(HomeEvent::Loaded(id, _)) if id == hero));
+        drop(releases);
+        let mut other = 0;
+        while let Some(event) = rx.recv().await {
+            match event {
+                HomeEvent::Loaded(id, _) => {
+                    assert_ne!(id, hero);
+                    other += 1;
+                }
+                HomeEvent::Failed(_) => panic!("unexpected catalog request"),
+                HomeEvent::Settled => break,
+            }
+        }
+        assert_eq!(other, REQUESTS_AT_ONCE);
+        work.await.unwrap();
+        for server in servers {
+            server.join().unwrap();
+        }
     }
 
     #[tokio::test]

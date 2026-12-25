@@ -1,13 +1,12 @@
 //! Home's rows: where they come from, loading them, and what stays when the layout changes.
 use super::*;
-use services::home::{Definition, HomeEvent, HomeSpec, Loaded, Request};
+use services::home::{Definition, HeroCache, HomeEvent, HomeSpec, Loaded, Request};
 use std::collections::HashMap;
 
 /// `HOME_CATALOG_INITIAL_FETCH_BATCH_SIZE`.
 const FIRST: usize = 4;
-/// How long the featured titles and the first rows wait for all of their catalogs. After that they come
-/// from the ones that have answered, so that one slow source does not hold the page's first screen.
-const HERO_WAIT: Duration = Duration::from_secs(8);
+/// Only the ordered shelves wait for gaps in their first batch.
+const SHELF_WAIT: Duration = Duration::from_secs(8);
 
 pub(super) struct Row {
     loaded: Loaded,
@@ -49,11 +48,14 @@ pub(in crate::desktop) struct Feed {
     reading: u64,
     load: u64,
     worker: Option<tokio::task::AbortHandle>,
-    hero_waited: bool,
+    cache: Option<HeroCache>,
+    saving: Option<tokio::task::JoinHandle<()>>,
+    saved: Option<MetaPreview>,
+    collection_sources: Vec<nuvio_core::collections::CollectionSource>,
     /// The first rows were shown, so from now on each one comes as soon as it is there.
     opened: bool,
     /// The featured titles taken from collections, with what they were chosen for.
-    from_collections: Option<(String, Vec<MetaPreview>)>,
+    from_collections: Option<(String, Option<Vec<MetaPreview>>)>,
 }
 impl Drop for Feed {
     fn drop(&mut self) {
@@ -96,12 +98,10 @@ impl Feed {
         shelves.map(|(_, rail)| rail.clone()).collect()
     }
     fn hero_settled(&self) -> bool {
-        self.hero_waited
-            || self
-                .definitions
-                .iter()
-                .filter(|d| d.hero)
-                .all(|d| self.loaded.contains_key(&d.id) || self.failed.contains(&d.id))
+        self.definitions
+            .iter()
+            .filter(|d| d.hero)
+            .all(|d| self.loaded.contains_key(&d.id) || self.failed.contains(&d.id))
     }
 }
 
@@ -109,6 +109,7 @@ impl Player {
     /// Brings Home up to date with the profile. The rows already loaded stay, and only catalogs
     /// that were not there before are asked for, unless `force` asks for all of them again.
     pub(in crate::desktop) fn refresh_home(&mut self, force: bool, cx: &mut Context<Self>) {
+        self.read_continue_watching(force, cx);
         let a = self.app();
         let Some(data) = a.data.clone() else { return };
         let writes = a.finishing.clone();
@@ -121,8 +122,10 @@ impl Player {
         }
         let read = rt().spawn(async move {
             futures::future::join_all(writes).await;
-            let rows = data.continue_watching(force);
-            (data.native_home_spec(), rows, data)
+            let spec = data.native_home_spec().ok()?;
+            let cache = HeroCache::for_home(&data, &spec);
+            let saved = cache.as_ref().and_then(HeroCache::read);
+            Some((spec, cache, saved, data))
         });
         cx.spawn(async move |this, cx| {
             let read = read.await;
@@ -131,16 +134,17 @@ impl Player {
                     return;
                 };
                 match read {
-                    Ok((spec, rows, data)) => {
-                        match spec {
-                            Ok(spec) => v.apply_home_spec(spec, data, force, cx),
-                            Err(_) => a.home.fail_setup(),
+                    Ok(Some((spec, cache, saved, data))) => {
+                        let home = &mut a.home;
+                        if home.feed.cache != cache {
+                            home.feed.cache = cache;
+                            home.feed.saved = saved.clone();
+                            home.slides = saved.into_iter().collect();
+                            home.pager.place(0);
                         }
-                        if let Ok(rows) = rows {
-                            v.show_continue_rows(rows, cx);
-                        }
+                        v.apply_home_spec(spec, data, force, cx);
                     }
-                    Err(_) => a.home.fail_setup(),
+                    _ => a.home.fail_setup(),
                 }
                 v.maybe_resume_launch(cx);
                 cx.notify();
@@ -166,6 +170,7 @@ impl Player {
         home.catalog_order = std::mem::take(&mut spec.catalog_order);
         let feed = &mut home.feed;
         feed.addons = spec.addons;
+        feed.collection_sources = spec.collection_sources;
         let same = feed.definitions.len() == spec.definitions.len()
             && spec
                 .definitions
@@ -188,7 +193,6 @@ impl Player {
             worker.abort();
         }
         feed.failed.clear();
-        feed.hero_waited = false;
         let requests: Vec<_> = feed
             .definitions
             .iter()
@@ -232,16 +236,14 @@ impl Player {
         .detach();
         if self.app().home.feed.loading {
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(HERO_WAIT).await;
+                cx.background_executor().timer(SHELF_WAIT).await;
                 let _ = this.update(cx, |v, cx| {
                     let feed = v.desktop.as_mut().map(|a| &mut a.home.feed);
                     if let Some(feed) = feed.filter(|feed| feed.load == token)
-                        && (!feed.hero_settled() || feed.awaited().is_some())
+                        && feed.awaited().is_some()
                     {
-                        feed.hero_waited = true;
                         feed.opened = true;
                         v.publish_home_rows();
-                        v.publish_home_hero(cx);
                         cx.notify();
                     }
                 });
@@ -264,10 +266,11 @@ impl Player {
                 let loading = home.feed.loading;
                 let grows = home.feed.loaded.get(&id).filter(|_| !loading);
                 let first = grows.map_or(loaded.rail.items.len(), |row| row.first);
+                let hero = home.feed.definitions.iter().any(|d| d.hero && d.id == id);
                 home.feed.loaded.insert(id, Row { loaded, shown, first });
                 self.publish_home_rows();
                 // A row that grows later must not change the featured titles.
-                if loading {
+                if loading && hero {
                     self.publish_home_hero(cx);
                 }
             }
@@ -300,19 +303,15 @@ impl Player {
             self.set_home_slides(Vec::new(), cx);
             return;
         }
-        if !home.feed.hero_settled() {
+        let Some(items) = home.catalog_slides() else {
+            self.load_hero_details(cx);
             return;
-        }
-        let (feed, settings) = (&home.feed, &home.settings);
-        let rows = feed.definitions.iter().filter(|d| d.hero);
-        let rails = rows.filter_map(|d| Some(feed.loaded.get(&d.id)?.first(settings)));
-        home.hero_rails = rails.filter(|rail| !rail.items.is_empty()).collect();
-        let items = slides(&home.hero_rails, &home.settings);
-        if !items.is_empty() || home.feed.loading {
+        };
+        if items.is_empty() {
+            self.hero_from_collections(cx);
+        } else {
             self.set_home_slides(items, cx);
-            return;
         }
-        self.hero_from_collections(cx);
     }
 
     /// A Home whose catalogs offer no featured title takes them from the shown collections.
@@ -320,18 +319,7 @@ impl Player {
         let a = self.app();
         let Some(data) = a.data.clone() else { return };
         let home = &mut a.home;
-        let filled = a.home_collections.iter().filter(|c| !c.folders.is_empty());
-        let mut collections: Vec<_> = filled.collect();
-        let place = |c: &&nuvio_core::collections::Collection| {
-            let key = format!("collection_{}", c.id);
-            home.catalog_order
-                .iter()
-                .position(|k| *k == key)
-                .unwrap_or(usize::MAX)
-        };
-        collections.sort_by_cached_key(place);
-        // An account can have thousands of sources, so what is known goes by the few that count.
-        let sources = services::home::hero_sources(collections.into_iter());
+        let sources = &home.feed.collection_sources;
         if sources.is_empty() {
             home.feed.from_collections = None;
             self.set_home_slides(Vec::new(), cx);
@@ -340,18 +328,20 @@ impl Player {
         let key = format!(
             "{}|{}",
             home.settings.hide_unreleased_content,
-            serde_json::to_string(&sources).unwrap_or_default()
+            serde_json::to_string(sources).unwrap_or_default()
         );
         if let Some((known, items)) = &home.feed.from_collections
             && *known == key
         {
-            let items = items.clone();
-            self.set_home_slides(items, cx);
+            if let Some(items) = items {
+                let items = items.clone();
+                self.set_home_slides(items, cx);
+            }
             return;
         }
-        home.feed.from_collections = Some((key.clone(), Vec::new()));
-        self.set_home_slides(Vec::new(), cx);
-        let settings = self.app().home.settings.clone();
+        let sources = sources.clone();
+        home.feed.from_collections = Some((key.clone(), None));
+        let settings = home.settings.clone();
         let work = rt().spawn(data.collection_hero(sources, settings));
         cx.spawn(async move |this, cx| {
             let items = work.await.unwrap_or_default();
@@ -362,13 +352,54 @@ impl Player {
                     .and_then(|a| a.home.feed.from_collections.as_mut())
                     && *known == key
                 {
-                    *saved = items;
+                    *saved = Some(items);
                     v.publish_home_hero(cx);
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+}
+
+impl Home {
+    /// None means the current banner is still waiting for its source.
+    fn catalog_slides(&mut self) -> Option<Vec<MetaPreview>> {
+        let (feed, settings) = (&self.feed, &self.settings);
+        let rows = feed.definitions.iter().filter(|d| d.hero);
+        let rails = rows.filter_map(|d| Some(feed.loaded.get(&d.id)?.first(settings)));
+        self.hero_rails = rails.filter(|rail| !rail.items.is_empty()).collect();
+        let items = slides(&self.hero_rails, &self.settings, self.featured());
+        // A restored title can belong to the still-pending source. Keep it
+        // until we know whether the current catalogs still offer it.
+        if !feed.hero_settled()
+            && (items.is_empty()
+                || self
+                    .featured()
+                    .is_some_and(|shown| !items.iter().any(|m| m.id == shown.id && m.kind == shown.kind)))
+        {
+            return None;
+        }
+        Some(items)
+    }
+
+    /// Serialize changes off the UI thread, including quick consecutive swipes.
+    pub(super) fn remember_hero(&mut self) {
+        let Some(cache) = self.feed.cache.clone() else {
+            return;
+        };
+        if self.featured() == self.feed.saved.as_ref() {
+            return;
+        }
+        let item = self.featured().cloned();
+        self.feed.saved = item.clone();
+        let before = self.feed.saving.take();
+        self.feed.saving = Some(rt().spawn(async move {
+            if let Some(before) = before {
+                let _ = before.await;
+            }
+            let _ = tokio::task::spawn_blocking(move || cache.write(item)).await;
+        }));
     }
 }
 
@@ -415,6 +446,46 @@ mod tests {
     fn names(feed: &mut Feed) -> Vec<String> {
         let shelves = feed.shelves();
         shelves.iter().map(|rail| rail.catalog.entry.id.clone()).collect()
+    }
+
+    #[test]
+    fn first_hero_is_independent_and_survives_the_combined_shuffle() {
+        let mut home = Home::default();
+        home.feed = feed(&["a", "hero-slow", "hero-fast"]);
+        assert!(home.catalog_slides().is_none());
+        answer(&mut home.feed, "hero-fast", 32);
+        home.slides = home.catalog_slides().unwrap();
+        assert_eq!(home.slides.len(), 8);
+        assert!(home.feed.shelves().is_empty());
+        let shown = home.featured().unwrap().clone();
+        answer(&mut home.feed, "hero-slow", 32);
+        let combined = home.catalog_slides().unwrap();
+        assert_eq!(combined.len(), 8);
+        assert!(combined.contains(&shown));
+        assert!(combined.iter().any(|m| m.id.starts_with("hero-slow")));
+        // Even a title outside the new first eight is kept.
+        let outside = home.hero_rails[0]
+            .items
+            .iter()
+            .find(|m| !combined.contains(m))
+            .unwrap()
+            .clone();
+        home.slides = vec![outside.clone()];
+        assert!(home.catalog_slides().unwrap().contains(&outside));
+    }
+
+    #[test]
+    fn restored_hero_waits_for_its_own_source_but_expires_if_removed() {
+        let mut home = Home::default();
+        home.feed = feed(&["hero-a", "hero-b"]);
+        home.slides = vec![MetaPreview {
+            id: "yesterday".into(),
+            ..Default::default()
+        }];
+        answer(&mut home.feed, "hero-a", 1);
+        assert!(home.catalog_slides().is_none());
+        home.feed.failed.insert("hero-b".into());
+        assert_eq!(home.catalog_slides().unwrap()[0].id, "hero-a-0");
     }
 
     #[test]
