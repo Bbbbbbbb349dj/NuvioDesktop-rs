@@ -107,36 +107,45 @@ fn own_link(a: &Desktop) -> std::result::Result<Option<String>, ()> {
 impl Player {
     /// Reads what the profiles of the account can look like. What was read before stays until then.
     pub(super) fn read_looks(&mut self, cx: &mut Context<Self>) {
-        use crate::services::profiles::Looks;
+        use crate::services::profiles::{self, Looks, Update};
         let Some(account) = self.cloud() else { return };
-        let asked = account.clone();
-        cx.spawn(async move |this, cx| {
-            let reader = asked.clone();
-            let read = rt().spawn(async move { Looks::everybody(&reader).await });
-            let Ok(Ok(looks)) = read.await else { return };
-            // The rest takes longer, and only some have it.
-            let (first, reader) = (looks.clone(), asked.clone());
-            let more = rt().spawn(async move { looks.with_membership(&reader).await });
-            let show = |looks: Looks, whole: bool, cx: &mut gpui::AsyncApp| {
-                this.update(cx, |v, cx| {
-                    if !v.cloud().is_some_and(|now| Arc::ptr_eq(&now, &asked)) {
-                        return;
-                    }
-                    let Some(a) = v.desktop.as_mut() else { return };
-                    if whole || a.looks.avatars.is_empty() {
-                        a.looks = looks;
+        let cold = self.app().looks.tier.is_none() && matches!(self.app().page, Page::Profiles(_));
+        self.app().looks_task = Some(cx.spawn(async move |this, cx| {
+            // A fast restore can beat the startup preload. Never wait for an RPC to
+            // show an existing file, even in this case.
+            if cold {
+                let reader = account.clone();
+                let read = rt().spawn(async move {
+                    let (db, profile) = Looks::snapshot(&reader).await?;
+                    Some(Looks::cached(&db, &profile))
+                });
+                if let Ok(Some(looks)) = read.await
+                    && looks.tier.is_some()
+                {
+                    let _ = this.update(cx, |v, cx| {
+                        v.app().looks = looks;
                         cx.notify();
-                    }
-                })
-            };
-            if show(first, false, cx).is_err() {
-                return;
+                    });
+                }
             }
-            if let Ok(looks) = more.await {
-                let _ = show(looks, true, cx);
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            rt().spawn(profiles::follow(account, tx));
+            while let Some(update) = rx.recv().await {
+                if this
+                    .update(cx, |v, cx| {
+                        let membership = matches!(update, Update::Access(_));
+                        v.app().looks.apply(update);
+                        if membership {
+                            v.membership_changed(cx);
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
             }
-        })
-        .detach();
+        }));
     }
 
     /// Opens a new profile, or the one that is in use.
@@ -823,7 +832,7 @@ fn palette(draft: &ProfileDraft, a: &Desktop, cx: &Context<Player>) -> Div {
 /// `ProfileBackgroundPicker`, for the memberships that have them.
 fn backgrounds(draft: &ProfileDraft, a: &Desktop, cx: &Context<Player>) -> Option<Div> {
     let saved = a.profile_form.profile.as_ref()?;
-    let looks = a.looks.backgrounds.as_ref()?;
+    let looks = a.looks.editable_backgrounds()?;
     let colors = shell::colors(a);
     let accent = colors.secondary.to_rgb_u32();
     let on_accent = colors.on_secondary.to_rgb_u32();

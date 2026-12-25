@@ -45,7 +45,7 @@ impl Player {
         let a = self.app();
         let Some(data) = a.data.clone() else { return };
         a.native_settings.supporters.refreshing = again;
-        let profile = data.profile;
+        let opening = std::sync::Arc::downgrade(&data.db);
         let read = rt().spawn(async move {
             let Some(accounts) = accounts else {
                 return (Ok(MembershipOverview::default()), false);
@@ -59,7 +59,10 @@ impl Player {
             };
             let _ = this.update(cx, |v, cx| {
                 let Some(a) = v.desktop.as_mut() else { return };
-                if a.data.as_ref().is_none_or(|data| data.profile != profile) {
+                if a.data
+                    .as_ref()
+                    .is_none_or(|data| !opening.ptr_eq(&std::sync::Arc::downgrade(&data.db)))
+                {
                     return;
                 }
                 let ui = &mut a.native_settings.supporters;
@@ -69,7 +72,7 @@ impl Player {
                     ui.overview = Some(overview);
                 }
                 if changed {
-                    v.membership_changed(cx);
+                    v.read_looks(cx);
                 }
                 cx.notify();
             });

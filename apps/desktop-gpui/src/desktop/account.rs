@@ -75,7 +75,12 @@ impl Player {
         self.reset_party();
         self.app().home_collections = Arc::default();
         self.app().details = Default::default();
-        self.app().artwork.clear(cx);
+        let mut clean = Desktop::new();
+        if matches!(self.app().page, Page::Starting) {
+            clean.artwork = std::mem::take(&mut self.app().artwork);
+        } else {
+            self.app().artwork.clear(cx);
+        }
         let target = if !auto {
             None
         } else if s.remember_last_profile_enabled && s.has_ever_selected_profile {
@@ -88,7 +93,6 @@ impl Player {
             None
         };
         let target = target.map(|p| (p.profile_index, p.name.clone(), p.pin_enabled));
-        let mut clean = Desktop::new();
         clean.host = host;
         clean.looks = std::mem::take(&mut self.app().looks);
         clean.auto_profile = auto;

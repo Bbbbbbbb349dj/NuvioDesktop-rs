@@ -394,6 +394,10 @@ impl Artwork {
         )
     }
 
+    pub(super) fn warm_background(&self, cache: &ImageCache, url: String, cx: &mut App) {
+        self.look_for((url, 1920, false), Need::First, 0, cache, cx);
+    }
+
     pub(super) fn panel(&self, cache: ImageCache, url: String, edge: u32, radius: f32) -> Canvas<()> {
         self.fitted(cache, url, edge, radius, ObjectFit::Cover)
     }

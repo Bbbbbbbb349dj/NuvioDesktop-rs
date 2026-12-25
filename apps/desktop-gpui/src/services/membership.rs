@@ -1,6 +1,6 @@
 //! The supporter membership of the account (`membership.rs`, `SupportersContributorsPage.svelte`):
 //! what it includes, which is remembered between starts, and who supports the app.
-use super::{Data, Result, err, profiles};
+use super::{Data, Result, err};
 use nuvio_net::{HttpClient, NetConfig};
 use nuvio_storage::Database;
 use nuvio_sync::{
@@ -8,7 +8,7 @@ use nuvio_sync::{
     membership::{MemberAccess, MembershipOverview},
 };
 use serde_json::Value;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// It goes with everything else of the account when the user signs out.
 const ACCESS: &str = "membership.access";
@@ -27,31 +27,55 @@ pub(super) fn known(db: &Database) -> MemberAccess {
     known.unwrap_or_default()
 }
 
+pub(super) const VERIFIED_FOR: Duration = Duration::from_secs(15 * 60);
+
+/// Share verification between the picker and the open profile. A saved answer is for
+/// display only. Only a successful check in this session can skip another request.
+pub(super) async fn verify(accounts: &Accounts, again: bool) -> Option<MemberAccess> {
+    static LAST: tokio::sync::Mutex<Option<(String, Instant, MemberAccess)>> =
+        tokio::sync::Mutex::const_new(None);
+    let user = accounts.current_user().await.filter(|user| !user.is_anonymous)?;
+    let db = accounts
+        .with_account_data(&user, Database::session_handle)
+        .await
+        .ok()?;
+    let session = super::account_cache_id(&db).ok()?;
+    let mut last = LAST.lock().await;
+    if !again
+        && let Some((id, at, access)) = last.as_ref()
+        && id == &session
+        && at.elapsed() < VERIFIED_FOR
+    {
+        return Some(access.clone());
+    }
+    let mut waits = RETRIES.iter();
+    loop {
+        if let Ok(access) = accounts.as_user(&user, accounts.get_member_access()).await {
+            if remember(&db, &access) {
+                *last = Some((session, Instant::now(), access.clone()));
+            } else {
+                *last = None;
+            }
+            return Some(access);
+        }
+        tokio::time::sleep(*waits.next()?).await;
+    }
+}
+
+pub(super) fn remember(db: &Database, access: &MemberAccess) -> bool {
+    if *access == known(db) {
+        return true;
+    }
+    serde_json::to_string(access).is_ok_and(|saved| db.set_setting(ACCESS, &saved).is_ok())
+}
+
 impl Data {
     pub(crate) fn member_access(&self) -> MemberAccess {
         known(&self.db)
     }
-    /// Asks the account what the membership includes. Returns whether that is new; without an
-    /// answer what was known stays.
     pub(crate) async fn verify_membership(&self, accounts: &Accounts, again: bool) -> bool {
-        if accounts.current_user().await.is_none_or(|user| user.is_anonymous) {
-            return false;
-        }
-        let mut waits = RETRIES.iter();
-        let access = loop {
-            if let Some(access) = profiles::access(accounts, again).await {
-                break access;
-            }
-            match waits.next() {
-                Some(wait) => tokio::time::sleep(*wait).await,
-                None => return false,
-            }
-        };
-        if access == known(&self.db) {
-            return false;
-        }
-        let saved = serde_json::to_string(&access).map(|access| self.db.set_setting(ACCESS, &access));
-        matches!(saved, Ok(Ok(())))
+        let old = self.member_access();
+        verify(accounts, again).await.is_some_and(|access| access != old)
     }
     /// What the page says about the membership. A guest has none, and nobody is asked.
     pub(crate) async fn membership_overview(&self, accounts: &Accounts) -> Result<MembershipOverview> {

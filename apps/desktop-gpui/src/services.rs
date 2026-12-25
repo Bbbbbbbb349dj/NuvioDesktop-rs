@@ -111,6 +111,15 @@ pub enum Host {
     Local(Arc<Database>),
     Cloud(Arc<Accounts>, Arc<backend::Servers>),
 }
+fn account_cache_id(db: &Database) -> Result<String> {
+    db.get_or_init_setting("account.cache_id", |old| {
+        old.and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .unwrap_or_else(uuid::Uuid::new_v4)
+            .to_string()
+    })
+    .map_err(err)
+}
+
 impl Host {
     pub fn open() -> Result<Self> {
         let root = app_data_root()?;
@@ -250,13 +259,7 @@ impl Host {
         let cache = dirs::cache_dir().ok_or("Cannot locate the application cache.")?;
         let mut dir = app_dir(&cache, HostOs::current()).join("images");
         if matches!(self, Self::Cloud(..)) {
-            let id = db
-                .get_or_init_setting("account.cache_id", |old| {
-                    old.and_then(|id| uuid::Uuid::parse_str(id).ok())
-                        .unwrap_or_else(uuid::Uuid::new_v4)
-                        .to_string()
-                })
-                .map_err(err)?;
+            let id = account_cache_id(&db)?;
             dir = dir.join(id);
         }
         let dir = pictures(&dir, index);

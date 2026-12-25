@@ -452,6 +452,7 @@ pub struct Desktop {
     profile_form: profile_editor::Form,
     /// What the profiles of the account can look like.
     looks: services::profiles::Looks,
+    looks_task: Option<gpui::Task<()>>,
     /// The collection that is about to be deleted, once that is confirmed.
     collection_delete: Option<(nuvio_core::collections::Collection, gpui::FocusHandle)>,
     addons: Vec<ManagedAddon>,
@@ -575,6 +576,7 @@ impl Desktop {
             collection_draft: None,
             profile_form: Default::default(),
             looks: Default::default(),
+            looks_task: None,
             collection_delete: None,
             addons: vec![],
             library_lists: Default::default(),
@@ -623,9 +625,46 @@ impl Player {
         nuvio_gpui_tracking::use_runtime(rt().handle().clone());
         services::subtitles::prepare();
         self.desktop = Some(Desktop::new());
+        let (warm, ready) = tokio::sync::oneshot::channel();
+        self.app().looks_task = Some(cx.spawn(async move |this, cx| {
+            let Ok((looks, picture)) = ready.await else { return };
+            let _ = this.update(cx, |v, cx| {
+                let Some(a) = v.desktop.as_mut() else { return };
+                if !matches!(a.page, Page::Starting) {
+                    return;
+                }
+                a.looks = looks;
+                match picture {
+                    Some(services::profiles::Picture::File(file)) => {
+                        let _ = cx.fetch_asset::<gpui::ImgResourceLoader>(&file.into());
+                    }
+                    Some(services::profiles::Picture::Link(url)) => {
+                        if let Some(images) = &a.looks.images {
+                            a.artwork.warm_background(images, url, cx);
+                        }
+                    }
+                    None => {}
+                }
+            });
+        }));
         self.job(
             async move {
                 let h = open()?;
+                if let Host::Cloud(accounts, _) = &h
+                    && let Some((db, profile)) = services::profiles::Looks::snapshot(accounts).await
+                {
+                    rt().spawn_blocking(move || {
+                        let looks = services::profiles::Looks::cached(&db, &profile);
+                        // Never request a custom URL before the session is restored.
+                        let picture = looks.background(&profile).filter(|picture| match picture {
+                            services::profiles::Picture::Link(url) => {
+                                looks.images.as_ref().is_some_and(|cache| cache.has(url))
+                            }
+                            services::profiles::Picture::File(_) => true,
+                        });
+                        let _ = warm.send((looks, picture));
+                    });
+                }
                 let local = if matches!(&h, Host::Local(_)) {
                     let data = h.select(1, "").await?;
                     let identity = data.local_profile_identity()?;
@@ -652,6 +691,9 @@ impl Player {
                 if let Some(s) = p {
                     v.profile_gate(s, cx)
                 } else {
+                    a.looks_task = None;
+                    a.looks = Default::default();
+                    a.artwork.clear(cx);
                     a.navigate(Page::Auth, false);
                     a.notice = lost.then(account::signed_out);
                 }

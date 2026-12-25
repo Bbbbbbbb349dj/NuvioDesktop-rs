@@ -1,21 +1,22 @@
 //! What the profiles of the account can look like: the avatars (`AvatarRepository`) and, when the
 //! membership has them, the backgrounds of the profile picker (`ProfileBackgroundRepository`).
-use super::{Result, err};
+use super::{Result, err, membership};
 use nuvio_core::paths::HostOs;
 use nuvio_net::{HttpClient, ImageCache, NetConfig, target_guard::LocalTargetGuard};
+use nuvio_storage::Database;
 use nuvio_sync::{
     Accounts, NuvioProfile,
-    membership::{CosmeticEntitlement, MemberAccess},
+    membership::{CosmeticEntitlement, MemberAccess, ProfileBackgroundItem},
     normalized_avatar_url,
 };
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
-    time::{Duration, Instant},
+    sync::Arc,
 };
+use tokio::sync::mpsc::UnboundedSender;
 
-/// `VerificationIntervalMs`.
-const VERIFIED_FOR: Duration = Duration::from_secs(15 * 60);
+const BACKGROUNDS: &str = "membership-profile-backgrounds";
+const CATALOG: &str = "membership.backgrounds";
 const PICTURES: u64 = 64 * 1024 * 1024;
 
 /// The pictures for members are not public: they are kept as files.
@@ -38,7 +39,9 @@ pub(crate) struct Look {
 pub(crate) struct Looks {
     pub(crate) avatars: Vec<Look>,
     /// `None` when the membership does not have them.
-    pub(crate) backgrounds: Option<Vec<Look>>,
+    backgrounds: Option<Vec<Look>>,
+    /// The last known membership can paint the picker but cannot unlock the editor.
+    verified: bool,
     /// What the account is called for its membership.
     pub(crate) tier: Option<nuvio_sync::membership::MemberTier>,
     /// Pictures that need no profile to be open.
@@ -69,75 +72,271 @@ impl Looks {
         backgrounds.iter().find(|look| look.id == id)?.picture.clone()
     }
 
-    /// The avatars that everybody has.
-    pub(crate) async fn everybody(accounts: &Accounts) -> Result<Self> {
-        let avatars = accounts.avatars(false).await.map_err(err)?;
-        let avatars: Vec<Look> = avatars
-            .into_iter()
-            .map(|avatar| Look {
-                id: avatar.id,
-                name: avatar.display_name,
-                color: avatar.bg_color,
-                picture: avatar.image_url.map(Picture::Link),
-            })
-            .collect();
-        Ok(Self {
-            images: images(&avatars).ok(),
-            avatars,
-            backgrounds: None,
-            tier: None,
-        })
+    pub(crate) fn editable_backgrounds(&self) -> Option<&[Look]> {
+        self.backgrounds.as_deref().filter(|_| self.verified)
     }
 
-    /// Adds what the membership has. Whatever cannot be read now is left out.
-    pub(crate) async fn with_membership(mut self, accounts: &Accounts) -> Self {
-        let Some(access) = access(accounts, false).await else {
-            return self;
+    /// Snapshot before session renewal takes the account lock. The file lookup and
+    /// decode run alongside renewal, never on the startup path.
+    pub(crate) async fn snapshot(accounts: &Accounts) -> Option<(Database, NuvioProfile)> {
+        let user = accounts.current_user().await.filter(|u| !u.is_anonymous)?;
+        let db = accounts
+            .with_account_data(&user, Database::session_handle)
+            .await
+            .ok()?;
+        let state = accounts.profile_state().await.ok()?;
+        let profile = state
+            .active_profile
+            .or_else(|| state.profiles.into_iter().next())?;
+        Some((db, profile))
+    }
+
+    pub(crate) fn cached(db: &Database, profile: &NuvioProfile) -> Self {
+        Self::cached_in(db, profile, folder().ok().as_deref())
+    }
+
+    fn cached_in(db: &Database, profile: &NuvioProfile, dir: Option<&Path>) -> Self {
+        let access = membership::known(db);
+        let mut looks = Self {
+            tier: access.tier,
+            ..Self::default()
         };
-        self.tier = access.tier;
-        let Ok(folder) = folder() else { return self };
-        if access.includes(CosmeticEntitlement::ProfileAvatars)
-            && let Ok(mut items) = accounts.get_member_profile_avatar_catalog().await
-        {
-            items.sort_by(|a, b| (&a.category, a.sort_order).cmp(&(&b.category, b.sort_order)));
-            for item in items {
-                let asset = Asset {
-                    bucket: "membership-profile-avatars",
-                    path: &item.storage_path,
-                    id: &item.id,
-                    version: item.asset_version,
-                };
-                if let Some(picture) = asset.fetch(accounts, &folder).await {
-                    self.avatars.push(Look {
-                        id: item.id,
-                        name: item.display_name,
-                        color: item.bg_color,
-                        picture: Some(picture),
-                    });
+        if access.includes(CosmeticEntitlement::ProfileBackgrounds) {
+            looks.backgrounds = Some(Vec::new());
+        }
+        if let Some(backgrounds) = &mut looks.backgrounds {
+            if profile
+                .profile_background_url
+                .as_deref()
+                .is_some_and(|url| !url.trim().is_empty())
+            {
+                looks.images = images(&[]).ok();
+            } else if let Some(id) = profile.profile_background_id.as_deref()
+                && let Some(dir) = dir
+                && let Some(look) = cached_background(db, dir, id.trim())
+            {
+                backgrounds.push(look);
+            }
+        }
+        looks
+    }
+
+    pub(crate) fn apply(&mut self, update: Update) {
+        match update {
+            Update::Access(access) => {
+                self.verified = true;
+                self.tier = access.tier;
+                if access.includes(CosmeticEntitlement::ProfileBackgrounds) {
+                    self.backgrounds.get_or_insert_default();
+                } else {
+                    self.backgrounds = None;
+                }
+                if !access.includes(CosmeticEntitlement::ProfileAvatars) {
+                    self.avatars
+                        .retain(|a| !matches!(a.picture, Some(Picture::File(_))));
+                }
+            }
+            Update::Public(mut avatars, images) => {
+                self.avatars
+                    .retain(|a| matches!(a.picture, Some(Picture::File(_))));
+                avatars.append(&mut self.avatars);
+                self.avatars = avatars;
+                if images.is_some() {
+                    self.images = images;
+                }
+            }
+            Update::Avatars(avatars) => {
+                self.avatars
+                    .retain(|a| !matches!(a.picture, Some(Picture::File(_))));
+                self.avatars.extend(avatars);
+            }
+            Update::Selected(look) => {
+                if let Some(backgrounds) = &mut self.backgrounds {
+                    if let Some(old) = backgrounds.iter_mut().find(|old| old.id == look.id) {
+                        *old = look;
+                    } else {
+                        backgrounds.push(look);
+                    }
+                }
+            }
+            Update::Backgrounds(mut backgrounds) => {
+                if let Some(previous) = &mut self.backgrounds {
+                    for look in &mut backgrounds {
+                        if look.picture.is_none() {
+                            look.picture = previous
+                                .iter()
+                                .find(|old| old.id == look.id)
+                                .and_then(|old| old.picture.clone());
+                        }
+                    }
+                    *previous = backgrounds;
                 }
             }
         }
-        if access.includes(CosmeticEntitlement::ProfileBackgrounds) {
-            let items = accounts.get_profile_background_catalog().await;
-            let items = items.unwrap_or_default().into_iter().map(async |item| {
-                let asset = Asset {
-                    bucket: "membership-profile-backgrounds",
-                    path: &item.storage_path,
-                    id: &item.id,
-                    version: item.asset_version,
-                };
-                let picture = asset.fetch(accounts, &folder).await;
-                Look {
-                    id: item.id,
-                    name: item.display_name,
-                    color: None,
-                    picture,
-                }
-            });
-            self.backgrounds = Some(futures::future::join_all(items).await);
-        }
-        self
     }
+}
+
+pub(crate) enum Update {
+    Access(MemberAccess),
+    Public(Vec<Look>, Option<ImageCache>),
+    Avatars(Vec<Look>),
+    Selected(Look),
+    Backgrounds(Vec<Look>),
+}
+
+/// The picker and the open profile share one refresh loop. Dropping the screen's
+/// receiver also cancels in-flight catalog requests.
+pub(crate) async fn follow(accounts: Arc<Accounts>, tx: UnboundedSender<Update>) {
+    let public = async {
+        if let Ok(avatars) = accounts.avatars(false).await {
+            let avatars: Vec<_> = avatars
+                .into_iter()
+                .map(|avatar| Look {
+                    id: avatar.id,
+                    name: avatar.display_name,
+                    color: avatar.bg_color,
+                    picture: avatar.image_url.map(Picture::Link),
+                })
+                .collect();
+            let images = images(&avatars).ok();
+            let _ = tx.send(Update::Public(avatars, images));
+        }
+    };
+    let member = async {
+        let mut previous = None;
+        loop {
+            if let Some(access) = membership::verify(&accounts, false).await
+                && previous.as_ref() != Some(&access)
+            {
+                let _ = tx.send(Update::Access(access.clone()));
+                if let Ok(dir) = folder() {
+                    tokio::join!(
+                        backgrounds(&accounts, &dir, &access, &tx),
+                        avatars(&accounts, &dir, &access, &tx)
+                    );
+                }
+                previous = Some(access);
+            }
+            tokio::time::sleep(membership::VERIFIED_FOR).await;
+        }
+    };
+    tokio::select! {
+        _ = tx.closed() => (),
+        _ = async { tokio::join!(public, member); } => (),
+    }
+}
+
+async fn avatars(accounts: &Accounts, dir: &Path, access: &MemberAccess, tx: &UnboundedSender<Update>) {
+    if !access.includes(CosmeticEntitlement::ProfileAvatars) {
+        return;
+    }
+    let Ok(mut items) = accounts.get_member_profile_avatar_catalog().await else {
+        return;
+    };
+    items.sort_by(|a, b| (&a.category, a.sort_order).cmp(&(&b.category, b.sort_order)));
+    let mut avatars = Vec::new();
+    for item in items {
+        let asset = Asset {
+            bucket: "membership-profile-avatars",
+            path: &item.storage_path,
+            id: &item.id,
+            version: item.asset_version,
+        };
+        if let Some(picture) = asset.fetch(accounts, dir).await {
+            avatars.push(Look {
+                id: item.id,
+                name: item.display_name,
+                color: item.bg_color,
+                picture: Some(picture),
+            });
+        }
+    }
+    let _ = tx.send(Update::Avatars(avatars));
+}
+
+async fn backgrounds(accounts: &Accounts, dir: &Path, access: &MemberAccess, tx: &UnboundedSender<Update>) {
+    if !access.includes(CosmeticEntitlement::ProfileBackgrounds) {
+        return;
+    }
+    let Some((db, profile)) = Looks::snapshot(accounts).await else {
+        return;
+    };
+    let Ok(items) = accounts.get_profile_background_catalog().await else {
+        return;
+    };
+    if let Ok(saved) = serde_json::to_string(&items) {
+        let _ = db.set_setting(CATALOG, &saved);
+    }
+    let selected = profile.profile_background_id.as_deref().map(str::trim);
+    let items = items.into_iter().map(async |item| {
+        let picture = background_asset(&item).fetch(accounts, dir).await;
+        let look = Look {
+            id: item.id,
+            name: item.display_name,
+            color: None,
+            picture,
+        };
+        if Some(look.id.as_str()) == selected && look.picture.is_some() {
+            let _ = tx.send(Update::Selected(look.clone()));
+        }
+        look
+    });
+    let _ = tx.send(Update::Backgrounds(futures::future::join_all(items).await));
+}
+
+fn background_asset(item: &ProfileBackgroundItem) -> Asset<'_> {
+    Asset {
+        bucket: BACKGROUNDS,
+        path: &item.storage_path,
+        id: &item.id,
+        version: item.asset_version,
+    }
+}
+
+fn cached_background(db: &Database, dir: &Path, id: &str) -> Option<Look> {
+    if id.is_empty() {
+        return None;
+    }
+    let (name, file) = if let Some(saved) = db.get_setting(CATALOG).ok()? {
+        let catalog: Vec<ProfileBackgroundItem> = serde_json::from_str(&saved).ok()?;
+        let item = catalog.into_iter().find(|item| item.id == id)?;
+        let file = background_asset(&item).file(dir);
+        (item.display_name, file)
+    } else {
+        // Older builds kept the PNGs but did not save the catalog.
+        let prefix = format!("{}-v", safe_id(id));
+        let file = std::fs::read_dir(dir.join(BACKGROUNDS))
+            .ok()?
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let version = name
+                    .to_str()?
+                    .strip_prefix(&prefix)?
+                    .strip_suffix(".png")?
+                    .parse::<i32>()
+                    .ok()?;
+                Some((version, entry.path()))
+            })
+            .max_by_key(|(version, _)| *version)?
+            .1;
+        (id.to_owned(), file)
+    };
+    available(&file).then(|| Look {
+        id: id.to_owned(),
+        name,
+        color: None,
+        picture: Some(Picture::File(file)),
+    })
+}
+
+fn available(file: &Path) -> bool {
+    file.metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+}
+
+fn safe_id(id: &str) -> String {
+    let known = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    id.chars().map(|c| if known(c) { c } else { '_' }).collect()
 }
 
 struct Asset<'a> {
@@ -147,12 +346,15 @@ struct Asset<'a> {
     version: i32,
 }
 impl Asset<'_> {
+    fn file(&self, folder: &Path) -> PathBuf {
+        folder
+            .join(self.bucket)
+            .join(format!("{}-v{}.png", safe_id(self.id), self.version))
+    }
+
     async fn fetch(&self, accounts: &Accounts, folder: &Path) -> Option<Picture> {
-        let known = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
-        let id: String = self.id.chars().map(|c| if known(c) { c } else { '_' }).collect();
-        let folder = folder.join(self.bucket);
-        let file = folder.join(format!("{id}-v{}.png", self.version));
-        if file.metadata().is_ok_and(|file| file.len() > 0) {
+        let file = self.file(folder);
+        if available(&file) {
             return Some(Picture::File(file));
         }
         let bytes = accounts
@@ -160,7 +362,7 @@ impl Asset<'_> {
             .await
             .ok()?;
         let part = file.with_extension("part");
-        std::fs::create_dir_all(&folder).ok()?;
+        std::fs::create_dir_all(file.parent()?).ok()?;
         std::fs::write(&part, bytes).ok()?;
         std::fs::rename(&part, &file).ok()?;
         Some(Picture::File(file))
@@ -186,29 +388,79 @@ fn images(avatars: &[Look]) -> Result<ImageCache> {
     cache.with_local_target_guard(guard).map_err(err)
 }
 
-/// What the membership of the account has (`MemberAccessRepository`), asked again only when the
-/// last answer is old. Without an answer nothing is promised.
-pub(super) async fn access(accounts: &Accounts, again: bool) -> Option<MemberAccess> {
-    static LAST: Mutex<Option<(String, Instant, MemberAccess)>> = Mutex::new(None);
-    let user = accounts.current_user().await.filter(|user| !user.is_anonymous)?;
-    let last = LAST.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    if let Some((id, at, access)) = last
-        && !again
-        && id == user.id
-        && at.elapsed() < VERIFIED_FOR
-    {
-        return Some(access);
-    }
-    let asked = accounts.as_user(&user, accounts.get_member_access());
-    let access = asked.await.ok()?;
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    *last = Some((user.id, Instant::now(), access.clone()));
-    Some(access)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use nuvio_sync::membership::MemberTier;
+
+    #[test]
+    fn cached_file_is_visible_before_verification_and_expiry_removes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let profile = NuvioProfile {
+            profile_background_id: Some("sea".into()),
+            ..Default::default()
+        };
+        let files = dir.path().join(BACKGROUNDS);
+        std::fs::create_dir(&files).unwrap();
+        let file = files.join("sea-v12.png");
+        std::fs::write(&file, b"image").unwrap();
+        std::fs::write(files.join("sea-v2.png"), b"old").unwrap();
+        std::fs::write(files.join("sea-v13.part"), b"pending").unwrap();
+        let cached = || Looks::cached_in(&db, &profile, Some(dir.path()));
+        assert_eq!(cached().background(&profile), None);
+        let access = MemberAccess {
+            tier: Some(MemberTier::Supporter),
+            entitlements: vec![CosmeticEntitlement::ProfileBackgrounds],
+        };
+        assert!(membership::remember(&db, &access));
+        let mut looks = cached();
+        assert!(looks.editable_backgrounds().is_none());
+        let picture = Some(Picture::File(file));
+        assert_eq!(looks.background(&profile), picture);
+        looks.apply(Update::Public(vec![], None));
+        assert_eq!(looks.background(&profile), picture);
+        looks.apply(Update::Access(access));
+        assert!(looks.editable_backgrounds().is_some());
+        let mut missing = look("sea");
+        missing.picture = None;
+        looks.apply(Update::Backgrounds(vec![missing]));
+        assert_eq!(looks.background(&profile), picture);
+        assert!(membership::remember(&db, &MemberAccess::none()));
+        looks.apply(Update::Access(membership::known(&db)));
+        looks.apply(Update::Selected(look("sea")));
+        assert_eq!(looks.background(&profile), None);
+        assert_eq!(looks.tier, None);
+        assert_eq!(cached().background(&profile), None);
+    }
+
+    #[test]
+    fn catalog_controls_which_saved_version_can_be_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let files = dir.path().join(BACKGROUNDS);
+        std::fs::create_dir(&files).unwrap();
+        std::fs::write(files.join("sea-v1.png"), b"old").unwrap();
+        let item = ProfileBackgroundItem {
+            id: "sea".into(),
+            display_name: "Sea".into(),
+            storage_path: "sea.png".into(),
+            portrait_storage_path: None,
+            asset_version: 2,
+        };
+        db.set_setting(CATALOG, &serde_json::to_string(&[item]).unwrap())
+            .unwrap();
+        let cached = || cached_background(&db, dir.path(), "sea");
+        assert!(cached().is_none());
+        let file = files.join("sea-v2.png");
+        std::fs::write(&file, b"").unwrap();
+        assert!(cached().is_none());
+        std::fs::write(&file, b"image").unwrap();
+        assert_eq!(cached().unwrap().picture, Some(Picture::File(file)));
+        db.set_setting(CATALOG, "[]").unwrap();
+        assert!(cached().is_none());
+    }
 
     fn look(id: &str) -> Look {
         Look {
