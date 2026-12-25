@@ -119,6 +119,16 @@ fn contain_left(frame: Bounds<Pixels>, picture: Size<DevicePixels>) -> Bounds<Pi
     placed
 }
 impl Artwork {
+    pub(super) fn memory_budget(&self, mib: u32, cx: &mut App) {
+        let mut state = self.0.borrow_mut();
+        state.budget = Some(mib as usize * 1024 * 1024);
+        let gone = state.make_room(0);
+        drop(state);
+        for image in gone {
+            cx.drop_image(image, None);
+        }
+    }
+
     /// A frame begins, which draws all that is on screen again. `cards` are the longest sides of a
     /// poster and of a card of Continue Watching.
     pub(super) fn begin(&self, cards: [f32; 2], window: &Window) {
@@ -133,7 +143,7 @@ impl Artwork {
     pub(super) fn look_again(&self, cache: &ImageCache, cx: &mut App) {
         let mut state = self.0.borrow_mut();
         let due = state.missed(Instant::now());
-        let gone = if state.bytes > MAX_RGBA {
+        let gone = if state.bytes > state.budget.unwrap_or(MAX_RGBA) {
             state.make_room(0)
         } else {
             Vec::new()

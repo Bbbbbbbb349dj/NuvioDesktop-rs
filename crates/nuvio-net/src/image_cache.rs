@@ -45,7 +45,7 @@ pub struct ImageRequestSpec {
 pub struct ImageCache {
     client: HttpClient,
     dir: PathBuf,
-    max_bytes: u64,
+    max_bytes: Arc<AtomicU64>,
     activity: Arc<ImageActivity>,
     /// Refuses loopback/LAN images unless the host is a configured addon or media server (SEC-04).
     guard: Option<Arc<LocalTargetGuard>>,
@@ -58,6 +58,8 @@ struct ImageActivity {
     peak_in_flight_bytes: AtomicU64,
     /// Written to the folder since it was last looked through.
     added_bytes: AtomicU64,
+    priority: Mutex<HashMap<String, u8>>,
+    pruning: Mutex<()>,
     turns: Mutex<HashMap<String, Weak<Turn>>>,
 }
 
@@ -119,7 +121,7 @@ impl ImageCache {
         let cache = Self {
             client,
             dir,
-            max_bytes,
+            max_bytes: Arc::new(AtomicU64::new(max_bytes)),
             activity: Arc::new(ImageActivity::default()),
             guard: None,
         };
@@ -308,10 +310,48 @@ impl ImageCache {
     /// a hundredth of the budget was added since the last time.
     fn stored(&self, bytes: u64) {
         let added = &self.activity.added_bytes;
-        if added.fetch_add(bytes, Ordering::Relaxed) + bytes > self.max_bytes / 100 {
+        if added.fetch_add(bytes, Ordering::Relaxed) + bytes > self.max_bytes.load(Ordering::Relaxed) / 100 {
             added.store(0, Ordering::Relaxed);
             self.evict_to_budget();
         }
+    }
+
+    /// Updates every handle. Call evict_to_budget on a worker after reducing the limit.
+    pub fn set_budget(&self, bytes: u64) {
+        self.max_bytes.store(bytes, Ordering::Relaxed);
+    }
+
+    /// Higher priority files go last. Keep only URL keys, never image data.
+    pub fn prioritize(&self, urls: impl IntoIterator<Item = (String, u8)>) {
+        let mut next = HashMap::<String, u8>::new();
+        for (url, priority) in urls {
+            let rank = next.entry(cache_key(&url)).or_default();
+            *rank = (*rank).max(priority);
+        }
+        *self
+            .activity
+            .priority
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = next;
+    }
+
+    /// Other caches may live beside the image files.
+    pub fn clear_images(&self) -> std::io::Result<()> {
+        let _turn = self
+            .activity
+            .pruning
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for entry in std::fs::read_dir(&self.dir)? {
+            let path = entry?.path();
+            if matches!(path.extension().and_then(|e| e.to_str()), Some("img" | "mime"))
+                && let Err(e) = std::fs::remove_file(path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(e);
+            }
+        }
+        Ok(())
     }
 
     /// Removes the oldest files until the cache fits the budget (down to 90 % of it).
@@ -319,7 +359,19 @@ impl ImageCache {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
         };
-        let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+        let _turn = self
+            .activity
+            .pruning
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let budget = self.max_bytes.load(Ordering::Relaxed);
+        let priority = self
+            .activity
+            .priority
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut files = Vec::new();
         let mut total = 0u64;
         for entry in entries.flatten() {
             let path = entry.path();
@@ -331,15 +383,21 @@ impl ImageCache {
             };
             let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
             total += metadata.len();
-            files.push((path, metadata.len(), modified));
+            let rank = path
+                .file_stem()
+                .and_then(|k| k.to_str())
+                .and_then(|k| priority.get(k))
+                .copied()
+                .unwrap_or_default();
+            files.push((rank, modified, path, metadata.len()));
         }
-        if total <= self.max_bytes {
+        if total <= budget {
             return;
         }
-        files.sort_by_key(|(_, _, modified)| *modified);
-        let target = self.max_bytes / 10 * 9;
-        for (path, length, _) in files {
-            if total <= target {
+        files.sort_by_key(|(rank, modified, ..)| (*rank, *modified));
+        for (rank, _, path, length) in files {
+            // Reserve headroom only at the expense of ordinary images.
+            if total <= if rank == 0 { budget / 10 * 9 } else { budget } {
                 break;
             }
             if std::fs::remove_file(&path).is_ok() {
@@ -778,6 +836,30 @@ mod tests {
 
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prefers_home_images_but_obeys_a_reduced_budget_and_scoped_clear() {
+        let dir = temp_dir("priority");
+        let cache = cache(&dir, 30);
+        let other = cache.clone();
+        for url in ["current", "next", "shelf", "ordinary"] {
+            std::fs::write(dir.join(format!("{}.img", cache_key(url))), [1; 10]).unwrap();
+        }
+        std::fs::write(dir.join("hero.json"), b"{}").unwrap();
+        cache.prioritize([("current".into(), 3), ("next".into(), 2), ("shelf".into(), 1)]);
+        other.evict_to_budget();
+        assert!(cache.has("shelf") && !cache.has("ordinary"));
+        cache.set_budget(20);
+        other.evict_to_budget();
+        assert!(cache.has("next") && !cache.has("shelf"));
+        cache.set_budget(10);
+        other.evict_to_budget();
+        assert!(cache.has("current") && !cache.has("next"));
+        other.clear_images().unwrap();
+        assert!(dir.join("hero.json").exists());
+        assert_eq!(cache.stats(), (0, 0));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

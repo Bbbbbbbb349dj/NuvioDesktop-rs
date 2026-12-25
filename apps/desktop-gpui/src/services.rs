@@ -25,6 +25,7 @@ pub(crate) mod meta_layout;
 pub(crate) mod older_app;
 pub(crate) mod own_posters;
 pub(crate) mod people;
+pub(crate) mod performance;
 pub(crate) mod plugins;
 pub(crate) mod poster;
 pub(crate) mod profiles;
@@ -281,7 +282,7 @@ impl Host {
             nuvio_net::ImageCache::new(
                 HttpClient::new(NetConfig::default()).map_err(err)?,
                 dir,
-                nuvio_net::DEFAULT_IMAGE_CACHE_BYTES,
+                data.performance.disk_bytes(),
             )
             .and_then(|cache| cache.with_local_target_guard(guard))
             .map_err(err)?,
@@ -354,6 +355,7 @@ pub struct Data {
     plugin_profile: i32,
     unread: addon_manifests::Failed,
     pub client: AddonClient,
+    pub(crate) performance: performance::Performance,
     pub images: Option<nuvio_net::ImageCache>,
     poster_membership: Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
     poster_watched: Arc<std::sync::RwLock<poster::WatchedPosters>>,
@@ -456,6 +458,7 @@ impl Data {
             poster_watched: Default::default(),
             card_depth: poster::CardDepth::load(&db, profile),
             own_posters: own_posters::OwnPosters::load(&db, profile),
+            performance: performance::Performance::load(&db, profile)?,
             db,
             images: None,
             profile,

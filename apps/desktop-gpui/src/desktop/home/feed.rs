@@ -50,7 +50,9 @@ pub(in crate::desktop) struct Feed {
     worker: Option<tokio::task::AbortHandle>,
     cache: Option<HeroCache>,
     saving: Option<tokio::task::JoinHandle<()>>,
-    saved: Option<MetaPreview>,
+    saved: Option<(Vec<MetaPreview>, usize)>,
+    images: Option<nuvio_net::ImageCache>,
+    front: Vec<String>,
     collection_sources: Vec<nuvio_core::collections::CollectionSource>,
     /// The first rows were shown, so from now on each one comes as soon as it is there.
     opened: bool,
@@ -139,8 +141,9 @@ impl Player {
                         if home.feed.cache != cache {
                             home.feed.cache = cache;
                             home.feed.saved = saved.clone();
-                            home.slides = saved.into_iter().collect();
-                            home.pager.place(0);
+                            let (slides, position) = saved.unwrap_or_default();
+                            home.slides = slides;
+                            home.pager.place(position);
                         }
                         v.apply_home_spec(spec, data, force, cx);
                     }
@@ -168,6 +171,9 @@ impl Player {
         home.hero_details.settings = Some(spec.banner);
         home.settings = spec.settings;
         home.catalog_order = std::mem::take(&mut spec.catalog_order);
+        let feed = &mut home.feed;
+        feed.images = data.images.clone();
+        home.prioritize_art();
         let feed = &mut home.feed;
         feed.addons = spec.addons;
         feed.collection_sources = spec.collection_sources;
@@ -294,6 +300,17 @@ impl Player {
     fn publish_home_rows(&mut self) {
         let a = self.app();
         a.rails = a.home.feed.shelves();
+        let instant = a.data.as_ref().is_some_and(|d| d.performance.instant);
+        let front: Vec<_> = a
+            .rails
+            .iter()
+            .take(if instant { FIRST } else { 0 })
+            .flat_map(|rail| rail.items.iter().take(10).filter_map(|m| m.poster.clone()))
+            .collect();
+        if a.home.feed.front != front {
+            a.home.feed.front = front;
+            a.home.prioritize_art();
+        }
         update_shelves(a);
     }
 
@@ -372,15 +389,34 @@ impl Home {
         let items = slides(&self.hero_rails, &self.settings, self.featured());
         // A restored title can belong to the still-pending source. Keep it
         // until we know whether the current catalogs still offer it.
-        if !feed.hero_settled()
-            && (items.is_empty()
-                || self
-                    .featured()
-                    .is_some_and(|shown| !items.iter().any(|m| m.id == shown.id && m.kind == shown.kind)))
+        if (!feed.hero_settled() && (items.is_empty() || !self.slides.is_empty()))
+            || (items.is_empty()
+                && !self.slides.is_empty()
+                && feed
+                    .definitions
+                    .iter()
+                    .any(|d| d.hero && feed.failed.contains(&d.id)))
         {
             return None;
         }
         Some(items)
+    }
+
+    fn prioritize_art(&self) {
+        let Some(cache) = &self.feed.images else { return };
+        let mut urls: Vec<_> = self.feed.front.iter().cloned().map(|url| (url, 1)).collect();
+        let position = self.pager.index(self.slides.len());
+        for (i, slide) in self.slides.iter().enumerate() {
+            let rank = if i == position { 3 } else { 2 };
+            if let Some(url) = slide.banner.as_ref().or(slide.poster.as_ref()) {
+                urls.push((url.clone(), rank));
+                urls.push((nuvio_metadata::tmdb::images::original_tmdb_image_url(url), rank));
+            }
+            if let Some(url) = &slide.logo {
+                urls.push((url.clone(), rank));
+            }
+        }
+        cache.prioritize(urls);
     }
 
     /// Serialize changes off the UI thread, including quick consecutive swipes.
@@ -388,17 +424,24 @@ impl Home {
         let Some(cache) = self.feed.cache.clone() else {
             return;
         };
-        if self.featured() == self.feed.saved.as_ref() {
+        let position = self.pager.index(self.slides.len());
+        if self
+            .feed
+            .saved
+            .as_ref()
+            .is_some_and(|(slides, at)| slides == &self.slides && *at == position)
+        {
             return;
         }
-        let item = self.featured().cloned();
-        self.feed.saved = item.clone();
+        self.prioritize_art();
+        let slides = self.slides.clone();
+        self.feed.saved = Some((slides.clone(), position));
         let before = self.feed.saving.take();
         self.feed.saving = Some(rt().spawn(async move {
             if let Some(before) = before {
                 let _ = before.await;
             }
-            let _ = tokio::task::spawn_blocking(move || cache.write(item)).await;
+            let _ = tokio::task::spawn_blocking(move || cache.write(slides, position)).await;
         }));
     }
 }

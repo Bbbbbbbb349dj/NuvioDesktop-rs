@@ -72,6 +72,7 @@ pub(super) fn after_failure(times: u32) -> (Instant, u32) {
 
 #[derive(Default)]
 pub(super) struct State {
+    pub(super) budget: Option<usize>,
     pub(super) ready: HashMap<Key, Entry>,
     pub(super) pending: HashSet<Key>,
     pub(super) bytes: usize,
@@ -119,7 +120,9 @@ impl State {
         }
         let freed: usize = gone.iter().map(|old| old.bytes).sum();
         self.bytes = self.bytes.saturating_sub(freed);
-        let full = |state: &Self| state.ready.len() >= MAX_ITEMS || state.bytes + bytes > MAX_RGBA;
+        let full = |state: &Self| {
+            state.ready.len() >= MAX_ITEMS || state.bytes + bytes > state.budget.unwrap_or(MAX_RGBA)
+        };
         if full(self) {
             for key in unseen(self, false) {
                 if !full(self) {
