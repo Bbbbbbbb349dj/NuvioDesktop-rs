@@ -125,10 +125,13 @@ fn main() -> std::process::ExitCode {
             };
             while let Some(link) = events.recv().await {
                 let host = window.update(cx, |v, w, cx| {
-                    w.activate_window();
                     if let Some(link) = link {
                         v.receive_app_link(link, cx)
                     }
+                    if !v.launch_ready() {
+                        return None;
+                    }
+                    w.activate_window();
                     video_surface::host(w)
                 });
                 let Ok(_host) = host else { break };
@@ -253,8 +256,13 @@ where
         },
         |saved| saved.options(cx),
     );
+    // Prepare the window and artwork in parallel with session restore. A direct
+    // media launch has no profile to resolve and should be visible immediately.
+    let mut launching = matches!(launch, launch::Launch::App(_));
     let opening = cx.open_window(
         WindowOptions {
+            show: !launching,
+            focus: !launching,
             window_bounds: Some(bounds),
             window_min_size: Some(min_size),
             display_id,
@@ -283,9 +291,15 @@ where
             });
             // Between the app and the player the window changes scale before the next frame.
             window
-                .observe(&player, cx, |player, window, cx| {
-                    let shown = player.read(cx).shows_app();
+                .observe(&player, cx, move |player, window, cx| {
+                    let view = player.read(cx);
+                    let shown = view.shows_app();
+                    let reveal = launching && view.launch_ready();
                     ui_scale::follow(window, shown, cx);
+                    if reveal {
+                        launching = false;
+                        window.activate_window();
+                    }
                 })
                 .detach();
             let shown = player.read(cx).shows_app();

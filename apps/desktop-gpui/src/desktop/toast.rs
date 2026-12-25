@@ -138,6 +138,24 @@ pub(super) fn busy(a: &Desktop) -> Option<Div> {
     })
 }
 
+const CYCLE: Duration = Duration::from_secs(2);
+
+fn arc_at(elapsed: Duration, reduced: bool) -> (f32, f32) {
+    if reduced {
+        return (-90., 72.);
+    }
+    let frame = 60. * (elapsed.as_secs_f32() % CYCLE.as_secs_f32()) / CYCLE.as_secs_f32();
+    // AndroidX's cubic-bezier(0.333,0,0.667,1) is effectively smoothstep;
+    // those x-control rounding errors contribute <0.1° over this range.
+    let ease = |v: f32| {
+        let v = v.clamp(0., 1.);
+        v * v * (3. - 2. * v)
+    };
+    let start = 99. * ease((frame - 10.) / 50.);
+    let end = 1. + 99. * ease(frame / 50.);
+    (-90. + frame / 60. * 363. + start * 3.6, (end - start) * 3.6)
+}
+
 struct Clock(Instant);
 
 /// `NuvioLoadingIndicator`: a rounded arc that grows and shrinks as it turns.
@@ -158,7 +176,7 @@ pub(super) fn indicator_in(color: gpui::Rgba, id: &'static str, size: f32, delay
             let elapsed = now
                 .saturating_duration_since(clock.read(cx).0)
                 .checked_sub(delay)?;
-            Some(startup::arc_at(elapsed, still))
+            Some(arc_at(elapsed, still))
         },
         move |bounds, arc, window, _| {
             let Some((from, sweep)) = arc else { return };
@@ -187,6 +205,20 @@ pub(super) fn indicator_in(color: gpui::Rgba, id: &'static str, size: f32, delay
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn released_ring_rotates_with_a_two_second_period_and_respects_reduced_motion() {
+        let early = arc_at(Duration::from_millis(128), false);
+        let later = arc_at(Duration::from_millis(832), false);
+        assert!(early.1 < 15. && later.1 > 40.);
+        assert_ne!(early, later);
+        let repeat = arc_at(CYCLE + Duration::from_millis(128), false);
+        assert!((repeat.0 - early.0).abs() < 0.001 && (repeat.1 - early.1).abs() < 0.001);
+        assert_eq!(
+            arc_at(Duration::ZERO, true),
+            arc_at(Duration::from_secs(500), true)
+        );
+    }
+
     #[test]
     fn a_message_stays_long_enough_to_read() {
         assert_eq!(duration("Saved"), SHORTEST);

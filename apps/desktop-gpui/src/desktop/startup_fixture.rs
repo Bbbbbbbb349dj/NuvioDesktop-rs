@@ -64,6 +64,24 @@ pub(super) fn app() -> HeadlessAppContext {
 }
 
 #[test]
+fn first_page_skips_the_picker_only_while_auto_selecting() {
+    let mut desktop = Desktop::new();
+    assert!(!desktop.launch_ready());
+    desktop.navigate(Page::Auth, false);
+    assert!(desktop.launch_ready());
+    desktop.navigate(Page::Profiles(ProfileState::default()), false);
+    assert!(desktop.launch_ready());
+    desktop.loading = true;
+    assert!(!desktop.launch_ready());
+    desktop.navigate(Page::Section(Section::Home), false);
+    desktop.loading = true; // Home can still be fetching rows.
+    assert!(desktop.launch_ready());
+    desktop.navigate(Page::Profiles(ProfileState::default()), false);
+    desktop.selected_profile = Some(1);
+    assert!(desktop.launch_ready());
+}
+
+#[test]
 #[ignore = "run tools/verify-desktop.sh with native fonts and offline fixtures"]
 fn real_desktop_empty_argv_starts_local_home_and_closes() {
     let base =
@@ -94,6 +112,8 @@ fn real_desktop_empty_argv_starts_local_home_and_closes() {
         window.draw(cx).clear(cx);
         view.downcast::<Player>().ok().unwrap().update(cx, |v, _| {
             assert!(matches!(v.app().page, Page::Starting));
+            assert!(!v.launch_ready());
+            assert!(!window.is_window_active());
             assert!(v.commands.is_none());
         });
     })
@@ -106,10 +126,14 @@ fn real_desktop_empty_argv_starts_local_home_and_closes() {
             .update_window(window.into(), |view, _, cx| {
                 view.downcast::<Player>().ok().unwrap().update(cx, |v, _| {
                     assert!(v.commands.is_none() && v.output.frame.is_none());
+                    if !v.launch_ready() {
+                        return false;
+                    }
                     let state = v.app();
-                    matches!(state.page, Page::Section(Section::Home))
-                        && matches!(state.host, Some(Host::Local(_)))
-                        && state.data.as_ref().is_some_and(|d| d.profile == 1)
+                    assert!(matches!(state.page, Page::Section(Section::Home)));
+                    assert!(matches!(state.host, Some(Host::Local(_))));
+                    assert!(state.data.as_ref().is_some_and(|d| d.profile == 1));
+                    true
                 })
             })
             .unwrap();
@@ -122,6 +146,8 @@ fn real_desktop_empty_argv_starts_local_home_and_closes() {
         );
         std::thread::sleep(Duration::from_millis(6));
     }
+    app.update_window(window.into(), |_, window, _| assert!(window.is_window_active()))
+        .unwrap();
     assert!(root.path().join("nuvio.db").is_file());
     app.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
         .unwrap();
@@ -133,6 +159,36 @@ fn real_desktop_empty_argv_starts_local_home_and_closes() {
         .unwrap();
     app.run_until_parked();
     assert!(app.update_window(window.into(), |_, _, _| ()).is_err());
+}
+
+#[test]
+#[ignore = "requires Linux offscreen renderer"]
+fn real_desktop_initial_host_failure_shows_retry() {
+    let mut app = app();
+    let window = open(&mut app, || Err("Storage unavailable".into()), None);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        app.run_until_parked();
+        let visible = app
+            .update_window(window.into(), |view, window, cx| {
+                if !window.is_window_active() {
+                    return false;
+                }
+                window.draw(cx).clear(cx);
+                let player = view.downcast::<Player>().ok().unwrap();
+                let desktop = player.read(cx).desktop.as_ref().unwrap();
+                assert!(matches!(desktop.page, Page::Starting));
+                assert_eq!(desktop.notice.as_deref(), Some("Storage unavailable"));
+                assert!(!desktop.loading);
+                true
+            })
+            .unwrap();
+        if visible {
+            break;
+        }
+        assert!(Instant::now() < deadline, "startup failure stayed hidden");
+        std::thread::sleep(Duration::from_millis(6));
+    }
 }
 
 #[test]

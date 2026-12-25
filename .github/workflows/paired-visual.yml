@@ -27,7 +27,7 @@ jobs:
             libvulkan1 libvulkan-dev mesa-vulkan-drivers libmpv2 \
             ffmpeg python3-pil iproute2 util-linux tesseract-ocr tesseract-ocr-eng
           rustup toolchain install 1.100.1 --profile minimal
-      - name: Reproduce originals and strictly measure five paired fixture states
+      - name: Compare Search with the release and verify native window startup
         run: bash tools/verify-paired-ci.sh
       - name: Observe the additional public typed-result state without changing the strict gate
         if: always()

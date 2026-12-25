@@ -51,13 +51,16 @@ sudo unshare --net -- /bin/bash -eu -o pipefail -c '
     CARGO_HOME="$5" RUSTUP_HOME="$6" RUSTUP_TOOLCHAIN=1.100.1 \
     /bin/bash -eu -o pipefail -c '"'"'
       cd "$1"
-      export NUVIO_REFERENCE_CASES=search-no-results,startup-wait,startup-wait-narrow
+      export NUVIO_REFERENCE_CASES=search-no-results
       bash tools/reference-app/capture-linux.sh "$2/reference" "$3" "$2/compiler" >"$2/reference.log" 2>&1
       # Real independently generated run marker required by the existing verifier.
       ffmpeg -v error -f lavfi -i testsrc2=size=160x90:rate=12 -t 1 -c:v mpeg4 "$2/native/clip.mp4"
       first=0; second=0
       cargo test --frozen --features offscreen-fixtures real_desktop_search_and_addon_management -- --ignored --test-threads=1 >"$2/native-search.log" 2>&1 || first=$?
-      cargo test --frozen --features offscreen-fixtures real_desktop_startup_wait_visual_phases_and_home_handoff -- --ignored --test-threads=1 >"$2/native-startup.log" 2>&1 || second=$?
+      # Launch now goes directly to the destination. Check activation and recovery
+      # in the production entrypoint instead of comparing splash animation frames.
+      cargo test --frozen --features offscreen-fixtures --bin nuvio-gpui -- desktop::startup_fixture:: --include-ignored --test-threads=1 >"$2/native-startup.log" 2>&1 || second=$?
+      test -s "$2/native/default-argv-local-home-native.png" || second=1
       comparison=0
       python3 tools/reference-app/check-paired-ci.py tools/reference-app "$2/reference" "$2/native" >"$2/metrics.json" || comparison=$?
       python3 - "$2/metrics.json" "$4" "$first" "$second" "$comparison" <<'"'"'PY'"'"'

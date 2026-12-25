@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate six newly captured M11 states against the pinned installed Compose release."""
+"""Gate the Search and Playback settings states against the pinned installed Compose release."""
 import argparse
 import hashlib
 import io
@@ -15,13 +15,6 @@ from PIL import Image
 HERE = Path(__file__).resolve().parent
 DOCS = HERE.parents[3] / "docs"
 REFERENCE = DOCS / "gpui/native-m11-reference"
-STARTUP = {
-    # Release SHA, viewport width, independently pinned release wordmark and arc.
-    "startup-wait-128ms": ("19698cfd0fc45800962d298e0a2bf862c301e2fa31e1c97c30d5ec0ac2f7b82c", 1024, (435,264,590,313), (514,342,521,348)),
-    "startup-wait-832ms": ("d25ef45dd4ccd7254815ec88448a0e2da7eae057368f84a00031ed8382ed1ea7", 1024, (435,264,590,313), (497,344,507,369)),
-    "startup-wait": ("44a7a3096a2491224bc6faca9aea79ba4e02ee97cb0d0829fa11b8aa708aef3d", 1024, (435,264,590,313), (497,350,504,367)),
-    "startup-wait-narrow": ("f0d5305221a7e19c7df4d75e7872f50ac78e1814be663a08e4b7daec559e7abe", 720, (283,264,438,313), (345,350,352,367)),
-}
 SEARCH = {
     "query-field-fill": (85,69,1007,123),
     "query-ink": (102,90,158,105),
@@ -124,7 +117,7 @@ def strict_box(values, viewport, context):
     return tuple(values)
 
 
-def assess(metrics, anchors, viewport, region, cap, release_sha, native_sha, *, startup=False, playback=False):
+def assess(metrics, anchors, viewport, region, cap, release_sha, native_sha, *, playback=False):
     measured_view = metrics.get("viewport") if isinstance(metrics, dict) else None
     if measured_view != list(viewport) or any(type(v) is not int for v in measured_view):
         raise ValueError("missing or mismatched viewport in analyzer")
@@ -132,16 +125,13 @@ def assess(metrics, anchors, viewport, region, cap, release_sha, native_sha, *, 
         raise ValueError("analyzer did not measure the verified input pair")
     if strict_box(metrics.get("comparison_region"), viewport, "comparison region") != region:
         raise ValueError("comparison region changed")
-    if startup:
-        if metrics.get("background_rgb") != [13,13,13]:
-            raise ValueError("startup reference background changed")
-    elif type(metrics.get("channel_difference_threshold")) is not int or metrics["channel_difference_threshold"] != 16:
+    if type(metrics.get("channel_difference_threshold")) is not int or metrics["channel_difference_threshold"] != 16:
         raise ValueError("pixel metric threshold changed")
     boxes = metrics.get("boxes")
     if not isinstance(boxes, dict) or set(boxes) != set(anchors):
         actual = set(boxes) if isinstance(boxes, dict) else set()
         raise ValueError(f"unexpected anchor set; missing={sorted(set(anchors)-actual)}, extra={sorted(actual-set(anchors))}")
-    fields = ("reference", "native", "gpui_minus_reference_px") if startup else ("reference_box","native_box","native_minus_reference_px")
+    fields = ("reference_box","native_box","native_minus_reference_px")
     failures, result, known = [], {}, {}
     for key, pinned in anchors.items():
         slot = boxes[key]
@@ -162,7 +152,7 @@ def assess(metrics, anchors, viewport, region, cap, release_sha, native_sha, *, 
             known[key] = {"reason": reason, "signed_limits": ranges, "delta": delta}
         if not all(lo <= d <= hi for d,(lo,hi) in zip(delta,ranges)):
             failures.append(f"{key}: signed delta {delta} outside {ranges}")
-    fraction = metrics.get("scoped_rgb_gt16_fraction" if startup else "scoped_changed_fraction")
+    fraction = metrics.get("scoped_changed_fraction")
     if type(fraction) not in (int,float) or not math.isfinite(fraction) or not 0 <= fraction <= 1:
         raise ValueError("missing or invalid scoped pixel fraction")
     if fraction > cap:
@@ -199,23 +189,6 @@ def measure(path):
         seen.add(native)
         return release, native
 
-    try:
-        # Validate all four startup file sources before passing the directory.
-        startup_pairs = {}
-        for name,(expected,width,_,_) in STARTUP.items():
-            startup_pairs[name] = pair(name, f"native-{name}.png", (width,576), expected)
-        result = compare("compare-startup.py", REFERENCE, directory)
-        if not isinstance(result, dict) or set(result) != set(STARTUP):
-            raise ValueError("expected exactly four known startup phases/viewports")
-        for name,(_,w,wordmark,arc) in STARTUP.items():
-            try:
-                view, region = (w,576), (w//2-110,245,w//2+110,390)
-                report[name] = assess(result[name], {"wordmark":wordmark,"rotating-arc":arc}, view, region,
-                                      .006, *startup_pairs[name], startup=True)
-            except ValueError as exc:
-                report[name] = {"failures":[str(exc)]}
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        report["startup-input"] = {"failures":[str(exc)]}
     for name,(expected,view,native_name,anchors,cap,region) in EXTRA.items():
         try:
             pair_hashes = pair(name,native_name,view,expected)
@@ -236,7 +209,7 @@ def main():
         states = {"input": {"failures": [str(exc)]}}
     passed = not any(state["failures"] for state in states.values())
     print(json.dumps({
-        "scope": "Six M11 Linux GPUI offscreen states; no whole-screen/app, text, OS runtime, or pixel parity claim",
+        "scope": "Search and Playback settings on Linux GPUI offscreen fixtures, no whole-screen/app, text, OS runtime, or pixel parity claim",
         "result": "measured_layout_regression_gate_passed" if passed else "failed",
         "states": states,
     }, indent=2))

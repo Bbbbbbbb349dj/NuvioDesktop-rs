@@ -121,7 +121,6 @@ mod smoke;
 mod smooth_scroll;
 mod source_policy;
 mod spatial;
-mod startup;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod startup_fixture;
 mod state_card;
@@ -490,6 +489,14 @@ impl Drop for Desktop {
     }
 }
 impl Desktop {
+    fn launch_ready(&self) -> bool {
+        match self.page {
+            Page::Starting => self.notice.is_some(),
+            Page::Profiles(_) => !self.loading || self.selected_profile.is_some(),
+            _ => true,
+        }
+    }
+
     fn new() -> Self {
         Self {
             calendar: Default::default(),
@@ -614,6 +621,12 @@ impl Desktop {
     }
 }
 impl Player {
+    /// The picker is also used internally while an automatic selection checks
+    /// the profile lock. Only reveal it if the user has to make a choice.
+    pub(crate) fn launch_ready(&self) -> bool {
+        self.desktop.as_ref().is_none_or(|a| a.launch_ready())
+    }
+
     pub(crate) fn start_desktop(&mut self, cx: &mut Context<Self>) {
         self.start_host(Host::open, cx)
     }

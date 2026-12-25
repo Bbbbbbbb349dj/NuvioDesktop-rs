@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare only fresh public Search(no matches) and four startup phases."""
+"""Compare fresh public Search (no matches). Native tests check first window activation."""
 import argparse
 import importlib.util
 import json
@@ -35,21 +35,6 @@ def main():
             # Numeric receipts only: never copy analyzer messages or system paths.
             states[name] = {"failed_input": True, "failures": [type(exc).__name__]}
 
-    try:
-        # Run the existing startup comparator once for its four exact captures.
-        startup = m11.compare("compare-startup.py", m11.REFERENCE, run)
-        if set(startup) != set(m11.STARTUP):
-            raise ValueError("startup state set")
-    except Exception:
-        startup = {}
-    for name, (digest, width, wordmark, arc) in m11.STARTUP.items():
-        def measure_startup():
-            view = (width, 576)
-            region = (width // 2 - 110, 245, width // 2 + 110, 390)
-            hashes = pair(name, f"native-{name}.png", view, digest)
-            return m11.assess(startup[name], {"wordmark": wordmark, "rotating-arc": arc},
-                              view, region, .006, *hashes, startup=True)
-        assess_one(name, measure_startup)
     name = "search-no-results"
     digest, view, native_name, anchors, cap, region = m11.EXTRA[name]
 
@@ -59,8 +44,8 @@ def main():
         return m11.assess(metrics, anchors, view, region, cap, *hashes)
 
     assess_one(name, measure_search)
-    passed = len(states) == 5 and not any(s["failures"] for s in states.values())
-    print(json.dumps({"scope": "Five fresh paired Linux offscreen fixture states only",
+    passed = set(states) == {"search-no-results"} and not any(s["failures"] for s in states.values())
+    print(json.dumps({"scope": "Fresh paired Search and native startup checks",
                       "passed": passed, "states": states}, indent=2))
     return 0 if passed else 1
 
