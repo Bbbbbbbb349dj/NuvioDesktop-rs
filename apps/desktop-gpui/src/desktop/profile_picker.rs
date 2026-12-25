@@ -5,6 +5,7 @@ use super::{
     profile_editor::{PinDialog, pin_dialog},
     *,
 };
+use crate::services::profiles::Picture;
 use gpui::{
     AnyElement, App, Div, FontWeight, RenderImage, Role, Stateful, Window, canvas, div, px, rgb, rgba,
 };
@@ -212,28 +213,147 @@ fn add(cx: &Context<Player>) -> Stateful<Div> {
         .on_click(cx.listener(|v, _, _, cx| v.profile_editor(true, cx)))
 }
 
-/// `ProfileBackgroundBackdrop`: the picture the last profile chose, under a scrim.
-fn background(state: &ProfileState, a: &Desktop) -> Option<Div> {
-    let last = state.active_profile.as_ref().or(state.profiles.first())?;
-    let shown = a.looks.background(last)?;
-    let shown = super::profile_editor::picture(&shown, 1920, 0., a)?;
-    let scrim = div().absolute().inset_0().bg(rgba(0x00000047));
-    Some(div().absolute().inset_0().child(shown).child(scrim))
+const BACKGROUND_FADE: Duration = Duration::from_millis(320);
+
+/// Weights of the images on screen when the pointer last changed course.
+/// The mesh supplies any remaining weight. A repeated picture occupies one layer.
+struct BackgroundFade {
+    from: Vec<(Picture, f32)>,
+    target: Option<Picture>,
+    since: Option<Instant>,
 }
 
-pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Context<Player>) -> Div {
+impl BackgroundFade {
+    fn new(target: Option<Picture>) -> Self {
+        Self {
+            from: Vec::new(),
+            target,
+            since: None,
+        }
+    }
+
+    fn sample(&self, now: Instant) -> (Vec<(Picture, f32)>, bool) {
+        let age = self.since.map(|since| now.saturating_duration_since(since));
+        let Some(age) = age.filter(|age| *age < BACKGROUND_FADE) else {
+            return (self.target.iter().cloned().map(|p| (p, 1.)).collect(), false);
+        };
+        let t = motion::standard(age.as_secs_f32() / BACKGROUND_FADE.as_secs_f32());
+        let mut layers = self.from.clone();
+        for (_, weight) in &mut layers {
+            *weight *= 1. - t;
+        }
+        if let Some(target) = &self.target {
+            if let Some((_, weight)) = layers.iter_mut().find(|(picture, _)| picture == target) {
+                *weight += t;
+            } else {
+                layers.push((target.clone(), t));
+            }
+        }
+        layers.retain(|(_, weight)| *weight > 0.001);
+        (layers, true)
+    }
+
+    fn advance(&mut self, next: Option<Picture>, now: Instant, reduced: bool) -> (Vec<(Picture, f32)>, bool) {
+        if reduced {
+            *self = Self::new(next);
+        } else if next != self.target {
+            self.from = self.sample(now).0;
+            self.target = next;
+            self.since = Some(now);
+        }
+        let frame = self.sample(now);
+        if !frame.1 {
+            self.from.clear();
+            self.since = None;
+        }
+        frame
+    }
+}
+
+fn background(profile: &NuvioProfile, a: &Desktop, window: &mut Window, cx: &mut App) -> Option<Div> {
+    // Drop the whole transition immediately when access is revoked.
+    if !a.looks.has_background_access() {
+        return None;
+    }
+    let picture = a.looks.background(profile);
+    let ready = match &picture {
+        Some(Picture::File(path)) => window
+            .use_asset::<gpui::ImgResourceLoader>(&path.clone().into(), cx)
+            .map(|result| result.is_ok()),
+        Some(Picture::Link(url)) => {
+            if let Some(cache) = a
+                .looks
+                .images
+                .as_ref()
+                .or_else(|| a.data.as_ref()?.images.as_ref())
+            {
+                a.artwork.warm_background(cache, url.clone(), cx);
+                a.artwork.variant_outcome(url, 1920)
+            } else {
+                None
+            }
+        }
+        None => Some(false),
+    };
+    let now = cx.background_executor().now();
+    let fade = window.use_keyed_state("profile-picture-fade", cx, |_, _| {
+        BackgroundFade::new(picture.clone())
+    });
+    let (mut layers, moving) = fade.update(cx, |fade, cx| {
+        // Keep the previous image until the requested one has actually decoded.
+        // Completion redraws the current hover, so late requests cannot take over.
+        let next = match ready {
+            None => fade.target.clone(),
+            Some(true) => picture,
+            Some(false) => None,
+        };
+        fade.advance(next, now, cx.reduce_motion())
+    });
+    if moving {
+        window.request_animation_frame();
+    }
+    if layers.is_empty() {
+        return None;
+    }
+    // GPUI composites from back to front. Convert contributions to opacity so
+    // the mesh never bleeds through a fade between two opaque photographs.
+    let mut remaining = 1.0_f32;
+    for (_, weight) in layers.iter_mut().rev() {
+        let opacity = (*weight / remaining).min(1.);
+        remaining = (remaining - *weight).max(0.);
+        *weight = opacity;
+    }
+    let images = layers.into_iter().filter_map(|(picture, opacity)| {
+        let shown = super::profile_editor::picture(&picture, 1920, 0., a)?;
+        Some(div().absolute().inset_0().opacity(opacity).child(shown))
+    });
+    let scrim = div()
+        .absolute()
+        .inset_0()
+        .bg(rgba(0x00000047))
+        .opacity(1. - remaining);
+    Some(div().absolute().inset_0().children(images).child(scrim))
+}
+
+fn preview(state: &ProfileState, hovered: Option<i32>) -> Option<&NuvioProfile> {
+    let find = |index| state.profiles.iter().find(|p| p.profile_index == index);
+    hovered
+        .and_then(find)
+        .or(state.active_profile.as_ref())
+        .or_else(|| find(state.active_profile_index))
+        .or(state.profiles.first())
+}
+
+pub(super) fn render(
+    state: &ProfileState,
+    a: &Desktop,
+    window: &mut Window,
+    cx: &mut Context<Player>,
+) -> Div {
     let tablet = f32::from(window.viewport_size().width) >= 768.;
-    let tint = state
-        .profiles
-        .iter()
-        .find(|p| Some(p.profile_index) == a.profile_hover)
-        .or_else(|| {
-            state
-                .profiles
-                .iter()
-                .find(|p| p.profile_index == state.active_profile_index)
-        })
-        .map_or(FALLBACK_COLOR, color);
+    let profile = preview(state, a.profile_hover);
+    let tint = profile.map_or(FALLBACK_COLOR, color);
+    let backdrop = profile.and_then(|p| background(p, a, window, cx));
 
     let mut cards: Vec<_> = state
         .profiles
@@ -377,7 +497,7 @@ pub(super) fn render(state: &ProfileState, a: &Desktop, window: &Window, cx: &Co
             .absolute()
             .inset_0(),
         )
-        .children(background(state, a))
+        .children(backdrop)
         .child(
             div()
                 .id("profiles-page")
@@ -627,6 +747,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn background_fade_preserves_the_mix_when_interrupted_and_stops_at_rest() {
+        let start = Instant::now();
+        let sea = Some(Picture::File("sea.png".into()));
+        let hill = Some(Picture::File("hill.png".into()));
+        let mut fade = BackgroundFade::new(sea.clone());
+        assert_eq!(
+            fade.advance(sea.clone(), start, false),
+            (vec![(sea.clone().unwrap(), 1.)], false)
+        );
+        fade.advance(hill.clone(), start, false);
+        let mid = start + BACKGROUND_FADE / 2;
+        let (mix, running) = fade.sample(mid);
+        assert!(running && mix.len() == 2 && mix.iter().all(|(_, weight)| (0.01..0.99).contains(weight)));
+        assert!((mix[0].1 + mix[1].1 - 1.).abs() < 0.001);
+        assert_eq!(fade.advance(sea.clone(), mid, false).0, mix);
+        assert_eq!(fade.advance(None, mid, false).0, mix);
+        assert_eq!(fade.advance(None, mid + BACKGROUND_FADE, false), (vec![], false));
+        assert_eq!(
+            fade.advance(hill.clone(), mid + BACKGROUND_FADE, true),
+            (vec![(hill.unwrap(), 1.)], false)
+        );
+    }
+
+    #[test]
     fn profile_mesh_motion_retargets_without_jumps_and_honors_reduced_motion() {
         let start = Instant::now();
         let purple = 0xa459d1;
@@ -688,9 +832,7 @@ mod fixture {
         }
     }
 
-    #[test]
-    #[ignore = "requires Linux offscreen GPU renderer; run tools/verify-desktop.sh"]
-    fn real_desktop_profile_mesh_hover_cadence() {
+    fn picker(name: &str) -> (HeadlessAppContext, WindowHandle<Player>, PathBuf) {
         let dir = PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
         assert_eq!(
             std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
@@ -700,7 +842,7 @@ mod fixture {
             std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
             Some(dir.join("cache"))
         );
-        let isolated = dir.join("profile-mesh-local");
+        let isolated = dir.join(name);
         let mut app = HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
             Arc::new(crate::assets::Assets),
@@ -763,6 +905,90 @@ mod fixture {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+        (app, win, dir)
+    }
+
+    #[test]
+    #[ignore = "requires Linux offscreen GPU renderer; run tools/verify-desktop.sh"]
+    fn real_desktop_profile_background_hover() {
+        use crate::services::profiles::{Look, Update};
+        use nuvio_sync::membership::{CosmeticEntitlement, MemberAccess, MemberTier};
+        let (mut app, win, dir) = picker("profile-background-local");
+        let photo = |id: &str, rgb: [u8; 3]| {
+            let path = dir.join(format!("profile-{id}.png"));
+            image::RgbImage::from_pixel(32, 18, image::Rgb(rgb))
+                .save(&path)
+                .unwrap();
+            Look {
+                id: id.into(),
+                name: id.into(),
+                color: None,
+                picture: Some(Picture::File(path)),
+            }
+        };
+        let photos = vec![photo("red", [255, 0, 0]), photo("blue", [0, 0, 255])];
+        app.update_window(win.into(), |view, _, cx| {
+            view.downcast::<Player>().unwrap().update(cx, |v, cx| {
+                let a = v.app();
+                let Page::Profiles(state) = &mut a.page else {
+                    unreachable!()
+                };
+                state.profiles[0].profile_background_id = Some("red".into());
+                state.profiles[1].profile_background_id = Some("blue".into());
+                state.active_profile = Some(state.profiles[0].clone());
+                a.looks.apply(Update::Access(MemberAccess {
+                    tier: Some(MemberTier::Supporter),
+                    entitlements: vec![CosmeticEntitlement::ProfileBackgrounds],
+                }));
+                a.looks.apply(Update::Backgrounds(photos));
+                cx.notify();
+            });
+        })
+        .unwrap();
+        let red = |p: [u8; 4]| p[0] > 170 && p[2] < 5;
+        let blue = |p: [u8; 4]| p[2] > 170 && p[0] < 5;
+        capture(&mut app, win, &dir.join("background-first.png"), red);
+        move_pointer(&mut app, win, 598., 303.);
+        // Wait for the second file to decode without advancing the transition clock.
+        let start = Instant::now();
+        while !app.update(|cx| {
+            cx.fetch_asset::<gpui::ImgResourceLoader>(&dir.join("profile-blue.png").into())
+                .is_some()
+        }) {
+            app.run_until_parked();
+            assert!(start.elapsed() < Duration::from_secs(8));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        capture(&mut app, win, &dir.join("background-start.png"), red);
+        app.advance_clock(BACKGROUND_FADE / 2);
+        capture(&mut app, win, &dir.join("background-mix.png"), |p| {
+            p[0] > 20 && p[2] > 80 && p[1] < 5
+        });
+        app.advance_clock(BACKGROUND_FADE);
+        capture(&mut app, win, &dir.join("background-second.png"), blue);
+        move_pointer(&mut app, win, 950., 460.);
+        app.advance_clock(BACKGROUND_FADE);
+        capture(&mut app, win, &dir.join("background-return.png"), red);
+        app.update(|cx| cx.set_reduce_motion(true));
+        move_pointer(&mut app, win, 598., 303.);
+        capture(&mut app, win, &dir.join("background-snap.png"), blue);
+        app.update_window(win.into(), |view, _, cx| {
+            view.downcast::<Player>().unwrap().update(cx, |v, cx| {
+                assert!(matches!(&v.app().page, Page::Profiles(state) if state.active_profile_index == 1));
+                v.app().looks.apply(Update::Access(MemberAccess::none()));
+                cx.notify();
+            });
+        })
+        .unwrap();
+        capture(&mut app, win, &dir.join("background-expired.png"), |p| {
+            p[1] > 10 && p[2] < 120
+        });
+    }
+
+    #[test]
+    #[ignore = "requires Linux offscreen GPU renderer; run tools/verify-desktop.sh"]
+    fn real_desktop_profile_mesh_hover_cadence() {
+        let (mut app, win, dir) = picker("profile-mesh-local");
         let purple = |p: [u8; 4]| p[2] > p[1] + 20 && p[0] > 35;
         let green = |p: [u8; 4]| p[1] > p[0] + 24 && p[2] > p[0] + 18;
         capture(&mut app, win, &dir.join("native-profiles-hover-idle.png"), purple);

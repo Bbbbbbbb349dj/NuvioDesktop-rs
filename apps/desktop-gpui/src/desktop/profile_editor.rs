@@ -116,8 +116,8 @@ impl Player {
             if cold {
                 let reader = account.clone();
                 let read = rt().spawn(async move {
-                    let (db, profile) = Looks::snapshot(&reader).await?;
-                    Some(Looks::cached(&db, &profile))
+                    let (db, state) = Looks::snapshot(&reader).await?;
+                    Some(Looks::cached(&db, &state))
                 });
                 if let Ok(Some(looks)) = read.await
                     && looks.tier.is_some()

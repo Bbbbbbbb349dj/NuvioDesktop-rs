@@ -664,17 +664,21 @@ impl Player {
             async move {
                 let h = open()?;
                 if let Host::Cloud(accounts, _) = &h
-                    && let Some((db, profile)) = services::profiles::Looks::snapshot(accounts).await
+                    && let Some((db, state)) = services::profiles::Looks::snapshot(accounts).await
                 {
                     rt().spawn_blocking(move || {
-                        let looks = services::profiles::Looks::cached(&db, &profile);
+                        let looks = services::profiles::Looks::cached(&db, &state);
+                        let active = state.active_profile.as_ref().or(state.profiles.first());
                         // Never request a custom URL before the session is restored.
-                        let picture = looks.background(&profile).filter(|picture| match picture {
-                            services::profiles::Picture::Link(url) => {
-                                looks.images.as_ref().is_some_and(|cache| cache.has(url))
-                            }
-                            services::profiles::Picture::File(_) => true,
-                        });
+                        let picture =
+                            active
+                                .and_then(|profile| looks.background(profile))
+                                .filter(|picture| match picture {
+                                    services::profiles::Picture::Link(url) => {
+                                        looks.images.as_ref().is_some_and(|cache| cache.has(url))
+                                    }
+                                    services::profiles::Picture::File(_) => true,
+                                });
                         let _ = warm.send((looks, picture));
                     });
                 }

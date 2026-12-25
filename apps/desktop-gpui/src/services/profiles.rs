@@ -5,7 +5,7 @@ use nuvio_core::paths::HostOs;
 use nuvio_net::{HttpClient, ImageCache, NetConfig, target_guard::LocalTargetGuard};
 use nuvio_storage::Database;
 use nuvio_sync::{
-    Accounts, NuvioProfile,
+    Accounts, NuvioProfile, ProfileState,
     membership::{CosmeticEntitlement, MemberAccess, ProfileBackgroundItem},
     normalized_avatar_url,
 };
@@ -72,48 +72,56 @@ impl Looks {
         backgrounds.iter().find(|look| look.id == id)?.picture.clone()
     }
 
+    pub(crate) fn has_background_access(&self) -> bool {
+        self.backgrounds.is_some()
+    }
+
     pub(crate) fn editable_backgrounds(&self) -> Option<&[Look]> {
         self.backgrounds.as_deref().filter(|_| self.verified)
     }
 
     /// Snapshot before session renewal takes the account lock. The file lookup and
     /// decode run alongside renewal, never on the startup path.
-    pub(crate) async fn snapshot(accounts: &Accounts) -> Option<(Database, NuvioProfile)> {
+    pub(crate) async fn snapshot(accounts: &Accounts) -> Option<(Database, ProfileState)> {
         let user = accounts.current_user().await.filter(|u| !u.is_anonymous)?;
         let db = accounts
             .with_account_data(&user, Database::session_handle)
             .await
             .ok()?;
         let state = accounts.profile_state().await.ok()?;
-        let profile = state
-            .active_profile
-            .or_else(|| state.profiles.into_iter().next())?;
-        Some((db, profile))
+        Some((db, state))
     }
 
-    pub(crate) fn cached(db: &Database, profile: &NuvioProfile) -> Self {
-        Self::cached_in(db, profile, folder().ok().as_deref())
+    /// Resolve file paths for the picker on the worker. Only the active picture
+    /// is decoded at launch. Hovering can use the others even while offline.
+    pub(crate) fn cached(db: &Database, state: &ProfileState) -> Self {
+        Self::cached_in(db, &state.profiles, folder().ok().as_deref())
     }
 
-    fn cached_in(db: &Database, profile: &NuvioProfile, dir: Option<&Path>) -> Self {
+    fn cached_in(db: &Database, profiles: &[NuvioProfile], dir: Option<&Path>) -> Self {
         let access = membership::known(db);
         let mut looks = Self {
             tier: access.tier,
             ..Self::default()
         };
-        if access.includes(CosmeticEntitlement::ProfileBackgrounds) {
-            looks.backgrounds = Some(Vec::new());
+        if !access.includes(CosmeticEntitlement::ProfileBackgrounds) {
+            return looks;
         }
-        if let Some(backgrounds) = &mut looks.backgrounds {
+        let backgrounds = looks.backgrounds.get_or_insert_default();
+        let catalog = cached_catalog(db);
+        for profile in profiles {
             if profile
                 .profile_background_url
                 .as_deref()
                 .is_some_and(|url| !url.trim().is_empty())
             {
-                looks.images = images(&[]).ok();
-            } else if let Some(id) = profile.profile_background_id.as_deref()
+                if looks.images.is_none() {
+                    looks.images = images(&[]).ok();
+                }
+            } else if let Some(id) = profile.profile_background_id.as_deref().map(str::trim)
                 && let Some(dir) = dir
-                && let Some(look) = cached_background(db, dir, id.trim())
+                && !backgrounds.iter().any(|look| look.id == id)
+                && let Some(look) = cached_background(catalog.as_deref(), dir, id)
             {
                 backgrounds.push(look);
             }
@@ -258,7 +266,7 @@ async fn backgrounds(accounts: &Accounts, dir: &Path, access: &MemberAccess, tx:
     if !access.includes(CosmeticEntitlement::ProfileBackgrounds) {
         return;
     }
-    let Some((db, profile)) = Looks::snapshot(accounts).await else {
+    let Some((db, state)) = Looks::snapshot(accounts).await else {
         return;
     };
     let Ok(items) = accounts.get_profile_background_catalog().await else {
@@ -267,7 +275,13 @@ async fn backgrounds(accounts: &Accounts, dir: &Path, access: &MemberAccess, tx:
     if let Ok(saved) = serde_json::to_string(&items) {
         let _ = db.set_setting(CATALOG, &saved);
     }
-    let selected = profile.profile_background_id.as_deref().map(str::trim);
+    // Send each profile's choice as it arrives, ahead of the rest of the catalog.
+    let selected = |id: &str| {
+        state
+            .profiles
+            .iter()
+            .any(|p| p.profile_background_id.as_deref().map(str::trim) == Some(id))
+    };
     let items = items.into_iter().map(async |item| {
         let picture = background_asset(&item).fetch(accounts, dir).await;
         let look = Look {
@@ -276,7 +290,7 @@ async fn backgrounds(accounts: &Accounts, dir: &Path, access: &MemberAccess, tx:
             color: None,
             picture,
         };
-        if Some(look.id.as_str()) == selected && look.picture.is_some() {
+        if selected(&look.id) && look.picture.is_some() {
             let _ = tx.send(Update::Selected(look.clone()));
         }
         look
@@ -293,15 +307,22 @@ fn background_asset(item: &ProfileBackgroundItem) -> Asset<'_> {
     }
 }
 
-fn cached_background(db: &Database, dir: &Path, id: &str) -> Option<Look> {
+fn cached_catalog(db: &Database) -> Option<Vec<ProfileBackgroundItem>> {
+    // Only a missing catalog signals the older on-disk format.
+    match db.get_setting(CATALOG) {
+        Ok(None) => None,
+        Ok(Some(saved)) => Some(serde_json::from_str(&saved).unwrap_or_default()),
+        Err(_) => Some(Vec::new()),
+    }
+}
+
+fn cached_background(catalog: Option<&[ProfileBackgroundItem]>, dir: &Path, id: &str) -> Option<Look> {
     if id.is_empty() {
         return None;
     }
-    let (name, file) = if let Some(saved) = db.get_setting(CATALOG).ok()? {
-        let catalog: Vec<ProfileBackgroundItem> = serde_json::from_str(&saved).ok()?;
-        let item = catalog.into_iter().find(|item| item.id == id)?;
-        let file = background_asset(&item).file(dir);
-        (item.display_name, file)
+    let (name, file) = if let Some(items) = catalog {
+        let item = items.iter().find(|item| item.id == id)?;
+        (item.display_name.clone(), background_asset(item).file(dir))
     } else {
         // Older builds kept the PNGs but did not save the catalog.
         let prefix = format!("{}-v", safe_id(id));
@@ -408,7 +429,14 @@ mod tests {
         std::fs::write(&file, b"image").unwrap();
         std::fs::write(files.join("sea-v2.png"), b"old").unwrap();
         std::fs::write(files.join("sea-v13.part"), b"pending").unwrap();
-        let cached = || Looks::cached_in(&db, &profile, Some(dir.path()));
+        let forest = files.join("forest-v1.png");
+        std::fs::write(&forest, b"second").unwrap();
+        let second = NuvioProfile {
+            profile_background_id: Some("forest".into()),
+            ..Default::default()
+        };
+        let profiles = [profile.clone(), second.clone(), profile.clone()];
+        let cached = || Looks::cached_in(&db, &profiles, Some(dir.path()));
         assert_eq!(cached().background(&profile), None);
         let access = MemberAccess {
             tier: Some(MemberTier::Supporter),
@@ -417,6 +445,8 @@ mod tests {
         assert!(membership::remember(&db, &access));
         let mut looks = cached();
         assert!(looks.editable_backgrounds().is_none());
+        assert_eq!(looks.background(&second), Some(Picture::File(forest)));
+        assert_eq!(looks.backgrounds.as_ref().unwrap().len(), 2);
         let picture = Some(Picture::File(file));
         assert_eq!(looks.background(&profile), picture);
         looks.apply(Update::Public(vec![], None));
@@ -451,7 +481,7 @@ mod tests {
         };
         db.set_setting(CATALOG, &serde_json::to_string(&[item]).unwrap())
             .unwrap();
-        let cached = || cached_background(&db, dir.path(), "sea");
+        let cached = || cached_background(cached_catalog(&db).as_deref(), dir.path(), "sea");
         assert!(cached().is_none());
         let file = files.join("sea-v2.png");
         std::fs::write(&file, b"").unwrap();
