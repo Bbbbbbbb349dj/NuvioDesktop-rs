@@ -32,5 +32,8 @@ settings or profiles.
   whether the session uses X11 or Wayland.
 
 For Debian packages, follow [Linux packaging](gpui/native-packaging/README.md#debian-linux).
-The [Linux workflow](../.github/workflows/linux-native.yml) builds a release binary,
-checks the extracted package against it and exercises a local profile on X11.
+[Build Linux](../.github/workflows/linux-native.yml) builds a release binary.
+Choose `deb`, `executable` or `both`. For a Debian build, the workflow checks the
+package metadata, compares the extracted executable with the build and uses
+that copy for window tests. With `verify` enabled, it checks playback, X11
+startup, fullscreen, picture-in-picture, Settings, profiles and Wayland startup.

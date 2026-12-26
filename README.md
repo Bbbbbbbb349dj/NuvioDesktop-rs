@@ -21,6 +21,23 @@ Local playback requires the supported libmpv runtime for your platform.
 - [Installer builds and verification](docs/installer-review.md)
 - [Release discovery](docs/updater.md)
 
+### Manual GitHub Actions
+
+Open **Actions**, choose a workflow and select **Run workflow**. Pushes and pull
+requests run nothing automatically. Downloads stay on the run for seven days.
+These workflows do not publish releases.
+
+| Workflow | Choices | Default |
+| --- | --- | --- |
+| [Build Windows](.github/workflows/windows-installer.yml) | x64 installer, standalone EXE or both. Choose account support and a build profile. | Installer with account support, `dist`. Confirm on `main`. |
+| [Build Linux](.github/workflows/linux-native.yml) | amd64 Debian package, executable archive or both | Debian package |
+| [Build macOS](.github/workflows/build-macos.yml) | Apple Silicon app ZIP, DMG or both | App ZIP on `main` |
+| [Run Tests](.github/workflows/run-tests.yml) | [Select a Linux test suite](docs/testing.md#manual-test-suites) or run all five | Unit tests |
+
+The build workflows check the selected files. The extra `verify` option runs
+window and playback checks on the fresh build. It defaults on for Linux and
+macOS and off for Windows. Check the run result even if a download is available.
+
 ## Migration status
 
 The import starts from verified upstream milestone M17, commit `ce51e1eda94bf6b13a13f87cba831d9e9dbceb82`. It is a working native application, **not a completed or independently accepted release**. Linux fixture results do not prove a Windows or macOS app launches, decodes video, or integrates correctly with a physical display. New host results must identify exactly what ran.

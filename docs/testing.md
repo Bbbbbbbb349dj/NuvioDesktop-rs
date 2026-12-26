@@ -17,6 +17,23 @@ The second command selects the account sync tests for a focused rerun.
 See [Linux verification](linux.md#verify-a-build) for generated media and
 offscreen tests. For other platforms, use the [native build guide](../apps/desktop-gpui/README.md).
 
+## Manual test suites
+
+[Run Tests](../.github/workflows/run-tests.yml) runs the selected jobs on separate
+Ubuntu runners. Choose the smallest suite that covers the change.
+
+| Suite | Coverage |
+| --- | --- |
+| `unit` | Desktop and shared Rust tests, packaging tools, client configuration, package policy and architecture checks |
+| `quality` | Desktop formatting and Clippy with warnings treated as errors |
+| `journeys` | Offscreen GPUI interactions against isolated synthetic services |
+| `login` | A disposable client and a simulated password grant with only loopback networking. The binary stays on the runner. |
+| `visual` | Search comparison against the pinned reference and native startup checks. Only numeric results are uploaded. |
+| `all` | All five jobs |
+
+Use `main` for `login` and `all`. To check a packaged app or native playback,
+select `verify` in the matching [platform build](../README.md#manual-github-actions).
+
 ## Installed application
 
 - [ ] Launch without arguments. Verify the expected profile or sign-in page,

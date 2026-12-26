@@ -34,8 +34,7 @@ Native hero loading and directional Home shelves are implemented in source. Stri
 
 ## GitHub Actions budget: owner request required
 
-All 11 dedicated-repository workflows are **manual only**. Ordinary pushes, source changes and changes to prior build-request records must not schedule hosted runs. Run inexpensive local checks first, batch related changes, and use an existing matching artifact before proposing a rebuild. Legacy dual-host workflows now require selecting one native OS per invocation, never both implicitly. Agent-operated hosted verification needs an explicit new owner request for the specific minimal job; prior permissions and historical requests are not a standing budget. Current in-flight verification predates this policy and is not automatically repeated. No Actions on the old repository.
-
+The [four workflows](README.md#manual-github-actions) are **manual only**. Run inexpensive local checks first, batch related changes, and use an existing matching artifact before proposing a rebuild. A hosted build targets one platform. Agent-operated hosted verification needs an explicit new owner request for the specific minimal job. Prior permissions and historical requests do not authorize new runs. No Actions on the old repository.
 
 ## Dedicated verification follow-up: synthetic Auth submission and native journey receipts
 

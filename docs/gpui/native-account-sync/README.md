@@ -92,8 +92,9 @@ both changes, and the open page showed them. After a restart nothing was sent.
 The temporary branch replaced `functional-journeys.yml` only on its own ref. Its simulated
 login checked names and enabled states for primary, inherited and independent lists. It
 intentionally skipped provider activation. The native sync path now stores the list for
-its owner and retrieves enabled manifests. The regular functional journeys workflow on
-`main` exercises the desktop through a separate set of tests.
+its owner and retrieves enabled manifests. The `journeys` suite in
+[Run Tests](../../../.github/workflows/run-tests.yml) exercises the desktop through
+a separate set of tests.
 
 Run this regression from `apps/desktop-gpui` with a local loopback socket available.
 

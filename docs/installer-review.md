@@ -6,23 +6,26 @@ executable and writes to a new output directory.
 
 ## Windows
 
-The manual [Windows installer workflow](../.github/workflows/windows-installer.yml)
-builds an x64 installer. Choose `dist` for the optimized build or `release` for a
-quicker test. The `account` option enables the operator's public client settings.
-Turn it off for a local profile only.
+Run [Build Windows](../.github/workflows/windows-installer.yml) on `main` and
+confirm the build. Choose `installer`, `executable` or `both`. The `dist` profile
+optimizes for distribution and `release` builds faster. Turn off `account` to
+build a local profile only.
 
-The job checks the compiled shaders, GUI subsystem and redirected command-line
-output. It then installs, updates and removes the app on the runner. The installer
-and `SHA256SUMS` are available as workflow artifacts for seven days. The separate
-[account development executable](gpui/windows-build-variants.md) lacks the complete
-installer payload.
+All builds check the compiled shaders, GUI subsystem and command-line output.
+Installer builds also test installation, update and removal. With `both`, the
+installer and standalone EXE use the same compiled program and service settings.
+The [standalone EXE](gpui/windows-build-variants.md) needs a separate playback runtime.
+The optional `verify` checks the window with outbound traffic blocked and tests
+the decoder with MSYS2 mpv.
 
 ## Linux and macOS
 
-- [Debian packages](gpui/native-packaging/README.md#debian-linux) declare system
-  dependencies including libmpv. Compare the extracted executable with the build input.
-- [macOS bundles](gpui/native-packaging/README.md#macos-app-and-disk-image) need
-  platform-specific runtime, signing and notarization checks.
+- [Build Linux](linux.md#verify-a-build) can produce a [Debian package](gpui/native-packaging/README.md#debian-linux)
+  that declares system dependencies including libmpv.
+- [Build macOS](../.github/workflows/build-macos.yml) creates an Apple Silicon
+  [app ZIP or disk image](gpui/native-packaging/README.md#macos-app-and-disk-image)
+  on `main`. These development builds need a separate libmpv runtime for playback.
+  The workflow skips distribution signing and notarization.
 
 ## Before distribution
 

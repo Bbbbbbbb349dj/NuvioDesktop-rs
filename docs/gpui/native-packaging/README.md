@@ -61,7 +61,8 @@ claims the original scheme from the fallback.
 
 ## Windows installer
 
-`.github/workflows/windows-installer.yml` makes it, only when the owner starts it by hand and confirms. It collects the
+Select `installer` or `both` in [Build Windows](../../../.github/workflows/windows-installer.yml)
+and confirm the manual run on `main`. It collects the
 libraries, builds the program, packages both, installs, updates and removes the result on the runner, and keeps the
 installer and its hash as an artifact for a week. It publishes nothing. `profile` is `dist` for what others get, or
 `release` to try something sooner. `account` chooses whether the program can sign in, with the operator's published
