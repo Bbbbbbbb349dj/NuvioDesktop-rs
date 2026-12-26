@@ -1,3 +1,0 @@
-Historical request only; changing this file never launches GitHub Actions. Any future hosted job requires a new owner request and an explicit manual dispatch.
-
-2026-12-22: build the separately named private Windows x64 development artifact against Nuvio’s documented public client integration. Retain the normal local-only build. Use only the exact pinned operator-published client origin and publishable key from NuvioMedia/self-host 30f156807ae77b2aec80b091b0d513841a25ab91. Do not supply user credentials, live-login to an account, publish a release or substitute private keys. Production GUI-subsystem change: bd0fb3b72d101b293527055fe7d4afd0c921f650.
