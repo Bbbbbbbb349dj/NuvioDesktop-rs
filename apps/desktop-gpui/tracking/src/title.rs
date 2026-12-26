@@ -106,7 +106,12 @@ impl Profile {
         Ok(())
     }
     /// `watched` is what the action's label said.
-    pub fn toggle_episodes(&self, meta: &MetaDetails, scope: EpisodeScope, watched: bool) -> Result<(), String> {
+    pub fn toggle_episodes(
+        &self,
+        meta: &MetaDetails,
+        scope: EpisodeScope,
+        watched: bool,
+    ) -> Result<(), String> {
         watched::details_toggle_episodes(self.app(), self.api(), meta.clone(), scope, watched)
             .now_or_never()
             .unwrap_or(Ok(()))
@@ -126,7 +131,9 @@ impl Profile {
             WatchProgressSource::MdbList => {
                 crate::mdblist_tracking::snapshot(app, api).has_loaded_remote_progress
             }
-            WatchProgressSource::Simkl => crate::simkl_tracking::snapshot(app, api).has_loaded_remote_progress,
+            WatchProgressSource::Simkl => {
+                crate::simkl_tracking::snapshot(app, api).has_loaded_remote_progress
+            }
         };
         if progress && watched::has_loaded_remote_items(app, api, profile, false) {
             watched::reconcile_series(app, api, profile, meta);
@@ -176,6 +183,13 @@ impl Profile {
         patch: crate::mdblist_ratings::MdbListSettingsPatch,
     ) -> Result<MdbListSettings, String> {
         crate::mdblist_ratings::mdblist_settings_update(self.app(), self.api(), patch).await
+    }
+    pub fn clear_external_ratings(&self) {
+        self.app
+            .state::<crate::mdblist::MdbListTracker>()
+            .bound(&self.app, &self.api)
+            .ratings
+            .clear_cache();
     }
     /// Those ratings for one title, or none when they take too long.
     pub async fn ratings(

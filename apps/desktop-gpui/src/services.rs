@@ -11,6 +11,7 @@ pub(crate) mod comments;
 pub(crate) mod continue_watching;
 pub(crate) mod debrid;
 pub(crate) mod details;
+pub(crate) mod disk;
 pub(crate) mod downloads;
 pub(crate) mod engine;
 pub(crate) mod episode_ratings;
@@ -210,8 +211,8 @@ impl Host {
         }
     }
     pub async fn select(&self, index: i32, pin: &str) -> Result<Data> {
-        let (db, addon, plugin_profile) = match self {
-            Self::Local(db) if index == 1 => (db.clone(), 1, 1),
+        let (db, addon, plugin_profile, identity) = match self {
+            Self::Local(db) if index == 1 => (db.clone(), 1, 1, String::new()),
             Self::Local(_) => return Err("Invalid local profile.".into()),
             Self::Cloud(a, _) => {
                 let state = a.profile_state().await.map_err(err)?;
@@ -254,6 +255,7 @@ impl Host {
                     ),
                     state.addon_profile(active),
                     plugin_profile,
+                    effective.map(|p| p.id.clone()).unwrap_or_default(),
                 )
             }
         };
@@ -266,6 +268,7 @@ impl Host {
         let dir = pictures(&dir, index);
         let mut data = Data::new(db, index, addon)?;
         data.plugin_profile = plugin_profile;
+        data.disk = Some(disk::Disk::new(&dir, index, &identity));
         let database = Arc::downgrade(&data.db);
         let guard = nuvio_net::target_guard::LocalTargetGuard::with_source(Arc::new(move || {
             let Some(db) = database.upgrade() else {
@@ -365,6 +368,7 @@ pub struct Data {
     searches: stream_search::Sessions,
     tracking: Arc<tracking::Slot>,
     title_visit: shuffle::Visit,
+    disk: Option<disk::Disk>,
     titles: Arc<titles::Titles>,
 }
 #[derive(Clone)]
@@ -470,6 +474,7 @@ impl Data {
             searches: Default::default(),
             tracking: Default::default(),
             title_visit: Default::default(),
+            disk: None,
             titles: Default::default(),
         })
     }
@@ -621,11 +626,11 @@ impl Data {
         }
 
         let addons = self.addons().active_manifests().map_err(err)?;
-        let sources: Vec<_> = addons.iter().map(|addon| &addon.transport_url).collect();
+        let sources: Vec<_> = addons.iter().map(|a| (&a.transport_url, &a.version)).collect();
         let metadata = self
             .metadata_preferences()
             .map(|settings| format!("{settings:?}"));
-        let stamp = titles::Titles::stamp((sources, metadata.ok()));
+        let stamp = titles::Titles::stamp((self.addon_profile, sources, metadata.ok()));
         if let Some(known) = self.titles.get(kind, id, stamp) {
             return Ok(known);
         }
@@ -634,8 +639,39 @@ impl Data {
         if let Some(known) = self.titles.get(kind, id, stamp) {
             return Ok(known);
         }
-        let details = self.read_title(&addons, kind, id).await?;
+        let file = self
+            .disk
+            .as_ref()
+            .map(|disk| disk.metadata.file(format!("details/{stamp}/{kind}/{id}")));
+        if let Some((details, stale)) = file.as_ref().and_then(disk::File::metadata::<MetaDetails>) {
+            self.titles.keep(kind, id, stamp, &details);
+            if stale {
+                let (data, kind, id) = (self.clone(), kind.to_owned(), id.to_owned());
+                tokio::spawn(async move {
+                    let _ = data.update_title(&addons, &kind, &id, stamp, file).await;
+                });
+            }
+            return Ok(details);
+        }
+        self.update_title(&addons, kind, id, stamp, file).await
+    }
+    async fn update_title(
+        &self,
+        addons: &[AddonManifest],
+        kind: &str,
+        id: &str,
+        stamp: u64,
+        file: Option<disk::File>,
+    ) -> Result<MetaDetails> {
+        let details = self.read_title(addons, kind, id).await?;
         self.titles.keep(kind, id, stamp, &details);
+        // Playback links in some addons are short lived and may contain credentials.
+        if let Some(file) = file
+            && details.videos.iter().all(|video| video.streams.is_empty())
+        {
+            let saved = details.clone();
+            tokio::task::spawn_blocking(move || file.write(now(), &saved));
+        }
         Ok(details)
     }
     async fn read_title(&self, addons: &[AddonManifest], kind: &str, id: &str) -> Result<MetaDetails> {

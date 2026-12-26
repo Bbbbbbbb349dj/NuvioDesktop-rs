@@ -26,6 +26,10 @@ pub(super) struct Titles(
     Mutex<HashMap<(String, String), Weak<Turn>>>,
 );
 impl Titles {
+    pub(super) fn clear(&self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
     /// What the details depend on besides the title.
     pub(super) fn stamp(parts: impl Hash) -> u64 {
         let mut hasher = DefaultHasher::new();

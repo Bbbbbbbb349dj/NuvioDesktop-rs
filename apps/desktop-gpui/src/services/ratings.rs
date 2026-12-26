@@ -48,6 +48,54 @@ impl Data {
         futures::executor::block_on(self.tracking().change_ratings_settings(patch))
     }
 
+    async fn external_ratings(
+        &self,
+        id: &str,
+        kind: &str,
+        asked: &str,
+        imdb: Option<&str>,
+    ) -> Vec<MetaExternalRating> {
+        let settings = self.rating_settings();
+        let Some(disk) = &self.disk else {
+            return self.tracking().ratings(id, kind, asked, imdb).await;
+        };
+        let scope = format!("ratings/{:?}", (id, kind, asked, imdb, &settings));
+        let file = disk.metadata.file(&scope);
+        let refresh = {
+            let data = self.clone();
+            let (id, kind, asked, imdb) = (
+                id.to_owned(),
+                kind.to_owned(),
+                asked.to_owned(),
+                imdb.map(str::to_owned),
+            );
+            let file = file.clone();
+            async move {
+                let ratings = data.tracking().ratings(&id, &kind, &asked, imdb.as_deref()).await;
+                if !ratings.is_empty() && settings == data.rating_settings() {
+                    let saved = ratings.clone();
+                    tokio::task::spawn_blocking(move || file.write(super::now(), &saved));
+                }
+                ratings
+            }
+        };
+        if let Some((ratings, stale)) = file.metadata() {
+            if stale
+                && let Ok(turn) = self
+                    .titles
+                    .turn("external-ratings", &super::disk::key(scope))
+                    .try_lock_owned()
+            {
+                tokio::spawn(async move {
+                    let _turn = turn;
+                    soon(refresh).await
+                });
+            }
+            return ratings;
+        }
+        refresh.await
+    }
+
     pub(crate) async fn title_ratings(&self, m: &MetaDetails) -> TitleRatings {
         let tracking = self.tracking();
         if !tracking.ratings_settings().is_active() {
@@ -55,8 +103,8 @@ impl Data {
         }
         TitleRatings {
             active: true,
-            ratings: tracking
-                .ratings(&m.id, &m.kind, &m.id, m.imdb_id.as_deref())
+            ratings: self
+                .external_ratings(&m.id, &m.kind, &m.id, m.imdb_id.as_deref())
                 .await,
         }
     }
@@ -85,11 +133,10 @@ impl Data {
     /// `loadItem`: the details of one featured title and its ratings, if the banner shows them.
     pub(crate) async fn banner_meta(&self, item: &MetaPreview, settings: &BannerRatings) -> BannerMeta {
         let wanted = settings.shown();
-        let tracking = self.tracking();
         if wanted && should_fetch_for_meta(&item.id, &item.id, None, &settings.services) {
             let (details, ratings) = tokio::join!(
                 self.meta(&item.kind, &item.id),
-                soon(tracking.ratings(&item.id, &item.kind, &item.id, None))
+                soon(self.external_ratings(&item.id, &item.kind, &item.id, None))
             );
             return BannerMeta {
                 details: details.ok().map(Arc::new),
@@ -100,7 +147,7 @@ impl Data {
         let ratings = match &details {
             Some(m) if wanted => {
                 let imdb = m.imdb_id.as_deref();
-                soon(tracking.ratings(&m.id, &m.kind, &item.id, imdb)).await
+                soon(self.external_ratings(&m.id, &m.kind, &item.id, imdb)).await
             }
             _ => Vec::new(),
         };
