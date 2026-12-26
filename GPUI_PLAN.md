@@ -35,10 +35,8 @@ Native hero loading and directional Home shelves are implemented in source. Stri
 ## GitHub Actions
 
 The [four shared workflows](README.md#manual-github-actions) are **manual only**.
-Agents may run the smallest relevant job or create a temporary workflow.
-Check locally first and
-reuse matching artifacts where possible. Clean up after one-off runs. No
-Actions on the old repository.
+A hosted build targets one platform. Use the smallest relevant job and reuse
+matching artifacts where possible. No Actions on the old repository.
 
 ## Dedicated verification follow-up: synthetic Auth submission and native journey receipts
 
