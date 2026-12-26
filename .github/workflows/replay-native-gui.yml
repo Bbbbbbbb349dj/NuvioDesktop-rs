@@ -26,7 +26,6 @@ jobs:
             /apps/desktop-gpui/tools/package-native/
             /LICENSE
             /apps/desktop-gpui/Cargo.toml
-            /apps/desktop-gpui/assets/brand-mark.png
             /apps/desktop-gpui/assets/icons/icon.icns
       - name: Fetch only the exact existing native executable build
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093

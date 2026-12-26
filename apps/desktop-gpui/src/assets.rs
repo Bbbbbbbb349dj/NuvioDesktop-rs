@@ -19,9 +19,7 @@ impl AssetSource for Assets {
             "cw-icon-watched" => Some(include_bytes!("../assets/continue/watched.svg")),
             "cw-icon-remove" => Some(include_bytes!("../assets/continue/remove.svg")),
             "addon-extension" => Some(include_bytes!("../assets/addons/extension.svg")),
-            "addon-refresh" => Some(include_bytes!("../assets/addons/refresh.svg")),
             "addon-delete" => Some(include_bytes!("../assets/addons/delete.svg")),
-            "addon-arrowBack" => Some(include_bytes!("../assets/addons/arrowBack.svg")),
             "top-home" => Some(include_bytes!("../assets/nav/top-home.svg")),
             "top-person" => Some(include_bytes!("../assets/nav/top-person.svg")),
             "dropdown-chevron" => Some(include_bytes!("../assets/nav/dropdown.svg")),
@@ -51,7 +49,7 @@ impl AssetSource for Assets {
             "auth-lock" => Some(include_bytes!("../assets/auth/lock.svg")),
             "auth-visibility" => Some(include_bytes!("../assets/auth/visibility.svg")),
             "auth-visibility-off" => Some(include_bytes!("../assets/auth/visibility-off.svg")),
-            "nav-back" => Some(include_bytes!("../assets/nav/back.svg")),
+            "nav-back" | "addon-arrowBack" => Some(include_bytes!("../assets/nav/back.svg")),
             "saved-chevron-left" => Some(include_bytes!("../assets/nav/saved-chevron-left.svg")),
             "saved-chevron-right" => Some(include_bytes!("../assets/nav/saved-chevron-right.svg")),
             "settings-back-rtl" => Some(include_bytes!("../assets/settings/back-rtl.svg")),
@@ -63,7 +61,7 @@ impl AssetSource for Assets {
             "details-more" => Some(include_bytes!("../assets/series/more.svg")),
             "nav-grid-view" => Some(include_bytes!("../assets/nav/grid-view.svg")),
             "nav-file" => Some(include_bytes!("../assets/nav/file.svg")),
-            "nav-refresh" => Some(include_bytes!("../assets/nav/refresh.svg")),
+            "nav-refresh" | "addon-refresh" => Some(include_bytes!("../assets/nav/refresh.svg")),
             _ => None,
         };
         if let Some(svg) = nav {
