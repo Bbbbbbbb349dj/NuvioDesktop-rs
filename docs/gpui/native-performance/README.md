@@ -4,6 +4,8 @@
 
 [Windows Thin and Fat LTO comparison](windows-lto.md) covers clean builds, app startup, memory and resize CPU.
 
+[Windows LTO application benchmarks](windows-journeys.md) cover populated Home, scrolling, search, navigation, artwork and playback.
+
 At 1024×576, Linux x86_64, debug, GPUI's software Vulkan offscreen renderer. This is a measurement of one run, not a threshold. The test seeds an isolated real SQLite catalog with one loopback addon and loads the genuine artwork bytes. The clock starts **after** platform/font preparation and fixture seeding, **before** creating the app window. Disk caches are not cold, and other local builds were running.
 
 | Observation | Measurement |
