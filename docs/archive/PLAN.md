@@ -1,6 +1,6 @@
 # Technical Migration Plan — `NuvioDesktop-rs` (Parallel Rust Project)
 
-> Historical notes for the retired desktop client. See the [GPUI build guide](apps/desktop-gpui/README.md) for the current app.
+> Historical notes for the retired desktop client. See the [GPUI build guide](../../apps/desktop-gpui/README.md) for the current app.
 
 > **Reference baseline (read-only):** `NuvioMedia/NuvioDesktop` (`upstream/Dev` @ `9419c682c`, 2026-12-16 — 36 feature modules, ~254,000 lines relevant to Desktop).
 > **Local and remote target (phase 1):** this repository → remote `origin` at `https://github.com/kernexshadow/NuvioDesktop-rs` (personal account with full write access, CI and releases; migration/transfer to `NuvioMedia` comes later, if the organization adopts it).

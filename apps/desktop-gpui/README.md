@@ -20,7 +20,7 @@ Without an argument the normal app opens; **Settings → Player → Open local v
 
 - **Linux** uses GPUI's Wayland and X11 backends. On Ubuntu 24.04 install the following packages. The file picker needs a working desktop portal.
   ```sh
-  sudo apt install build-essential cmake pkg-config libasound2-dev libfontconfig1-dev libxkbcommon-x11-dev \
+  sudo apt install build-essential cmake pkg-config libasound2-dev libfontconfig1-dev libglib2.0-dev libdbus-1-dev libxkbcommon-x11-dev \
     libwayland-dev libx11-dev libxcb1-dev libssl-dev libudev-dev libmpv2
   ```
   Use a system with functioning Vulkan or OpenGL drivers.

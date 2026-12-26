@@ -14,6 +14,13 @@ cargo run --locked
 
 Local playback requires the supported libmpv runtime for your platform.
 
+## Testing and distribution
+
+- [Linux setup and local tests](docs/linux.md)
+- [Native desktop test checklist](docs/testing.md)
+- [Installer builds and verification](docs/installer-review.md)
+- [Release discovery](docs/updater.md)
+
 ## Migration status
 
 The import starts from verified upstream milestone M17, commit `ce51e1eda94bf6b13a13f87cba831d9e9dbceb82`. It is a working native application, **not a completed or independently accepted release**. Linux fixture results do not prove a Windows or macOS app launches, decodes video, or integrates correctly with a physical display. New host results must identify exactly what ran.
@@ -22,6 +29,6 @@ The import starts from verified upstream milestone M17, commit `ce51e1eda94bf6b1
 - [GPUI migration checklist, milestone evidence and outstanding acceptance gates](GPUI_PLAN.md)
 - [Feature-by-feature parity ledger](PARITY_LEDGER.md)
 - [Original 0.1.44-beta visual reference](https://github.com/NuvioMedia/NuvioDesktop/releases/tag/0.1.44-beta)
-- [Import scope and repository boundaries](MIGRATION_BASELINE.md)
+- [Import scope and repository boundaries](docs/archive/MIGRATION_BASELINE.md)
 
 See the [GPL-3.0-only license](LICENSE) and [component notices](licenses/).

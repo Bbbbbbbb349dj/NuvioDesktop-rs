@@ -1,6 +1,6 @@
 # Nuvio-rs — tester release notes
 
-> Historical notes for the retired desktop client. See the [GPUI build guide](apps/desktop-gpui/README.md) for the current app.
+> Historical notes for the retired desktop client. See the [GPUI build guide](../../apps/desktop-gpui/README.md) for the current app.
 
 Build under test: **9c08fd1f**, 2026-12-19 (Windows x64, NSIS installer
 `Nuvio-rs_0.1.0_9c08fd1f_x64-setup.exe`). Previous build: 97739ac4, 2026-12-18.

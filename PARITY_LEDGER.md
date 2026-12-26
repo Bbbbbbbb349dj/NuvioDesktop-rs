@@ -1,10 +1,10 @@
 # Parity Ledger
 
-Sidebar now falls back to TopBar below 768 logical dp, without changing the saved preference. The picker shares the switcher's blank-name fallback. [Release observations and component checks](docs/gpui/native-responsive-shell.md). The [separate registered add-on run](docs/gpui/native-account-sync/README.md#separate-registered-add-on-test-not-a-passing-result) stopped before its tests; account restoration is unverified.
+Sidebar now falls back to TopBar below 768 logical dp, without changing the saved preference. The picker shares the switcher's blank-name fallback. [Release observations and component checks](docs/gpui/native-responsive-shell.md). Current [add-on sync checks](docs/gpui/native-account-sync/README.md#checks) use a simulated account. Live account restoration still needs verification.
 
 The installed Addons manager now uses the release's wide Settings drawer or compact standalone shell. Across seven viewports the three empty-state card bounds matched exactly; installed-card edges were within 2 px in matched detail crops. This is display/interaction work, not cloud add-on restoration. [Evidence](docs/gpui/native-addon-aspects.md).
 
-Sign-in and profile selection now follow the release's narrow-window geometry. Across seven matched real release/component viewports the sign-in primary was within 2 px, and the five-profile picker scrolls to Manage. Signed-in add-on restore is a **separate open functional defect**, not fixed by this UI milestone. [Measured results and boundaries](docs/gpui/native-account-aspects.md).
+Sign-in and profile selection now follow the release's narrow-window geometry. Across seven matched real release/component viewports the sign-in primary was within 2 px, and the five-profile picker scrolls to Manage. See [account sync](docs/gpui/native-account-sync/README.md) for subsequent work on restoring add-ons. [Measured results and boundaries](docs/gpui/native-account-aspects.md).
 
 **Current dedicated-repository status:** [native acceptance dashboard](docs/gpui/CURRENT.md). References to the Tauri fallback describe the retired client at `06c23b6`. Older M1–M17 entries retain their original scope. Newer source-only milestones are not evidence of a current packaged runtime.
 
@@ -28,8 +28,9 @@ Windows GPUI playback has distinct diagnostics for absent, conflicting, unloadab
 
 Home pending hero, directional Home shelves, and login accessibility changes have isolated native evidence, not full-platform acceptance. The original desktop’s 320-ms loading transition now fades only the noninteractive skeleton; the full combined isolated UI suite is 23/23 and strict Clippy passes. There is still no new Windows build or matched whole-screen capture. Self-contained Windows playback is required and not verified. [Scope and remaining gates](docs/gpui/dedicated-home-and-portable.md).
 
-Tracks the real state of every NuvioDesktop module in NuvioDesktop-rs. Read this first, then follow
-the execution protocol in [PLAN.md](PLAN.md) Â§9.
+The earlier milestones below followed section 9 of the [archived desktop plan](docs/archive/PLAN.md).
+The original `docs/audits` reports were outside the import. Their paths are retained for provenance.
+See [native audits](docs/gpui/audits/) for the GPUI reviews.
 
 - **Milestones:** M0 (repository foundation + real embedded player PoC on Windows) is
   **completed** (2026-12-11). **M1 is completed** (2026-12-12): after the 1:1 re-port of every
@@ -95,7 +96,7 @@ the execution protocol in [PLAN.md](PLAN.md) Â§9.
 | `plugins` | M3 | Done (mock; real validation pending) | `9419c682c` | `nuvio-core`, `nuvio-engines`, `nuvio-sync`, `nuvio-desktop` | Models/parser/storage/repository/cloud sync, QuickJS runtime + jsoup DOM + crypto/sign, Settings UI + Test provider results/error + provider settings dialog, StreamsPanel/auto-play/PlaybackStreamsPage wiring, next-episode + in-player Sources/source-fallback plugin groups, PluginRuntimeResult→StreamItem parity/grouped sort shared vector, mock captures. Real-account sync/party and real plugin repo validations await explicit authorization. |
 | `clearkey` | M3 | Done | `9419c682c` | `nuvio-core`, `nuvio-addons`, `nuvio-player`, `nuvio-party`, `nuvio-desktop` | `StreamClearKeys` normalization (object/array/string, hex/base64, invalid/duplicate drop) shared in `nuvio-core`; `StreamParser` parses `behaviorHints.clearKeys`; `ClearKeyLavfOptions` exact mpv `demuxer-lavf-o` quoting applied by `PlayerHost::open`; ClearKey preserved through `CachedStreamLink`/Reuse Last Link/party shared stream; tests ported. Android Exo DRM and external-player guard not applicable to desktop; downloads/plugins follow-up noted. |
 | `calendar` | M3 | Done | `9419c682c` | `nuvio-trackers` | Core + shell repository/storage/sync/fetch/premieres and the full component-by-component Calendar UI re-port under `apps/desktop/ui/src/lib/calendar/` (CalendarScreen/Page/Header/ViewModeButton/EmptyState, Wide/Compact/Phone layouts with live size selection, MonthPanel/Navigation/Grid/Collapse, MonthContent, Days/DayList, AgendaContent, DateBadge, EpisodeCard/Row/Status, DateText/models helpers); desktop `nativeNavigationBarVisible()` false so the Compose header shows; target-signature refresh and core build_month_grid retained. Desktop notification repository/storage/sync key matches upstream (notificationsEnabled=false, platform no-op). Verified live at wide/compact/phone sizes in MONTH and AGENDA with screenshots. |
-| `controller` | M3 | Done (keyboard navigation audit A01–A22 fixed; deviations logged) | `9419c682c` | UI (`controller.svelte.ts`, `desktopSpatialNav.ts`, `escapeShortcut.ts`) | Keyboard/controller navigation re-checked against `PlatformKeyboardNavigation.desktop.kt`, `DesktopKeyboardShortcutHost.kt`, `DesktopEscapeShortcut.kt` and `ControllerFocusEngine.kt` in [docs/audits/2026-12-17-keyboard-navigation.md](docs/audits/2026-12-17-keyboard-navigation.md); fixes and remaining deviations are logged under "Keyboard navigation parity fixes (2026-12-17)". The player HUD is byte-identical to upstream. |
+| `controller` | M3 | Done (keyboard navigation audit A01–A22 fixed; deviations logged) | `9419c682c` | UI (`controller.svelte.ts`, `desktopSpatialNav.ts`, `escapeShortcut.ts`) | Keyboard/controller navigation re-checked against `PlatformKeyboardNavigation.desktop.kt`, `DesktopKeyboardShortcutHost.kt`, `DesktopEscapeShortcut.kt` and `ControllerFocusEngine.kt` in `docs/audits/2026-12-17-keyboard-navigation.md`; fixes and remaining deviations are logged under "Keyboard navigation parity fixes (2026-12-17)". The player HUD is byte-identical to upstream. |
 
 ## Windows tester installer packaging (2026-12-18)
 
@@ -124,7 +125,7 @@ the execution protocol in [PLAN.md](PLAN.md) Â§9.
 ## Addons manager and Profiles UI audit fixes (2026-12-18)
 
 Fixes from the Addons manager and Profiles UI audit against upstream `9419c682c`
-([docs/audits/2026-12-18-addons-profiles.md](docs/audits/2026-12-18-addons-profiles.md), IDs
+(`docs/audits/2026-12-18-addons-profiles.md`, IDs
 APU-01..APU-10). Regression tests: `tools/addons-profiles.test.mjs`, `api::addon_runtime_tests`,
 the `nuvio-addons` repository tests and `tools/review-addons-profiles-chromium.mjs` (headless Edge,
 fake manifests and profiles).
@@ -155,7 +156,7 @@ fake manifests and profiles).
 ## Calendar, notifications and trailers audit fixes (2026-12-18)
 
 Fixes from the calendar, notifications and trailers audit against upstream `9419c682c`
-([docs/audits/2026-12-18-calendar-notifications-trailers.md](docs/audits/2026-12-18-calendar-notifications-trailers.md)).
+(`docs/audits/2026-12-18-calendar-notifications-trailers.md`).
 
 - **CNT-01 Library premieres reach Home (2026-12-18):** `calendar_target_sources` now returns the
   unfiltered premiere candidates (`CalendarRepository.premiereTargets`, `:101-123`) next to the
@@ -212,7 +213,7 @@ Fixes from the calendar, notifications and trailers audit against upstream `9419
 ## Security audit fixes (2026-12-18)
 
 Deliberate security deviations from upstream `9419c682c`, from the security audit
-([docs/audits/2026-12-17-security.md](docs/audits/2026-12-17-security.md), IDs SEC-02, SEC-03,
+(`docs/audits/2026-12-17-security.md`, IDs SEC-02, SEC-03,
 SEC-05, SEC-10). SEC-02 and SEC-05 exist upstream too; report them there privately, not in a
 public issue.
 
@@ -454,7 +455,7 @@ public issue.
 ## Home audit fixes (2026-12-18)
 
 Fixes from the Home screen audit against upstream `9419c682c`
-([docs/audits/2026-12-18-home.md](docs/audits/2026-12-18-home.md), IDs HOME-01..HOME-14).
+(`docs/audits/2026-12-18-home.md`, IDs HOME-01..HOME-14).
 Regression tests: `tools/home-catalog-load.test.mjs` and the checks in
 `tools/review-home-chromium.mjs` (headless Edge, fake catalogs).
 
@@ -549,7 +550,7 @@ Regression tests: `tools/home-catalog-load.test.mjs` and the checks in
 ## Details page audit fixes (2026-12-18)
 
 Fixes from the Details page audit against upstream `9419c682c`
-([docs/audits/2026-12-18-details.md](docs/audits/2026-12-18-details.md), IDs DET-01..DET-25).
+(`docs/audits/2026-12-18-details.md`, IDs DET-01..DET-25).
 Regression tests: `tools/details-page.test.mjs`, `meta_resolve` unit tests and the scenarios in
 `tools/review-details-chromium.mjs` (headless Edge, fake metadata).
 
@@ -571,7 +572,7 @@ Regression tests: `tools/details-page.test.mjs`, `meta_resolve` unit tests and t
 
 ## Player progress audit, fix review (2026-12-18)
 
-From the review of the player progress fixes ([docs/audits.md](docs/audits.md), RPRG-01).
+From the review of the player progress fixes (`docs/audits.md`, RPRG-01).
 
 - **RPRG-01 Resume percentage on an early source switch (2026-12-18):** accepted deviation, decided
   by the user on 2026-12-18. An in-player source pick (not an episode) made before the first source
@@ -586,7 +587,7 @@ From the review of the player progress fixes ([docs/audits.md](docs/audits.md), 
 ## Stream start audit fixes (2026-12-18)
 
 Fixes from the stream selection and playback start audit against upstream `9419c682c`
-([docs/audits/2026-12-18-stream-start.md](docs/audits/2026-12-18-stream-start.md), IDs
+(`docs/audits/2026-12-18-stream-start.md`, IDs
 STR-01..STR-18). Regression tests: `apps/desktop/src-tauri/src/stream_start_tests.rs` and
 `tools/stream-start.test.mjs`.
 
@@ -725,7 +726,7 @@ STR-01..STR-18). Regression tests: `apps/desktop/src-tauri/src/stream_start_test
 ## Details comments parity fixes (2026-12-17)
 
 Fixes from the "Details comments (visual)" audit against upstream `9419c682c`
-([docs/audits/2026-12-17-details-comments.md](docs/audits/2026-12-17-details-comments.md), IDs
+(`docs/audits/2026-12-17-details-comments.md`, IDs
 DC-01..DC-09).
 
 - **DC-01..DC-08 Comment cards, row and sheet (2026-12-17):** `DetailCommentsSection.svelte` now
@@ -4069,7 +4070,7 @@ Every row of target/upstream-9419c682c-inventory.md classified; port/ledger comm
 
 ## Keyboard navigation parity fixes (2026-12-17)
 
-Fixes for the keyboard navigation audit ([docs/audits/2026-12-17-keyboard-navigation.md](docs/audits/2026-12-17-keyboard-navigation.md)), worktree `NuvioDesktop-rs-wt-kbfix`, in the audit's commit order. Regression tests: `tools/keyboard-navigation.test.mjs`.
+Fixes for the keyboard navigation audit (`docs/audits/2026-12-17-keyboard-navigation.md`), worktree `NuvioDesktop-rs-wt-kbfix`, in the audit's commit order. Regression tests: `tools/keyboard-navigation.test.mjs`.
 
 - **Commit 1 — Escape and controller B through one back stack (A01, A10):** new `lib/escapeShortcut.ts` ports `DesktopEscapeShortcut.kt:17-46` (base handler + modal stack, top wins) and the Escape dispatcher of `DesktopKeyboardShortcutHost.kt:12,28-41` (window capture listener, 300 ms debounce, handler run after the key dispatch). `lib/backHandler.svelte.ts` `useBackHandler(enabled, onBack)` ports `PlatformBackHandler.desktop.kt:16-44`. The keyboard host now starts at the app root (`SessionRoot.svelte`, like `App.kt:148`, so the profile gate gets it too); `App.svelte` registers `controllerBack` as the base handler (`MainAppContent.kt:1418-1433`; Calendar pops back to Library, `:1600`). Controller B uses the same stack after the rail check (`PlatformKeyboardNavigation.desktop.kt:266-271`, `ControllerFocusEngine.kt:1455-1470`). Every component Escape listener moved onto the stack: DialogSurface, NuvioModalBottomSheet (`BottomSheet.kt`), the poster zoom overlay (`PosterZoomActionOverlay.kt:296`), StreamsPanel (panel, then its stream menu), Settings sub-page/search back (`SettingsScreen.kt:344-355,434-440`), Downloads show page and actions sheet (`DownloadsScreen.kt:108-110`), ProfileEditScreen (`AppGate.kt:562-564`), ProfileSelectionScreen (`AppGate.kt:668-672`), the profile switchers (`ProfileSwitcherTab.kt:372-383`: PIN step first), the dropdown chip, the trailer category menu and the trailer player. Tests: debounce, the ported `DesktopBackHandlerTest` order (sheet, settings, home) and top-only dispatch. Remaining deviations: (1) `SupportersContributorsPage.svelte` keeps its element-level Escape on the contributor/supporter dialogs (file reserved for another work stream; fix review KBR-04 still open until the file is authorised); with the stack, Escape there runs the Settings page back and leaves the page with the dialog. (2) The profile switchers use the controller B handler of `ProfileSwitcherTab.kt:372-383` for Escape too; upstream registers no `PlatformBackHandler` there, and whether the AWT Escape reaches the Compose popup cannot be confirmed from code. (3) Trailer player (corrected per fix review): Svelte 5 runs child effects before parent effects, so the sheet handler is stacked last and stays on top, not `TrailerPlayer`; both handlers call `dismissSheet`, so there is no visible difference. Upstream sends these through the trailer controls page events (`TrailerPlayer.kt:136-142`), so whether the trailer's own back or the sheet owns Escape first cannot be confirmed from code.
 - **Commit 2 — edges keep focus; every screen gets an entry focus (A02, A03, A13):** an arrow with no target no longer blurs focus (`controller.svelte.ts`): the key is consumed and only Up/Down scroll the page (`PlatformKeyboardNavigation.desktop.kt:356-361`, `ControllerFocusEngine.kt:2221-2235`). At the visible edge of a row that can still scroll, the row scrolls by the current card's overflow past the 64 px safe edge plus one card, 16 px and 24 px over 170 ms `SnappyEaseOut`, then up to 7 tries 30 ms apart focus the revealed item (`:2051-2120`). `firstFocusable` only considers visible elements of the active screen (hidden Home tab excluded) and picks the on-screen top-left item by `(top / 32, left)`, preferring Home shelf items over the hero (`:685-779`, `FirstPosterEntry`); `seedRouteFocus()` runs 180 ms after every route/tab change from `App.svelte` and moves focus into the incoming screen unless it is already there (`PlatformKeyboardNavigation.desktop.kt:235-245`, `ControllerFocusEngine.onRouteOrTabChanged` `:428-512`). Home hero dots, mute and fullscreen buttons carry `data-nav-skip` (Tab/pointer only), since `home_hero_view_details` is the hero's only controller node (`HomeHeroSection.kt:707-717`). `cubicBezier` moved to `lib/easing.ts` (re-exported by `motion.ts`) so node tests can import it. Remaining deviation: when nothing holds focus on a Compose-driven route, upstream seeds and then applies the arrow (`PlatformKeyboardNavigation.desktop.kt:118-131`); the port only seeds, like the engine routes (`ControllerFocusEngine.kt:1921-1934`). Route seeding normally places focus first, so this only shows after focus was lost on a settled screen.
@@ -4085,7 +4086,7 @@ Fixes for the keyboard navigation audit ([docs/audits/2026-12-17-keyboard-naviga
 - **Fix review KBR-01..07 (2026-12-17):** KBR-01 (`6152336`) removed `html[data-nav-active="true"] body { pointer-events: none }` and guarded the 92 `:hover` selectors (82 rules, 56 files) with `:root:not([data-nav-active="true"])` so navigation mode releases hover without disabling hit-testing; `tools/review-kbr01-chromium.mjs` and the `kbr01_*` Node tests cover inherited pointer-events, arrows, controller and hover guards. KBR-03 (`7d025b8`) removed the Downloads sheet keydown stopPropagation. KBR-06 (`aaba98b`) makes `controllerBack` exit the native player first when `nativePlayerOpen`. KBR-02 (`9e49b74`) counts only `topModalScope()` and `[role="dialog"][aria-modal="true"]` as modal, so the resume prompt is ordinary content. KBR-05 (`d9949b0`) stores route focus as `data-focus-key` plus `WeakRef` instead of strong DOM nodes. KBR-07 (`4665d38`) adds the `data-controller-secondary-action`/`nuvio-secondary-action` hook and clears Search on controller X. KBR-04 (Supporters dialogs) stays open because that file is off limits until the user authorises it; the keyboard audit stays `fixing`.
 ## Cloud sync parity fixes (2026-12-17)
 
-Fixes for the cloud sync audit ([docs/audits/2026-12-17-cloud-sync.md](docs/audits/2026-12-17-cloud-sync.md)), worktree `NuvioDesktop-rs-wt-cloudfix`, branch `fix/cloud-sync`, against upstream `9419c682c`. CS-04 (media server items in the library push) is fixed separately with the tracking-writes server-item fixes.
+Fixes for the cloud sync audit (`docs/audits/2026-12-17-cloud-sync.md`), worktree `NuvioDesktop-rs-wt-cloudfix`, branch `fix/cloud-sync`, against upstream `9419c682c`. CS-04 (media server items in the library push) is fixed separately with the tracking-writes server-item fixes.
 
 - **CS-02 — "Import now" never writes into a registered account:** `legacy_import` (`apps/desktop/src-tauri/src/api.rs`) refuses `apply = true` while a registered (non-guest) account is signed in, and the summary reports `signedIn` so Settings > Advanced hides "Import now" and explains why. Upstream has no import at all: its addon, library, Home and settings pushes only follow edits of the current state (`AddonRepository.kt:375-420`, `LibraryRepository.kt:595-658`, `HomeCatalogSettingsSyncService.kt:96-108`, `ProfileSettingsSync.kt:185-231`), so an import that pushes stale local data over the account (replacing the profile's addon list for every device, resurrecting deleted library items) has no 1:1 form. Remaining deviation (port-only feature): guests can still import; signing in later requires signing out first, which wipes the guest data (`Accounts::sign_in` refuses an active session). Test: `legacy_import_is_refused_only_when_applying_with_a_registered_account`.
 - **CS-01 — `auto_skip_segment_types` is a `string_set` in the blob:** new `SyncType::CsvStringSet` (`crates/nuvio-sync/src/settings_blob.rs`) keeps the port's comma-separated local value and encodes it like `encodeSyncStringSet` (sorted, `PlayerSettingsStorage.desktop.kt:553`) and decodes it like `decodeSyncStringSet` (trimmed, non-blank, distinct, array order; `:654`); a `string` value no longer round-trips. `auto_skip_movie_credits` joins `PRESERVED` (stored on pull, kept on push) and `load_skip_segments_settings` falls back to it only when no selection was ever stored (`PlayerSettingsRepository.kt:525-528`). `skip_segments_settings_set` stores the selection, empty included, only when it changed, like `setAutoSkipSegmentEnabled` (`:1170-1177`), instead of removing the key when empty. Tests: `auto_skip_segment_types_push_as_a_sorted_string_set`, `auto_skip_segment_types_pull_keeps_the_upstream_string_set`, `auto_skip_movie_credits_keeps_the_pulled_value`, `auto_skip_selection_reads_the_stored_set_or_the_legacy_flag`, `auto_skip_selection_change_ignores_order`. Remaining deviation: the other keys of `skip_segments_settings_set` are still written on every save (the port saves the whole section at once), which turns an absent value into its explicit default.
@@ -4131,7 +4132,7 @@ Fixes for the cloud sync audit ([docs/audits/2026-12-17-cloud-sync.md](docs/audi
 
 ## Library screen parity fixes (2026-12-17)
 
-Fixes for the Library screen audit ([docs/audits/2026-12-17-library.md](docs/audits/2026-12-17-library.md),
+Fixes for the Library screen audit (`docs/audits/2026-12-17-library.md`,
 LIB-01..LIB-22) against upstream `9419c682c`, worktree `NuvioDesktop-rs-wt-library`. Pure helpers in
 `apps/desktop/ui/src/lib/library/libraryScreen.ts`; regression tests in `tools/library-screen.test.mjs`;
 measurements with `tools/review-library-chromium.mjs` (real `LibraryView`, headless Edge, fake data).
@@ -4176,7 +4177,7 @@ Remaining deviations:
 ## Destructive operations audit fixes (2026-12-18)
 
 Fixes for the destructive operations audit
-([docs/audits/2026-12-17-destructive-ops.md](docs/audits/2026-12-17-destructive-ops.md), DEL-01..DEL-12)
+(`docs/audits/2026-12-17-destructive-ops.md`, DEL-01..DEL-12)
 against upstream `9419c682c`, worktree `NuvioDesktop-rs-wt-destructfix`.
 
 - **One account wipe (DEL-02, DEL-03, DEL-08, `45a5b2b`):** `account_wipe::clear_local_account_state` is the app-level
@@ -4296,7 +4297,7 @@ Fixes of the independent review of these fixes (RDEL-01..RDEL-04, `docs/audits.m
 
 ## UI scale audit fixes (2026-12-17)
 
-Fixes for the text and UI scale audit ([docs/audits/2026-12-17-ui-scale.md](docs/audits/2026-12-17-ui-scale.md)).
+Fixes for the text and UI scale audit (`docs/audits/2026-12-17-ui-scale.md`).
 
 - **SC-03:** the main window follows `Main.kt:93-114` / `DesktopWindowModeStorage.kt`: `nuvio_core::desktop_window::initial_placement` opens it maximized unless it was last closed floating with a usable (>= 200 dp) on-screen geometry (macOS never restores maximized), and the floating size is the saved outer geometry or 1280 x 820 dp (`apply_floating_geometry` subtracts the frame, since Tauri sizes the client area). `window_state.rs` saves `wasMaximized` and the floating outer geometry in logical units on every move/resize (skipping minimized and fullscreen windows; 400 ms debounce, flushed on close) to `%APPDATA%\Nuvio-rs\window_state.json`. Not ported: `was_fullscreen` (the port's fullscreen is the player's and always ends with it). The existing 960 x 600 minimum inner size stays (upstream sets none). Tests: `desktop_window::tests::*`.
 - **SC-02:** `ui_scale::refresh` sets the main WebView's zoom to `desktopUiScaleForWindow` (`Theme.kt:200-214`): `clamp(min(w / 1280, h / 820), 1.0, 1.18)` of the main window's inner size in DIPs (`inner_size / scale_factor`, `App.kt:136-141` measures dp before the scale), at startup and on every `Resized` / `ScaleFactorChanged`, skipping changes below 0.0005. The zoom multiplies every CSS px (= upstream dp) and shrinks the CSS viewport, like `Density(density * desktopUiScale)` (`Theme.kt:232-243`), so sizes, spacing, breakpoints and text follow upstream. Not zoomed, as upstream: the player HUD WebView and the PiP window (native, outside Compose); the HUD files are unchanged. `desktopDragScroll` now uses 1 CSS px per dp (`CSS_PX_PER_DP`) instead of `devicePixelRatio`, which had scaled the 8 dp slop, the fling limits and the spline deceleration by the Windows scale and would now also take the zoom. Canvas backing stores (poster capture, disintegration, loading indicator, poster zoom overlay) keep `devicePixelRatio`, which is right for device pixels. No CSS px value is sent to Rust (no native menus or overlay rects), so nothing else converts. The 1.08 text scale is SC-01 below. Tests: `desktop_window::tests::ui_scale_*`, `invalid_scale_factor_never_inflates_the_ui_scale`, `tools/desktop-drag-scroll.test.mjs` (slop at ratios 1, 1.5, 1.77). Review: `tools/review-ui-scale-chromium.mjs` (real components, headless Edge: poster 176 -> 207.7 DIP, dialog 460 -> 542.8, sidebar 68 -> 80.2 at 1080p 100 %; unchanged at 1080p 150 %).
@@ -4305,7 +4306,7 @@ Fixes for the text and UI scale audit ([docs/audits/2026-12-17-ui-scale.md](docs
 ## Tracking reads audit fixes (2026-12-18)
 
 Fixes for the Trakt, Simkl and MDBList reads audit
-([docs/audits/2026-12-18-tracking-reads.md](docs/audits/2026-12-18-tracking-reads.md), TRR-01..TRR-06)
+(`docs/audits/2026-12-18-tracking-reads.md`, TRR-01..TRR-06)
 against upstream `9419c682c`, worktree `NuvioDesktop-rs-wt-trackreadfix`.
 
 - **TRR-01 (Trakt device-code sign-in owner):** a sign-in belongs to the account session (`ApiState::session_id`)
@@ -4376,7 +4377,7 @@ against upstream `9419c682c`, worktree `NuvioDesktop-rs-wt-trackreadfix`.
 
 ## List management audit fixes (2026-12-18)
 
-Fixes for the list management audit ([docs/audits/2026-12-18-list-management.md](docs/audits/2026-12-18-list-management.md),
+Fixes for the list management audit (`docs/audits/2026-12-18-list-management.md`,
 LST-01..LST-13) against upstream `9419c682c`, worktree `NuvioDesktop-rs-wt-listsfix`. Regression tests in
 `tools/list-management.test.mjs`; measurements with `tools/review-lists-chromium.mjs` (the real
 `TrackingListPickerDialog` and `LibraryListManagementDialog`, headless Edge, fake lists).
@@ -4427,7 +4428,7 @@ LST-01..LST-13) against upstream `9419c682c`, worktree `NuvioDesktop-rs-wt-lists
 
 ## Player host audit fixes (2026-12-18)
 
-Fixes for the player host audit ([docs/audits/2026-12-18-player-host.md](docs/audits/2026-12-18-player-host.md),
+Fixes for the player host audit (`docs/audits/2026-12-18-player-host.md`,
 PLH-01..PLH-09) against upstream `9419c682c`, worktree `NuvioDesktop-rs-wt-playerhostfix`. Regression tests in
 `tools/player-host.test.mjs`, `crates/nuvio-player/tests/player_user_agent.rs` and the Rust unit tests named below.
 
@@ -4557,7 +4558,7 @@ RTR-02) against upstream `9419c682c`, worktree `NuvioDesktop-rs-wt-review1fix`.
 
 ## Collections review fixes (2026-12-18)
 
-Fixes for the "Collections (review)" findings in [docs/audits.md](docs/audits.md).
+Fixes for the "Collections (review)" findings in `docs/audits.md`.
 
 - **RCOL-05 — "Show GIF when configured" is per profile, on this device:** `nuvio_core::collections::CollectionMobileSettings` ports `CollectionMobileSettingsRepository` (`collectionId␟folderId` → enabled, only disabled folders kept; `decode` / `encode` with the `folder_gif_overrides` / `collection_id` / `folder_id` / `enabled` payload sorted by ids, `""` when empty; `applyToCollections`; `replaceCollectionFolderGifSettings`). It is stored under `collection_mobile_settings` (`ProfileScopedKey.of("collection_mobile_settings")`) and owned by the settings blob as `collection_mobile_settings_payload` (`ProfileSettingsSync.kt:272,348`); a pull that changes it re-emits `collections-changed`. `CollectionFolder.mobile_focus_gif_enabled` is `@Transient`: the commands send it, `encode_folder` never writes it, and the synced `focusGifEnabled` stays as loaded. `collections_save` replaces the overrides of `editedCollectionId` only (the editor's `save()`), not on deletes and reorders. Tests: `folder_gif_overrides_follow_collection_mobile_settings`, `folder_gif_switch_stays_out_of_the_collections_json`, `tools/home-collection-folder.test.mjs`.
 - **RCOL-04 — `NuvioInputField`:** `lib/NuvioInputField.svelte` ports `Components.kt:385-418` (placeholder in `textMuted`, no label, 56 dp, `compactCard` 12 dp, `surfaceCard`, 1 dp `borderDefault` / 2 dp `borderFocus`, `accent` cursor, bodyLarge at the port's 15 px). The collection name, backdrop, folder name, cover emoji (100 dp wide), cover image URL and GIF URL fields use it instead of the floating-label settings field, and the three cover chips have no leading check icon (`CollectionEditorScreen.kt:690-720`). Proof: `tools/review-rcol-chromium.mjs`.
@@ -4566,7 +4567,7 @@ Fixes for the "Collections (review)" findings in [docs/audits.md](docs/audits.md
 
 ## Home and Details hero visuals (2026-12-18, `9419c682c`)
 
-- HVP audit. Added synthetic Home and Details measurements at 1917 × 1020 and zoom 1.18. See [the report](docs/audits/2026-12-18-hero-visuals.md).
+- HVP audit. Added synthetic Home and Details measurements at 1917 × 1020 and zoom 1.18. See `docs/audits/2026-12-18-hero-visuals.md`.
 - HVP-01. Use the displayed original image and Skia nearest ties for Details and Home, then share the native kmpalette quantizer. Matched 12/12 synthetic JPEG swatches and both Edge tint fixtures.
 - HVP-02. Extend the Home backdrop under the sidebar as in DesktopHomeHeroFrame, keeping the copy and pager on the Home content width. The Edge chart checks the frame and centre marker.
 - HVP-03. Restore the 12 dp gap between Home list items and the 40 dp Continue Watching header. The zoomed Edge fixture checks the row positions independently of the 759 px hero slot.
@@ -4608,7 +4609,7 @@ Fixes for the "Collections (review)" findings in [docs/audits.md](docs/audits.md
 This branch ports the **Linux path**, not the entire M4 release plan. It does not publish
 release assets, enable an update feed, claim macOS support or change the Windows player.
 For reproducible commands, test conditions and outstanding hardware checks see
-[Linux desktop](docs/linux.md). Reference: Compose `9419c682c`, especially
+[historical Linux desktop notes](https://github.com/haaihond/nuvio-gpui/blob/87a1bc23e1d1692cea704dd3644c61087f54aeac/docs/linux.md). Reference: Compose `9419c682c`, especially
 `composeApp/src/desktopMain/native/linux/player_bridge.cpp`, desktop platform helpers,
 MPRIS / screen inhibition and player controls. The currently mirrored HUD is unchanged.
 
