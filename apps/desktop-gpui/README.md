@@ -2,7 +2,7 @@
 
 **Dedicated repository build:** Native code selects the installed JetBrains Sans family if available, then an already installed Inter family, otherwise the platform UI font. Neither font is downloaded or bundled. Inter is [SIL OFL 1.1](https://github.com/rsms/inter/blob/master/LICENSE.txt) and is an optional approximation rather than reference typography. Historical original-vs-GPUI measurements in this guide are not reproduced automatically on a system-font host.
 
-The startup, authentication, profile picker and idle-player brand lockup uses the cleared square app mark plus readable system-font product text. This native fallback is not the original wide wordmark, and neither its pixels nor the installed font imply original-release visual parity.
+The native app embeds the seven [Nuvio Desktop 0.1.44-beta wordmarks](https://github.com/NuvioMedia/NuvioDesktop/tree/e0625970a7e5770780c90afb5daf435492607394/composeApp/src/commonMain/composeResources/drawable) from the [native assets](assets/wordmark). Gold, Jade, Rose Gold, Arctic Blue and Graphite use their matching artwork. Other themes use the app icon selected in `app_icon.json` at launch, defaulting to Original. The lettering is part of each PNG.
 
 Run with no arguments to start the native application. This migration is still in progress. GPUI reuses the existing Rust services, profile-scoped SQLite data and compile-time server configuration. Changes to the library, addons, recent searches and watch progress persist. Use an isolated OS account or the disposable fixture when testing.
 

@@ -410,7 +410,11 @@ pub(super) fn render(
             div()
                 .flex()
                 .items_center()
-                .child(crate::assets::brand_lockup(148., if tablet { 42. } else { 34. }))
+                .child(crate::assets::wordmark(
+                    cx,
+                    a.brand_theme(),
+                    if tablet { 42. } else { 34. },
+                ))
                 .children(member_badge::beside_name(
                     a.looks.tier,
                     if tablet { 42. } else { 34. },

@@ -1,4 +1,5 @@
-use gpui::{App, AssetSource, Div, FontWeight, ObjectFit, SharedString, div, img, prelude::*, px, rgb};
+use gpui::{App, AssetSource, Img, ObjectFit, SharedString, img, prelude::*, px};
+use nuvio_core::AppTheme;
 use std::borrow::Cow;
 
 pub struct Assets;
@@ -68,8 +69,14 @@ impl AssetSource for Assets {
         if let Some(svg) = nav {
             return Ok(Some(Cow::Borrowed(svg)));
         }
-        if path == "brand-mark.png" {
-            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/brand-mark.png"))));
+        if let Some(key) = path
+            .strip_prefix("wordmark/")
+            .and_then(|p| p.strip_suffix(".png"))
+        {
+            return Ok(WORDMARKS
+                .iter()
+                .find(|m| m.key == key)
+                .map(|m| Cow::Borrowed(m.png)));
         }
         if let Some(logo) = path.strip_prefix("tracking/") {
             return Ok(tracking_logo(logo).map(Cow::Borrowed));
@@ -99,36 +106,76 @@ impl AssetSource for Assets {
     }
 }
 
-// This is a local brand fallback, not the original wide wordmark. Keep the
-// existing square app mark separate from readable system-font
-// product text. No original font or wordmark artwork is needed.
-pub fn brand_lockup(width: f32, height: f32) -> Div {
-    let unit = height.min(width / 3.);
-    div()
-        .w(px(width))
+// Only bundled keys can be selected by app_icon.json, including legacy platform names.
+struct Wordmark {
+    key: &'static str,
+    platform: &'static str,
+    png: &'static [u8],
+}
+
+macro_rules! wordmark {
+    ($key:literal, $platform:literal) => {
+        Wordmark {
+            key: $key,
+            platform: $platform,
+            png: include_bytes!(concat!("../assets/wordmark/", $key, ".png")),
+        }
+    };
+}
+
+const WORDMARKS: &[Wordmark] = &[
+    wordmark!("original", ""),
+    wordmark!("gold", "AppIconGold"),
+    wordmark!("arctic_blue", "AppIconArcticBlue"),
+    wordmark!("emerald", "AppIconEmerald"),
+    wordmark!("rose_gold", "AppIconRoseGold"),
+    wordmark!("copper", "AppIconCopper"),
+    wordmark!("graphite", "AppIconGraphite"),
+];
+
+struct SelectedIcon(&'static str);
+impl gpui::Global for SelectedIcon {}
+
+fn selected_icon(bytes: &[u8]) -> Option<&'static str> {
+    let saved: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let key = saved["selectedIconKey"].as_str().map(str::trim);
+    let platform = saved["selectedIcon"].as_str().map(str::trim);
+    WORDMARKS
+        .iter()
+        .find(|m| Some(m.key) == key)
+        .or_else(|| WORDMARKS.iter().find(|m| Some(m.platform) == platform))
+        .map(|m| m.key)
+}
+
+pub fn load_branding(cx: &mut App) {
+    let key = crate::services::app_data_root()
+        .ok()
+        .and_then(|root| std::fs::read(root.join("app_icon.json")).ok())
+        .and_then(|bytes| selected_icon(&bytes))
+        .unwrap_or("original");
+    cx.set_global(SelectedIcon(key));
+}
+
+// AppIconResources.kt gives these five themes priority over the selected app icon.
+fn wordmark_key(theme: AppTheme, selected: &'static str) -> &'static str {
+    match theme {
+        AppTheme::Gold => "gold",
+        AppTheme::Jade => "emerald",
+        AppTheme::RoseGold => "rose_gold",
+        AppTheme::ArcticBlue => "arctic_blue",
+        AppTheme::Graphite => "graphite",
+        _ => selected,
+    }
+}
+
+pub fn wordmark(cx: &App, theme: AppTheme, height: f32) -> Img {
+    let selected = cx.try_global::<SelectedIcon>().map_or("original", |icon| icon.0);
+    let key = wordmark_key(theme, selected);
+    img(SharedString::from(format!("wordmark/{key}.png")))
+        .w(px((height * 1085. / 344.).round()))
         .h(px(height))
-        .flex()
         .flex_none()
-        .items_center()
-        .justify_center()
-        .gap(px(unit * 0.14))
-        .child(
-            img("brand-mark.png")
-                .w(px(unit))
-                .h(px(unit))
-                .flex_none()
-                .object_fit(ObjectFit::Contain),
-        )
-        .child(
-            div()
-                .font_family(".SystemUIFont")
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(0xf5f7f8))
-                .text_size(px(unit * 0.72))
-                .line_height(px(unit))
-                .whitespace_nowrap()
-                .child("Nuvio"),
-        )
+        .object_fit(ObjectFit::Contain)
 }
 
 // JetBrains Sans is not redistributed by this repository. GPUI resolves the
@@ -227,5 +274,53 @@ mod font_policy_tests {
         assert_eq!(choose_ui_font(&[]), ".SystemUIFont");
         assert_eq!(choose_ui_font(&["JetBrains Mono".into()]), ".SystemUIFont");
         assert_eq!(choose_ui_font(&["JetBrains Sans".into()]), "JetBrains Sans");
+    }
+}
+
+#[cfg(test)]
+mod wordmark_tests {
+    use super::*;
+
+    #[test]
+    fn brand_themes_override_the_saved_icon_and_preserve_standard_themes() {
+        for (theme, expected) in [
+            (AppTheme::Gold, "gold"),
+            (AppTheme::Jade, "emerald"),
+            (AppTheme::ArcticBlue, "arctic_blue"),
+            (AppTheme::Graphite, "graphite"),
+            (AppTheme::RoseGold, "rose_gold"),
+            (AppTheme::Emerald, "copper"),
+            (AppTheme::White, "copper"),
+            (AppTheme::Custom, "copper"),
+        ] {
+            assert_eq!(wordmark_key(theme, "copper"), expected);
+        }
+        assert_eq!(
+            selected_icon(br#"{"selectedIconKey":"copper","selectedIcon":"AppIconGold"}"#),
+            Some("copper")
+        );
+        assert_eq!(
+            selected_icon(br#"{"selectedIcon":"AppIconRoseGold"}"#),
+            Some("rose_gold")
+        );
+        assert_eq!(selected_icon(br#"{"selectedIconKey":"unknown"}"#), None);
+        assert_eq!(selected_icon(b"invalid"), None);
+    }
+
+    #[test]
+    fn every_bundled_wordmark_decodes_at_the_release_aspect_ratio() {
+        for key in [
+            "original",
+            "gold",
+            "emerald",
+            "arctic_blue",
+            "graphite",
+            "rose_gold",
+            "copper",
+        ] {
+            let bytes = Assets.load(&format!("wordmark/{key}.png")).unwrap().unwrap();
+            let image = image::load_from_memory(&bytes).unwrap();
+            assert_eq!((image.width(), image.height()), (1085, 344), "{key}");
+        }
     }
 }

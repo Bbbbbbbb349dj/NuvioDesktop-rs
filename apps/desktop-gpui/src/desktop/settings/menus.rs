@@ -130,7 +130,7 @@ pub(super) fn footer(a: &Desktop, cx: &gpui::App) -> Div {
                 .mb(px(10.))
                 .flex()
                 .items_center()
-                .child(gpui::img("brand-mark.png").h(px(30.)))
+                .child(crate::assets::wordmark(cx, a.brand_theme(), 30.))
                 .children(member_badge::beside_name(tier(a), 30., cx)),
         )
         .child(small().child(say(cx, "compose_about_made_with")))

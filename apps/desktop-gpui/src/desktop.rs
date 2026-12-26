@@ -490,6 +490,10 @@ impl Drop for Desktop {
     }
 }
 impl Desktop {
+    pub(crate) fn brand_theme(&self) -> nuvio_core::AppTheme {
+        self.data.as_ref().map(|d| d.theme.selected).unwrap_or_default()
+    }
+
     fn launch_ready(&self) -> bool {
         match self.page {
             Page::Starting => self.notice.is_some(),

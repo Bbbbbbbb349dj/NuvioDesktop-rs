@@ -244,7 +244,11 @@ impl Player {
             .justify_center()
             .gap(px(20.))
             .bg(rgb(palette.background.to_rgb_u32()))
-            .child(crate::assets::brand_lockup(180., 57.))
+            .child(crate::assets::wordmark(
+                cx,
+                self.desktop.as_ref().map(|d| d.brand_theme()).unwrap_or_default(),
+                57.,
+            ))
             .child(
                 div()
                     .text_color(rgb(theme::TEXT_SECONDARY.to_rgb_u32()))
@@ -1379,4 +1383,35 @@ mod tests {
             assert_eq!(position(width, width, -1), 0);
         }
     }
+}
+
+#[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
+#[test]
+#[ignore = "requires Linux offscreen renderer; use tools/verify-desktop.sh"]
+fn real_desktop_idle_player_wordmark() {
+    use gpui::{HeadlessAppContext, size};
+    use std::{path::PathBuf, sync::Arc};
+
+    let dir = PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
+    let mut app = HeadlessAppContext::with_platform(
+        gpui_platform::current_platform(true).text_system(),
+        Arc::new(crate::assets::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    let win = app
+        .open_window(size(px(720.), px(480.)), |w, cx| cx.new(|cx| Player::new(w, cx)))
+        .unwrap();
+    app.simulate_window_scale_factor_change(win.into(), 1.);
+    app.advance_clock(Duration::from_millis(128));
+    app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+        .unwrap();
+    let frame = app.capture_screenshot(win.into()).unwrap();
+    frame.save(dir.join("native-idle-player.png")).unwrap();
+    // Require both the multicolor symbol and the white lettering above the player hint.
+    let top = frame.enumerate_pixels().filter(|(_, y, _)| *y < 220);
+    assert!(top.clone().any(|(x, _, p)| x < 330 && p[2] > 170 && p[0] < 100));
+    assert!(
+        top.into_iter()
+            .any(|(x, _, p)| x > 410 && p.0[..3].iter().all(|v| *v > 230))
+    );
 }
