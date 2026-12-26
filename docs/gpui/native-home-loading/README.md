@@ -1,22 +1,35 @@
 # Progressive Home loading
 
-`home-progressive.png` is an unmodified native Linux GPUI capture from
-`desktop::home::native_fixture::real_desktop_home_progressive_and_route_cancellation`
-using Mesa's Vulkan software renderer. The fixture started two loopback addon
-providers, deliberately held the first provider response, and observed content
-from the second provider in Home before releasing the first. It then navigated
-to Library, released the held response, and checked that the active route
-remained Library and the stale Home shelf was not added. The captured run
-passed in 3.62 seconds; a fresh build of the same fixture passed in 5.07 seconds.
+Each visible catalog has a place in the saved Home order. As soon as its first
+page has titles to show, its cards are usable while artwork loads. A pending
+catalog shows its title and placeholder posters. Keyboard and controller
+navigation skip the placeholders. A cached shelf stays usable during refresh.
 
-Run the fixture on a Linux host configured for GPUI's offscreen Vulkan renderer:
+An empty or failed catalog without usable cached titles loses its placeholder.
+If the user has scrolled past it, Home adjusts the scroll offset to keep the
+visible content in place. The former eight-second wait for earlier shelves is
+gone. Addon requests still use the HTTP client's 60-second timeout. Home runs
+up to four catalog requests at once and starts follow-up pages after the
+first pages have all returned or failed.
+
+## Native regression test
+
+The test holds the first and third local addons while the second responds.
+It navigates to the second shelf with the down arrow and captures
+`home-progressive.png`. After the first addon responds, the same card must
+retain focus and its position on the page within one pixel. The test then
+opens Library and checks that completing the last shelf leaves Library open.
+
+From the repository root on Linux with GPUI's offscreen Vulkan renderer
+and fonts available, run the following command.
 
 ```sh
-cargo test --locked --offline --features offscreen-fixtures \
+cd apps/desktop-gpui
+export NUVIO_APP_SMOKE_DIR="$(mktemp -d)"
+cargo test --locked --offline --features offscreen-fixtures --bin nuvio-gpui \
   real_desktop_home_progressive_and_route_cancellation -- --ignored --test-threads=1
+echo "$NUVIO_APP_SMOKE_DIR/home-progressive.png"
 ```
 
-This tests a local fixture, not third-party availability, physical GPU
-performance or visual parity with the release. The opt-in hero trailer action
-opens an advertised YouTube trailer's canonical watch page on a click; it does
-not extract, autoplay, or play video inside Home.
+The test uses loopback addons. Its running time includes native rendering and
+provides no estimate of real addon latency or physical GPU performance.

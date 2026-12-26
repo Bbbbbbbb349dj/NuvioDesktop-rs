@@ -363,6 +363,9 @@ impl Player {
                     }
                 }
                 let empty_reply = loading && shown.items.is_empty();
+                if empty_reply {
+                    home.dismiss_placeholder(&id);
+                }
                 let changed = home
                     .feed
                     .loaded
@@ -386,6 +389,7 @@ impl Player {
             }
             HomeEvent::Failed(id) => {
                 home.feed.pending.remove(&id);
+                home.dismiss_placeholder(&id);
                 home.feed.failed.insert(id);
                 self.publish_home_rows();
                 self.publish_home_hero(cx);
@@ -483,6 +487,17 @@ impl Player {
 }
 
 impl Home {
+    fn dismiss_placeholder(&self, id: &str) {
+        for &shelf in &self.shelves {
+            if let Shelf::Pending(source) = shelf
+                && self.feed.definitions[source].id.as_ref() == id
+            {
+                self.rows.remove(&self.scroll, (0, source), ROWS_GAP);
+                break;
+            }
+        }
+    }
+
     /// None means the current banner is still waiting for its source.
     fn catalog_slides(&mut self) -> Option<Vec<MetaPreview>> {
         let (feed, settings) = (&self.feed, &self.settings);
@@ -701,6 +716,34 @@ mod tests {
     }
 
     #[test]
+    fn pending_shelves_keep_their_saved_place_among_collections() {
+        let mut feed = feed(&["a", "b"]);
+        answer(&mut feed, "b", 1);
+        let collections: Vec<Collection> = serde_json::from_str(
+            r#"[{"id":"c","title":"Collection","folders":[{"id":"f","title":"Folder","sources":[]}]}]"#,
+        )
+        .unwrap();
+        let order = ["test::b".into(), "collection_c".into(), "test::a".into()];
+        assert_eq!(
+            feed.shelves(&order, &collections).1,
+            [
+                Shelf::Rail { index: 0, source: 1 },
+                Shelf::Collection(0),
+                Shelf::Pending(0)
+            ]
+        );
+        answer(&mut feed, "a", 1);
+        assert_eq!(
+            feed.shelves(&order, &collections).1,
+            [
+                Shelf::Rail { index: 1, source: 1 },
+                Shelf::Collection(0),
+                Shelf::Rail { index: 0, source: 0 }
+            ]
+        );
+    }
+
+    #[test]
     fn refreshing_a_cached_shelf_keeps_it_usable() {
         let mut feed = feed(&["a", "b"]);
         answer(&mut feed, "b", 2);
@@ -708,6 +751,11 @@ mod tests {
         let (rails, shelves) = feed.shelves(&[], &[]);
         assert_eq!(shelves, [Shelf::Pending(0), Shelf::Rail { index: 0, source: 1 }]);
         assert!(Arc::ptr_eq(&rails[0], &feed.loaded["b"].shown));
+        feed.pending.remove("b");
+        feed.failed.insert("b".into());
+        let (after, slots) = feed.shelves(&[], &[]);
+        assert_eq!(slots, shelves);
+        assert!(Arc::ptr_eq(&after[0], &rails[0]));
     }
 
     #[test]

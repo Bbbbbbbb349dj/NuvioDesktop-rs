@@ -85,6 +85,26 @@ pub(super) struct Walk {
 }
 
 impl Rows {
+    /// Keep the content being read in place when a row above it disappears.
+    pub(super) fn remove(&self, page: &ScrollHandle, key: RowKey, gap: f32) {
+        let mut known = self.0.borrow_mut();
+        let (Some(top), Some(height)) = (known.positions.remove(&key), known.heights.remove(&key)) else {
+            return;
+        };
+        let mut offset = page.offset();
+        let extent = height + gap;
+        if top + height <= -f32::from(offset.y) {
+            offset.y = (offset.y + px(extent)).min(px(0.));
+            page.set_offset(offset);
+        }
+        // Several addons can finish before the next layout.
+        for y in known.positions.values_mut() {
+            if *y > top {
+                *y -= extent;
+            }
+        }
+    }
+
     /// Unknown bounds are treated as visible until the first layout.
     pub(super) fn visible(&self, page: &ScrollHandle, key: RowKey) -> bool {
         let known = self.0.borrow();
@@ -282,6 +302,29 @@ mod tests {
         let left = |n: usize| 28. + widths[..n].iter().map(|w| w + 10.).sum::<f32>();
         assert_eq!(part.before + 28., left(part.cards.start));
         assert!(left(part.cards.start) + widths[part.cards.start] >= 1_050.);
+    }
+
+    #[test]
+    fn pending_rows_skip_offscreen_work_and_keep_the_scroll_position_when_removed() {
+        let rows = Rows::default();
+        let page = ScrollHandle::new();
+        let mut walk = rows.walk(&page, None, (126, false, false), 12.);
+        let mut drawn = Vec::new();
+        for source in 0..50 {
+            walk.reserved((0, source), 360., || {
+                drawn.push(source);
+                div()
+            });
+        }
+        assert_eq!(drawn, [0, 1, 2]);
+        page.set_offset(gpui::point(px(0.), px(-800.)));
+        rows.remove(&page, (0, 12), 12.);
+        assert_eq!(page.offset().y, px(-800.));
+        rows.remove(&page, (0, 0), 12.);
+        rows.remove(&page, (0, 1), 12.);
+        assert_eq!(page.offset().y, px(-56.));
+        rows.remove(&page, (0, 2), 12.);
+        assert_eq!(page.offset().y, px(-56.));
     }
 
     #[test]
