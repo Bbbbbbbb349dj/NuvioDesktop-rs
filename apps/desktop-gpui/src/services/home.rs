@@ -287,36 +287,30 @@ impl Data {
         if tx.send(HomeEvent::Settled).await.is_err() {
             return;
         }
-        let rest: Vec<_> = rows
-            .into_iter()
-            .filter_map(|(id, shelf, loaded)| Some((id, loaded.filter(|l| shelf && l.unfinished())?)))
-            .collect();
-        for batch in rest.chunks(REQUESTS_AT_ONCE) {
-            let longer = futures::future::join_all(batch.iter().map(|(id, loaded)| {
-                let (d, id, loaded) = (self.clone(), id.clone(), loaded.clone());
-                let file = files.get(&id).cloned();
-                async move {
-                    let longer = d.rest_of_row(loaded.clone()).await;
-                    if let Some(file) = file {
-                        let save = longer.clone().unwrap_or(loaded);
-                        tokio::task::spawn_blocking(move || save.persist(&file));
-                    }
-                    (id, longer)
-                }
-            }))
-            .await;
-            for (id, loaded) in longer {
-                if let Some(loaded) = loaded
-                    && tx.send(HomeEvent::Loaded(id, loaded)).await.is_err()
-                {
-                    return;
-                }
+        // Pages within a shelf are sequential. Shelves can finish in any order
+        // because Home applies updates by id and keeps the configured order.
+        let rest = rows.into_iter().filter_map(|(id, shelf, loaded)| {
+            let mut row = loaded.filter(|row| shelf && row.unfinished())?;
+            let data = &self;
+            Some(async move {
+                let extended = data.rest_of_row(&mut row).await;
+                (id, row, extended)
+            })
+        });
+        let mut extensions = stream::iter(rest).buffer_unordered(REQUESTS_AT_ONCE);
+        while let Some((id, row, extended)) = extensions.next().await {
+            if let Some(file) = files.get(&id).cloned() {
+                let save = row.clone();
+                tokio::task::spawn_blocking(move || save.persist(&file));
+            }
+            if extended && tx.send(HomeEvent::Loaded(id, row)).await.is_err() {
+                return;
             }
         }
     }
 
-    /// The row with its next pages; `None` when nothing came of them.
-    async fn rest_of_row(&self, mut row: Loaded) -> Option<Loaded> {
+    /// Append the next pages and report whether any loaded successfully.
+    async fn rest_of_row(&self, row: &mut Loaded) -> bool {
         let before = row.pages;
         while row.unfinished() {
             let rail = &row.rail;
@@ -329,7 +323,7 @@ impl Data {
             Arc::make_mut(&mut row.rail).append(page);
             row.pages += 1;
         }
-        (row.pages > before).then_some(row)
+        row.pages > before
     }
 
     /// Featured titles from the collections, for a Home whose own catalogs offer none.
@@ -483,18 +477,28 @@ pub(crate) mod fixture {
     }
 
     #[tokio::test]
-    async fn home_feed_extends_shelves_after_all_first_pages_settle() {
+    async fn home_feed_extends_queued_shelves_while_one_second_page_is_blocked() {
         let data = Data::new(Arc::new(nuvio_storage::Database::open_in_memory().unwrap()), 1, 1).unwrap();
         let items: Vec<_> = (2..ROW_ITEMS)
             .map(|n| serde_json::json!({"id":format!("tt{n}"),"type":"movie","name":format!("Movie {n}")}))
             .collect();
         let page = serde_json::json!({"metas":items}).to_string();
-        let mut servers = Vec::new();
-        for n in 0..=REQUESTS_AT_ONCE {
+        let (release, gate) = mpsc::channel();
+        let mut servers = vec![serve_catalog(
+            &data,
+            "fixture.slow",
+            "Slow",
+            Some(page.clone()),
+            Some(gate),
+        )];
+        for n in 0..REQUESTS_AT_ONCE {
             let id = format!("fixture.paged{n}");
             servers.push(serve_catalog(&data, &id, &id, Some(page.clone()), None));
         }
-        let plan = data.native_home_spec().unwrap();
+        let mut plan = data.native_home_spec().unwrap();
+        plan.definitions
+            .sort_by_key(|row| row.catalog.manifest.id != "fixture.slow");
+        let slow = plan.definitions[0].id.clone();
         let mut pending: HashSet<_> = plan.definitions.iter().map(|row| row.id.clone()).collect();
         assert_eq!(pending.len(), REQUESTS_AT_ONCE + 1);
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
@@ -508,13 +512,21 @@ pub(crate) mod fixture {
             assert_eq!(row.rail.items.len(), 2);
         }
         assert!(matches!(rx.recv().await, Some(HomeEvent::Settled)));
-        while let Some(event) = rx.recv().await {
+        // Even the shelf queued behind the first four must finish before we release the slow one.
+        while let Some(event) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .expect("shelf extensions stalled behind a slow second page")
+        {
             let HomeEvent::Loaded(id, row) = event else {
                 panic!("expected an extended shelf")
             };
             assert!(pending.remove(&id));
             assert_eq!(row.first, 2);
             assert_eq!(row.rail.items.len(), ROW_ITEMS);
+            if pending.len() == 1 {
+                assert!(pending.contains(&slow));
+                release.send(()).unwrap();
+            }
         }
         assert!(pending.is_empty());
         work.await.unwrap();
