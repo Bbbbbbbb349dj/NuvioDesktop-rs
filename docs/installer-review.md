@@ -6,10 +6,10 @@ executable and writes to a new output directory.
 
 ## Windows
 
-Run [Build Windows](../.github/workflows/windows-installer.yml) on `main` and
-confirm the build. Choose `installer`, `executable` or `both`. The `dist` profile
-optimizes for distribution and `release` builds faster. Turn off `account` to
-build a local profile only.
+Run [Build Windows](../.github/workflows/windows-installer.yml) on `main`.
+Choose `installer`, `executable` or `both`. Both build profiles use optimizations.
+Use `release` for a faster test build or `dist` for extra optimization across
+crates when distributing the app. Turn off `account` to build a local profile only.
 
 All builds check the compiled shaders, GUI subsystem and command-line output.
 Installer builds also test installation, update and removal. With `both`, the

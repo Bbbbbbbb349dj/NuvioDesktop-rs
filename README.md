@@ -29,7 +29,7 @@ These workflows do not publish releases.
 
 | Workflow | Choices | Default |
 | --- | --- | --- |
-| [Build Windows](.github/workflows/windows-installer.yml) | x64 installer, standalone EXE or both. Choose account support and a build profile. | Installer with account support, `dist`. Confirm on `main`. |
+| [Build Windows](.github/workflows/windows-installer.yml) | x64 installer, standalone EXE or both. Choose account support and a build profile. | Installer with account support, `dist` on `main`. |
 | [Build Linux](.github/workflows/linux-native.yml) | amd64 Debian package, executable archive or both | Debian package |
 | [Build macOS](.github/workflows/build-macos.yml) | Apple Silicon app ZIP, DMG or both | App ZIP on `main` |
 | [Run Tests](.github/workflows/run-tests.yml) | [Select a Linux test suite](docs/testing.md#manual-test-suites) or run all five | Unit tests |

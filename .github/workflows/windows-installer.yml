@@ -24,11 +24,6 @@ on:
         options: [dist, release]
         default: dist
         required: true
-      confirm:
-        description: 'Owner requests this build with the selected client settings'
-        type: boolean
-        default: false
-        required: true
 permissions:
   contents: read
 concurrency:
@@ -36,7 +31,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    if: github.repository == 'haaihond/nuvio-gpui' && github.ref == 'refs/heads/main' && inputs.confirm == true
+    if: github.repository == 'haaihond/nuvio-gpui' && github.ref == 'refs/heads/main'
     runs-on: windows-2022
     timeout-minutes: 210
     env:

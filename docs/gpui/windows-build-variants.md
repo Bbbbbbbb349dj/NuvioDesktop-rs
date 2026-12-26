@@ -1,7 +1,7 @@
 # Windows build variants
 
-Run [Build Windows](../../.github/workflows/windows-installer.yml) on `main` and
-confirm the selected settings. Choose `executable` for a standalone development
+Run [Build Windows](../../.github/workflows/windows-installer.yml) on `main`.
+Choose `executable` for a standalone development
 build or `both` to include the [installer](native-packaging/README.md).
 The default output is the installer alone.
 
