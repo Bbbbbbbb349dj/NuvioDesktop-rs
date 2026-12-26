@@ -60,6 +60,7 @@ struct ImageActivity {
     added_bytes: AtomicU64,
     priority: Mutex<HashMap<String, u8>>,
     pruning: Mutex<()>,
+    scheduled: std::sync::atomic::AtomicBool,
     turns: Mutex<HashMap<String, Weak<Turn>>>,
 }
 
@@ -116,19 +117,28 @@ impl Drop for ImageActivityGuard<'_> {
 impl ImageCache {
     /// Creates the cache directory. `dir` is `<cache>/images` under `%LOCALAPPDATA%\Nuvio-rs`.
     pub fn new(client: HttpClient, dir: impl Into<PathBuf>, max_bytes: u64) -> Result<Self, NetError> {
+        let cache = Self::open(client, dir, max_bytes)?;
+        cache.remove_poisoned_entries();
+        Ok(cache)
+    }
+
+    /// Open without scanning the folder. The first read already rejects an
+    /// empty entry. Call maintain on a worker once startup priorities are known.
+    pub fn open(client: HttpClient, dir: impl Into<PathBuf>, max_bytes: u64) -> Result<Self, NetError> {
         let dir = dir.into();
         std::fs::create_dir_all(&dir).map_err(|error| NetError::Request(error.to_string()))?;
-        let cache = Self {
+        Ok(Self {
             client,
             dir,
             max_bytes: Arc::new(AtomicU64::new(max_bytes)),
             activity: Arc::new(ImageActivity::default()),
             guard: None,
-        };
-        // Older builds could cache an empty body; such an entry is served as a broken image
-        // forever because every later read is a cache hit.
-        cache.remove_poisoned_entries();
-        Ok(cache)
+        })
+    }
+
+    pub fn maintain(&self) {
+        self.remove_poisoned_entries();
+        self.evict_to_budget();
     }
 
     /// Puts every image request behind `guard` (SEC-04): a literal local IP, a redirect to one and
@@ -311,8 +321,20 @@ impl ImageCache {
     fn stored(&self, bytes: u64) {
         let added = &self.activity.added_bytes;
         if added.fetch_add(bytes, Ordering::Relaxed) + bytes > self.max_bytes.load(Ordering::Relaxed) / 100 {
+            if self.activity.scheduled.swap(true, Ordering::AcqRel) {
+                return;
+            }
             added.store(0, Ordering::Relaxed);
-            self.evict_to_budget();
+            let cache = self.clone();
+            let prune = move || {
+                cache.evict_to_budget();
+                cache.activity.scheduled.store(false, Ordering::Release);
+            };
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn_blocking(prune);
+            } else {
+                prune();
+            }
         }
     }
 

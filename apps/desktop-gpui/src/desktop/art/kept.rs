@@ -98,7 +98,9 @@ impl State {
         let unseen = |state: &Self, wide: bool| {
             let entries = state.ready.iter().filter(|(_, entry)| !state.seen(entry));
             let entries = entries.filter(|(key, _)| !wide || key.1 == WIDE_EDGE);
-            let mut entries: Vec<_> = entries.map(|(key, entry)| (entry.used, key.clone())).collect();
+            let mut entries: Vec<_> = entries
+                .map(|(key, entry)| ((entry.used.1, entry.used.0), key.clone()))
+                .collect();
             entries.sort_unstable();
             entries.into_iter().map(|(_, key)| key)
         };

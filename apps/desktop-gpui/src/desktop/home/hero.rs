@@ -41,7 +41,7 @@ fn mode(a: &Desktop) -> Mode {
     })
 }
 
-fn picture_of(item: &MetaPreview) -> Option<&String> {
+pub(super) fn picture_of(item: &MetaPreview) -> Option<&String> {
     let url = item.banner.as_ref().or(item.poster.as_ref());
     url.filter(|url| !url.trim().is_empty())
 }

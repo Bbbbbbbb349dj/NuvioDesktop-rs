@@ -19,7 +19,9 @@ const LIMIT: u64 = 4 * MIB;
 #[derive(Default)]
 struct Writer {
     epoch: AtomicU64,
-    lock: Mutex<()>,
+    // Count replacements under the write lock. Scan only on the first
+    // write or when the budget is reached, never once per Home row.
+    lock: Mutex<Option<u64>>,
 }
 
 #[derive(Clone)]
@@ -91,11 +93,11 @@ impl Folder {
         }
         Ok(files)
     }
-    fn prune(&self) -> io::Result<()> {
+    fn prune(&self) -> io::Result<u64> {
         let mut files = self.entries()?;
         let mut bytes = files.iter().map(|f| f.1).sum::<u64>();
         if bytes <= self.budget {
-            return Ok(());
+            return Ok(bytes);
         }
         files.sort_unstable();
         for (_, len, path) in files {
@@ -106,13 +108,14 @@ impl Folder {
                 bytes -= len;
             }
         }
-        Ok(())
+        Ok(bytes)
     }
     pub fn bytes(&self) -> u64 {
         self.entries().unwrap_or_default().iter().map(|f| f.1).sum()
     }
     pub fn clear(&self) -> io::Result<()> {
-        let _writer = self.writer.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut size = self.writer.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        *size = None;
         self.writer.epoch.fetch_add(1, Ordering::Release);
         for (_, _, path) in self.entries()? {
             fs::remove_file(path)?;
@@ -122,6 +125,9 @@ impl Folder {
 }
 
 impl File {
+    pub fn exists(&self) -> bool {
+        self.path.is_file()
+    }
     pub fn read<T: DeserializeOwned>(&self) -> Option<(i64, T)> {
         let mut bytes = Vec::new();
         fs::File::open(&self.path)
@@ -146,15 +152,21 @@ impl File {
             return Ok(());
         }
         let folder = &self.folder;
-        let _writer = folder.writer.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut size = folder.writer.lock.lock().unwrap_or_else(PoisonError::into_inner);
         if self.epoch != folder.writer.epoch.load(Ordering::Acquire) {
             return Ok(());
         }
         fs::create_dir_all(&folder.path)?;
         let mut tmp = tempfile::NamedTempFile::new_in(&folder.path)?;
         tmp.write_all(&bytes)?;
+        let previous = self.path.metadata().map_or(0, |m| m.len());
         tmp.persist(&self.path)?;
-        folder.prune()
+        let next = size.map(|n| n.saturating_sub(previous) + bytes.len() as u64);
+        *size = match next {
+            Some(n) if n <= folder.budget => Some(n),
+            _ => Some(folder.prune()?),
+        };
+        Ok(())
     }
 }
 
@@ -223,6 +235,19 @@ impl Data {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replacing_a_file_only_charges_the_latest_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut folder = Disk::new(dir.path(), 1, "one").metadata;
+        folder.budget = 100;
+        for _ in 0..10 {
+            folder.file("same").write(now(), &"a".repeat(40)).unwrap();
+        }
+        assert!(folder.file("same").exists());
+        folder.file("another").write(now(), &"b".repeat(40)).unwrap();
+        assert!(folder.bytes() <= folder.budget);
+    }
+
     #[test]
     fn stale_metadata_has_a_grace_period_and_respects_clearing() {
         let dir = tempfile::tempdir().unwrap();

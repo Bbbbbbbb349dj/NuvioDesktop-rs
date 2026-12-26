@@ -32,6 +32,7 @@ pub(super) struct Home {
     pub(super) skeleton_since: std::cell::Cell<Option<Instant>>,
     metadata_fade: std::cell::RefCell<super::hero_fade::HeroFade>,
     pub(super) slides: Vec<MetaPreview>,
+    replacement: Option<(String, Vec<MetaPreview>)>,
     pager: pager::Pager,
     rotation: u64,
     hero_details: hero_meta::Details,
@@ -446,16 +447,44 @@ thread_local! {
 }
 
 impl Player {
+    /// Swap the artwork and the text together after a catalog refresh.
+    pub(super) fn finish_hero_replacement(&mut self, cx: &mut Context<Self>) {
+        let a = self.app();
+        if let Some((url, _)) = &a.home.replacement
+            && a.artwork.variant_outcome(url, 1920).is_some()
+            && let Some((_, slides)) = a.home.replacement.take()
+        {
+            self.set_home_slides(slides, cx);
+        }
+    }
+
     /// The title on screen stays there while it is one of the new ones.
     fn set_home_slides(&mut self, slides: Vec<MetaPreview>, cx: &mut Context<Self>) {
-        let home = &mut self.app().home;
+        let a = self.app();
+        let home = &mut a.home;
+        home.replacement = None;
         let keys = |slides: &[MetaPreview]| slides.iter().map(MetaPreview::stable_key).collect::<Vec<_>>();
         let (old, new) = (keys(&home.slides), keys(&slides));
         let shown = home.featured().map(MetaPreview::stable_key);
+        let place = new
+            .iter()
+            .position(|key| Some(key) == shown.as_ref())
+            .unwrap_or(0);
+        if matches!(a.page, Page::Section(Section::Home))
+            && let Some(cache) = a.data.as_ref().and_then(|d| d.images.as_ref())
+            && let Some(before) = home.featured().and_then(hero::picture_of)
+            && let Some(next) = slides.get(place).and_then(hero::picture_of)
+            && before != next
+            && a.artwork.variant_outcome(before, 1920) == Some(true)
+            && a.artwork.variant_outcome(next, 1920).is_none()
+        {
+            a.artwork.warm_background(cache, next.clone(), cx);
+            home.replacement = Some((next.clone(), slides));
+            return;
+        }
         home.slides = slides;
         if old != new {
-            let place = new.iter().position(|key| Some(key) == shown.as_ref());
-            home.pager.place(place.unwrap_or(0));
+            home.pager.place(place);
         }
         home.remember_hero();
         self.load_hero_details(cx);

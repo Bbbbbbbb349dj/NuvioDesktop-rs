@@ -285,7 +285,7 @@ impl Host {
                 .collect()
         }));
         data.images = Some(
-            nuvio_net::ImageCache::new(
+            nuvio_net::ImageCache::open(
                 HttpClient::new(NetConfig::default()).map_err(err)?,
                 dir,
                 data.performance.disk_bytes(),
@@ -612,6 +612,35 @@ impl Data {
                 .any(|addon| addon.supports_resource("meta", kind, id))
         })
     }
+    fn title_scope(&self, addons: &[AddonManifest]) -> u64 {
+        let sources: Vec<_> = addons.iter().map(|a| (&a.transport_url, &a.version)).collect();
+        let metadata = self
+            .metadata_preferences()
+            .map(|settings| format!("{settings:?}"));
+        titles::Titles::stamp((self.addon_profile, sources, metadata.ok()))
+    }
+    fn title_file(&self, kind: &str, id: &str, stamp: u64) -> Option<disk::File> {
+        Some(
+            self.disk
+                .as_ref()?
+                .metadata
+                .file(format!("details/{stamp}/{kind}/{id}")),
+        )
+    }
+    pub(crate) fn saved_details(&self, items: &[MetaPreview]) -> std::collections::HashSet<String> {
+        let mut saved = std::collections::HashSet::new();
+        if self.disk.is_some()
+            && let Ok(addons) = self.addons().active_manifests()
+        {
+            let stamp = self.title_scope(&addons);
+            for m in items {
+                if self.title_file(&m.kind, &m.id, stamp).is_some_and(|f| f.exists()) {
+                    saved.insert(m.stable_key());
+                }
+            }
+        }
+        saved
+    }
     pub async fn meta(&self, kind: &str, id: &str) -> Result<MetaDetails> {
         use nuvio_engines::servers::models::ServerItemRef;
         if ServerItemRef::is_server_id(Some(id)) {
@@ -631,11 +660,7 @@ impl Data {
         }
 
         let addons = self.addons().active_manifests().map_err(err)?;
-        let sources: Vec<_> = addons.iter().map(|a| (&a.transport_url, &a.version)).collect();
-        let metadata = self
-            .metadata_preferences()
-            .map(|settings| format!("{settings:?}"));
-        let stamp = titles::Titles::stamp((self.addon_profile, sources, metadata.ok()));
+        let stamp = self.title_scope(&addons);
         if let Some(known) = self.titles.get(kind, id, stamp) {
             return Ok(known);
         }
@@ -644,10 +669,7 @@ impl Data {
         if let Some(known) = self.titles.get(kind, id, stamp) {
             return Ok(known);
         }
-        let file = self
-            .disk
-            .as_ref()
-            .map(|disk| disk.metadata.file(format!("details/{stamp}/{kind}/{id}")));
+        let file = self.title_file(kind, id, stamp);
         if let Some((details, stale)) = file.as_ref().and_then(disk::File::metadata::<MetaDetails>) {
             self.titles.keep(kind, id, stamp, &details);
             if stale {

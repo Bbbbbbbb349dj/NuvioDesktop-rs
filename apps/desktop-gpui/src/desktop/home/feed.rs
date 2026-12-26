@@ -197,6 +197,7 @@ impl Player {
                             home.feed.cache = cache;
                             home.feed.saved = saved.clone();
                             let (slides, position) = saved.unwrap_or_default();
+                            home.replacement = None;
                             home.slides = slides;
                             home.pager.place(position);
                         }
@@ -234,8 +235,8 @@ impl Player {
         let filter_changed = home.settings.hide_unreleased_content != spec.settings.hide_unreleased_content;
         home.settings = spec.settings;
         home.catalog_order = std::mem::take(&mut spec.catalog_order);
-        let feed = &mut home.feed;
-        feed.images = data.images.clone();
+        let first_load = home.feed.images.is_none();
+        home.feed.images = data.images.clone();
         home.prioritize_art();
         let feed = &mut home.feed;
         feed.addons = spec.addons;
@@ -335,6 +336,9 @@ impl Player {
         }
         self.publish_home_rows();
         self.publish_home_hero(cx);
+        if first_load && let Some(cache) = self.app().home.feed.images.clone() {
+            rt().spawn_blocking(move || cache.maintain());
+        }
     }
 
     /// Returns whether the load that sent it is still the current one.

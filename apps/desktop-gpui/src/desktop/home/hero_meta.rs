@@ -59,18 +59,26 @@ impl Player {
         details.asked = Some(wanted);
         details.load = preview_epoch();
         let token = details.load;
-        let items = home.slides.clone();
+        let mut items = home.slides.clone();
+        let first = home.pager.index(items.len());
+        items.rotate_left(first);
         if items.is_empty() {
             return;
         }
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let worker = rt().spawn(async move {
             use futures::StreamExt;
-            tokio::time::sleep(REST).await;
+            let after = tokio::time::Instant::now() + REST;
+            let saved = data.saved_details(&items);
+            items.sort_by_key(|item| !saved.contains(&item.stable_key()));
             futures::stream::iter(items)
                 .for_each_concurrent(AT_ONCE, |item| {
                     let (data, settings, tx) = (&data, &settings, &tx);
+                    let ready = saved.contains(&item.stable_key());
                     async move {
+                        if !ready {
+                            tokio::time::sleep_until(after).await;
+                        }
                         let meta = data.banner_meta(&item, settings).await;
                         let _ = tx.send((item.stable_key(), meta)).await;
                     }
