@@ -96,6 +96,12 @@ fn row_replaced(old: &Rail, fresh: &Rail) -> bool {
 }
 
 impl Feed {
+    pub(in crate::desktop) fn current_rows(&self) -> Vec<(Definition, Loaded)> {
+        self.definitions
+            .iter()
+            .filter_map(|d| Some((d.clone(), self.loaded.get(&d.id)?.loaded.clone())))
+            .collect()
+    }
     /// Those of these catalogs that have a title to show.
     fn shown<'a>(&'a self, of: &'a [Definition]) -> impl Iterator<Item = (&'a Definition, &'a Arc<Rail>)> {
         of.iter()
@@ -398,7 +404,7 @@ impl Player {
         true
     }
 
-    fn publish_home_rows(&mut self) {
+    pub(in crate::desktop) fn publish_home_rows(&mut self) {
         let a = self.app();
         a.rails = a.home.feed.shelves();
         let instant = a.data.as_ref().is_some_and(|d| d.performance.instant);

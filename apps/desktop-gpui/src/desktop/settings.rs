@@ -37,6 +37,7 @@ mod metadata;
 mod older;
 mod outside;
 mod own_posters;
+mod performance;
 mod pieces;
 mod playback;
 pub(super) mod plugins;
@@ -61,6 +62,7 @@ pub(super) struct Screen {
     pub(super) addons: addons::Ui,
     pub(super) stream_appearance: Option<StreamAppearance>,
     watching_cleared: bool,
+    cache_sizes: Option<services::disk::Sizes>,
     older: older::Ui,
     /// The address of the user's posters as the page read it.
     own_posters: String,
@@ -610,6 +612,7 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
         }
         "Advanced" => {
             a.native_settings.watching_cleared = false;
+            a.native_settings.cache_sizes = None;
             a.native_settings.older.opened();
             a.native_settings.discord_allowed = None;
             view.job(
@@ -619,13 +622,14 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
                         Some(Host::Cloud(accounts, _)) => remembered_profile(&accounts).await.ok(),
                         _ => None,
                     };
-                    Ok((account, super::discord::allowed(&data)?))
+                    Ok((account, super::discord::allowed(&data)?, data.cache_sizes()))
                 },
                 cx,
-                |v, (account, allowed), _| {
+                |v, (account, allowed, sizes), _| {
                     let ui = &mut v.app().native_settings;
                     ui.account = account;
                     ui.discord_allowed = Some(allowed);
+                    ui.cache_sizes = Some(sizes);
                 },
             );
         }
@@ -1366,6 +1370,51 @@ pub(super) mod fixture {
             .save(scratch.join("settings-dutch-english-fallback.png"))
             .unwrap();
     }
+    #[test]
+    #[ignore = "run tools/verify-desktop.sh with Vulkan/real fonts"]
+    fn real_desktop_advanced_cache_controls() {
+        let scratch = PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
+        let root = scratch.join("cache-profile-ui");
+        let mut app = HeadlessAppContext::with_platform(
+            gpui_platform::current_platform(true).text_system(),
+            Arc::new(crate::assets::Assets),
+            gpui_platform::current_headless_renderer,
+        );
+        app.update(|cx| crate::assets::load_fonts(cx));
+        let win = app
+            .open_window(size(px(1100.), px(860.)), |w, cx| {
+                cx.new(|cx| {
+                    let mut v = Player::new(w, cx);
+                    v.start_host(move || Host::configured(&root, "", ""), cx);
+                    v
+                })
+            })
+            .unwrap();
+        app.simulate_window_scale_factor_change(win.into(), 1.);
+        wait(&mut app, win, |a| !a.loading && a.data.is_some());
+        update(&mut app, win, |v, cx| v.open_setting("Advanced", cx));
+        wait(&mut app, win, |a| {
+            a.native_settings.discord_allowed == Some(false)
+        });
+        press(&mut app, win, "Instant Home");
+        wait(&mut app, win, |a| {
+            !a.loading && a.data.as_ref().unwrap().performance.instant
+        });
+        await_row(&mut app, win, "Catalog refresh");
+        draw(&mut app, win);
+        app.capture_screenshot(win.into())
+            .unwrap()
+            .save(scratch.join("performance-settings.png"))
+            .unwrap();
+        press(&mut app, win, "Clear all caches");
+        wait(&mut app, win, |a| !a.loading && a.native_settings.cache_sizes.is_some());
+        assert!(update(&mut app, win, |v, _| v.app().data.as_ref().unwrap().performance.instant));
+        press(&mut app, win, "Restore performance defaults");
+        wait(&mut app, win, |a| {
+            !a.loading && a.data.as_ref().unwrap().performance == services::performance::Performance::default()
+        });
+    }
+
     #[test]
     #[ignore = "run tools/verify-desktop.sh with Vulkan/real fonts"]
     fn real_desktop_discord_profile_consent_advanced_route() {

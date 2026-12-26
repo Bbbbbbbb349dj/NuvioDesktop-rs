@@ -15,6 +15,21 @@ struct Snapshot {
 }
 
 impl Data {
+    pub(crate) fn change_snapshots(&self, rows: Vec<(Definition, Loaded)>) -> std::io::Result<()> {
+        if !self.performance.instant {
+            if let Some(disk) = &self.disk {
+                disk.catalogs.clear()?;
+            }
+        } else {
+            for (def, row) in rows {
+                if let Some(file) = self.snapshot_file(&def) {
+                    row.persist(&file);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn snapshot_file(&self, def: &Definition) -> Option<disk::File> {
         if !self.performance.instant || media_servers::home::connection(&def.catalog).is_some() {
             return None;

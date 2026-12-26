@@ -59,6 +59,12 @@ pub(super) struct Home {
     setup_failed: bool,
 }
 impl Home {
+    pub(super) fn reset_banner_details(&mut self) {
+        let settings = self.hero_details.settings.take();
+        self.hero_details = Default::default();
+        self.hero_details.settings = settings;
+    }
+
     pub(super) fn leave_hero_slot(&mut self) {
         self.placeholder_since.set(None);
         *self.metadata_fade.get_mut() = Default::default();

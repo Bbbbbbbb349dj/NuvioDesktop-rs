@@ -428,6 +428,11 @@ fn entries(
     usenet: bool,
     say: impl Fn(&'static str) -> &'static str,
 ) -> impl Iterator<Item = Entry> {
+    let (_,_,page,category) = Advanced.page();
+    let (page,category) = (say(page), say(category));
+    let cache = performance::search(account).map(move |title| Entry {
+        place:Advanced, title:title.to_owned(), about:String::new(), page, category, section:performance::TITLE,
+    });
     ENTRIES.iter().filter_map(move |&(place, title, about, section)| {
         let there = match place {
             SwitchProfile => account,
@@ -451,7 +456,7 @@ fn entries(
                 category: text(category),
             }
         })
-    })
+    }).chain(cache)
 }
 fn found(query: &str, entries: impl Iterator<Item = Entry>) -> Vec<Entry> {
     let query = query.trim().to_lowercase();

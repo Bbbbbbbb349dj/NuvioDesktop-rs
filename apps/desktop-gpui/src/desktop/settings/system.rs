@@ -216,13 +216,14 @@ pub(super) fn advanced(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         say(cx, about),
         |v, cx| v.clear_watching_cache(cx),
     );
-    p.child(section(
+    let p = p.child(section(
         say(cx, "settings_advanced_section_cache"),
         vec![clear],
         a,
         cx,
     ))
-    .child(older::section(a, cx))
+    .child(older::section(a, cx));
+    performance::controls(p, a, cx)
 }
 
 impl Player {
