@@ -12,17 +12,22 @@ pub(super) struct Row {
     loaded: Loaded,
     /// The same titles as the profile's layout shows them.
     shown: Arc<Rail>,
-    /// How many titles it came with. The featured ones are chosen of those, and stay when it grows.
-    first: usize,
+    /// The refreshed content is already available to the hero. Keep the old
+    /// row under the user's pointer until they scroll away or revisit Home.
+    deferred: bool,
 }
 impl Row {
     /// The row as it came.
     fn first(&self, settings: &HomeCatalogSettings) -> Arc<Rail> {
         let whole = &self.loaded.rail;
-        if self.first >= whole.items.len() {
-            return self.shown.clone();
+        if self.loaded.first >= whole.items.len() {
+            return if self.deferred {
+                presented(whole, settings)
+            } else {
+                self.shown.clone()
+            };
         }
-        let items = whole.items[..self.first].to_vec();
+        let items = whole.items[..self.loaded.first].to_vec();
         let first = Rail {
             query: whole.query.clone(),
             genre: whole.genre.clone(),
@@ -42,6 +47,9 @@ pub(in crate::desktop) struct Feed {
     definitions: Vec<Definition>,
     pub(super) loaded: HashMap<Arc<str>, Row>,
     pub(super) failed: HashSet<Arc<str>>,
+    pending: HashSet<Arc<str>>,
+    refreshing: bool,
+    revisit: bool,
     /// Some catalog has not answered yet.
     pub(in crate::desktop) loading: bool,
     /// The newest reading of the profile's layout, and the load that came of the last one used.
@@ -76,6 +84,17 @@ fn presented(rail: &Arc<Rail>, settings: &HomeCatalogSettings) -> Arc<Rail> {
     Arc::new(shown)
 }
 
+/// Appending another page is safe while the row is on screen.
+fn row_replaced(old: &Rail, fresh: &Rail) -> bool {
+    old.items.len() > fresh.items.len()
+        || old.items.iter().zip(&fresh.items).any(|(a, b)| {
+            a.id != b.id
+                || a.kind != b.kind
+                || a.poster != b.poster
+                || a.landscape_poster != b.landscape_poster
+        })
+}
+
 impl Feed {
     /// Those of these catalogs that have a title to show.
     fn shown<'a>(&'a self, of: &'a [Definition]) -> impl Iterator<Item = (&'a Definition, &'a Arc<Rail>)> {
@@ -100,14 +119,38 @@ impl Feed {
         shelves.map(|(_, rail)| rail.clone()).collect()
     }
     fn hero_settled(&self) -> bool {
-        self.definitions
-            .iter()
-            .filter(|d| d.hero)
-            .all(|d| self.loaded.contains_key(&d.id) || self.failed.contains(&d.id))
+        self.definitions.iter().filter(|d| d.hero).all(|d| {
+            !self.pending.contains(&d.id) && (self.loaded.contains_key(&d.id) || self.failed.contains(&d.id))
+        })
     }
 }
 
 impl Player {
+    pub(in crate::desktop) fn revisit_home(&mut self) {
+        self.app().home.feed.revisit = true;
+        self.reveal_refreshes(true);
+    }
+
+    pub(in crate::desktop) fn reveal_refreshes(&mut self, all: bool) {
+        let a = self.app();
+        if !matches!(a.page, Page::Section(Section::Home)) {
+            return;
+        }
+        let home = &mut a.home;
+        let mut changed = false;
+        for row in home.feed.loaded.values_mut().filter(|r| r.deferred) {
+            let key = (Arc::as_ptr(&row.shown) as usize, usize::MAX);
+            if all || !home.rows.visible(&home.scroll, key) {
+                row.shown = presented(&row.loaded.rail, &home.settings);
+                row.deferred = false;
+                changed = true;
+            }
+        }
+        if changed {
+            self.publish_home_rows();
+        }
+    }
+
     /// Brings Home up to date with the profile. The rows already loaded stay, and only catalogs
     /// that were not there before are asked for, unless `force` asks for all of them again.
     pub(in crate::desktop) fn refresh_home(&mut self, force: bool, cx: &mut Context<Self>) {
@@ -122,12 +165,18 @@ impl Player {
             feed.loading = true;
             a.home.setup_failed = false;
         }
+        let restore = !force && data.performance.instant && feed.loaded.is_empty();
         let read = rt().spawn(async move {
             futures::future::join_all(writes).await;
             let spec = data.native_home_spec().ok()?;
             let cache = HeroCache::for_home(&data, &spec);
             let saved = cache.as_ref().and_then(HeroCache::read);
-            Some((spec, cache, saved, data))
+            let rows = if restore {
+                data.snapshots(&spec.definitions)
+            } else {
+                HashMap::new()
+            };
+            Some((spec, cache, saved, data, rows))
         });
         cx.spawn(async move |this, cx| {
             let read = read.await;
@@ -136,7 +185,7 @@ impl Player {
                     return;
                 };
                 match read {
-                    Ok(Some((spec, cache, saved, data))) => {
+                    Ok(Some((spec, cache, saved, data, rows))) => {
                         let home = &mut a.home;
                         if home.feed.cache != cache {
                             home.feed.cache = cache;
@@ -144,6 +193,13 @@ impl Player {
                             let (slides, position) = saved.unwrap_or_default();
                             home.slides = slides;
                             home.pager.place(position);
+                        }
+                        for (id, loaded) in rows {
+                            home.feed.loaded.entry(id).or_insert_with(|| Row {
+                                shown: presented(&loaded.rail, &spec.settings),
+                                loaded,
+                                deferred: false,
+                            });
                         }
                         v.apply_home_spec(spec, data, force, cx);
                     }
@@ -169,6 +225,7 @@ impl Player {
         home.installed = spec.installed;
         home.trailers = spec.trailers;
         home.hero_details.settings = Some(spec.banner);
+        let filter_changed = home.settings.hide_unreleased_content != spec.settings.hide_unreleased_content;
         home.settings = spec.settings;
         home.catalog_order = std::mem::take(&mut spec.catalog_order);
         let feed = &mut home.feed;
@@ -185,10 +242,18 @@ impl Player {
         feed.definitions = spec.definitions;
         let known: HashSet<_> = feed.definitions.iter().map(|d| d.id.clone()).collect();
         feed.loaded.retain(|id, _| known.contains(id));
-        for row in feed.loaded.values_mut() {
-            row.shown = presented(&row.loaded.rail, &home.settings);
+        if filter_changed || force {
+            for row in feed.loaded.values_mut() {
+                row.shown = presented(&row.loaded.rail, &home.settings);
+                row.deferred = false;
+            }
         }
-        if same && !force && (home.complete || feed.worker.is_some()) {
+        let prefs = data.performance;
+        let revisit = std::mem::take(&mut feed.revisit);
+        let at = services::now();
+        let due = |row: &Row| prefs.instant && prefs.due(at.saturating_sub(row.loaded.at));
+        let recheck = revisit && feed.loaded.values().any(due);
+        if same && !force && ((home.complete && !recheck) || feed.worker.is_some()) {
             // The same catalogs in another order, or with other settings.
             home.complete |= !feed.loading;
             self.publish_home_rows();
@@ -207,11 +272,17 @@ impl Player {
                 loaded: feed
                     .loaded
                     .get(&definition.id)
-                    .filter(|_| !force)
+                    .filter(|row| !force && !due(row))
                     .map(|row| row.loaded.clone()),
             })
             .collect();
-        feed.loading = requests.iter().any(|r| r.loaded.is_none());
+        feed.pending = requests
+            .iter()
+            .filter(|r| r.loaded.is_none())
+            .map(|r| r.definition.id.clone())
+            .collect();
+        feed.refreshing = prefs.instant && !force;
+        feed.loading = !feed.pending.is_empty();
         home.complete = !feed.loading;
         let token = preview_epoch();
         feed.load = token;
@@ -268,20 +339,50 @@ impl Player {
         let home = &mut a.home;
         match event {
             HomeEvent::Loaded(id, loaded) => {
-                let shown = presented(&loaded.rail, &home.settings);
-                let loading = home.feed.loading;
-                let grows = home.feed.loaded.get(&id).filter(|_| !loading);
-                let first = grows.map_or(loaded.rail.items.len(), |row| row.first);
+                let mut shown = presented(&loaded.rail, &home.settings);
+                let loading = home.feed.pending.remove(&id);
                 let hero = home.feed.definitions.iter().any(|d| d.hero && d.id == id);
-                home.feed.loaded.insert(id, Row { loaded, shown, first });
-                self.publish_home_rows();
+                let mut deferred = false;
+                if let Some(old) = home.feed.loaded.get(&id) {
+                    let visible = || {
+                        home.rows
+                            .visible(&home.scroll, (Arc::as_ptr(&old.shown) as usize, usize::MAX))
+                    };
+                    if shown.items == old.shown.items {
+                        shown = old.shown.clone();
+                    } else if home.feed.refreshing
+                        && !old.shown.items.is_empty()
+                        && matches!(a.page, Page::Section(Section::Home))
+                        && visible()
+                        && (old.deferred || row_replaced(&old.shown, &shown))
+                    {
+                        deferred = true;
+                        shown = old.shown.clone();
+                    }
+                }
+                let changed = home
+                    .feed
+                    .loaded
+                    .get(&id)
+                    .is_none_or(|row| !Arc::ptr_eq(&row.shown, &shown));
+                home.feed.loaded.insert(
+                    id,
+                    Row {
+                        loaded,
+                        shown,
+                        deferred,
+                    },
+                );
+                if changed {
+                    self.publish_home_rows();
+                }
                 // A row that grows later must not change the featured titles.
                 if loading && hero {
                     self.publish_home_hero(cx);
                 }
             }
             HomeEvent::Failed(id) => {
-                home.feed.loaded.remove(&id);
+                home.feed.pending.remove(&id);
                 home.feed.failed.insert(id);
                 self.publish_home_rows();
                 self.publish_home_hero(cx);
@@ -481,7 +582,7 @@ mod tests {
         });
         let row = Row {
             loaded: Loaded::of(rail.clone()),
-            first: rail.items.len(),
+            deferred: false,
             shown: rail,
         };
         feed.loaded.insert(name.into(), row);
@@ -532,6 +633,34 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_refresh_keeps_the_restored_hero() {
+        let mut home = Home::default();
+        home.feed = feed(&["hero-a"]);
+        home.slides = vec![MetaPreview {
+            id: "old".into(),
+            ..Default::default()
+        }];
+        home.feed.failed.insert("hero-a".into());
+        assert!(home.catalog_slides().is_none());
+        assert_eq!(home.featured().unwrap().id, "old");
+    }
+
+    #[test]
+    fn adding_pages_is_safe_but_replacing_visible_titles_or_posters_waits() {
+        let mut feed = feed(&["a"]);
+        answer(&mut feed, "a", 3);
+        let old = feed.loaded["a"].shown.clone();
+        answer(&mut feed, "a", 6);
+        let mut fresh = (*feed.loaded["a"].shown).clone();
+        assert!(!row_replaced(&old, &fresh));
+        fresh.items.swap(0, 1);
+        assert!(row_replaced(&old, &fresh));
+        fresh.items.swap(0, 1);
+        fresh.items[0].poster = Some("different".into());
+        assert!(row_replaced(&old, &fresh));
+    }
+
+    #[test]
     fn the_first_rows_come_in_their_order_whichever_answers_first() {
         let mut feed = feed(&["a", "hero", "b", "c", "d", "e", "f"]);
         answer(&mut feed, "e", 1);
@@ -556,7 +685,7 @@ mod tests {
         let settings = HomeCatalogSettings::default();
         let row = feed.loaded.get_mut("a").unwrap();
         assert!(Arc::ptr_eq(&row.first(&settings), &row.shown));
-        row.first = 2;
+        row.loaded.first = 2;
         let ids = |rail: Arc<Rail>| rail.items.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(row.first(&settings)), ["a-0", "a-1"]);
     }

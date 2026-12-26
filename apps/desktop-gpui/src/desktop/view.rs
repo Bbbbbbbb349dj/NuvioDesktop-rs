@@ -198,6 +198,7 @@ fn addons_standalone(content: Div, a: &Desktop, cx: &Context<Player>) -> Div {
 }
 
 pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> Stateful<Div> {
+    v.reveal_refreshes(false);
     v.sync_home_preview(window, cx);
     super::controller::sync(v, window, cx);
     if !window.is_window_active() {

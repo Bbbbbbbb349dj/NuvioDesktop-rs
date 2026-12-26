@@ -105,6 +105,7 @@ impl Desktop {
 
 impl Player {
     fn show_home(&mut self, cx: &mut Context<Self>) {
+        self.revisit_home();
         self.refresh_home(false, cx);
         self.schedule_home_rotation(cx);
         self.follow_tracking_source();

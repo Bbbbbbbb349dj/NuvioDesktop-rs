@@ -60,6 +60,7 @@ pub(super) type Look = (i32, bool, bool);
 struct Known {
     /// Where the first row begins on the page.
     top: f32,
+    positions: HashMap<RowKey, f32>,
     /// What the heights below were measured with.
     look: Look,
     heights: HashMap<RowKey, f32>,
@@ -84,10 +85,21 @@ pub(super) struct Walk {
 }
 
 impl Rows {
+    /// Unknown bounds are treated as visible until the first layout.
+    pub(super) fn visible(&self, page: &ScrollHandle, key: RowKey) -> bool {
+        let known = self.0.borrow();
+        let Some((&top, &height)) = known.positions.get(&key).zip(known.heights.get(&key)) else {
+            return true;
+        };
+        let y = top + f32::from(page.offset().y);
+        y + height > 0. && y < f32::from(page.bounds().size.height)
+    }
+
     /// Goes down the rows of a page that are `gap` apart. `ahead` is where the page is on its way to:
     /// the arrows go on from there, faster than it scrolls.
     pub(super) fn walk(&self, page: &ScrollHandle, ahead: Option<f32>, look: Look, gap: f32) -> Walk {
         let mut known = self.0.borrow_mut();
+        known.positions.clear();
         if known.look != look {
             known.look = look;
             known.heights.clear();
@@ -116,6 +128,7 @@ impl Walk {
             }
             None => draw()?.child(self.rows.measure(key, known)),
         };
+        self.rows.0.borrow_mut().positions.insert(key, self.at);
         self.at += known.unwrap_or(0.) + self.gap;
         if std::mem::take(&mut self.first) {
             return Some(row.relative().child(self.rows.begin(self.page.clone())));

@@ -10,6 +10,7 @@ use nuvio_core::{
 use std::{collections::HashSet, hash::Hasher, sync::Arc};
 use tokio::sync::mpsc::Sender;
 mod hero_cache;
+mod snapshot;
 pub(crate) use hero_cache::HeroCache;
 const COLLECTION_SOURCE_LIMIT: usize = 6;
 const COLLECTION_ITEMS_PER_SOURCE: usize = 8;
@@ -47,11 +48,18 @@ pub(crate) struct HomeSpec {
 pub(crate) struct Loaded {
     pub(crate) rail: Arc<Rail>,
     pages: u8,
+    pub(crate) first: usize,
+    pub(crate) at: i64,
 }
 impl Loaded {
     #[cfg(test)]
     pub(crate) fn of(rail: Arc<Rail>) -> Self {
-        Self { rail, pages: 1 }
+        Self {
+            first: rail.items.len(),
+            at: now(),
+            rail,
+            pages: 1,
+        }
     }
     fn unfinished(&self) -> bool {
         self.rail.more
@@ -214,6 +222,12 @@ impl Data {
         // are far down the page. A shared shelf still has just one request.
         let mut pending: Vec<_> = requests.iter().filter(|r| r.loaded.is_none()).collect();
         pending.sort_by_key(|r| !r.definition.hero);
+        // Capture the generation before any request starts. Clearing a cache
+        // invalidates writers even if the network finishes later.
+        let files: std::collections::HashMap<_, _> = pending
+            .iter()
+            .filter_map(|r| Some((r.definition.id.clone(), self.snapshot_file(&r.definition)?)))
+            .collect();
         let first = pending.into_iter().map(|r| {
             let (d, catalog, id) = (
                 self.clone(),
@@ -224,7 +238,8 @@ impl Data {
         });
         let mut rows: Vec<_> = requests
             .iter()
-            .map(|r| (r.definition.id.clone(), r.definition.shelf, r.loaded.clone()))
+            .filter(|r| r.loaded.is_none())
+            .map(|r| (r.definition.id.clone(), r.definition.shelf, None))
             .collect();
         let mut answers = stream::iter(first.collect::<Vec<_>>()).buffer_unordered(REQUESTS_AT_ONCE);
         while let Some((id, answer)) = answers.next().await {
@@ -233,10 +248,18 @@ impl Data {
                     // A server's row has one page.
                     let server = super::media_servers::home::connection(&rail.catalog).is_some();
                     let loaded = Loaded {
+                        first: rail.items.len(),
+                        at: now(),
                         rail: Arc::new(rail),
                         pages: if server { ROW_PAGES } else { 1 },
                     };
                     if let Some(row) = rows.iter_mut().find(|(row, ..)| *row == id) {
+                        if (!row.1 || !loaded.unfinished())
+                            && let Some(file) = files.get(&id).cloned()
+                        {
+                            let save = loaded.clone();
+                            tokio::task::spawn_blocking(move || save.persist(&file));
+                        }
                         row.2 = Some(loaded.clone());
                     }
                     HomeEvent::Loaded(id, loaded)
@@ -257,7 +280,15 @@ impl Data {
         for batch in rest.chunks(REQUESTS_AT_ONCE) {
             let longer = futures::future::join_all(batch.iter().map(|(id, loaded)| {
                 let (d, id, loaded) = (self.clone(), id.clone(), loaded.clone());
-                async move { (id, d.rest_of_row(loaded).await) }
+                let file = files.get(&id).cloned();
+                async move {
+                    let longer = d.rest_of_row(loaded.clone()).await;
+                    if let Some(file) = file {
+                        let save = longer.clone().unwrap_or(loaded);
+                        tokio::task::spawn_blocking(move || save.persist(&file));
+                    }
+                    (id, longer)
+                }
             }))
             .await;
             for (id, loaded) in longer {
