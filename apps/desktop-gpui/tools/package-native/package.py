@@ -68,7 +68,9 @@ def linux(a, stage, target):
         raise ValueError("Cannot determine the linked glibc ABI.")
     glibc = max(tuple(int(n or 0) for n in version) for version in versions)
     version = ".".join(map(str, glibc[:2] if glibc[2] == 0 else glibc))
+    glib = "libglib2.0-0t64 | libglib2.0-0"
     shared = {
+        "libgio-2.0.so.0": glib, "libgobject-2.0.so.0": glib, "libglib-2.0.so.0": glib,
         "libc.so.6": None, "libm.so.6": None, "libdl.so.2": None, "libpthread.so.0": None,
         "librt.so.1": None, "ld-linux-x86-64.so.2": None, "ld-linux-aarch64.so.1": None,
         "libxcb.so.1": "libxcb1", "libxkbcommon.so.0": "libxkbcommon0",
@@ -109,6 +111,11 @@ def linux(a, stage, target):
     dest = target / f"nuvio-gpui_{VERSION}_{arch}.deb"
     for entry in sorted((stage / "usr/share/applications").glob("*.desktop")):
         run("desktop-file-validate", entry)
+    # The private build directory may inherit umask 077. Package directories must
+    # remain traversable after installation, including dpkg's control directory.
+    for directory in (stage, *stage.rglob("*")):
+        if directory.is_dir():
+            directory.chmod(0o755)
     run("dpkg-deb", "--root-owner-group", "--build", stage, dest)
     return dest
 
