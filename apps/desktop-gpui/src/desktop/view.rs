@@ -360,17 +360,15 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     {
                         p = p.child(super::continue_watching::shelf(a, content_width, pad, cx));
                     }
-                    let loading = a.home.is_loading();
-                    let initial = loading && a.home.shelves.is_empty();
                     if is_home && let Some(empty) = super::home::empty_card(a, pad, cx) {
                         p = p.child(empty);
                     }
                     p = p.children(super::home::rows(a, content_width, pad, cx));
-                    if loading {
-                        for _ in 0..if initial { 3 } else { 1 } {
+                    if a.home.awaiting_layout() {
+                        for _ in 0..3 {
                             p = p.child(super::home::skeleton_row(a, content_width, pad, cx));
                         }
-                    } else {
+                    } else if !a.home.is_loading() {
                         a.home.skeleton_since.set(None);
                     }
                     p

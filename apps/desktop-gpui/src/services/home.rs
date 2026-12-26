@@ -129,8 +129,8 @@ pub(crate) fn release_filter(rows: &mut Vec<MetaPreview>, s: &HomeCatalogSetting
     });
 }
 /// The title the profile gave a row.
-pub(crate) fn custom_title(rail: &Rail, s: &HomeCatalogSettings) -> Option<String> {
-    let key = settings::catalog_key(&rail.catalog);
+pub(crate) fn custom_title(catalog: &Catalog, s: &HomeCatalogSettings) -> Option<String> {
+    let key = settings::catalog_key(catalog);
     let title = s.items.iter().find(|p| p.key == key)?.custom_title.trim();
     (!title.is_empty()).then(|| title.to_owned())
 }
@@ -603,7 +603,10 @@ pub(crate) mod fixture {
         let mut items = row.rail.items.clone();
         release_filter(&mut items, &pref);
         assert_eq!(items.len(), 1);
-        assert_eq!(custom_title(&row.rail, &pref).as_deref(), Some("A custom title"));
+        assert_eq!(
+            custom_title(&row.rail.catalog, &pref).as_deref(),
+            Some("A custom title")
+        );
         release.send(()).unwrap();
         let second = tokio::time::timeout(Duration::from_secs(2), rx.recv())
             .await

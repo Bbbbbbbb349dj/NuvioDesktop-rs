@@ -373,7 +373,7 @@ impl Player {
         let a = self.app();
         let target = CatalogKey::new(&rail);
         let title = if matches!(a.page, Page::Section(Section::Home)) {
-            home::row_title(&rail, &a.home.settings, cx)
+            home::row_title(&rail.catalog, &a.home.settings, cx)
         } else {
             rail.catalog.entry.name.clone()
         };

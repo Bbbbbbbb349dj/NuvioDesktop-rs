@@ -178,6 +178,19 @@ pub(super) struct Room<'a> {
     pub(super) page: &'a ScrollHandle,
 }
 
+/// Match a pending row to the profile's usual posters and label lines.
+pub(super) fn home_height(a: &Desktop) -> f32 {
+    let look = look(a);
+    let mut height = 32. + 10. + look.height + 12.;
+    if !a.data.as_ref().is_some_and(|d| d.poster.hide_labels_enabled) {
+        height += 6. + lines::height(15.12, 21.6);
+        if !look.landscape {
+            height += 6. + lines::height(11.88, 17.28);
+        }
+    }
+    height
+}
+
 pub(super) fn rail(
     rail: &Arc<Rail>,
     index: usize,
@@ -196,7 +209,8 @@ pub(super) fn rail(
         items: &rail.items[..rail.items.len().min(services::home::ROW_ITEMS)],
         ..of(rail, index)
     };
-    row(shelf, head, room, a, cx)
+    // A missing release year should not move the shelf below this one.
+    row(shelf, head, room, a, cx).min_h(px(home_height(a)))
 }
 
 /// A row with everything a search found, which leads nowhere else.

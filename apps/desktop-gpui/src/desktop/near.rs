@@ -117,6 +117,13 @@ impl Rows {
 }
 
 impl Walk {
+    /// A placeholder has a known size even on its first frame. Avoid building
+    /// dozens of offscreen sets of animated posters just to measure them.
+    pub(super) fn reserved(&mut self, key: RowKey, height: f32, draw: impl FnOnce() -> Div) -> Option<Div> {
+        self.heights.insert(key, height);
+        self.row(key, || Some(draw().h(px(height))))
+    }
+
     /// The row, or its room while it is far from the window. One that was never drawn is.
     pub(super) fn row(&mut self, key: RowKey, draw: impl FnOnce() -> Option<Div>) -> Option<Div> {
         let known = self.heights.get(&key).copied();

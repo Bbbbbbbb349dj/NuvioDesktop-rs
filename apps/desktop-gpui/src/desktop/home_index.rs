@@ -3,13 +3,20 @@ use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Shelf {
-    Rail(usize),
+    /// The compact list of usable rails changes as answers arrive. The source
+    /// stays put so a focused card keeps its identity.
+    Rail {
+        index: usize,
+        source: usize,
+    },
+    Pending(usize),
     Collection(usize),
 }
 
-/// The two supplied iterators retain their real source indices, including empty
-/// collection entries. Pinned nonempty collections precede the saved ranks in
-/// collection-source order. Each saved key claims at most the first available
+/// Ready and pending catalogs carry their original indices. Collections
+/// retain their source indices, including empty entries. Pinned nonempty
+/// collections precede the saved ranks in collection-source order.
+/// Each saved key claims at most the first available
 /// real item for that key. All other available items (including duplicate real
 /// keys) retain their relative source order: rails, then unpinned collections.
 /// Empty collections are never rendered. Unknown and duplicate saved keys are
@@ -19,14 +26,10 @@ pub(super) enum Shelf {
 /// not during rendering. Expected O(n + m) time and O(n) memory with HashMap.
 pub(super) fn project(
     order: &[String],
-    rail_keys: impl IntoIterator<Item = String>,
+    catalogs: impl IntoIterator<Item = (String, Shelf)>,
     collections: impl IntoIterator<Item = (String, bool, bool)>,
 ) -> Vec<Shelf> {
-    let mut ranked: Vec<(String, Shelf)> = rail_keys
-        .into_iter()
-        .enumerate()
-        .map(|(index, key)| (key, Shelf::Rail(index)))
-        .collect();
+    let mut ranked: Vec<_> = catalogs.into_iter().collect();
     let mut result = Vec::new();
     for (index, (key, pinned, nonempty)) in collections.into_iter().enumerate() {
         if !nonempty {
@@ -63,13 +66,17 @@ pub(super) fn project(
 #[cfg(test)]
 mod tests {
     use super::{Shelf, project};
-    use Shelf::{Collection as C, Rail as R};
+    use Shelf::Collection as C;
+
+    fn rail(index: usize) -> Shelf {
+        Shelf::Rail { index, source: index }
+    }
 
     fn p(order: &[&str], rails: &[&str], cs: &[(&str, bool, bool)]) -> Vec<Shelf> {
         let order: Vec<_> = order.iter().map(|s| s.to_string()).collect();
         project(
             &order,
-            rails.iter().map(|s| s.to_string()),
+            rails.iter().enumerate().map(|(i, s)| (s.to_string(), rail(i))),
             cs.iter()
                 .map(|(s, pinned, nonempty)| (s.to_string(), *pinned, *nonempty)),
         )
@@ -88,7 +95,7 @@ mod tests {
                     ("collection_d", true, true),
                 ]
             ),
-            vec![C(0), C(3), C(2), R(1), C(1), R(0), R(2)]
+            vec![C(0), C(3), C(2), rail(1), C(1), rail(0), rail(2)]
         );
     }
     #[test]
@@ -103,7 +110,7 @@ mod tests {
                     ("collection_empty", false, false),
                 ]
             ),
-            vec![R(2), R(0), R(1), C(1)]
+            vec![rail(2), rail(0), rail(1), C(1)]
         );
     }
     #[test]
@@ -118,7 +125,7 @@ mod tests {
                     ("collection_x", false, true),
                 ]
             ),
-            vec![R(0), C(0), R(1), R(2), R(3), R(4), C(1), C(2)]
+            vec![rail(0), C(0), rail(1), rail(2), rail(3), rail(4), C(1), C(2)]
         );
     }
     #[test]
@@ -135,18 +142,18 @@ mod tests {
                     ("collection_x", true, true),
                 ]
             ),
-            vec![C(1), C(3), C(4), C(2), R(0)]
+            vec![C(1), C(3), C(4), C(2), rail(0)]
         );
     }
     #[test]
     fn incremental_rail_arrival_projects_rank_without_reindexing_real_items() {
         let cs = [("collection_c", false, true)];
         let order = ["b", "collection_c", "a", "c"];
-        assert_eq!(p(&order, &["a"], &cs), vec![C(0), R(0)]);
-        assert_eq!(p(&order, &["a", "c"], &cs), vec![C(0), R(0), R(1)]);
+        assert_eq!(p(&order, &["a"], &cs), vec![C(0), rail(0)]);
+        assert_eq!(p(&order, &["a", "c"], &cs), vec![C(0), rail(0), rail(1)]);
         assert_eq!(
             p(&order, &["a", "c", "b"], &cs),
-            vec![R(2), C(0), R(0), R(1)]
+            vec![rail(2), C(0), rail(0), rail(1)]
         );
     }
     #[test]
@@ -161,7 +168,7 @@ mod tests {
                     ("collection_2", true, true),
                 ]
             ),
-            vec![C(2), R(0), R(1), R(2), C(0)]
+            vec![C(2), rail(0), rail(1), rail(2), C(0)]
         );
         assert!(p(&["stale"], &[], &[]).is_empty());
     }
@@ -173,7 +180,7 @@ mod tests {
                 &["collection_x", "r"],
                 &[("collection_x", false, true), ("collection_x", false, true),]
             ),
-            vec![R(0), R(1), C(0), C(1)]
+            vec![rail(0), rail(1), C(0), C(1)]
         );
     }
 }

@@ -1,5 +1,6 @@
 //! Release HomeHeroSection: the underlying catalog is never synthesized in production.
 use super::{
+    home_index::Shelf,
     view::{button, col, row},
     *,
 };
@@ -27,7 +28,7 @@ pub(super) struct Home {
     pub(super) continue_resume: Option<super::continue_watching::Resume>,
     pub(super) settings: HomeCatalogSettings,
     catalog_order: Vec<String>,
-    pub(super) shelves: Vec<super::home_index::Shelf>,
+    shelves: Vec<Shelf>,
     placeholder_since: std::cell::Cell<Option<Instant>>,
     pub(super) skeleton_since: std::cell::Cell<Option<Instant>>,
     metadata_fade: std::cell::RefCell<super::hero_fade::HeroFade>,
@@ -79,6 +80,10 @@ impl Home {
     pub(super) fn is_loading(&self) -> bool {
         self.feed.loading || self.awaits_addons()
     }
+    /// Generic placeholders are only needed until we know the catalog layout.
+    pub(super) fn awaiting_layout(&self) -> bool {
+        self.is_loading() && self.feed.definitions.is_empty() && self.shelves.is_empty()
+    }
     /// The addons are the only sources, and none has said yet what it has.
     pub(super) fn awaits_addons(&self) -> bool {
         self.complete && !self.has_catalog_sources && self.installed == Installed::Reading
@@ -108,17 +113,6 @@ impl Drop for Home {
     fn drop(&mut self) {
         self.shelf_scroll.reset();
     }
-}
-
-// Rebuild only when the feed's structure changes, not on paints, scroll or animation.
-fn update_shelves(a: &mut Desktop) {
-    a.home.shelves = super::home_index::project(
-        &a.home.catalog_order,
-        a.rails.iter().map(|r| services::settings::catalog_key(&r.catalog)),
-        a.home_collections
-            .iter()
-            .map(|c| (format!("collection_{}", c.id), c.pin_to_top, !c.folders.is_empty())),
-    );
 }
 
 static PREVIEW_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -223,9 +217,13 @@ impl Desktop {
 
 /// `sectionTitle`: the title the profile gave the row, a server's own, or the catalog's name with
 /// what it holds.
-pub(super) fn row_title(rail: &Rail, settings: &HomeCatalogSettings, cx: &gpui::App) -> String {
-    services::home::custom_title(rail, settings)
-        .unwrap_or_else(|| catalog_name(&rail.catalog, settings.show_catalog_type, cx))
+pub(super) fn row_title(
+    catalog: &services::Catalog,
+    settings: &HomeCatalogSettings,
+    cx: &gpui::App,
+) -> String {
+    services::home::custom_title(catalog, settings)
+        .unwrap_or_else(|| catalog_name(catalog, settings.show_catalog_type, cx))
 }
 /// What a catalog is called, with its type when `typed`.
 pub(super) fn catalog_name(catalog: &services::Catalog, typed: bool, cx: &gpui::App) -> String {
@@ -265,6 +263,7 @@ pub(super) fn rows(a: &Desktop, width: f32, pad: f32, cx: &Context<Player>) -> V
     let look = super::poster_shelf::measures(a);
     let ahead = a.spatial.page_ahead();
     let mut walk = a.home.rows.walk(&a.home.scroll, ahead, look, ROWS_GAP);
+    let placeholder_height = super::poster_shelf::home_height(a);
     let room = super::poster_shelf::Room {
         width,
         pad,
@@ -272,34 +271,41 @@ pub(super) fn rows(a: &Desktop, width: f32, pad: f32, cx: &Context<Player>) -> V
         page: &a.home.scroll,
     };
     let collections = &a.home_collections;
-    let row = |shelf: &super::home_index::Shelf| match *shelf {
-        super::home_index::Shelf::Rail(i) => {
-            let rail = a.rails.get(i)?;
+    let row = |shelf: &Shelf| match *shelf {
+        Shelf::Rail { index, source } => {
+            let rail = a.rails.get(index)?;
             walk.row((Arc::as_ptr(rail) as usize, usize::MAX), || {
-                let title = row_title(rail, &a.home.settings, cx);
-                Some(super::poster_shelf::rail(rail, i, title, room, a, cx))
+                let title = row_title(&rail.catalog, &a.home.settings, cx);
+                Some(super::poster_shelf::rail(rail, source, title, room, a, cx))
             })
         }
-        super::home_index::Shelf::Collection(i) => walk.row((Arc::as_ptr(collections) as usize, i), || {
+        Shelf::Pending(source) => walk.reserved((0, source), placeholder_height, || {
+            pending_row(a, width, pad, Some(source), cx)
+        }),
+        Shelf::Collection(i) => walk.row((Arc::as_ptr(collections) as usize, i), || {
             super::library::home_collection_row(collections, i, (width, pad), a, cx)
         }),
     };
     a.home.shelves.iter().filter_map(row).collect()
 }
 
-/// `HomeSkeletonRow`: a title block and enough posters to overflow the row.
 pub(super) fn skeleton_row(a: &Desktop, width: f32, pad: f32, cx: &Context<Player>) -> Div {
+    pending_row(a, width, pad, None, cx)
+}
+
+/// Before the layout arrives, even the header is a placeholder. Once the catalog
+/// is known, show its title without any clickable or focusable controls.
+fn pending_row(a: &Desktop, width: f32, pad: f32, source: Option<usize>, cx: &Context<Player>) -> Div {
     let since = &a.home.skeleton_since;
     let started = since.get().unwrap_or_else(|| cx.background_executor().now());
     since.set(Some(started));
     let block = move |radius| super::hero_placeholder::skeleton(radius, started, true);
     let style = a.data.as_ref().map(|d| &d.poster);
-    let landscape = style.is_some_and(|s| s.catalog_landscape_mode_enabled);
     let labels = !style.is_some_and(|s| s.hide_labels_enabled);
     let radius = style.map_or(12., |s| s.corner_radius_dp.clamp(0, 32) as f32);
-    let edge = super::poster_shelf::look(a).width;
-    let height = super::poster_shelf::look(a).height;
-    let mut posters = div().flex().gap(px(10.)).overflow_hidden();
+    let look = super::poster_shelf::look(a);
+    let (edge, height) = (look.width, look.height);
+    let mut posters = div().flex().pl(px(pad)).gap(px(10.)).overflow_hidden();
     for _ in 0..((width - pad).max(0.) / (edge + 10.)) as usize + 2 {
         let mut poster = div()
             .flex_none()
@@ -309,27 +315,45 @@ pub(super) fn skeleton_row(a: &Desktop, width: f32, pad: f32, cx: &Context<Playe
             .gap(px(6.))
             .child(div().h(px(height)).child(block(radius)));
         if labels {
-            poster = poster.child(div().w(px(edge * 0.82)).h(px(16.)).child(block(6.)));
-            if !landscape {
-                poster = poster.child(div().w(px(edge * 0.46)).h(px(12.)).child(block(6.)));
+            poster = poster.child(
+                div()
+                    .w(px(edge * 0.82))
+                    .h(px(super::lines::height(15.12, 21.6)))
+                    .child(block(6.)),
+            );
+            if !look.landscape {
+                poster = poster.child(
+                    div()
+                        .w(px(edge * 0.46))
+                        .h(px(super::lines::height(11.88, 17.28)))
+                        .child(block(6.)),
+                );
             }
         }
         posters = posters.child(poster);
     }
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(10.))
-        .pl(px(pad))
-        .pb(px(12.))
-        .child(
+    let row = div().flex().flex_none().flex_col().gap(px(10.)).pb(px(12.));
+    let row = if let Some(source) = source {
+        let catalog = &a.home.feed.definitions[source].catalog;
+        row.child(super::poster_shelf::header(
+            ("shelf-head", source),
+            row_title(catalog, &a.home.settings, cx),
+            pad,
+            None::<fn(&mut Player, &mut Context<Player>)>,
+            a,
+            cx,
+        ))
+    } else {
+        row.child(
             div()
                 .h(px(32.))
+                .pl(px(pad))
                 .flex()
                 .items_center()
                 .child(div().w(px(128.)).h(px(16.)).child(block(6.))),
         )
-        .child(posters)
+    };
+    row.child(posters)
 }
 
 pub(super) fn empty_card(a: &Desktop, pad: f32, cx: &Context<Player>) -> Option<Div> {
@@ -1038,6 +1062,8 @@ mod native_fixture {
         let (release, gate) = std::sync::mpsc::channel();
         let slow = services::home::fixture::source(&prep, "fixture.slow", "Slow", Some(gate));
         let fast = services::home::fixture::source(&prep, "fixture.fast", "Fast", None);
+        let (finish, last_gate) = std::sync::mpsc::channel();
+        let last = services::home::fixture::source(&prep, "fixture.last", "Last", Some(last_gate));
         let mut app = HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
             Arc::new(crate::assets::Assets),
@@ -1045,7 +1071,7 @@ mod native_fixture {
         );
         app.update(|cx| crate::assets::load_fonts(cx));
         let win = app
-            .open_window(size(px(1024.), px(576.)), |w, cx| {
+            .open_window(size(px(1024.), px(1120.)), |w, cx| {
                 cx.new(|cx| {
                     let mut v = Player::new(w, cx);
                     v.start_host(move || Host::configured(&root, "", ""), cx);
@@ -1055,54 +1081,92 @@ mod native_fixture {
             .unwrap();
         app.simulate_window_scale_factor_change(win.into(), 1.0);
         app.update_window(win.into(), |_, w, cx| {
+            w.activate_window();
             w.simulate_mouse_move(gpui::point(px(990.), px(550.)), cx)
         })
         .unwrap();
-        let start = Instant::now();
-        loop {
-            app.run_until_parked();
-            if action(&mut app, win, |v, _| v.app().home.feed.loaded.len() == 1) {
+        let wait_for = |app: &mut HeadlessAppContext, count| {
+            let start = Instant::now();
+            loop {
+                app.run_until_parked();
+                if action(app, win, |v, _| v.app().rails.len() == count) {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "expected {count} ready shelves"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait_for(&mut app, 1);
+        action(&mut app, win, |v, _| {
+            let a = v.app();
+            assert!(a.home.feed.loading);
+            assert_eq!(a.home.featured().unwrap().id, "tt-Fast");
+            assert_eq!(a.rails[0].catalog.manifest.id, "fixture.fast");
+            assert!(
+                a.home
+                    .hero_rails
+                    .iter()
+                    .any(|hero| Arc::ptr_eq(&a.rails[0], hero))
+            );
+            assert_eq!(
+                a.home.shelves,
+                [
+                    Shelf::Pending(0),
+                    Shelf::Rail { index: 0, source: 1 },
+                    Shelf::Pending(2)
+                ]
+            );
+        });
+        let focused = |app: &mut HeadlessAppContext| {
+            app.update_window(win.into(), |root, w, cx| {
+                w.draw(cx).clear(cx);
+                let v = root.downcast::<Player>().ok().unwrap().read(cx);
+                let a = v.desktop.as_ref().unwrap();
+                let id = a.spatial.selected(w).unwrap_or_default();
+                let y = a.spatial.focused_center(w).unwrap_or_default().y - a.home.scroll.offset().y;
+                (id, y)
+            })
+            .unwrap()
+        };
+        // Go down from the banner. Pending rows have no navigation targets.
+        let mut before = focused(&mut app);
+        for _ in 0..3 {
+            if before.0.ends_with(":tt-Fast") {
                 break;
             }
-            assert!(
-                start.elapsed() < Duration::from_secs(6),
-                "The fast catalog was blocked by the unreleased slow request"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(action(&mut app, win, |v, _| {
-            let a = v.app();
-            // The banner can already show the second catalog while shelf order waits for the first.
-            a.home.feed.loading
-                && a.home.featured().is_some_and(|item| item.id == "tt-Fast")
-                && a.rails.is_empty()
-        }));
-        app.advance_clock(Duration::from_secs(8));
-        app.run_until_parked();
-        assert!(action(&mut app, win, |v, _| {
-            let a = v.app();
-            let shelf = a
-                .rails
-                .iter()
-                .find(|r| r.catalog.manifest.id == "fixture.fast")
-                .unwrap();
-            a.home.feed.loading && a.home.hero_rails.iter().any(|hero| Arc::ptr_eq(shelf, hero))
-        }));
-        app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+            app.update_window(win.into(), |_, w, cx| {
+                w.dispatch_keystroke(gpui::Keystroke::parse("down").unwrap(), cx)
+            })
             .unwrap();
+            app.run_until_parked();
+            before = focused(&mut app);
+        }
+        assert!(before.0.ends_with(":tt-Fast"), "{before:?}");
         app.capture_screenshot(win.into())
             .unwrap()
             .save(scratch.join("home-progressive.png"))
             .unwrap();
+
+        release.send(()).unwrap();
+        wait_for(&mut app, 2);
+        let after = focused(&mut app);
+        assert_eq!(before.0, after.0);
+        assert!(
+            (f32::from(before.1 - after.1)).abs() <= 1.,
+            "{before:?} -> {after:?}"
+        );
+
         action(&mut app, win, |v, cx| v.section(Section::Library, cx));
-        let _ = release.send(());
+        finish.send(()).unwrap();
+        wait_for(&mut app, 3);
         fast.join().unwrap();
         slow.join().unwrap();
-        app.run_until_parked();
+        last.join().unwrap();
         assert!(action(&mut app, win, |v, _| {
-            let a = v.app();
-            // The load goes on behind another tab.
-            matches!(a.page, Page::Section(Section::Library)) && !a.rails.is_empty()
+            matches!(v.app().page, Page::Section(Section::Library))
         }));
     }
 }
