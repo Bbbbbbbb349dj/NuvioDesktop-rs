@@ -42,6 +42,10 @@ pub(super) struct Disk {
     pub catalogs: Folder,
 }
 impl Disk {
+    pub fn same_profile(&self, other: &Self) -> bool {
+        self.catalogs.path == other.catalogs.path
+    }
+
     pub fn new(dir: &Path, profile: i32, id: &str) -> Self {
         let root = dir.join(format!("home-{profile}-{}", key(id)));
         let folder = |name: &str, budget| Folder {

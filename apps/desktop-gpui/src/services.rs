@@ -210,6 +210,15 @@ impl Host {
             Self::Cloud(a, _) => a.pull_profiles().await.map_err(err),
         }
     }
+    fn image_root(&self, db: &Database) -> Result<PathBuf> {
+        let cache = dirs::cache_dir().ok_or("Cannot locate the application cache.")?;
+        let mut dir = app_dir(&cache, HostOs::current()).join("images");
+        if matches!(self, Self::Cloud(..)) {
+            dir = dir.join(account_cache_id(db)?);
+        }
+        Ok(dir)
+    }
+
     pub async fn select(&self, index: i32, pin: &str) -> Result<Data> {
         let (db, addon, plugin_profile, identity) = match self {
             Self::Local(db) if index == 1 => (db.clone(), 1, 1, String::new()),
@@ -259,13 +268,7 @@ impl Host {
                 )
             }
         };
-        let cache = dirs::cache_dir().ok_or("Cannot locate the application cache.")?;
-        let mut dir = app_dir(&cache, HostOs::current()).join("images");
-        if matches!(self, Self::Cloud(..)) {
-            let id = account_cache_id(&db)?;
-            dir = dir.join(id);
-        }
-        let dir = pictures(&dir, index);
+        let dir = pictures(&self.image_root(&db)?, index);
         let mut data = Data::new(db, index, addon)?;
         data.plugin_profile = plugin_profile;
         data.disk = Some(disk::Disk::new(&dir, index, &identity));
@@ -369,6 +372,7 @@ pub struct Data {
     tracking: Arc<tracking::Slot>,
     title_visit: shuffle::Visit,
     disk: Option<disk::Disk>,
+    incoming: home::Incoming,
     titles: Arc<titles::Titles>,
 }
 #[derive(Clone)]
@@ -475,6 +479,7 @@ impl Data {
             tracking: Default::default(),
             title_visit: Default::default(),
             disk: None,
+            incoming: Default::default(),
             titles: Default::default(),
         })
     }

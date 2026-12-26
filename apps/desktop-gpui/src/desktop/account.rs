@@ -93,6 +93,12 @@ impl Player {
             None
         };
         let target = target.map(|p| (p.profile_index, p.name.clone(), p.pin_enabled));
+        if auto
+            && target.is_none()
+            && let Some(host) = host.clone()
+        {
+            clean.preload = services::home::Preload::start(host, &s, rt());
+        }
         clean.host = host;
         clean.looks = std::mem::take(&mut self.app().looks);
         clean.auto_profile = auto;

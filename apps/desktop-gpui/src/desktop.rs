@@ -428,6 +428,7 @@ pub struct Desktop {
     topbar: topbar::Bar,
     topbar_profile: Option<nuvio_sync::NuvioProfile>,
     auto_profile: bool,
+    preload: Option<services::home::Preload>,
     manage_profiles: bool,
     host: Option<Host>,
     data: Option<Data>,
@@ -562,6 +563,7 @@ impl Desktop {
             topbar: Default::default(),
             topbar_profile: None,
             auto_profile: true,
+            preload: None,
             manage_profiles: false,
             host: None,
             data: None,
@@ -831,6 +833,9 @@ impl Player {
     }
     fn enter_profile(&mut self, index: i32, name: String, locked: bool, cx: &mut Context<Self>) {
         let a = self.app();
+        if locked || a.preload.as_ref().is_some_and(|p| p.index != index) {
+            a.preload = None;
+        }
         if locked && (a.selected_profile != Some(index) || a.fields.pin.is_empty()) {
             a.selected_profile = Some(index);
             a.fields.pin.clear();
@@ -849,8 +854,11 @@ impl Player {
         self.job(
             async move { host.select(index, &pin).await },
             cx,
-            move |v, data, cx| {
+            move |v, mut data, cx| {
                 let a = v.app();
+                if let Some(preload) = a.preload.take() {
+                    preload.transfer(&mut data);
+                }
                 a.appearance = data.appearance;
                 a.forget_tabs();
                 a.data = Some(data);

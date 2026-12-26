@@ -10,8 +10,11 @@ use nuvio_core::{
 use std::{collections::HashSet, hash::Hasher, sync::Arc};
 use tokio::sync::mpsc::Sender;
 mod hero_cache;
+mod preload;
 mod snapshot;
 pub(crate) use hero_cache::HeroCache;
+pub(super) use preload::Incoming;
+pub(crate) use preload::Preload;
 const COLLECTION_SOURCE_LIMIT: usize = 6;
 const COLLECTION_ITEMS_PER_SOURCE: usize = 8;
 const REQUESTS_AT_ONCE: usize = 4;
@@ -228,13 +231,24 @@ impl Data {
             .iter()
             .filter_map(|r| Some((r.definition.id.clone(), self.snapshot_file(&r.definition)?)))
             .collect();
+        let mut incoming = self.incoming.take();
         let first = pending.into_iter().map(|r| {
             let (d, catalog, id) = (
                 self.clone(),
                 r.definition.catalog.clone(),
                 r.definition.id.clone(),
             );
-            async move { (id, d.page(catalog, "", None, 0).await) }
+            let started = incoming.remove(&id);
+            async move {
+                if let Some(page) = started
+                    && let Some(rail) = page.await
+                {
+                    let mut rail = Arc::unwrap_or_clone(rail);
+                    rail.catalog = catalog;
+                    return (id, Ok(rail));
+                }
+                (id, d.page(catalog, "", None, 0).await)
+            }
         });
         let mut rows: Vec<_> = requests
             .iter()
