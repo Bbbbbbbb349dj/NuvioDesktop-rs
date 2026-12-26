@@ -132,5 +132,14 @@ mod tests {
         );
         def.id = "changed".into();
         assert!(data.snapshots(&[def]).is_empty());
+        let disk = data.disk.as_ref().unwrap();
+        disk.metadata
+            .file("title")
+            .write(super::super::now(), &1)
+            .unwrap();
+        data.performance.instant = false;
+        data.change_snapshots(vec![]).unwrap();
+        assert_eq!(disk.catalogs.bytes(), 0);
+        assert!(disk.metadata.bytes() > 0);
     }
 }

@@ -185,6 +185,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn handoff_keeps_an_in_flight_page_and_is_scoped_to_the_same_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut data = Data::new(Arc::new(Database::open_in_memory().unwrap()), 1, 1).unwrap();
+        data.disk = Some(Disk::new(dir.path(), 1, "one"));
+        let preload = |id: &str| {
+            let (sender, receiver) = tokio::sync::oneshot::channel::<Option<Arc<Rail>>>();
+            let page = async move { receiver.await.unwrap() }.boxed().shared();
+            let incoming = Incoming::default();
+            incoming.0.lock().unwrap().insert("first".into(), page.clone());
+            let ready = Arc::new(Mutex::new(Some((Disk::new(dir.path(), 1, id), incoming))));
+            let worker = tokio::spawn(async move {
+                let _ = page.await;
+            });
+            (
+                Preload {
+                    index: 1,
+                    started: Instant::now(),
+                    ready,
+                    worker,
+                },
+                sender,
+            )
+        };
+        let (other, _) = preload("other");
+        other.transfer(&mut data);
+        assert!(data.incoming.take().is_empty());
+        let (active, answer) = preload("one");
+        tokio::task::yield_now().await;
+        active.transfer(&mut data);
+        tokio::task::yield_now().await;
+        let page = data.incoming.take().remove("first").unwrap();
+        assert!(page.peek().is_none());
+        assert!(answer.send(None).is_ok());
+        assert!(page.await.is_none());
+    }
+
+    #[tokio::test]
     async fn entering_home_consumes_the_completed_first_page_once() {
         let mut data = Data::new(Arc::new(Database::open_in_memory().unwrap()), 1, 1).unwrap();
         let server = source(&data, "fixture.fast", "Fast", None);

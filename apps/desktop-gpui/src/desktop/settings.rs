@@ -1407,11 +1407,20 @@ pub(super) mod fixture {
             .save(scratch.join("performance-settings.png"))
             .unwrap();
         press(&mut app, win, "Clear all caches");
-        wait(&mut app, win, |a| !a.loading && a.native_settings.cache_sizes.is_some());
-        assert!(update(&mut app, win, |v, _| v.app().data.as_ref().unwrap().performance.instant));
+        wait(&mut app, win, |a| {
+            !a.loading && a.native_settings.cache_sizes.is_some()
+        });
+        assert!(update(&mut app, win, |v, _| v
+            .app()
+            .data
+            .as_ref()
+            .unwrap()
+            .performance
+            .instant));
         press(&mut app, win, "Restore performance defaults");
         wait(&mut app, win, |a| {
-            !a.loading && a.data.as_ref().unwrap().performance == services::performance::Performance::default()
+            !a.loading
+                && a.data.as_ref().unwrap().performance == services::performance::Performance::default()
         });
     }
 

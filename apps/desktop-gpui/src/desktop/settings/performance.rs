@@ -165,8 +165,8 @@ pub(super) fn controls(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
             |s| s.images + s.catalogs + s.metadata,
         ),
     ];
-    p.child(section(TITLE, rows, a, cx))
-        .child(section("Disk usage", storage, a, cx))
+    p.child(section(TITLE.to_uppercase(), rows, a, cx))
+        .child(section("DISK USAGE", storage, a, cx))
 }
 
 impl Player {

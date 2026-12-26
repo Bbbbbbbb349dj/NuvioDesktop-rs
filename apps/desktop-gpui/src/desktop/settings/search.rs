@@ -428,35 +428,43 @@ fn entries(
     usenet: bool,
     say: impl Fn(&'static str) -> &'static str,
 ) -> impl Iterator<Item = Entry> {
-    let (_,_,page,category) = Advanced.page();
-    let (page,category) = (say(page), say(category));
+    let (_, _, page, category) = Advanced.page();
+    let (page, category) = (say(page), say(category));
     let cache = performance::search(account).map(move |title| Entry {
-        place:Advanced, title:title.to_owned(), about:String::new(), page, category, section:performance::TITLE,
+        place: Advanced,
+        title: title.to_owned(),
+        about: String::new(),
+        page,
+        category,
+        section: performance::TITLE,
     });
-    ENTRIES.iter().filter_map(move |&(place, title, about, section)| {
-        let there = match place {
-            SwitchProfile => account,
-            Account => account || title != "settings_account_sign_out",
-            Usenet => usenet,
-            _ => true,
-        };
-        let text = |key: &'static str| if key.is_empty() { "" } else { say(key) };
-        let texts = |keys: &'static str, between| {
-            let texts: Vec<_> = keys.split_whitespace().map(text).collect();
-            texts.join(between)
-        };
-        there.then(|| {
-            let (_, _, page, category) = place.page();
-            Entry {
-                place,
-                title: texts(title, " · "),
-                about: texts(about, " "),
-                page: text(page),
-                section: text(section),
-                category: text(category),
-            }
+    ENTRIES
+        .iter()
+        .filter_map(move |&(place, title, about, section)| {
+            let there = match place {
+                SwitchProfile => account,
+                Account => account || title != "settings_account_sign_out",
+                Usenet => usenet,
+                _ => true,
+            };
+            let text = |key: &'static str| if key.is_empty() { "" } else { say(key) };
+            let texts = |keys: &'static str, between| {
+                let texts: Vec<_> = keys.split_whitespace().map(text).collect();
+                texts.join(between)
+            };
+            there.then(|| {
+                let (_, _, page, category) = place.page();
+                Entry {
+                    place,
+                    title: texts(title, " · "),
+                    about: texts(about, " "),
+                    page: text(page),
+                    section: text(section),
+                    category: text(category),
+                }
+            })
         })
-    }).chain(cache)
+        .chain(cache)
 }
 fn found(query: &str, entries: impl Iterator<Item = Entry>) -> Vec<Entry> {
     let query = query.trim().to_lowercase();
