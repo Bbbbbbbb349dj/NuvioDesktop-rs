@@ -750,6 +750,38 @@ async fn a_profile_on_the_addons_of_the_first_one_reads_them_and_sends_none() {
     assert_eq!(rig.server().sent(), NOTHING);
 }
 
+#[tokio::test]
+async fn switching_between_inherited_and_own_addons_keeps_the_two_lists_separate() {
+    let mut rig = Rig::new(|_| {}).await;
+    let db = rig.data.db.clone();
+    let own = rig.addon_rows(&[("separate", "Separate source", false)]);
+    let primary = rig.addon_rows(&[("alpha", "Alpha", true), ("beta", "Beta", false)]);
+
+    for (owner, rows) in [(PROFILE, &own), (1, &primary), (PROFILE, &own)] {
+        rig.server().calls.clear();
+        rig.data = Data::new(db.clone(), PROFILE, owner).unwrap();
+        rig.server().addons = rows.clone();
+        let mut session = rig.opened().await;
+        let list = rig.data.addon_list().unwrap();
+        assert_eq!(list.len(), rows.len());
+        for (addon, row) in list.iter().zip(rows) {
+            assert_eq!(addon.display_title(), row["name"].as_str().unwrap());
+            assert_eq!(addon.enabled, row["enabled"].as_bool().unwrap());
+        }
+        session.send().await.unwrap();
+        assert_eq!(rig.server().sent(), NOTHING);
+        let local = db.load_addons(PROFILE).unwrap();
+        assert_eq!(local.len(), 1);
+        assert_eq!(local[0].manifest_url, rig.addon("separate"));
+
+        let server = rig.server();
+        let mut reads = server.calls.iter().filter(|(name, _)| name == "addons");
+        let path = reads.next().unwrap().1.as_str().unwrap();
+        assert!(path.contains(&format!("profile_id=eq.{owner}&")));
+        assert!(reads.next().is_none());
+    }
+}
+
 /// The schedules are the release's own code. It gets the account only while the sync runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_calendar_takes_the_dates_of_the_account_and_sends_the_new_ones() {

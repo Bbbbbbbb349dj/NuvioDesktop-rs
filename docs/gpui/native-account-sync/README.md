@@ -89,4 +89,19 @@ both changes, and the open page showed them. After a restart nothing was sent.
 
 [Linux run 51095540799](https://github.com/haaihond/nuvio-gpui/actions/runs/51095540799) on temporary commit `684d89f` built the storage and sync test binaries. Compilation of the GPUI test binary stopped with one compiler error (exit 101), so the eight selected tests did not execute. Cargo's JSON diagnostic was redirected into the runner's temporary file and not retained. The generic log does not identify a source line or establish that login, profile selection, add-on readback or Home catalogs work. The candidate was not merged. It only proposed separate, read-only account metadata, not active providers.
 
-For an already authorized local checkout, omit `--message-format=json` for a normal diagnostic. If a local check also needs machine-readable executable paths, use `--message-format=json-render-diagnostics`: with an offline, dependency-free example on the pinned Cargo version, it preserved the actual Rust error code and line on stderr on failure and emitted one matching test executable as JSON on success. This is a diagnostic fix, not a reconstruction of the lost message. No workflow was rerun or changed.
+The temporary branch replaced `functional-journeys.yml` only on its own ref. Its simulated
+login checked names and enabled states for primary, inherited and independent lists. It
+intentionally skipped provider activation. The native sync path now stores the list for
+its owner and retrieves enabled manifests. The regular functional journeys workflow on
+`main` exercises the desktop through a separate set of tests.
+
+Run this regression from `apps/desktop-gpui` with a local loopback socket available.
+
+```sh
+cargo test --locked --bin nuvio-gpui switching_between_inherited_and_own_addons_keeps_the_two_lists_separate
+```
+
+It checks which profile the client queries, the resulting names and enabled states, and
+that switching leaves the independent list intact without sending account changes.
+It exercises the sync service directly. A successful result leaves end-to-end sign-in
+and live account restoration unverified.
