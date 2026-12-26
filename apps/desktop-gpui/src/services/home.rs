@@ -385,11 +385,25 @@ pub(crate) mod fixture {
         label: &str,
         slow: Option<mpsc::Receiver<()>>,
     ) -> std::thread::JoinHandle<()> {
+        serve_catalog(data, id, label, None, slow)
+    }
+
+    fn serve_catalog(
+        data: &Data,
+        id: &str,
+        label: &str,
+        second_page: Option<String>,
+        slow: Option<mpsc::Receiver<()>>,
+    ) -> std::thread::JoinHandle<()> {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         l.set_nonblocking(true).unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
+        let mut catalog = serde_json::json!({"type":"movie","id":"featured","name":label});
+        if second_page.is_some() {
+            catalog["extra"] = serde_json::json!([{"name":"skip"}]);
+        }
         let manifest = serde_json::json!({"id":id,"name":label,"version":"1.0.0","types":["movie"],
-            "resources":["catalog"],"catalogs":[{"type":"movie","id":"featured","name":label}]})
+            "resources":["catalog"],"catalogs":[catalog]})
         .to_string();
         data.addons()
             .install_inspected(
@@ -400,6 +414,11 @@ pub(crate) mod fixture {
         let name = label.to_owned();
         std::thread::spawn(move || {
             let start = Instant::now();
+            let first_page = serde_json::json!({"metas":[
+                {"id":format!("tt-{name}"),"type":"movie","name":name},
+                {"id":"tomorrow","type":"movie","name":"Unreleased","released":"2099-12-01T12:00:00Z"}
+            ]})
+            .to_string();
             let client = loop {
                 let client = match l.accept() {
                     Ok((client, _)) => client,
@@ -428,14 +447,22 @@ pub(crate) mod fixture {
                     answer(&client, &manifest);
                     continue;
                 }
-                assert!(asked.starts_with("GET /catalog/movie/featured.json"), "{asked}");
+                if second_page.is_some() && asked.starts_with("GET /catalog/movie/featured.json") {
+                    answer(&client, &first_page);
+                    continue;
+                }
+                let path = if second_page.is_some() {
+                    "GET /catalog/movie/featured/skip=2.json"
+                } else {
+                    "GET /catalog/movie/featured.json"
+                };
+                assert!(asked.starts_with(path), "{asked}");
                 break client;
             };
             if let Some(wait) = slow {
                 let _ = wait.recv_timeout(Duration::from_secs(8));
             }
-            let body=serde_json::json!({"metas":[{"id":format!("tt-{name}"),"type":"movie","name":name},{"id":"tomorrow","type":"movie","name":"Unreleased","released":"2099-12-01T12:00:00Z"}]}).to_string();
-            answer(&client, &body);
+            answer(&client, second_page.as_deref().unwrap_or(&first_page));
         })
     }
 
@@ -453,6 +480,47 @@ pub(crate) mod fixture {
             loaded: None,
         };
         plan.definitions.into_iter().map(request).collect()
+    }
+
+    #[tokio::test]
+    async fn home_feed_extends_shelves_after_all_first_pages_settle() {
+        let data = Data::new(Arc::new(nuvio_storage::Database::open_in_memory().unwrap()), 1, 1).unwrap();
+        let items: Vec<_> = (2..ROW_ITEMS)
+            .map(|n| serde_json::json!({"id":format!("tt{n}"),"type":"movie","name":format!("Movie {n}")}))
+            .collect();
+        let page = serde_json::json!({"metas":items}).to_string();
+        let mut servers = Vec::new();
+        for n in 0..=REQUESTS_AT_ONCE {
+            let id = format!("fixture.paged{n}");
+            servers.push(serve_catalog(&data, &id, &id, Some(page.clone()), None));
+        }
+        let plan = data.native_home_spec().unwrap();
+        let mut pending: HashSet<_> = plan.definitions.iter().map(|row| row.id.clone()).collect();
+        assert_eq!(pending.len(), REQUESTS_AT_ONCE + 1);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let work = tokio::spawn(data.home_feed(requests(plan), tx));
+        let mut first = pending.clone();
+        while !first.is_empty() {
+            let Some(HomeEvent::Loaded(id, row)) = rx.recv().await else {
+                panic!("expected a first page")
+            };
+            assert!(first.remove(&id));
+            assert_eq!(row.rail.items.len(), 2);
+        }
+        assert!(matches!(rx.recv().await, Some(HomeEvent::Settled)));
+        while let Some(event) = rx.recv().await {
+            let HomeEvent::Loaded(id, row) = event else {
+                panic!("expected an extended shelf")
+            };
+            assert!(pending.remove(&id));
+            assert_eq!(row.first, 2);
+            assert_eq!(row.rail.items.len(), ROW_ITEMS);
+        }
+        assert!(pending.is_empty());
+        work.await.unwrap();
+        for server in servers {
+            server.join().unwrap();
+        }
     }
 
     #[tokio::test]
