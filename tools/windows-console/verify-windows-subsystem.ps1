@@ -84,7 +84,7 @@ foreach ($name in @('baseline','fixed')) {
   $file=Join-Path $root ($name+'.rs'); $exe=Join-Path $root ($name+'.exe')
   $body=if ($name -eq 'fixed') { $attribute.Value+"`n"+$fixture } else { $fixture }
   [IO.File]::WriteAllText($file,$body,[Text.UTF8Encoding]::new($false))
-  rustc +1.100.1 --edition 2024 --target x86_64-pc-windows-msvc -C opt-level=2 -C debug-assertions=no $file -o $exe
+  rustc --edition 2024 --target x86_64-pc-windows-msvc -C opt-level=2 -C debug-assertions=no $file -o $exe
   if ($LASTEXITCODE -ne 0) { throw 'Isolated native MSVC fixture link failed.' }
   $expected=if ($name -eq 'fixed') { 2 } else { 3 }
   $actual=Get-Subsystem $exe

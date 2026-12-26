@@ -1,95 +1,102 @@
-name: Linux native verification
+name: Build Linux
 on:
   workflow_dispatch:
+    inputs:
+      output:
+        description: Files to keep for seven days
+        type: choice
+        options: [deb, executable, both]
+        default: deb
+        required: true
+      verify:
+        description: Run playback, X11 and Wayland checks
+        type: boolean
+        default: true
 permissions:
   contents: read
 jobs:
-  native:
+  build:
     if: github.repository == 'haaihond/nuvio-gpui'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      RUST_VERSION: '1.100.1'
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
         working-directory: apps/desktop-gpui
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Native dependencies and isolated X11 window manager tools
+      - name: Install native dependencies
+        run: bash ../../.github/scripts/setup-linux.sh build
+      - name: Test and build the desktop
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential clang libclang-dev pkg-config libssl-dev libsqlite3-dev \
-            libasound2-dev libudev-dev libdbus-1-dev libfontconfig1-dev \
-            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev \
-            libvulkan1 libvulkan-dev mesa-vulkan-drivers libmpv2 ffmpeg \
-            xvfb xauth openbox wmctrl x11-utils xdotool imagemagick python3-pil \
-            tesseract-ocr tesseract-ocr-eng desktop-file-utils iproute2 util-linux
-          rustup toolchain install "$RUST_VERSION" --profile minimal
-          rustc "+$RUST_VERSION" -vV
-      - name: Locked GPUI tests and linked release executable
-        run: |
-          cargo "+$RUST_VERSION" test --locked
-          cargo "+$RUST_VERSION" build --locked --release
-          file target/release/nuvio-gpui
-          sha256sum target/release/nuvio-gpui
+          cargo test --locked
+          cargo build --locked --release --bin nuvio-gpui
           target/release/nuvio-gpui --help
-      - name: Check shared crates and GPUI for WebView dependencies
+          python3 -B tools/test_architecture.py
+          python3 -B tools/check-architecture.py
+      - name: Stage and verify the selected files
+        env:
+          OUTPUT: ${{ inputs.output }}
         run: |
-          python3 tools/test_architecture.py
-          RUSTUP_TOOLCHAIN="$RUST_VERSION" python3 tools/check-architecture.py
-      - name: Real generated fixtures through libmpv
+          bin="$PWD/target/release/nuvio-gpui"
+          out="$RUNNER_TEMP/linux"
+          mkdir "$out"
+          smoke_bin="$bin"
+          if [[ "$OUTPUT" != executable ]]; then
+            pkg="$RUNNER_TEMP/nuvio-deb"
+            python3 tools/package-native/package.py linux --binary "$bin" --output "$pkg"
+            (cd "$pkg" && sha256sum --check SHA256SUMS)
+            debs=("$pkg"/*.deb)
+            test "${#debs[@]}" -eq 1
+            deb="${debs[0]}"
+            test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+            test "$(dpkg-deb -f "$deb" Package)" = nuvio-gpui
+            bash tools/package-native/smoke-linux.sh "$deb" "$bin"
+            dpkg-deb -x "$deb" "$RUNNER_TEMP/deb-extracted"
+            smoke_bin="$RUNNER_TEMP/deb-extracted/usr/bin/nuvio-gpui"
+            cmp "$bin" "$smoke_bin"
+            mv "$deb" "$out/"
+          fi
+          if [[ "$OUTPUT" != deb ]]; then
+            tar -C target/release -czf "$out/nuvio-gpui-linux-amd64.tar.gz" nuvio-gpui
+          fi
+          (cd "$out" && sha256sum ./* > SHA256SUMS)
+          echo "SMOKE_BIN=$smoke_bin" >> "$GITHUB_ENV"
+          echo "BINARY_SHA=$(sha256sum "$bin" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: artifact
+        with:
+          name: linux-amd64-${{ inputs.output }}-${{ github.sha }}
+          path: ${{ runner.temp }}/linux/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Verify the decoder and desktop test helpers
+        if: inputs.verify
         run: |
-          scratch="$(mktemp -d "$RUNNER_TEMP/nuvio-decoder.XXXXXXXX")"
+          for test in test-readiness.py test_text_target.py test_verify_wayland.py; do
+            /usr/bin/python3 -B "../../tools/desktop-smoke/$test"
+          done
+          /usr/bin/python3 -B ../../tools/desktop-smoke/video-phase.py --selftest
+          scratch="$(mktemp -d "$RUNNER_TEMP/decoder.XXXXXXXX")"
           mkdir -p "$scratch"/{home,config,cache,data,state,runtime}
           chmod 700 "$scratch/runtime"
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
           export HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/config" XDG_CACHE_HOME="$scratch/cache"
           export XDG_DATA_HOME="$scratch/data" XDG_STATE_HOME="$scratch/state" XDG_RUNTIME_DIR="$scratch/runtime"
-          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
           bash tools/test-playback.sh
-        env:
-          CARGO_HOME: /home/runner/.cargo
-          RUSTUP_HOME: /home/runner/.rustup
-          RUSTUP_TOOLCHAIN: '1.100.1'
-      - name: Actual X11 startup, software-presented local video and clean WM close
+      - name: Check X11 startup, playback, fullscreen and picture-in-picture
+        if: "!cancelled() && inputs.verify && steps.artifact.outcome == 'success'"
         run: |
-          xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
-            dbus-run-session -- bash tools/verify-x11-local.sh target/release/nuvio-gpui
-      - name: Package the exact tested ELF and check Debian payload
-        run: |
-          out="$RUNNER_TEMP/nuvio-deb"
-          python3 tools/package-native/package.py linux --binary target/release/nuvio-gpui --output "$out"
-          mapfile -t debs < <(find "$out" -maxdepth 1 -name '*.deb' -type f)
-          test "${#debs[@]}" -eq 1
-          deb="${debs[0]}"
-          dpkg-deb --info "$deb"
-          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
-          test "$(dpkg-deb -f "$deb" Package)" = nuvio-gpui
-          mkdir "$RUNNER_TEMP/deb-extracted"
-          dpkg-deb -x "$deb" "$RUNNER_TEMP/deb-extracted"
-          cmp target/release/nuvio-gpui "$RUNNER_TEMP/deb-extracted/usr/bin/nuvio-gpui"
-          (cd "$out" && sha256sum --check SHA256SUMS)
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: linux-amd64-development-deb-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/nuvio-deb/*.deb
-            ${{ runner.temp }}/nuvio-deb/SHA256SUMS
-          if-no-files-found: error
-          retention-days: 7
-      - name: Drive production local-profile settings flow from the extracted package
-        run: |
-          uid="$(id -u)"; gid="$(id -g)"
-          smoke="$(realpath ../../tools/desktop-smoke/verify-local-profile-x11.sh)"
-          binary="$RUNNER_TEMP/deb-extracted/usr/bin/nuvio-gpui"
-          sudo unshare --net -- /bin/bash -eu -o pipefail -c '
-            ip link set lo up
-            test "$(ip -o link show | wc -l)" -eq 1
-            exec setpriv --reuid "$1" --regid "$2" --clear-groups --no-new-privs \
-              env -i PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C.UTF-8 RUNNER_TEMP="$3" HOME="$3" \
-              xvfb-run -a -s "-screen 0 1600x1000x24 -nolisten tcp" \
-              dbus-run-session -- bash "$4" "$5"
-          ' -- "$uid" "$gid" "$RUNNER_TEMP" "$smoke" "$binary"
+          bash ../../.github/scripts/linux-smoke.sh startup "$SMOKE_BIN"
+          bash ../../.github/scripts/linux-smoke.sh player "$SMOKE_BIN" "$BINARY_SHA"
+      - name: Exercise Settings and profile editing on X11
+        if: "!cancelled() && inputs.verify && steps.artifact.outcome == 'success'"
+        run: bash ../../.github/scripts/linux-smoke.sh settings "$SMOKE_BIN"
+      - name: Exercise Home and the local profile on X11
+        if: "!cancelled() && inputs.verify && steps.artifact.outcome == 'success'"
+        run: bash ../../.github/scripts/linux-smoke.sh profile "$SMOKE_BIN"
+      - name: Check Wayland startup and shutdown
+        if: "!cancelled() && inputs.verify && steps.artifact.outcome == 'success'"
+        run: bash ../../.github/scripts/linux-smoke.sh wayland "$SMOKE_BIN"

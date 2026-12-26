@@ -1,0 +1,123 @@
+name: Run Tests
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Test suite (login and all require main)
+        type: choice
+        options: [unit, quality, journeys, login, visual, all]
+        default: unit
+        required: true
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+    working-directory: apps/desktop-gpui
+jobs:
+  unit:
+    if: github.repository == 'haaihond/nuvio-gpui' && (inputs.suite == 'unit' || inputs.suite == 'all')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: bash ../../.github/scripts/setup-linux.sh unit
+      - name: Test build tools and architecture rules
+        run: |
+          python3 -B -m unittest discover -s tools/package-native
+          python3 -B ../../tools/official-account/test_config.py
+          python3 -B ../../tools/msys2-siglevel/test_sigpolicy.py
+          python3 -B tools/test_architecture.py
+          cargo fetch --locked --target x86_64-unknown-linux-gnu
+          python3 -B tools/check-architecture.py
+      - name: Test the desktop
+        run: cargo test --locked
+      - name: Test shared services with the root toolchain
+        working-directory: .
+        run: |
+          unset RUSTUP_TOOLCHAIN
+          cargo test --workspace --locked
+  quality:
+    if: github.repository == 'haaihond/nuvio-gpui' && (inputs.suite == 'quality' || inputs.suite == 'all')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - id: setup
+        run: bash ../../.github/scripts/setup-linux.sh quality
+      - name: Check desktop formatting
+        run: cargo fmt --all -- --check
+      - name: Run Clippy even if formatting needs attention
+        if: "!cancelled() && steps.setup.outcome == 'success'"
+        run: cargo clippy --locked --all-targets -- -D warnings
+  journeys:
+    if: github.repository == 'haaihond/nuvio-gpui' && (inputs.suite == 'journeys' || inputs.suite == 'all')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: bash ../../.github/scripts/setup-linux.sh journeys
+      - name: Exercise offscreen app journeys against isolated synthetic services
+        run: bash ../../tools/functional-journeys/verify-functional-journeys.sh
+  login:
+    if: github.repository == 'haaihond/nuvio-gpui' && (inputs.suite == 'login' || inputs.suite == 'all')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Require main for synthetic login
+        if: github.ref != 'refs/heads/main'
+        working-directory: .
+        run: |
+          echo 'Run login or all from main to include the isolated login check.' >&2
+          exit 1
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: bash ../../.github/scripts/setup-linux.sh login
+      - name: Fetch locked crates and test the login helpers
+        run: |
+          cargo fetch --locked
+          python3 -B ../../tools/synthetic-login/test_login_ocr.py
+          python3 -B ../../tools/synthetic-login/password-grant.py --selftest
+          printf 'CARGO_TARGET_DIR=%s/synthetic-login-target\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Build a test-only loopback client without uploading it
+        env:
+          SUPABASE_URL: 'http://127.0.0.1:18765'
+          SUPABASE_ANON_KEY: 'fake-loopback-gpui-contract-only'
+          SUPABASE_FALLBACK_URL: ''
+        run: cargo build --frozen --bin nuvio-gpui
+      - name: Verify the native login form and a synthetic password grant offline
+        run: bash ../../.github/scripts/linux-smoke.sh login "$CARGO_TARGET_DIR/debug/nuvio-gpui"
+  visual:
+    if: github.repository == 'haaihond/nuvio-gpui' && (inputs.suite == 'visual' || inputs.suite == 'all')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - id: setup
+        run: bash ../../.github/scripts/setup-linux.sh visual
+      - name: Compare Search with the release and verify native window startup
+        run: bash tools/verify-paired-ci.sh
+      - name: Measure public typed results
+        if: "!cancelled() && steps.setup.outcome == 'success'"
+        run: bash ../../tools/paired-observation/verify-typed-results.sh
+      - name: Keep only numeric results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: "!cancelled() && steps.setup.outcome == 'success'"
+        with:
+          name: scoped-visual-numeric-receipt-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/nuvio-paired-receipt.json
+            ${{ runner.temp }}/nuvio-public-search-results.json
+          retention-days: 7
+          if-no-files-found: error

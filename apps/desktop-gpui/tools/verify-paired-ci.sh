@@ -48,7 +48,7 @@ sudo unshare --net -- /bin/bash -eu -o pipefail -c '
     XDG_CONFIG_HOME="$4/native/config" XDG_CACHE_HOME="$4/native/cache" \
     XDG_DATA_HOME="$4/native/data" XDG_STATE_HOME="$4/native/state" \
     XDG_RUNTIME_DIR="$4/native/runtime" NUVIO_APP_SMOKE_DIR="$4/native" \
-    CARGO_HOME="$5" RUSTUP_HOME="$6" RUSTUP_TOOLCHAIN=1.100.1 \
+    CARGO_HOME="$5" RUSTUP_HOME="$6" \
     /bin/bash -eu -o pipefail -c '"'"'
       cd "$1"
       export NUVIO_REFERENCE_CASES=search-no-results

@@ -1,0 +1,85 @@
+name: Build macOS
+on:
+  workflow_dispatch:
+    inputs:
+      output:
+        description: Apple Silicon development build to keep for seven days
+        type: choice
+        options: [app, dmg, both]
+        default: app
+        required: true
+      verify:
+        description: Check window launch and decode generated media using Homebrew mpv
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository == 'haaihond/nuvio-gpui' && github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 100
+    env:
+      TARGET: aarch64-apple-darwin
+      CARGO_INCREMENTAL: '0'
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/desktop-gpui
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Set up Rust and check the Apple SDK
+        run: |
+          bash ../../.github/scripts/setup-rust.sh
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-path
+          xcrun --sdk macosx --find clang
+      - name: Build and verify the native app bundle
+        run: |
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
+          cargo fetch --locked --target "$TARGET"
+          cargo build --frozen --release --target "$TARGET" --bin nuvio-gpui
+          bin="target/$TARGET/release/nuvio-gpui"
+          test "$(lipo -archs "$bin")" = arm64
+          "$bin" --help
+          python3 tools/package-native/package.py macos --binary "$bin" --bundle-only --output "$RUNNER_TEMP/bundle"
+          app="$RUNNER_TEMP/bundle/Nuvio GPUI.app"
+          plutil -lint "$app/Contents/Info.plist"
+          cmp "$bin" "$app/Contents/MacOS/nuvio-gpui"
+          "$app/Contents/MacOS/nuvio-gpui" --help
+          echo "APP_PATH=$app" >> "$GITHUB_ENV"
+          echo "BINARY_SHA=$(shasum -a 256 "$bin" | awk '{print $1}')" >> "$GITHUB_ENV"
+      - name: Package the verified bundle
+        env:
+          OUTPUT: ${{ inputs.output }}
+        run: |
+          out="$RUNNER_TEMP/macos"
+          mkdir "$out"
+          if [[ "$OUTPUT" != dmg ]]; then
+            ditto -c -k --keepParent "$APP_PATH" "$out/NuvioGPUI-arm64.zip"
+          fi
+          if [[ "$OUTPUT" != app ]]; then
+            python3 tools/package-native/package.py macos --binary "target/$TARGET/release/nuvio-gpui" --output "$RUNNER_TEMP/dmg"
+            hdiutil verify "$RUNNER_TEMP"/dmg/*.dmg
+            cp "$RUNNER_TEMP"/dmg/*.dmg "$out/"
+          fi
+          (cd "$out" && shasum -a 256 ./* > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: artifact
+        with:
+          name: macos-arm64-${{ inputs.output }}-${{ github.sha }}
+          path: ${{ runner.temp }}/macos/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Check the app window and clean shutdown offline
+        if: inputs.verify
+        run: bash ../../tools/platform-gui/verify-macos-gui.sh "$APP_PATH" "$BINARY_SHA"
+      - name: Decode generated media and verify the loaded library
+        if: "!cancelled() && inputs.verify && steps.artifact.outcome == 'success'"
+        run: |
+          brew install --force-bottle homebrew/core/mpv homebrew/core/ffmpeg
+          brew list --versions mpv ffmpeg
+          cargo test --locked --no-run --bin nuvio-gpui
+          python3 tools/test-native-decoder.py --libmpv "$(brew --prefix mpv)/lib/libmpv.2.dylib" --ffmpeg "$(brew --prefix ffmpeg)/bin/ffmpeg"
