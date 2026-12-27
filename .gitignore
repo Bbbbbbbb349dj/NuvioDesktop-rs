@@ -5,6 +5,9 @@
 # Local tools
 node_modules/
 
+# Local agent instructions
+AGENTS.md
+
 # Local configuration and secrets (never commit)
 .env
 .env.local

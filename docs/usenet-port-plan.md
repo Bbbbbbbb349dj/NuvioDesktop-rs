@@ -12,7 +12,7 @@ port already carries the stream, player and settings code of `9419c682c` with ev
 off (`AppFeaturePolicy.usenetEnabled = false`, `UsenetPlatform.isSupported = false`). This port
 turns those branches on and adds what they call.
 
-Hard rules (from the task, [archived plan](archive/PLAN.md) §1.2 and AGENTS.md): no Usenet presets (no indexer or provider
+Hard rules (from the task and [archived plan](archive/PLAN.md) §1.2): no Usenet presets (no indexer or provider
 lists, hosts, URLs, logos or per-service links, also not in tests or docs); never read or use real
 credentials; tests use local mocks only (fake Newznab HTTP server, fake NNTP server, stub engine);
 never name external addons; no real app data.
