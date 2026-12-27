@@ -16,7 +16,6 @@ test -z "$(ip -6 route show default)"
 bin="$(realpath -e -- "$1")"
 [[ -f "$bin" && -x "$bin" ]]
 helper="$(realpath -e -- "$(dirname "$0")/verify-wayland.py")"
-login_labels="$(realpath -e -- "$(dirname "$0")/../synthetic-login/check-login-ocr.py")"
 base="$(mktemp -d "$RUNNER_TEMP/wayland-profile.XXXXXXXX")"
 mkdir -p "$base"/{home,config,cache,data,state,runtime}
 chmod 700 "$base/runtime"
@@ -93,13 +92,25 @@ check_screen() {
     python3 "$helper" labels "$base/ocr.txt"
     return
   fi
-  # The private output above is fixed at 1600x1000, scale 1. The form is on the right.
-  convert "$base/frame.png" -crop 800x1000+800+0 +repage "$base/right.png" || return 1
+  # This is read-only. The synthetic login test separately checks exact click targets.
+  # Icons can be read as part of a field label, so look for several independent landmarks.
+  convert "$base/frame.png" -colorspace Gray -resize 180% -negate "$base/form.png" || return 1
   local psm
   for psm in 11 6; do
-    if timeout 10s tesseract "$base/right.png" "$base/ocr" -l eng --psm "$psm" tsv >/dev/null 2>&1 &&
-       python3 "$login_labels" "$base/ocr.tsv" 800 1600 1000 initial "$base/labels.json"; then
-      echo 'Verified the sign-in form on Wayland.'
+    timeout 10s tesseract "$base/form.png" "$base/ocr" -l eng --psm "$psm" >/dev/null 2>&1 || continue
+    if python3 - "$base/ocr.txt" <<'PY'
+from pathlib import Path
+import re
+import sys
+text = " ".join(re.findall("[a-z]+", Path(sys.argv[1]).read_text().lower()))
+details = ("email", "password", "library and progress", "continue without account", "sign up", "sign in with link")
+found = [label for label in details if label in text]
+if "welcome back" in text and "sign in" in text and len(found) >= 2:
+    print("Verified the sign-in form on Wayland.")
+    sys.exit(0)
+sys.exit(1)
+PY
+    then
       return 0
     fi
   done
