@@ -117,9 +117,6 @@ fn headless_profile() -> MpvOptionsProfile {
             ("vo".into(), "null".into()),
             ("ao".into(), "null".into()),
             ("hwdec".into(), "no".into()),
-            // A 403 from the loopback fixture is final. Retrying the expired range
-            // can outlast the poll deadline on Ubuntu's libmpv and FFmpeg.
-            ("stream-lavf-o".into(), "reconnect=0,reconnect_on_network_error=0".into()),
         ],
         ..MpvOptionsProfile::default()
     }
@@ -142,6 +139,7 @@ struct ExpiringLink {
     url: String,
     dead: Arc<AtomicBool>,
     silent: Arc<AtomicBool>,
+    rejected: Arc<AtomicBool>,
 }
 
 const LINK_SECONDS: u32 = 600;
@@ -153,16 +151,19 @@ impl ExpiringLink {
         let url = format!("http://{}/video.y4m", listener.local_addr().unwrap());
         let dead = Arc::new(AtomicBool::new(false));
         let silent = Arc::new(AtomicBool::new(false));
+        let rejected = Arc::new(AtomicBool::new(false));
+        let denied = Arc::clone(&rejected);
         let (is_dead, is_silent) = (Arc::clone(&dead), Arc::clone(&silent));
         let body = Arc::new(grey_video());
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let body = Arc::clone(&body);
                 let (is_dead, is_silent) = (Arc::clone(&is_dead), Arc::clone(&is_silent));
-                std::thread::spawn(move || serve(stream, &body, &is_dead, &is_silent, alive_bytes));
+                let denied = Arc::clone(&denied);
+                std::thread::spawn(move || serve(stream, &body, &is_dead, &is_silent, &denied, alive_bytes));
             }
         });
-        Self { url, dead, silent }
+        Self { url, dead, silent, rejected }
     }
 
     fn session(&self, api: &'static mpv_ffi::MpvApi, initial_position_ms: i64) -> MpvSession {
@@ -181,6 +182,7 @@ fn serve(
     body: &[u8],
     is_dead: &AtomicBool,
     is_silent: &AtomicBool,
+    denied: &AtomicBool,
     alive_bytes: usize,
 ) {
     const MINUTE: usize = 60 * 2 * 6_150;
@@ -195,7 +197,9 @@ fn serve(
         }
     }
     if is_dead.load(Ordering::SeqCst) || start >= alive_bytes.min(body.len()) {
-        let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        if stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").is_ok() {
+            denied.store(true, Ordering::SeqCst);
+        }
         return;
     }
     let head = format!(
@@ -245,7 +249,18 @@ fn poll(
     }
 }
 
-/// REV-05: mpv reports the end of the file, at its duration, when a seek hits a link that expired.
+// Some mpv versions report EOF while Ubuntu 24.04's libmpv 0.37 can stay in buffering.
+// Require a real HTTP rejection in both cases. Never credit an unplayed seek as progress.
+fn after_rejection(session: &MpvSession, link: &ExpiringLink, target: i64) -> PlayerPlaybackSnapshot {
+    let start = Instant::now();
+    poll(session, |s| {
+        link.rejected.load(Ordering::SeqCst)
+            && (s.ended
+                || (s.loading && (s.position_ms - target).abs() < 1_000 && start.elapsed() >= Duration::from_secs(5)))
+    })
+}
+
+/// REV-05: mpv may report the end of the file, at its duration, when a seek hits a link that expired.
 /// However often the user skips ahead, the playback got no further than it had played.
 #[test]
 fn seeks_onto_an_expired_link_reach_nothing() {
@@ -260,24 +275,30 @@ fn seeks_onto_an_expired_link_reach_nothing() {
 
     link.dead.store(true, Ordering::SeqCst);
     for target in [300_000, 510_000, 570_000] {
+        link.rejected.store(false, Ordering::SeqCst);
         session.seek_to_ms(target);
         // mpv takes the seek; an end from before it says nothing.
         std::thread::sleep(Duration::from_millis(200));
-        let ended = poll(&session, |snapshot| snapshot.ended);
-        assert_eq!(ended.duration_ms, LINK_MS);
-        assert!(
-            session.position_ms() > LINK_MS - 1_000,
-            "mpv claims the end, not {}",
-            session.position_ms()
-        );
-        assert!((500..5_000).contains(&ended.position_ms), "{target}: {ended:?}");
-        assert!(ended.has_played);
+        let state = after_rejection(&session, &link, target);
+        assert_eq!(state.duration_ms, LINK_MS);
+        if state.ended {
+            assert!(session.position_ms() > LINK_MS - 1_000, "mpv reports EOF at {}", session.position_ms());
+        } else {
+            assert!(state.unlanded_seek_from_ms.is_some(), "{target}: {state:?}");
+        }
+        assert!((500..5_000).contains(&state.reached_ms()), "{target}: {state:?}");
+        assert!(state.has_played);
     }
     // The last seconds can end before a position is read there.
+    link.rejected.store(false, Ordering::SeqCst);
     session.seek_to_ms(LINK_MS - 2_000);
     std::thread::sleep(Duration::from_millis(200));
-    let ended = poll(&session, |snapshot| snapshot.ended);
-    assert!(ended.position_ms > LINK_MS - 5_000, "{ended:?}");
+    let state = after_rejection(&session, &link, LINK_MS - 2_000);
+    if state.ended {
+        assert!(state.position_ms > LINK_MS - 5_000, "{state:?}");
+    } else {
+        assert!((500..5_000).contains(&state.reached_ms()), "{state:?}");
+    }
     assert!(session.terminate(Duration::from_secs(3)));
 }
 
@@ -322,22 +343,21 @@ fn a_seek_counts_once_it_shows_a_frame() {
     assert!(session.terminate(Duration::from_secs(3)));
 }
 
-/// REV-05: a link that gives the header but not the place to resume at ends without playing.
+/// REV-05: a link that gives the header but not the place to resume at never plays.
 #[test]
 fn a_resume_on_an_expired_link_never_played() {
     let Some(api) = load_api() else {
         eprintln!("SKIPPED: libmpv not found");
         return;
     };
-    let session = ExpiringLink::open(1_000_000).session(api, 540_000);
-    let ended = poll(&session, |snapshot| snapshot.ended);
-    assert!(!ended.has_played, "{ended:?}");
-    assert!(
-        session.position_ms() > LINK_MS - 1_000,
-        "mpv claims the end, not {}",
-        session.position_ms()
-    );
-    assert_eq!(ended.position_ms, 540_000);
+    let link = ExpiringLink::open(1_000_000);
+    let session = link.session(api, 540_000);
+    let state = after_rejection(&session, &link, 540_000);
+    assert!(!state.has_played, "{state:?}");
+    if state.ended {
+        assert!(session.position_ms() > LINK_MS - 1_000, "mpv reports EOF at {}", session.position_ms());
+    }
+    assert_eq!(state.position_ms, 540_000);
     assert!(session.terminate(Duration::from_secs(3)));
 }
 
