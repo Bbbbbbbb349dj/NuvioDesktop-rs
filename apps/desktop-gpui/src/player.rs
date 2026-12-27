@@ -992,8 +992,6 @@ fn play(
     #[cfg(target_os = "linux")]
     if on_card {
         profile.unified_memory_gpu = crate::shared_video::integrated();
-    }
-    if on_card {
         profile.shader_cache_dir = crate::services::shader_cache();
         // As the release has them on Linux.
         profile

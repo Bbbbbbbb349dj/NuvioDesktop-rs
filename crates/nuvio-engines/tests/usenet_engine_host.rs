@@ -71,11 +71,12 @@ fn main() {
 
 fn stub_engine(mode: &str) {
     let mut stdin = BufReader::new(std::io::stdin());
+    let mut bootstrap = String::new();
+    stdin.read_line(&mut bootstrap).unwrap();
+    // Let the host finish its write so this tests EOF while waiting for readiness.
     if mode == "exit" {
         std::process::exit(3);
     }
-    let mut bootstrap = String::new();
-    stdin.read_line(&mut bootstrap).unwrap();
     if let Ok(path) = std::env::var(RECORD) {
         std::fs::write(path, bootstrap.trim_end()).unwrap();
     }
