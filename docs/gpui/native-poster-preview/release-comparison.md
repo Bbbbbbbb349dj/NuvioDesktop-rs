@@ -1,7 +1,10 @@
 # Home poster hover: official release visual comparison
 
-[Official Compose poster](compose-anchor.png) · [Official Compose popup](compose-popup.png)  
-[GPUI poster during the opening delay](gpui-anchor-before-preview.png) · [Earlier GPUI popup](gpui-popup-before-restyle.png)
+> The original screenshots were omitted from the source import. Filenames below identify the frames used for measurement.
+
+Official Compose poster (`compose-anchor.png`) · Official Compose popup (`compose-popup.png`)
+
+GPUI poster during the opening delay (`gpui-anchor-before-preview.png`) · Earlier GPUI popup (`gpui-popup-before-restyle.png`)
 
 The official reference is the unmodified Linux x86_64 **0.1.44-beta** release package (SHA-256 `f9ae4c005643722cb7a7e78a8bfcb00f1b30f46d0f74b8c6ac05df389d2e524c`). The harness enters the packaged `HomeScreen`, supplies one generated `Featured` movie card and a flat `#5297c4` poster, disables the hero/trailer, and sets the poster preference to 126×189 dp, radius 12 dp and a 500 ms hover delay. The viewport is 1024×576 logical/pixel dimensions at 1×. It moves the pointer over the middle of visibly decoded artwork, then lets the packaged Compose hover timer, positioning provider and popup render. No popup state is injected. The anchor in the release frame was (179.5, 182); its original poster blue bounds were x=92–267 and y=52–312. All screenshots are raw. The reference ran in a separate Linux user/network namespace with no external interfaces.
 
@@ -36,7 +39,7 @@ These headless captures do not verify hover timing on a physical desktop, compos
 
 ## First measured native restyle
 
-[Raw native restyle capture](gpui-popup-restyle-first.png) from the frozen build. The fixture waited for decoded popup artwork and sampled blue outside the source poster before saving this frame. The subsequent Save action created the expected single library row for profile 1 and none for profile 2. That run did **not** complete the Details assertion: the test looked up a localized button label whose capitalization changed. The fixture was corrected to target stable control IDs; the first restyle screenshot is a visual result, not a fully passing interaction run.
+Raw native restyle capture (`gpui-popup-restyle-first.png`) from the frozen build. The fixture waited for decoded popup artwork and sampled blue outside the source poster before saving this frame. The subsequent Save action created the expected single library row for profile 1 and none for profile 2. That run did **not** complete the Details assertion: the test looked up a localized button label whose capitalization changed. The fixture was corrected to target stable control IDs; the first restyle screenshot is a visual result, not a fully passing interaction run.
 
 | Anchor | Release absolute | First native restyle absolute | Native minus release, after aligning popup origins |
 | --- | --- | --- | --- |
@@ -49,7 +52,7 @@ At popup-relative (220,36), (220,100), (220,180) and (220,230), the native and o
 
 ## Final settled capture
 
-[Raw final native popup](gpui-popup-final.png). On the consolidated frozen build the native hover test passed in 5.83 s. It checked the configured delay, waited for real decoded artwork and painted blue pixels outside the source card, clicked Save and verified the row was only in profile 1, then clicked View Details and reached the corresponding Details route.
+Raw final native popup (`gpui-popup-final.png`). On the consolidated frozen build the native hover test passed in 5.83 s. It checked the configured delay, waited for real decoded artwork and painted blue pixels outside the source card, clicked Save and verified the row was only in profile 1, then clicked View Details and reached the corresponding Details route.
 
 | Anchor | Release absolute | Final native absolute | Native minus release, after aligning popup origins |
 | --- | --- | --- | --- |
@@ -62,8 +65,8 @@ All four artwork samples used above remained within two RGB values per channel. 
 
 ## M7: absolute shelf and popup
 
-The equivalent collapsed 68-pixel rail and `Featured` section were selected with real profile settings. The native [unhovered Home shelf](gpui-shelf-m7.png) now has the release's 176×261 decoded artwork rectangle at (92,52), not the old hardcoded 144-pixel tile. The profile's poster width and landscape preference are respected. In this 1024×576, hero-disabled fixture the complete poster fill and shelf-heading ink bounds match exactly, and poster-title ink is one pixel higher. [Unmodified source/target pixels and coordinates](shelf-m7.json).
+The equivalent collapsed 68-pixel rail and `Featured` section were selected with real profile settings. The native unhovered Home shelf (`gpui-shelf-m7.png`) now has the release's 176×261 decoded artwork rectangle at (92,52), not the old hardcoded 144-pixel tile. The profile's poster width and landscape preference are respected. In this 1024×576, hero-disabled fixture the complete poster fill and shelf-heading ink bounds match exactly, and poster-title ink is one pixel higher. [Unmodified source/target pixels and coordinates](shelf-m7.json).
 
-The [settled popup](gpui-popup-m7.png) now occupies (16,28)–(435,375) in **both** raw frames. The primary button matches all four edges. Title and type ink each differ by at most one edge pixel. The pointer opened the popup after the configured delay, Save remained restricted to profile 1, and View Details navigated to the seeded movie. [Absolute popup measurements and color samples](popup-m7.json). This replaces the earlier −8px shelf offset for this matched state only; it is not every Home viewport, catalog or animation.
+The settled popup (`gpui-popup-m7.png`) now occupies (16,28)–(435,375) in **both** raw frames. The primary button matches all four edges. Title and type ink each differ by at most one edge pixel. The pointer opened the popup after the configured delay, Save remained restricted to profile 1, and View Details navigated to the seeded movie. [Absolute popup measurements and color samples](popup-m7.json). This replaces the earlier −8px shelf offset for this matched state only; it is not every Home viewport, catalog or animation.
 
 Reproduce the two reports with `tools/reference-app/compare-home-shelf.py … --strict` and `tools/reference-app/compare-hover.py …` from the separate GPUI project. Use the actual release and native images; neither script rescales or rewrites them.

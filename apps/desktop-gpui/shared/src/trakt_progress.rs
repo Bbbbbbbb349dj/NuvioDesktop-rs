@@ -266,7 +266,7 @@ pub fn spawn_episode_progress_refresh(app: &AppHandle, content_id: String) {
     });
 }
 
-/// Regression tests of the 2026-12-18 tracking reads audit (`docs/audits/2026-12-18-tracking-reads.md`),
+/// Regression tests of the 2026-12-18 tracking reads audit,
 /// on the snapshot engine.
 #[cfg(test)]
 mod tracking_reads_tests {

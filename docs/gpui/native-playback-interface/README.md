@@ -1,5 +1,7 @@
 # Playback: Player interface and Video
 
+> The original screenshots were omitted from the source import. Filenames below identify the frames used for measurement.
+
 The audited release Settings route separates interface controls
 (`PlaybackInterfacePage.svelte`) from decoder choice (`PlaybackVideoPage.svelte`).
 The native Playback page now exposes both routes. Video offers the actual
@@ -39,7 +41,7 @@ handler is installed.
 
 Frozen M9 Linux Vulkan Settings persistence passed (1/1 in 5.46 seconds)
 using the Video → Decoder Priority → Software only route. See the
-[raw Video settings capture](native-video-decoder.png).
+raw Video settings capture (`native-video-decoder.png`).
 
 Frozen M9 Linux Vulkan hold-to-speed passed (1/1 in **2.69 seconds**)
 on decoded libmpv media. The real backdrop press armed only after native

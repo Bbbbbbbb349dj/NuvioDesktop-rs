@@ -28,7 +28,7 @@ of Tauri it uses. It is a crate of its own because it reaches the account, and t
   with its host, and a guest's player goes along: to the next episode by itself, to another one through its sources,
   and to another title through the panel. When only the host controls the room, nobody else goes on to an episode.
   Leaving the player pauses the room when nobody else watches. The fallback app does not do these four yet
-  ([GPA-100](../audits/2026-12-22-parity.md)).
+  ([GPA-100](../../archive/audits/2026-12-22-parity.md)).
 
 The name, the colour and the picture of the profile and the title's own pictures are sent to the room, as the
 release does. A picture that only supporters may choose is not.

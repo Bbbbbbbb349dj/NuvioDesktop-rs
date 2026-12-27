@@ -1,5 +1,7 @@
 # Alternate desktop top bar: release and native
 
+> The original screenshots were omitted from the source import. Filenames below identify the frames used for measurement.
+
 The Linux harness renders the unmodified packaged 0.1.44-beta
 `DesktopNavigationBar`, `JellyNavigationBar` and `ProfileSwitcherTab`; the
 tablet pill widget is not substituted. The scene uses the same default dark
@@ -9,9 +11,9 @@ hovered 1024 px reference moves the Compose pointer over the idle Home strip.
 
 | Layout | Release raw | Native raw | Comparison | Farthest edge | RGB delta >16 |
 |---|---|---|---|---:|---:|
-| 1024×576 Home, adaptive idle | [PNG](release-topbar-adaptive.png) | [PNG](native-topbar-adaptive.png) | [JSON](compare-topbar-adaptive.json) | 1 px | 0.33% |
-| 1024×576 Home, adaptive hover | [PNG](release-topbar-adaptive-hover.png) | [PNG](native-topbar-adaptive-hover.png) | [JSON](compare-topbar-adaptive-hover.json) | 2 px | 2.71% |
-| 720×576 Search, forced Expanded | [PNG](release-topbar-expanded.png) | [PNG](native-topbar-expanded.png) | [JSON](compare-topbar-expanded.json) | 2 px | 3.17% |
+| 1024×576 Home, adaptive idle | PNG (`release-topbar-adaptive.png`) | PNG (`native-topbar-adaptive.png`) | [JSON](compare-topbar-adaptive.json) | 1 px | 0.33% |
+| 1024×576 Home, adaptive hover | PNG (`release-topbar-adaptive-hover.png`) | PNG (`native-topbar-adaptive-hover.png`) | [JSON](compare-topbar-adaptive-hover.json) | 2 px | 2.71% |
+| 720×576 Search, forced Expanded | PNG (`release-topbar-expanded.png`) | PNG (`native-topbar-expanded.png`) | [JSON](compare-topbar-expanded.json) | 2 px | 3.17% |
 
 Only y=7–62 of the complete raw frames is scored. The reference blank body is
 intentionally different from the native app body. Idle compact Home and narrow

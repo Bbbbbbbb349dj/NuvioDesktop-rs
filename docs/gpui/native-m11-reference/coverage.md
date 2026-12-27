@@ -14,7 +14,7 @@ source route/controls inspected but exact corresponding fixture not established;
 **G** = absent, different route/model, host/provider-gated, or ambiguous gap.
 **H-** prefixes historical published evidence not rerun here. In particular,
 a live native-route name, fallback/Tauri documentation, source-derived dimensions
-and a synthetic PNG alone never earn P. Historical evidence is separate from the fresh M11 captures and tests in this directory.
+and a synthetic PNG alone never earn P. Historical evidence is separate from the M11 measurements and test records in this directory.
 
 ## Global shell, routes, and overlays
 

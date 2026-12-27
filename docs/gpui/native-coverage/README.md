@@ -1,6 +1,6 @@
 # Native GPUI coverage map
 
-A mid-migration gap audit of the [Parity Ledger](../../../PARITY_LEDGER.md) and
+A mid-migration gap audit of the [Parity Ledger](../../archive/PARITY_LEDGER.md) and
 the live native tree. **Supported** means the stated native scope has isolated
 evidence, not that every release state matches. **Partial** means a real native
 route misses the behavior in the last column. **Open** means the user-facing
@@ -8,7 +8,7 @@ route is absent or not functional in GPUI. **Host/service gate** means code or
 isolated proof exists, but an independent environment is still needed. Historical fallback
 paths below refer to the retired desktop app at `06c23b6`. Its tests only
 cover that earlier client. Named fixtures use disposable SQLite, generated media and/or
-loopback HTTP. See [GPUI_PLAN](../../../GPUI_PLAN.md) for frozen-run status.
+loopback HTTP. See [GPUI_PLAN](../../archive/GPUI_PLAN.md) for frozen-run status.
 
 | Ledger domain | Native scope and evidence | Missing user-visible scope, fallback and reproducible next proof |
 |---|---|---|
@@ -22,7 +22,7 @@ loopback HTTP. See [GPUI_PLAN](../../../GPUI_PLAN.md) for frozen-run status.
 | AutoSync and AudioSync | **Partial.** Subtitles of addons are aligned at the start and on request, with their state and the order of what they are aligned to, on the release's own code (`tracking/src/player_host.rs`). [A file of this computer](../native-caption-alignment/README.md) too. | Aligning by speech: the model and its libraries were not downloaded. Fallback: `player_host/subtitles.rs`, `audiosync.rs`. |
 | Library | **Partial.** [The titles of the chosen source, a shelf for each list, servers and filters](../native-library/README.md), and [cloud files](../native-cloud-library/README.md). | A real account of each service. Fallback: `LibraryView.svelte`. |
 | Collections, Downloads | **Partial.** [Collections with sources of addons, TMDB and Trakt, their folders and copies](../native-collections/README.md); [downloads side by side that go on after a restart](../native-downloads/README.md), and [originals of media servers](../native-server-download/README.md). | A download with the real torrent engine. Fallback: `DownloadsView.svelte`, `downloads.rs`. |
-| Settings | **Supported.** [The release's pages, dialogs and search](../native-settings/README.md). | The updater, which neither app has ([GPA-78](../audits/2026-12-22-parity.md)). Fallback: `SettingsView.svelte`, `lib/settings`. |
+| Settings | **Supported.** [The release's pages, dialogs and search](../native-settings/README.md). | The updater, which neither app has ([GPA-78](../../archive/audits/2026-12-22-parity.md)). Fallback: `SettingsView.svelte`, `lib/settings`. |
 | Cloud/Nuvio sync | **Partial.** Automatic sync of settings, service keys, addons, library, progress, watched history, Home layout, collections, plugin repositories, media servers and the dates of the calendar. [What is sent and when](../native-account-sync/README.md). | A run against the real service. Fallback: `cloud.rs`, `source_coordinator.rs`. Test with two synthetic identities; compare exact allowlisted settings and deltas, sign-out/in-flight invalidation, no production credentials. |
 | Tracking, watching; Trakt, Simkl, MDBList | **Partial.** [The release's own services](../native-tracking/README.md) run in the native app: sign-in, sources, Continue Watching, watched marks, lists, ratings, similar titles and scrobbling, tried on Windows against made-up servers. | A real account of each service is a separate authorized check. |
 | Addons | **Partial.** [The release's page](../native-settings/README.md) with dragging, its dialogs and the consent, and loopback catalog/stream/subtitle fetch. `real_desktop_tab_activates_addons_and_edits_manifest` and native routes fixtures. | The events of addons that follow the user were tried with a made-up addon only. Fallback: Addons/settings/Shell routes. |

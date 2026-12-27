@@ -2539,7 +2539,7 @@ mod clear_progress_tests {
 }
 
 /// Regression tests of the 2026-12-18 review of the Trakt sign-in, Trakt progress and Continue
-/// Watching fixes (`docs/audits.md`, RTRR-01 and RCW-01..RCW-05).
+/// Watching fixes (RTRR-01 and RCW-01..RCW-05).
 #[cfg(test)]
 mod review_trakt_cw_tests {
     use super::*;

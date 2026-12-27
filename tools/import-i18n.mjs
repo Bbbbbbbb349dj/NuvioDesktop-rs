@@ -115,7 +115,7 @@ function parseStrings(xml) {
 }
 
 // Port-only English strings with no upstream key, kept by every regeneration; the other locales
-// fall back to English. Each one is recorded in PARITY_LEDGER.md.
+// fall back to English. Each one is recorded in docs/archive/PARITY_LEDGER.md.
 const PORT_ONLY_EN = {
   // Destructive operations audit fixes (2026-12-18): sign-out / account deletion confirmations.
   settings_account_downloads_deleted_warning: "The downloaded videos on this device will be deleted.",

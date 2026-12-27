@@ -1,5 +1,5 @@
 //! Regression tests of the 2026-12-18 player progress fixes (PRG-03, PRG-09) with the real libmpv,
-//! from the playback-core fix review (`docs/audits.md`).
+//! from the playback-core fix review.
 //!
 //! A local H.264 clip with one keyframe every 10 s is generated with `ffmpeg` in a temp folder.
 //! The session is started with the port's own options (`session_options`), paused, `vo=null`,

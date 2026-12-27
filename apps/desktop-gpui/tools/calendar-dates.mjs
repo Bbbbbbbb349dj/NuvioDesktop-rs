@@ -1,6 +1,5 @@
-// Writes src/calendar_dates.json: how each interface language names days and months and orders
-// them, for the patterns of the calendar. Run it with Node, which has the same data as the
-// fallback app's `formatDateSkeleton`:  node tools/calendar-dates.mjs
+// Regenerate the weekday, month and date patterns in src/calendar_dates.json.
+// Run `node tools/calendar-dates.mjs` from apps/desktop-gpui.
 import { readdirSync, writeFileSync } from "node:fs";
 
 const here = new URL(".", import.meta.url);

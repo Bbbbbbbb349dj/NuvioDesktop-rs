@@ -8,7 +8,7 @@ Run with no arguments to start the native application. This migration is still i
 
 ## Run
 
-From the repository root, enter this directory so rustup picks up the prototype's Rust 1.100.1 toolchain. GPUI 0.3.0 uses `trim_prefix`, which is unstable on the main workspace's Rust 1.99.1.
+From the repository root, enter this directory so rustup picks up the desktop app's Rust 1.100.1 toolchain. GPUI 0.3.0 uses `trim_prefix`, which is unstable on the main workspace's Rust 1.99.1.
 
 ```sh
 cd apps/desktop-gpui
@@ -24,10 +24,10 @@ Without an argument the normal app opens; **Settings → Player → Open local v
     libwayland-dev libx11-dev libxcb1-dev libssl-dev libudev-dev libmpv2
   ```
   Use a system with functioning Vulkan or OpenGL drivers.
-- **Windows** needs MSVC build tools and the Windows SDK with `fxc.exe`. Put the trusted `libmpv-2.dll` and its runtime dependencies beside the prototype executable in `target/debug/`.
+- **Windows** needs MSVC build tools and the Windows SDK with `fxc.exe`. Put the trusted `libmpv-2.dll` and its runtime dependencies beside the executable in `target/debug/`.
 - **macOS** needs the Xcode command line tools. Install mpv with Homebrew or stage `libmpv.2.dylib` with its dependencies beside the executable. GPUI compiles Metal shaders at runtime.
 
-The debug build also accepts `NUVIO_LIBMPV_PATH` pointing to an absolute, trusted libmpv library. The prototype does not download the player, run a separate mpv process or require Node.js.
+The debug build also accepts `NUVIO_LIBMPV_PATH` pointing to an absolute, trusted libmpv library. The app loads libmpv directly. You provide the runtime. Building and running the player requires no Node.js installation.
 
 A gamepad works on Linux and Windows unless it is turned off in the settings, and only
 while the main window is in front. The arrows and Tab lead through the pages too. No real
@@ -133,5 +133,5 @@ The same smoke also uses a local anonymous account to create/switch real profile
 
 ### Native application links, local verification and packaging
 
-Run `nuvio-gpui` without arguments for the app. A local video argument still opens the standalone player. Use `nuvio-gpui --open-uri 'nuvio-gpui://...'` for a supported app link (quote it in your shell); invalid app links produce a nonzero exit rather than being treated as media. For package paths and protocol registration see [native packaging](../../docs/gpui/native-packaging/README.md). Start with `tools/verify-desktop.sh` for the native app, `tools/test-playback.sh` for actual decoding and `tools/profile-app.sh` for observational navigation timings. Each uses disposable application data; see [GPUI_PLAN](../../GPUI_PLAN.md) for what has and has not been verified.
+Run `nuvio-gpui` without arguments for the app. A local video argument still opens the standalone player. Use `nuvio-gpui --open-uri 'nuvio-gpui://...'` for a supported app link (quote it in your shell); invalid app links produce a nonzero exit rather than being treated as media. For package paths and protocol registration see [native packaging](../../docs/gpui/native-packaging/README.md). Start with `tools/verify-desktop.sh` for the native app, `tools/test-playback.sh` for actual decoding and `tools/profile-app.sh` for observational navigation timings. Each uses disposable application data; see [current test results](../../docs/gpui/CURRENT.md) for platform coverage and remaining checks.
 

@@ -1,5 +1,7 @@
 # Packaged release Auth and Profile states
 
+> The original screenshots were omitted from the source import. Filenames below identify the frames used for measurement.
+
 These fixtures use the same checksum-verified 0.1.44-beta Linux package and
 offscreen Compose scene described in [the reference evidence](README.md).
 They render the actual release `AuthScreen`, `ProfileEditScreen`,
@@ -7,14 +9,14 @@ startup profile PIN dialog, and Settings Account flow.
 
 | Captured reference state | Original |
 |---|---|
-| Empty sign-in, wide | [1024×576](release-auth-signin.png) |
-| Empty sign-in, compact 700px layout | [700×576](release-auth-compact.png) |
-| Sign-up, switched by actual pointer through Sign Up | [1024×576](release-auth-signup.png) |
-| Test email and masked test password, entered with AWT pointer/key input | [1024×576](release-auth-password.png) |
-| Add Profile, unfilled | [1024×576](release-profile-form-create.png) |
-| Edit Profile, synthetic profile `fixture` | [1024×576](release-profile-form-edit.png) |
-| Startup profile PIN, zero entered digits | [1024×576](release-profile-pin.png) |
-| Settings Sign Out confirmation (synthetic anonymous session) | [1024×576](release-account-signout.png) |
+| Empty sign-in, wide | 1024×576 (`release-auth-signin.png`) |
+| Empty sign-in, compact 700px layout | 700×576 (`release-auth-compact.png`) |
+| Sign-up, switched by actual pointer through Sign Up | 1024×576 (`release-auth-signup.png`) |
+| Test email and masked test password, entered with AWT pointer/key input | 1024×576 (`release-auth-password.png`) |
+| Add Profile, unfilled | 1024×576 (`release-profile-form-create.png`) |
+| Edit Profile, synthetic profile `fixture` | 1024×576 (`release-profile-form-edit.png`) |
+| Startup profile PIN, zero entered digits | 1024×576 (`release-profile-pin.png`) |
+| Settings Sign Out confirmation (synthetic anonymous session) | 1024×576 (`release-account-signout.png`) |
 
 No credential, account or PIN was submitted. Test values are not real passwords
 or addresses. The sign-out fixture clicks the first Sign Out action to show the
@@ -53,7 +55,7 @@ labelled **Open nuvio.tv/link** in English, approval status and Cancel.
 There is no QR image in this release's Waiting component. A QR renderer is not
 a parity gap, and no QR encoder is shipped by this migration.
 
-The [untouched 1024×576 reference capture](release-auth-device-link-waiting.png)
+The untouched 1024×576 reference capture (`release-auth-device-link-waiting.png`)
 mounts the actual shipped `DeviceLinkAuthSection` around a synthetic Waiting state;
 the solid backdrop is the capture harness, not a reconstruction of the full Auth
 screen. Reproduce with `NUVIO_REFERENCE_CASES=auth-link-waiting-component` and the
@@ -88,13 +90,13 @@ anchors, not the entire screen.
 
 | State | Native raw PNG | Comparison | Farthest edge | Raw changed |
 |---|---|---|---:|---:|
-| Sign-in | [PNG](native-auth-signin.png) | [JSON](compare-auth-signin.json) | 2 px | 4.29% |
-| Masked password | [PNG](native-auth-password.png) | [JSON](compare-auth-password.json) | 2 px | 4.23% |
-| Sign-up | [PNG](native-auth-signup.png) | [JSON](compare-auth-signup.json) | 2 px | 3.99% |
-| Profile create | [PNG](native-profile-form-create.png) | [JSON](compare-profile-form-create.json) | 1 px | 4.75% |
-| Profile edit | [PNG](native-profile-form-edit.png) | [JSON](compare-profile-form-edit.json) | 1 px | 4.53% |
-| Profile PIN | [PNG](native-profile-pin.png) | [JSON](compare-profile-pin.json) | 2 px | 0.88% |
-| Sign-out dialog | [PNG](native-account-signout.png) | [JSON](compare-account-signout.json) | 2 px | 2.92% |
+| Sign-in | PNG (`native-auth-signin.png`) | [JSON](compare-auth-signin.json) | 2 px | 4.29% |
+| Masked password | PNG (`native-auth-password.png`) | [JSON](compare-auth-password.json) | 2 px | 4.23% |
+| Sign-up | PNG (`native-auth-signup.png`) | [JSON](compare-auth-signup.json) | 2 px | 3.99% |
+| Profile create | PNG (`native-profile-form-create.png`) | [JSON](compare-profile-form-create.json) | 1 px | 4.75% |
+| Profile edit | PNG (`native-profile-form-edit.png`) | [JSON](compare-profile-form-edit.json) | 1 px | 4.53% |
+| Profile PIN | PNG (`native-profile-pin.png`) | [JSON](compare-profile-pin.json) | 2 px | 0.88% |
+| Sign-out dialog | PNG (`native-account-signout.png`) | [JSON](compare-account-signout.json) | 2 px | 2.92% |
 
 All named anchors in these seven paired states meet the 2 px budget. Profile
 creation/edit have exact identity-card and input fill bounds; the heading
@@ -105,4 +107,4 @@ offer the release's server-switching menu.
 The selected profile in the native fixture is stored locally rather than a live
 cloud profile; backdrop contents and form options are not all identical.
 
-**Integrated native Waiting evidence:** [the raw native waiting screen](native-auth-device-link-waiting.png) came from the native GPUI device-link test using a disposable server, local generated code, and isolated account database. It verified the returned URL is preserved and guarded, cancellation stops the pending challenge, and a distinct expired status reaches the native form. It did not open a browser, log in to a live account, or measure every Waiting glyph against the release. The released screen uses a code, not a QR image.
+**Integrated native Waiting evidence:** the raw native waiting screen (`native-auth-device-link-waiting.png`) came from the native GPUI device-link test using a disposable server, local generated code, and isolated account database. It verified the returned URL is preserved and guarded, cancellation stops the pending challenge, and a distinct expired status reaches the native form. It did not open a browser, log in to a live account, or measure every Waiting glyph against the release. The released screen uses a code, not a QR image.

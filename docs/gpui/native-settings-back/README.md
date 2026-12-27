@@ -1,12 +1,14 @@
 # M12 Settings Back control
 
+> The original screenshots were omitted from the source import. Filenames below identify the frames used for measurement.
+
 Linux GPUI offscreen, 1100×860 / 1×. The exact linked native
 `real_desktop_settings_persist_native_actions` fixture passed **1/1 in 5.94 s**
 with fresh config/cache and generated local media. It opens real Settings
 controls and uses the same 36×36 Back button to return from Video and Audio
 through Playback to Settings. The release image is the unmodified packaged
-0.1.44-beta [Media → Playback capture](../native-m11-reference/settings-playback.png).
-The [native capture](settings-playback-root-native.png) and
+0.1.44-beta Media → Playback capture (`../native-m11-reference/settings-playback.png`).
+The native capture (`settings-playback-root-native.png`) and
 [raw comparator output](MEASUREMENTS.json) are unmodified.
 
 | Back ink bounds, half-open pixels | Original | Native M12 |

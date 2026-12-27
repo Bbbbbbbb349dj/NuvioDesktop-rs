@@ -32,7 +32,27 @@ Ubuntu runners. Choose the smallest suite that covers the change.
 | `all` | All five jobs |
 
 Use `main` for `login` and `all`. To check a packaged app or native playback,
-select `verify` in the matching [platform build](../README.md#manual-github-actions).
+select `verify` in the matching [platform build](../CONTRIBUTING.md#manual-github-actions).
+
+## Historical visual comparisons
+
+The [reference tools](../apps/desktop-gpui/tools/reference-app/) compare specific builds to the original Linux release. With Python and Pillow installed, the following verifier tests run from the repository root without any saved screenshots.
+
+```sh
+python3 -B apps/desktop-gpui/tools/reference-app/test_screen_matrix.py
+python3 -B apps/desktop-gpui/tools/reference-app/test_m11_screen_matrix.py
+```
+
+Full test discovery in that directory also runs four modules that require the original, checksum-pinned PNGs. The [source import](archive/MIGRATION_BASELINE.md) omitted those images. Follow the capture notes for each comparison and keep the regenerated frames local.
+
+| Comparison | Where the verifier looks for the frames |
+| --- | --- |
+| [Add-on removal](gpui/native-addon-delete-reference/README.md) | `docs/gpui/native-addon-delete-reference/release/` |
+| [Continue Watching](gpui/native-continue-watching-actions/README.md) | `docs/gpui/native-continue-watching-actions/` or `CW_CALIBRATION_REFS` |
+| [Watched episodes](gpui/native-episode-watched-reference/README.md) | `docs/gpui/native-episode-watched-reference/release/` or `EPISODE_WATCHED_RELEASE` |
+| [Hero sources](gpui/native-hero-source-picker/README.md) | `docs/gpui/native-hero-source-picker/release/` or `HOME_HERO_REFERENCE` |
+
+A passing verifier test checks the comparison code. A visual result requires the matching release and native captures.
 
 ## Installed application
 

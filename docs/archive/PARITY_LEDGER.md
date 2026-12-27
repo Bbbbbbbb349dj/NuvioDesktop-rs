@@ -1,36 +1,38 @@
 # Parity Ledger
 
-Sidebar now falls back to TopBar below 768 logical dp, without changing the saved preference. The picker shares the switcher's blank-name fallback. [Release observations and component checks](docs/gpui/native-responsive-shell.md). Current [add-on sync checks](docs/gpui/native-account-sync/README.md#checks) use a simulated account. Live account restoration still needs verification.
+> Archived migration record. See [current status](../gpui/CURRENT.md) for active checks and the [archive index](README.md) for related reports.
 
-The installed Addons manager now uses the release's wide Settings drawer or compact standalone shell. Across seven viewports the three empty-state card bounds matched exactly; installed-card edges were within 2 px in matched detail crops. This is display/interaction work, not cloud add-on restoration. [Evidence](docs/gpui/native-addon-aspects.md).
+Sidebar now falls back to TopBar below 768 logical dp, without changing the saved preference. The picker shares the switcher's blank-name fallback. [Release observations and component checks](../gpui/native-responsive-shell.md). Current [add-on sync checks](../gpui/native-account-sync/README.md#checks) use a simulated account. Live account restoration still needs verification.
 
-Sign-in and profile selection now follow the release's narrow-window geometry. Across seven matched real release/component viewports the sign-in primary was within 2 px, and the five-profile picker scrolls to Manage. See [account sync](docs/gpui/native-account-sync/README.md) for subsequent work on restoring add-ons. [Measured results and boundaries](docs/gpui/native-account-aspects.md).
+The installed Addons manager now uses the release's wide Settings drawer or compact standalone shell. Across seven viewports the three empty-state card bounds matched exactly; installed-card edges were within 2 px in matched detail crops. This is display/interaction work, not cloud add-on restoration. [Evidence](../gpui/native-addon-aspects.md).
 
-**Current dedicated-repository status:** [native acceptance dashboard](docs/gpui/CURRENT.md). References to the Tauri fallback describe the retired client at `06c23b6`. Older M1–M17 entries retain their original scope. Newer source-only milestones are not evidence of a current packaged runtime.
+Sign-in and profile selection now follow the release's narrow-window geometry. Across seven matched real release/component viewports the sign-in primary was within 2 px, and the five-profile picker scrolls to Manage. See [account sync](../gpui/native-account-sync/README.md) for subsequent work on restoring add-ons. [Measured results and boundaries](../gpui/native-account-aspects.md).
 
-Person now uses actual native responsive profile/credit layouts. At two matched viewports versus fresh 0.1.44-beta captures, 40/40 measured artwork geometry edges were within 2 px, but only 33/60 measured text edges were. [Evidence, limitations and reproduction](docs/gpui/native-person.md).
+**Current dedicated-repository status:** [native acceptance dashboard](../gpui/CURRENT.md). References to the Tauri fallback describe the retired client at `06c23b6`. Older M1–M17 entries retain their original scope. Newer source-only milestones are not evidence of a current packaged runtime.
 
-Credential-field edits now clear stale auth errors without clearing pending-operation or confirmation status, and valid submissions release native input focus. Five isolated GPUI input/focus tests passed; the previous integrated fullscreen/auth journey is still unverified. [Details](docs/gpui/native-auth-input.md).
+Person now uses actual native responsive profile/credit layouts. At two matched viewports versus fresh 0.1.44-beta captures, 40/40 measured artwork geometry edges were within 2 px, but only 33/60 measured text edges were. [Evidence, limitations and reproduction](../gpui/native-person.md).
 
-Home now offers an eligible interrupted internal playback once, using a bounded transactional profile marker and an explicit current-target recheck. Fourteen native component/SQLite tests passed; the real application startup and release/native screenshot pair remain unverified. [Implementation and evidence](docs/gpui/dedicated-resume-on-launch.md).
+Credential-field edits now clear stale auth errors without clearing pending-operation or confirmation status, and valid submissions release native input focus. Five isolated GPUI input/focus tests passed; the previous integrated fullscreen/auth journey is still unverified. [Details](../gpui/native-auth-input.md).
 
-Expanded Saved posters now support right-click, hold and Shift+F10 actions, precise local movie watch state and removal, with current profile/source/row checks inside the transaction. 44 isolated native test executions and strict Clippy passed. Full-app and paired original verification remain open. [Evidence and limitations](docs/gpui/native-library/README.md).
+Home now offers an eligible interrupted internal playback once, using a bounded transactional profile marker and an explicit current-target recheck. Fourteen native component/SQLite tests passed; the real application startup and release/native screenshot pair remain unverified. [Implementation and evidence](../gpui/dedicated-resume-on-launch.md).
 
-Stream selection now opens immediately from Details, with four native loading cards and distinct empty, unavailable and failed states. Keyboard, pointer, download and party actions bind to the current title, episode, row and profile; refresh can cancel a pending lookup. Four isolated native tests passed. Actual full-app navigation/playback and paired reference-screen measurements remain unverified. [Implementation and evidence](docs/gpui/native-stream-status.md).
+Expanded Saved posters now support right-click, hold and Shift+F10 actions, precise local movie watch state and removal, with current profile/source/row checks inside the transaction. 44 isolated native test executions and strict Clippy passed. Full-app and paired original verification remain open. [Evidence and limitations](../gpui/native-library/README.md).
 
-Catalogs is a real native route distinct from Home Layout: profile-scoped live edits, Reset, grouping and drag/keyboard ordering feed Home. Component interactions and SQLite are verified in isolation; real full-app/native-host builds and measured reference parity are not claimed. [Details](docs/gpui/dedicated-catalogs.md).
+Stream selection now opens immediately from Details, with four native loading cards and distinct empty, unavailable and failed states. Keyboard, pointer, download and party actions bind to the current title, episode, row and profile; refresh can cancel a pending lookup. Four isolated native tests passed. Actual full-app navigation/playback and paired reference-screen measurements remain unverified. [Implementation and evidence](../gpui/native-stream-status.md).
 
-Expanded local Saved shelves now open the release-style continuous virtualized catalog when a category has >18 titles. Four real GPUI component checks and four SQLite scope checks passed locally. Full-app workflow, matched release/native screens and the expanded long-press action sheet remain open. [Evidence, reference and limits](docs/gpui/native-library/README.md).
+Catalogs is a real native route distinct from Home Layout: profile-scoped live edits, Reset, grouping and drag/keyboard ordering feed Home. Component interactions and SQLite are verified in isolation; real full-app/native-host builds and measured reference parity are not claimed. [Details](../gpui/dedicated-catalogs.md).
 
-Windows GPUI playback has distinct diagnostics for absent, conflicting, unloadable and incompatible runtime bundles. The selected adjacent libmpv must match the loaded path, export the required render functions, and report client ABI major 2. Eight isolated tests and Windows MSVC target checks passed; no new native Windows build or portable ZIP was produced. [Windows runtime discovery](apps/desktop-gpui/src/player/runtime_discovery.rs).
+Expanded local Saved shelves now open the release-style continuous virtualized catalog when a category has >18 titles. Four real GPUI component checks and four SQLite scope checks passed locally. Full-app workflow, matched release/native screens and the expanded long-press action sheet remain open. [Evidence, reference and limits](../gpui/native-library/README.md).
+
+Windows GPUI playback has distinct diagnostics for absent, conflicting, unloadable and incompatible runtime bundles. The selected adjacent libmpv must match the loaded path, export the required render functions, and report client ABI major 2. Eight isolated tests and Windows MSVC target checks passed; no new native Windows build or portable ZIP was produced. [Windows runtime discovery](../../apps/desktop-gpui/src/player/runtime_discovery.rs).
 
 ## Dedicated GPUI customer feedback
 
-Home pending hero, directional Home shelves, and login accessibility changes have isolated native evidence, not full-platform acceptance. The original desktop’s 320-ms loading transition now fades only the noninteractive skeleton; the full combined isolated UI suite is 23/23 and strict Clippy passes. There is still no new Windows build or matched whole-screen capture. Self-contained Windows playback is required and not verified. [Scope and remaining gates](docs/gpui/dedicated-home-and-portable.md).
+Home pending hero, directional Home shelves, and login accessibility changes have isolated native evidence, not full-platform acceptance. The original desktop’s 320-ms loading transition now fades only the noninteractive skeleton; the full combined isolated UI suite is 23/23 and strict Clippy passes. There is still no new Windows build or matched whole-screen capture. Self-contained Windows playback is required and not verified. [Scope and remaining gates](../gpui/dedicated-home-and-portable.md).
 
-The earlier milestones below followed section 9 of the [archived desktop plan](docs/archive/PLAN.md).
+The earlier milestones below followed section 9 of the [archived desktop plan](PLAN.md).
 The original `docs/audits` reports were outside the import. Their paths are retained for provenance.
-See [native audits](docs/gpui/audits/) for the GPUI reviews.
+See [native audits](audits/) for the GPUI reviews.
 
 - **Milestones:** M0 (repository foundation + real embedded player PoC on Windows) is
   **completed** (2026-12-11). **M1 is completed** (2026-12-12): after the 1:1 re-port of every
@@ -4821,11 +4823,11 @@ Upstream reference `5e5ed53cd` (`841a190fb`, PR #1440); the shared Usenet code i
 
 | Module | Milestone | Status | Reference SHA (NuvioDesktop/upstream/Dev) | Rust Crate(s) | Notes / Deviations |
 |---|---|---|---|---|---|
-| GPUI player | P1: measured HUD and playback evidence | In progress | `5e5ed53cd98d492dc65bf5a92e371644eb7f1969` (Dev); `e0625970a7e5770780c90afb5daf435492607394` (release) | `nuvio-gpui` | Five release/native paused and PiP captures: all 64 painted anchors meet a 2 px edge budget and a 1 px center budget. [Images and metrics](docs/gpui/player-hud/README.md). Offline UHD decode and focused key events tested. Shipping gates passed. Native compositor, physical GPU and HDR validation are still open; latest CI failed before runner assignment. |
+| GPUI player | P1: measured HUD and playback evidence | In progress | `5e5ed53cd98d492dc65bf5a92e371644eb7f1969` (Dev); `e0625970a7e5770780c90afb5daf435492607394` (release) | `nuvio-gpui` | Five release/native paused and PiP captures: all 64 painted anchors meet a 2 px edge budget and a 1 px center budget. [Images and metrics](../gpui/player-hud/README.md). Offline UHD decode and focused key events tested. Shipping gates passed. Native compositor, physical GPU and HDR validation are still open; latest CI failed before runner assignment. |
 
 | Module | Milestone | Status | Reference SHA (NuvioDesktop/upstream/Dev) | Rust Crate(s) | Notes / Deviations |
 | --- | --- | --- | --- | --- | --- |
-| Native player failure recovery and profiling | GPUI P1 | In progress | `5e5ed53cd98d492dc65bf5a92e371644eb7f1969` (Dev); `e0625970a7e5770780c90afb5daf435492607394` (release) | `nuvio-gpui` | [Error overlay, Go back, hover and measured anchors](docs/gpui/player-error/README.md) verified in the Linux offscreen renderer. A missing-file session can then open and play valid media. [Optimized CPU and memory measurements](docs/gpui/performance/README.md) cover repeated 1080p/4K software playback. The five 4K closes retained increasing RSS; leak diagnosis, zero-copy output, HDR and real hardware remain open. |
+| Native player failure recovery and profiling | GPUI P1 | In progress | `5e5ed53cd98d492dc65bf5a92e371644eb7f1969` (Dev); `e0625970a7e5770780c90afb5daf435492607394` (release) | `nuvio-gpui` | [Error overlay, Go back, hover and measured anchors](../gpui/player-error/README.md) verified in the Linux offscreen renderer. A missing-file session can then open and play valid media. [Optimized CPU and memory measurements](../gpui/performance/README.md) cover repeated 1080p/4K software playback. The five 4K closes retained increasing RSS; leak diagnosis, zero-copy output, HDR and real hardware remain open. |
 
 
 ## Native GPUI full-app route (2026-12-20, in progress)
@@ -4840,14 +4842,14 @@ Upstream reference `5e5ed53cd` (`841a190fb`, PR #1440); the shared Usenet code i
 | Module | Native verified result | Remaining gate |
 |---|---|---|
 | Local guest/profile lifecycle | Real Accounts and isolated profile stores; typed name and selection, switch, sign-out and revoked old handle exercised with GPUI/SQLite. PIN and remote account paths use shared services. | Live provider authentication, native OS IMEs and complete upstream visual comparison not signed off. |
-| App shell and artwork | Sidebar source positions, actual coordinate clicks, scoped appearance settings, real guarded HTTP poster pixels; see [native evidence](docs/gpui/native-flow/README.md). | The four active pill bounds are not evidence of full-screen release parity. |
+| App shell and artwork | Sidebar source positions, actual coordinate clicks, scoped appearance settings, real guarded HTTP poster pixels; see [native evidence](../gpui/native-flow/README.md). | The four active pill bounds are not evidence of full-screen release parity. |
 
 
 ### Native GPUI M3: scoped services and actual local interaction evidence
 
 | Capability | Verified locally | Not signed off |
 |---|---|---|
-| Home, Details, Discover and Streams | Real addon metadata, provider filters, selected title/episode and watched/progress changes; guarded native images. [Paired reference protocol](docs/gpui/reference-app/README.md). | Whole-screen fidelity, every empty/error state and native compositor behavior. |
+| Home, Details, Discover and Streams | Real addon metadata, provider filters, selected title/episode and watched/progress changes; guarded native images. [Paired reference protocol](../gpui/reference-app/README.md). | Whole-screen fidelity, every empty/error state and native compositor behavior. |
 | In-player navigation | Native pointer selects chapter skip, alternate HTTP source preserving position and the next-season card; actual libmpv frames and separate local UHD fixture. | Hardware/HDR, native Windows/macOS, autoplay and addon captions at this checkpoint. |
 | Library, collections, offline playback | Isolated SQLite edits, managed download through real signed loopback HTTP, byte-equal output decoded by libmpv. | Remote collection providers, restart of expiring downloads, all product controls. |
 | Settings, keys, parties and engines | Native theme/decoder UI; test-provider library pull/push; shared OS-keystore bootstrap with injected test key; host-role guards and native party chat; pinned Linux torrent ABI offline. | Real OS credentials, external account/scrobble providers, public torrent transfer, live multi-device party and platform packaging. |
@@ -4857,7 +4859,7 @@ The shipping Tauri rows above retain their distinct status. Do not infer native 
 
 ### Native GPUI M4 checkpoint (2026-12-20; not a Tauri or final acceptance result)
 
-Native `gpui` locally exercised real introductory account/profile flows, progressive Home, Search/Discover and Addons, Details and refreshed grouped streams, a profile-aware integrated player with styled addon captions and cross-season autoplay/cancel, Library/Downloads/Calendar, sealed Usenet and a synthetic direct-stream media server, explicit app links and native language selection. See [the complete milestone matrix and open gates](GPUI_PLAN.md#m4--routes-engines-native-integration-and-measurements-2026-12-20), [visual references](docs/gpui/reference-app/README.md) and [navigation measurements](docs/gpui/native-performance/README.md). GPUI compatibility and release status remain **In Progress**; Tauri feature status does not transfer, no live provider/real account was used, and no Actions build or native-device cert is claimed.
+Native `gpui` locally exercised real introductory account/profile flows, progressive Home, Search/Discover and Addons, Details and refreshed grouped streams, a profile-aware integrated player with styled addon captions and cross-season autoplay/cancel, Library/Downloads/Calendar, sealed Usenet and a synthetic direct-stream media server, explicit app links and native language selection. See [the complete milestone matrix and open gates](GPUI_PLAN.md#m4--routes-engines-native-integration-and-measurements-2026-12-20), [visual references](../gpui/reference-app/README.md) and [navigation measurements](../gpui/native-performance/README.md). GPUI compatibility and release status remain **In Progress**; Tauri feature status does not transfer, no live provider/real account was used, and no Actions build or native-device cert is claimed.
 
 ### Native GPUI M5 checkpoint
 
@@ -4869,7 +4871,7 @@ See [M6: sources, Series and Settings](GPUI_PLAN.md#m6--native-series-sources-ha
 
 ### Native GPUI M7 checkpoint
 
-The [M7 checklist](GPUI_PLAN.md#m7--native-cloud-files-tracking-viewport-scaling-and-original-screen-controls) records native-only results for Cloud/Saved/Downloads, consented account integration, original Home/Discover geometry and bounded stream presentation. The [coverage map](docs/gpui/native-coverage/README.md) distinguishes partial or host-gated domains from verified local application workflows.
+The [M7 checklist](GPUI_PLAN.md#m7--native-cloud-files-tracking-viewport-scaling-and-original-screen-controls) records native-only results for Cloud/Saved/Downloads, consented account integration, original Home/Discover geometry and bounded stream presentation. The [coverage map](../gpui/native-coverage/README.md) distinguishes partial or host-gated domains from verified local application workflows.
 
 **Native GPUI M8 checkpoint:** actual local subtitle alignment and unread-frame backpressure, scoped supporter membership reading, default-off generic Discord presence, and installed plugin permission inventory are tracked in [GPUI_PLAN](GPUI_PLAN.md). Native coverage is partial; these do not certify GPU/compositors, all providers or the entire fallback feature set.
 
@@ -4878,16 +4880,16 @@ The [M7 checklist](GPUI_PLAN.md#m7--native-cloud-files-tracking-viewport-scaling
 ### Native GPUI M10 working evidence (2026-12-21; not a final acceptance)
 
 Reference: NuvioDesktop `0.1.44-beta` (`e0625970a7e5770780c90afb5daf435492607394`).
-The [native migration checklist](GPUI_PLAN.md) and [coverage map](docs/gpui/native-coverage/README.md)
+The [native migration checklist](GPUI_PLAN.md) and [coverage map](../gpui/native-coverage/README.md)
 distinguish source, synthetic/native behavior, measured original comparisons, and actual host gates.
 The first coordinated Linux window run passed 10/10 scoped workflows. Genuine
-[typed Search](docs/gpui/reference-app/search-results.md) matched six anchors within
-1 px, and the [profile hover](docs/gpui/reference-app/profile-mesh.md) original/native
-phases were compared on the declared background region. [Continue Watching](docs/gpui/native-continue-watching-actions/README.md)
+[typed Search](../gpui/reference-app/search-results.md) matched six anchors within
+1 px, and the [profile hover](../gpui/reference-app/profile-mesh.md) original/native
+phases were compared on the declared background region. [Continue Watching](../gpui/native-continue-watching-actions/README.md)
 now has the positioned desktop action overlay, reachable Remove and exact episodic restart;
-the corrected native interaction fixture passed. The [Windows check](docs/gpui/native-platforms/README.md)
+the corrected native interaction fixture passed. The [Windows check](../gpui/native-platforms/README.md)
 is a GNU cross-target type-check, not an installed Windows application. The twelve-session
-[playback lifetime observation](docs/gpui/native-performance/repeated-playback.md)
+[playback lifetime observation](../gpui/native-performance/repeated-playback.md)
 released all sampled image owners but does **not** explain or clear the RSS increase.
 Remote credentials/services, missing feature areas, compositor/platform/hardware runs
 and the independent acceptance grade are not established by these checks.
@@ -4896,7 +4898,7 @@ and the independent acceptance grade are not established by these checks.
 |---|---|---|---|---|---|
 | GPUI full app, scoped native actions and visuals | M10 | Verified slice, not final parity | `e0625970a7e5770780c90afb5daf435492607394` | `nuvio-gpui`, `nuvio-party`, `nuvio-trackers` | 57 native workflows, 105 ordinary tests, 7 real libmpv fixtures and generated local Usenet replay. Post-review fixes preserve exact episode identity for watched writes and movie identity for Watch Party switches. 35 region anchors passed; 2 Settings inks are 5 px off. Linux development package smoke passed. Windows cross-check is not native execution. [Checklist and boundaries](GPUI_PLAN.md). |
 
-| Native Rust GPUI startup, Home, Search, Playback Settings, Account and Watch Party | M11 | Native slice verified; full migration remains open | `e0625970a7e5770780c90afb5daf435492607394` | `nuvio-gpui`, `nuvio-net`, `nuvio-sync` | 62 native window workflows; 109 ordinary tests; 7 real decoder fixtures. Includes independent genuine release comparisons and explicitly documented Playback differences, plus scoped consent, remote progress pull, invite preview and paused source handoff. [Coverage and limitations](docs/gpui/native-m11-reference/coverage.md). |
+| Native Rust GPUI startup, Home, Search, Playback Settings, Account and Watch Party | M11 | Native slice verified; full migration remains open | `e0625970a7e5770780c90afb5daf435492607394` | `nuvio-gpui`, `nuvio-net`, `nuvio-sync` | 62 native window workflows; 109 ordinary tests; 7 real decoder fixtures. Includes independent genuine release comparisons and explicitly documented Playback differences, plus scoped consent, remote progress pull, invite preview and paused source handoff. [Coverage and limitations](../gpui/native-m11-reference/coverage.md). |
 
 | Native GPUI profiles, Calendar, Downloads, Plugins, Usenet Sorting, Watch Party and Catalog | M12 | Verified native workflows; not final app/platform parity | `e0625970a7e5770780c90afb5daf435492607394` | `nuvio-gpui`, `nuvio-core`, `nuvio-party`, `nuvio-storage` | 68 Linux native workflows, 114 ordinary tests, 7 actual libmpv media fixtures. All 37 declared Calendar boxes in six genuine paired states within 2 px; existing released-screen gates and strict Back glyph pass. Scoped profile edits, confirmed member/plugin/partial removal, separately selected fresh-source download from byte zero, real ranker. See [checklist](GPUI_PLAN.md); Windows type-check and package extraction are not native OS launches. |
 
@@ -4904,7 +4906,7 @@ and the independent acceptance grade are not established by these checks.
 
 - **Verified Linux, isolated data:** saved Plex/Emby private relay to real decoded playback and same-context Back; changed selected editions refuse a different stream. Native Cloud Library search and active progress use the already-loaded selected-profile inventory without another provider request. Neither is evidence for live accounts or signed Cloud Library playback.
 - **Verified original interaction/geometry in tested states:** timed primary hold, cancellation, lifted poster and keyboard fallback for Continue Watching. The canonical two release pictures have 26 declared element bounds within 2 px; raw pixels still differ. The Arabic Settings category rail moves to the right, with native pointer and keyboard focus proof; this is not full-app RTL.
-- **Engineering:** native localization generator now uses its runtime worktree, checked against two independent disposable source trees plus missing English-key refusal. Offline Windows shader handoff validation has portable structural tests only, not Windows execution. [M13 evidence](docs/gpui/native-m13-integration/README.md).
+- **Engineering:** native localization generator now uses its runtime worktree, checked against two independent disposable source trees plus missing English-key refusal. Offline Windows shader handoff validation has portable structural tests only, not Windows execution. [M13 evidence](native-m13-integration/README.md).
 
 ### GPUI M14: collection drafts, Episode actions and playback UI
 
@@ -4916,8 +4918,8 @@ Local native window runs exercise both Home hero selection and visible backgroun
 
 ### Native GPUI M16
 
-[Milestone evidence](docs/gpui/native-m16-integration/README.md): actual Addons confirmation/stale-safe deletion, chosen Collection source expansion, local Poster settings, bounded plugin metadata preview, room-dock chat read acknowledgement and real caption cue controls/observed software decoder diagnostics. All 83 isolated native window journeys passed; five Addons bounds against the genuine release were within 1 px. The matching original and scoped screenshots establish only those states. This supersedes neither the shipping Tauri domain status nor the outstanding hardware, platform, account/provider and final acceptance gates.
+[Milestone evidence](native-m16-integration/README.md): actual Addons confirmation/stale-safe deletion, chosen Collection source expansion, local Poster settings, bounded plugin metadata preview, room-dock chat read acknowledgement and real caption cue controls/observed software decoder diagnostics. All 83 isolated native window journeys passed; five Addons bounds against the genuine release were within 1 px. The matching original and scoped screenshots establish only those states. This supersedes neither the shipping Tauri domain status nor the outstanding hardware, platform, account/provider and final acceptance gates.
 
 ### Native GPUI M17
 
-[Local evidence and raw measurements](docs/gpui/native-m17-integration/README.md): genuine no-argument saved window placement, bounded asynchronous normal-close persistence, explicit embedded track memory and language filtering across reopen, and signed-in scoped dock chat composition. 86 isolated native window journeys plus nine local decoder fixtures. Three process starts each with empty/seeded profile data and actual 30-cycle navigation distinguish startup/draw/readback; physical maximize, OS compositor, live provider, signed install, and complete performance parity remain independent gates.
+[Local evidence and raw measurements](native-m17-integration/README.md): genuine no-argument saved window placement, bounded asynchronous normal-close persistence, explicit embedded track memory and language filtering across reopen, and signed-in scoped dock chat composition. 86 isolated native window journeys plus nine local decoder fixtures. Three process starts each with empty/seeded profile data and actual 30-cycle navigation distinguish startup/draw/readback; physical maximize, OS compositor, live provider, signed install, and complete performance parity remain independent gates.

@@ -1,11 +1,13 @@
 # Settings category navigation
 
+> The original screenshots were omitted from the source import. Filenames below identify the frames used for measurement.
+
 This evidence is separate from the already-verified default
-Look capture. The packaged Linux 0.1.44-beta [Settings Watch root](release-settings-watch.png)
+Look capture. The packaged Linux 0.1.44-beta Settings Watch root (`release-settings-watch.png`)
 shows the result of a real pointer activation on Watch, with the pointer moved
 away before capture. The same [released Settings screen](https://github.com/NuvioMedia/NuvioDesktop/blob/0.1.44-beta/composeApp/src/commonMain/kotlin/com/nuvio/app/features/settings/SettingsScreen.kt)
 also supplies the narrow root at 1024×576, where the 68 px application rail leaves
-956 px and the category sidebar is not mounted. The [narrow reference](release-settings-narrow-no-switch.png) omits
+956 px and the category sidebar is not mounted. The narrow reference (`release-settings-narrow-no-switch.png`) omits
 profile switching, as does a local native profile, but its packaged default
 server still displays Watch Party. Do not compare group heights or full narrow
 pixels as equivalent; use it for the shell breakpoint and Search/header.
@@ -33,14 +35,14 @@ controller or native display-server behavior.
 
 ## Matched captures and measurements
 
-- [Wide native Watch](native-settings-watch.png), [wide raw machine report](compare-settings-watch.json).
+- Wide native Watch (`native-settings-watch.png`), [wide raw machine report](compare-settings-watch.json).
   The divider `[70,180,347,181]`, active Watch pill `[80,313,336,369]`
   and icon backplate `[96,325,128,357]` matched exactly. The group Surface fill
   was release `[389,238,1059,385]`, native `[388,237,1060,386]` (each edge
   differs by 1 px). Watch title ink extends 5 px farther right in GPUI,
   with a left edge 2 px earlier and top 1 px lower. In the scoped comparison,
   3.04% of pixels differ by more than 16 levels in a channel.
-- [Narrow native root, collapsed rail](native-settings-narrow-collapsed.png),
+- Narrow native root, collapsed rail (`native-settings-narrow-collapsed.png`),
   [narrow raw machine report](compare-settings-narrow.json).
   Search fill edges each differ by 1 px. Settings title shares its left edge;
   the native ink starts 2 px lower and extends 5 px farther right. The

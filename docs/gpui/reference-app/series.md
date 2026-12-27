@@ -1,5 +1,7 @@
 # Series Details: seasons and episode cards
 
+> The original screenshots were omitted from the source import. Filenames below identify the frames used for measurement.
+
 The Linux harness renders the unmodified packaged 0.1.44-beta
 `DetailSeriesContent` inside the released theme. A deliberately out-of-order
 series contains two main seasons and Specials with real rendered synthetic
@@ -10,8 +12,8 @@ component, not the entire Details page.
 
 | State | Official raw | Native raw | Scoped comparison | Largest anchor edge | RGB delta >16 |
 |---|---|---|---|---:|---:|
-| 1024×576, Season 1, 25% progress | [PNG](release-series-season-one.png) | [PNG](native-series-season-one.png) | [JSON](compare-series-season-one.json) | 2 px | 2.00% |
-| 720×576, Season 2, future and unavailable | [PNG](release-series-season-two.png) | [PNG](native-series-season-two.png) | [JSON](compare-series-season-two.json) | 2 px | 2.93% |
+| 1024×576, Season 1, 25% progress | PNG (`release-series-season-one.png`) | PNG (`native-series-season-one.png`) | [JSON](compare-series-season-one.json) | 2 px | 2.00% |
+| 720×576, Season 2, future and unavailable | PNG (`release-series-season-two.png`) | PNG (`native-series-season-two.png`) | [JSON](compare-series-season-two.json) | 2 px | 2.93% |
 
 Both raw native frames were captured from the verified frozen M6 executable
 with actual Details scrolled until the Seasons component begins at y=70.

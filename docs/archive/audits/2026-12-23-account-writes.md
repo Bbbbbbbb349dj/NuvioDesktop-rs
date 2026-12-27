@@ -73,7 +73,7 @@ The other direction has the same cause: when the last episode is marked, the ser
 - `2026-12-23-account-writes/gaw-01-end-to-end.patch`: the same from the action of the page to the request, against a stand-in on this computer. It is a patch and not a commit because the address of MDBList cannot be changed from a test: it adds a variable for that, which must not stay in the app. **Do not run the test without the rest of the patch, or it would reach the real service.** Before the fix it failed for both ways above (`[true, true]`, expected `[false, false]`).
 
   ```
-  git apply docs/gpui/audits/2026-12-23-account-writes/gaw-01-end-to-end.patch
+  git apply docs/archive/audits/2026-12-23-account-writes/gaw-01-end-to-end.patch
   cd apps/desktop-gpui && cargo test --locked --bin nuvio-gpui gaw_01 -- --nocapture
   ```
 

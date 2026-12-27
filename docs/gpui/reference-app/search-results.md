@@ -1,6 +1,8 @@
 # Public Search results
 
-The [raw release image](release-search-results.png) renders the packaged
+> The original screenshots were omitted from the source import. Filenames below identify the frames used for measurement.
+
+The raw release image (`release-search-results.png`) renders the packaged
 0.1.44-beta Linux Search screen at 1024×576, 1×. The harness types `owl` with
 actual Compose input and seeds one synthetic public result at the original
 SearchRepository state boundary. No production service, private profile or
@@ -24,7 +26,7 @@ workspace reset; SHA-256
 The recovered current application passed the real offscreen fixture
 `real_desktop_search_and_addon_management`: it typed `owl`, received the
 result from the loopback addon, then clicked the in-field Clear control to
-restore Discover and refocus Search. The [fresh native frame](native-search-results.png)
+restore Discover and refocus Search. The fresh native frame (`native-search-results.png`)
 is byte-identical to the independently captured pre-reset native frame.
 The [hash-bound machine report](compare-search-results.json) records these
 half-open bounds at 1024×576, 1×:

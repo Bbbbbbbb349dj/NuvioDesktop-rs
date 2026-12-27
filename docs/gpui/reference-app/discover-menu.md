@@ -1,6 +1,8 @@
 # Discover: desktop genre popup
 
-The official 0.1.44-beta [raw popup capture](release-discover-menu.png) opens
+> The original screenshots were omitted from the source import. Filenames below identify the frames used for measurement.
+
+The official 0.1.44-beta raw popup capture (`release-discover-menu.png`) opens
 All Genres with real Compose pointer input in the packaged Linux Search screen.
 A synthetic catalog provides Drama and Comedy and one guarded fixture poster.
 The actual Material dropdown begins at the lower-left of the chip and paints
@@ -35,8 +37,8 @@ selection of Comedy, and dismissal by Escape and outside click while Search
 remained open. Both selections reached the loopback addon's real catalog URL.
 No production addon was contacted.
 
-Raw GPUI frames: [closed](native-discover-closed.png) and
-[open](native-discover-menu.png); [machine report](compare-discover-menu.json)
+Raw GPUI frames: closed (`native-discover-closed.png`) and
+open (`native-discover-menu.png`); [machine report](compare-discover-menu.json)
 binds the open and release frame SHA-256 values. At 1024×576, 1×, the measured
 popup surface matched exactly at `[313,244,493,404]` (right/bottom exclusive).
 The first visible poster fill within the comparison ROI matched

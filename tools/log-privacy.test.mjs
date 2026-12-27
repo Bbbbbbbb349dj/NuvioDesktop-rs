@@ -1,6 +1,4 @@
-// The log file's own redaction (`nuvio_net::log_privacy`) is the last line of defence: no log call
-// may name a credential, an account or a raw source in the first place (LOG area of
-// docs/audits/2026-12-21-logs-keys-touch-drift.md).
+// Check log calls before they reach the redacting sink in nuvio_net::log_privacy.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -8,6 +6,15 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+// Check coverage per source tree so calls in one crate cannot mask a skipped tree.
+// The tracking crate currently has no log calls. Scan it as it evolves.
+const sourceRoots = [
+  ["crates", 75],
+  ["apps/desktop-gpui/shared/src", 100],
+  ["apps/desktop-gpui/src", 8],
+  ["apps/desktop-gpui/party/src", 1],
+  ["apps/desktop-gpui/tracking/src", 0],
+];
 const FORBIDDEN =
   "password|passwd|api_?key|access_token|refresh_token|auth_token|user_token|secret|credential|user_?name|e?mail|profile_name|headers|source_url|manifest_url|stream_url|nzb_url|server_url|nzb_servers|server_address";
 
@@ -61,8 +68,8 @@ function printed(call) {
 /** The app's log calls whose `printed` text matches `forbidden`. */
 function offending(forbidden, applies = () => true) {
   const found = [];
-  let calls = 0;
-  for (const folder of ["crates", "apps/desktop-gpui/shared/src"]) {
+  for (const [folder, minimum] of sourceRoots) {
+    let calls = 0;
     for (const path of rustFiles(join(root, folder))) {
       const source = readFileSync(path, "utf8");
       for (const call of logCalls(source).filter(({ text }) => applies(text))) {
@@ -71,8 +78,8 @@ function offending(forbidden, applies = () => true) {
         if (hit) found.push(`${relative(root, path)}:${call.line} ${hit[0]}`);
       }
     }
+    assert.ok(calls >= minimum, `${folder}: expected at least ${minimum} log calls, found ${calls}`);
   }
-  assert.ok(calls > 250, `only ${calls} log calls found`);
   return found;
 }
 
@@ -84,7 +91,7 @@ test("no log call above debug names a release or a media server library", () => 
   const forbidden = new RegExp(`(?<![a-z0-9_])(?:${FORBIDDEN_NAMES})(?![a-z0-9_])`, "i");
   assert.deepEqual(offending(forbidden, (call) => !/^log::(?:debug|trace)!/.test(call)), []);
   // Nor a label written for one.
-  for (const folder of ["crates", "apps/desktop-gpui/shared/src"]) {
+  for (const [folder] of sourceRoots) {
     for (const path of rustFiles(join(root, folder))) {
       const runtime = readFileSync(path, "utf8").split("#[cfg(test)]")[0];
       assert.doesNotMatch(runtime, /release=\\"\{/, relative(root, path));

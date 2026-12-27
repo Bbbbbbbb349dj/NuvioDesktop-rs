@@ -1,5 +1,7 @@
 # Local embedded-timeline subtitle alignment
 
+> The original screenshots were omitted from the source import. Filenames below identify the frames used for measurement.
+
 While playing a local, unprotected MP4 or MKV, open **CC → Align local SRT…**
 and select a UTF-8 SubRip file. The native frontend passes the selected file's
 bounded text and the video's local path to the same Rust AutoSync algorithm
@@ -35,4 +37,4 @@ profile's saved sentinel setting remained unchanged. Run with
 `tools/verify-desktop.sh`. Physical/native picker behavior and generated MKV
 coverage for this new GPUI route remain unverified.
 
-**Frozen Linux native fixture captures:** [local-cc-aligned.png](local-cc-aligned.png). These are isolated fixtures, not production account or device evidence.
+**Frozen Linux native fixture captures:** `local-cc-aligned.png`. These are isolated fixtures, not production account or device evidence.

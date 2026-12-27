@@ -1,5 +1,5 @@
 //! Regression tests of the 2026-12-18 review of the DeepSeek tracking fixes (RTW-01..RTW-04,
-//! RTR-01, RTR-02; `docs/audits.md`) and the TW-01 / TW-04 behaviour the review proved, against
+//! RTR-01, RTR-02) and the TW-01 / TW-04 behaviour the review proved, against
 //! the upstream Kotlin NuvioDesktop at `9419c682c`. Only a local 127.0.0.1 mock and temp
 //! databases are used: no real service, account or token.
 

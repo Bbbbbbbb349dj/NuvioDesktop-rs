@@ -1,9 +1,6 @@
-# cargo-audit configuration (SEC-09, docs/audits/2026-12-17-security.md).
-#
-# Every vulnerability advisory is fixed by upgrading (zip 9, rsa 0.10, p256/p384/p521 0.14).
-# The entries below are "unmaintained" warnings only: no patched release exists and no
-# vulnerability is known. Each one is listed on purpose, with its reason, so it is not hidden.
-# Review them whenever a dependency below is upgraded, and drop an entry once it is gone.
+# cargo-audit exceptions for unmaintained dependencies.
+# Recheck each advisory when updating the dependencies below. Remove the
+# exception when its package leaves the graph or a maintained version replaces it.
 
 [advisories]
 ignore = [

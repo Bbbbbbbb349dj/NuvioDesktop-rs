@@ -747,7 +747,7 @@ mod tests {
         assert_eq!(sent(&harness)[0].1, "/sync/watched/remove");
     }
 
-    /// GAW-01 (`docs/gpui/audits/2026-12-23-account-writes.md`). Taking one episode off a finished
+    /// GAW-01 (`docs/archive/audits/2026-12-23-account-writes.md`). Taking one episode off a finished
     /// series also takes the mark of the series off, and `watched.rs` sends both here.
     #[tokio::test]
     async fn one_unmarked_episode_leaves_the_rest_of_its_series_on_mdblist() {

@@ -1,6 +1,6 @@
 # Built-in Usenet port plan
 
-> Historical notes for the retired desktop client. See the [GPUI build guide](../apps/desktop-gpui/README.md) for the current app.
+> Historical notes for the retired desktop client. See the [GPUI build guide](../../apps/desktop-gpui/README.md) for the current app.
 
 Port of NuvioDesktop's built-in Usenet (`841a190fb`, PR #1440, merged in `f12021ddc`) to
 NuvioDesktop-rs, 1:1. Upstream reference for Usenet: `upstream/Dev` @ `5e5ed53cd`.
@@ -12,7 +12,7 @@ port already carries the stream, player and settings code of `9419c682c` with ev
 off (`AppFeaturePolicy.usenetEnabled = false`, `UsenetPlatform.isSupported = false`). This port
 turns those branches on and adds what they call.
 
-Hard rules (from the task and [archived plan](archive/PLAN.md) §1.2): no Usenet presets (no indexer or provider
+Hard rules (from the task and [archived plan](PLAN.md) §1.2): no Usenet presets (no indexer or provider
 lists, hosts, URLs, logos or per-service links, also not in tests or docs); never read or use real
 credentials; tests use local mocks only (fake Newznab HTTP server, fake NNTP server, stub engine);
 never name external addons; no real app data.

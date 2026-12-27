@@ -1,5 +1,7 @@
 # Original-file downloads from Media Servers
 
+> The original screenshots were omitted from the source import. Filenames below identify the frames used for measurement.
+
 The pinned 0.1.44-beta JVM archive (SHA-256
 `dea2e41324e5c7cbc625e49b229a0b9e64d1ff08458ee62c0358a1154fed2064`)
 contains `ServerStreams.prepareDownload` and the desktop
@@ -39,6 +41,6 @@ The coordinated M7 Linux executable passed the native pointer-click/Downloads
 fixture in 2.62 seconds and the original-byte/revocation/offline-decoder
 fixture in 0.49 seconds.
 
-**Frozen Linux native fixture:** [server-download-action.png](server-download-action.png), [server-download-completed.png](server-download-completed.png). The screenshots are from isolated providers, not a live account.
+**Frozen Linux native fixture:** `server-download-action.png`, `server-download-completed.png`. The screenshots are from isolated providers, not a live account.
 
 **M7 integrated check:** local Jellyfin authorization, Original File pointer action, exact durable managed bytes and subsequent libmpv decode after the provider was stopped all passed. Other server/runtime combinations remain subject to separate verification.

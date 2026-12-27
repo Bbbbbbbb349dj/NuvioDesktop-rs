@@ -1,8 +1,9 @@
 # M11 genuine release fixtures and reproducibility
 
-The Git checkout contains the released captures and [hash manifest](SHA256SUMS),
-matching final native frames in [native/](native/), and earlier, unmodified
-Search/Startup native frames and JSON in [pre-tune/](pre-tune/). Reference:
+> The original screenshots were omitted from the source import. Filenames below identify the frames used for measurement.
+
+This checkout includes the [hash manifest](SHA256SUMS), final JSON
+measurements and [pre-tuning measurements](pre-tune/). The reference was the
 official Nuvio Desktop Linux 0.1.44-beta package (SHA-256
 `f9ae4c005643722cb7a7e78a8bfcb00f1b30f46d0f74b8c6ac05df389d2e524c`), source
 commit `e0625970a7e5770780c90afb5daf435492607394`. The harness compiles driver
@@ -11,25 +12,30 @@ Provider data is synthetic and loopback-only; no production login or requests.
 
 ## Reproduce from the repository root
 
-Compare the existing captures without rebuilding or supply new, matching
-native files from a fresh isolated fixture run:
+Supply the released frames and matching native captures in separate local
+directories. Set `RELEASE_FRAMES` and `NATIVE_FRAMES` to their absolute paths.
+To regenerate the released frames first, use the capture command below.
 
 ```bash
 ref=apps/desktop-gpui/tools/reference-app
 evidence=docs/gpui/native-m11-reference
-(cd "$evidence" && sha256sum -c SHA256SUMS)
-python3 "$ref/compare-search-no-results.py" "$evidence/search-no-results.png" "$evidence/native/search-no-results-native.png"
-python3 "$ref/compare-startup.py" "$evidence" "$evidence/native"
-python3 "$ref/compare-settings-playback.py" "$evidence/settings-playback.png" "$evidence/native/settings-playback-root-native.png"
+manifest="$PWD/$evidence/SHA256SUMS"
+(cd "$RELEASE_FRAMES" && sha256sum -c "$manifest")
+python3 "$ref/compare-search-no-results.py" "$RELEASE_FRAMES/search-no-results.png" "$NATIVE_FRAMES/search-no-results-native.png"
+python3 "$ref/compare-startup.py" "$RELEASE_FRAMES" "$NATIVE_FRAMES"
+python3 "$ref/compare-settings-playback.py" "$RELEASE_FRAMES/settings-playback.png" "$NATIVE_FRAMES/settings-playback-root-native.png"
 ```
 
 With a verified local release package and the Kotlin dependency cache supplied
 as `RELEASE_DEB` and `KOTLIN_CACHE`, regenerate the originals separately:
 
 ```bash
+ref=apps/desktop-gpui/tools/reference-app
+evidence=docs/gpui/native-m11-reference
 NUVIO_REFERENCE_CASES=search-no-results,startup-wait,startup-wait-narrow,settings-playback \
   bash "$ref/capture-linux.sh" release-m11 "$RELEASE_DEB" "$KOTLIN_CACHE"
 python3 "$ref/verify-m11-release.py" release-m11 --expect-hashes "$evidence/SHA256SUMS"
+RELEASE_FRAMES="$PWD/release-m11"
 ```
 
 The six release images from a combined regeneration matched the independently

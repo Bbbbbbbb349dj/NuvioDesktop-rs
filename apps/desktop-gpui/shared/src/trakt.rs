@@ -1048,7 +1048,7 @@ mod tests {
     }
 }
 
-/// Regression tests of the 2026-12-18 tracking reads audit (`docs/audits/2026-12-18-tracking-reads.md`).
+/// Regression tests of the 2026-12-18 tracking reads audit.
 #[cfg(test)]
 mod tracking_reads_tests {
     use super::*;

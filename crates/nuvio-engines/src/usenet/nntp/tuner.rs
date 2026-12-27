@@ -254,7 +254,7 @@ pub mod plan {
 
 /// `NntpProviderTuner.TEST_NZB_URL`: upstream's public test NZB, kept current by its publisher:
 /// about 1 GB in 1561 articles posted for speed tests. The one real service URL in the Usenet
-/// port, by the user's decision of 2026-12-19 to port the tuner 1:1; see `PARITY_LEDGER.md`.
+/// port, by the user's decision of 2026-12-19 to port the tuner 1:1; see `docs/archive/PARITY_LEDGER.md`.
 pub const TEST_NZB_URL: &str = "https://sabnzbd.org/tests/test_download_1GB.nzb";
 pub const STEP: Duration = Duration::from_millis(8_000);
 pub const SETTLE: Duration = Duration::from_millis(2_500);

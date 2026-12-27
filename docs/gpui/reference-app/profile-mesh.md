@@ -1,5 +1,7 @@
 # Profile picker mesh and hover
 
+> The original screenshots were omitted from the source import. Filenames below identify the frames used for measurement.
+
 These are raw 1024×576 frames from the shipped Nuvio Desktop Linux
 0.1.44-beta [LaunchScreen](https://github.com/NuvioMedia/NuvioDesktop/blob/0.1.44-beta/composeApp/src/commonMain/kotlin/com/nuvio/app/LaunchScreen.kt),
 [ProfileSelectionScreen](https://github.com/NuvioMedia/NuvioDesktop/blob/0.1.44-beta/composeApp/src/commonMain/kotlin/com/nuvio/app/features/profiles/ProfileSelectionScreen.kt)
@@ -8,10 +10,10 @@ The harness runs the pinned package, supplies the real picker two disposable
 initial avatars, and moves a real Compose pointer to the second avatar and
 then away. No accounts, remote backgrounds, or production avatar assets are used.
 
-- [Idle first active profile](release-profiles-hover-idle.png): violet `#A459D1`.
-- [256 ms after hover](release-profiles-hover-256ms.png): in-transition tint.
-- [Settled hovered profile](release-profiles-hover-end.png): sea green `#41C79F`.
-- [Settled return](release-profiles-hover-return.png): SHA-identical to idle.
+- Idle first active profile (`release-profiles-hover-idle.png`): violet `#A459D1`.
+- 256 ms after hover (`release-profiles-hover-256ms.png`): in-transition tint.
+- Settled hovered profile (`release-profiles-hover-end.png`): sea green `#41C79F`.
+- Settled return (`release-profiles-hover-return.png`): SHA-identical to idle.
 
 The release does not move the radial gradient centers at rest. Its four layers
 use fixed viewport-relative positions and radii, interpolate the profile tint
@@ -51,10 +53,10 @@ The reduced-motion test reaches the hovered color without advancing that clock.
 
 | Phase at pixel (140,96) | Release RGB | Native RGB | Mesh RGB mean absolute error |
 | --- | --- | --- | --- |
-| [Idle](native-profiles-hover-idle.png) | (53,29,67) | (52,28,67) | (0.44,0.40,0.49) |
-| [256 ms](native-profiles-hover-256ms.png) | (42,52,58) | (38,54,57) | (1.07,0.40,0.79) |
-| [Settled](native-profiles-hover-end.png) | (23,64,51) | (21,63,51) | (0.43,0.48,0.45) |
-| [Returned](native-profiles-hover-return.png) | (53,29,67) | (52,28,67) | (0.44,0.40,0.49) |
+| Idle (`native-profiles-hover-idle.png`) | (53,29,67) | (52,28,67) | (0.44,0.40,0.49) |
+| 256 ms (`native-profiles-hover-256ms.png`) | (42,52,58) | (38,54,57) | (1.07,0.40,0.79) |
+| Settled (`native-profiles-hover-end.png`) | (23,64,51) | (21,63,51) | (0.43,0.48,0.45) |
+| Returned (`native-profiles-hover-return.png`) | (53,29,67) | (52,28,67) | (0.44,0.40,0.49) |
 
 The [hash-bound comparison](compare-profile-mesh.json) examines 383,044
 pixels per phase outside picker content. Zero pixels in those regions differ
@@ -63,7 +65,7 @@ than 4 is 0.113%, 0.199%, 0.105%, and 0.112%, respectively. The intermediate
 frame has the largest measured error, consistent with the stepped worker
 cadence and render timing rather than a gross endpoint tint mismatch.
 The native idle/return frames are RGB-identical except within the rightmost
-two viewport columns. The captured [reduced-motion frame](native-profiles-hover-reduced.png)
+two viewport columns. The captured reduced-motion frame (`native-profiles-hover-reduced.png`)
 is byte-identical to the settled native hover frame.
 
 This proves the named mesh states and behavior, not pixel-identical rendering

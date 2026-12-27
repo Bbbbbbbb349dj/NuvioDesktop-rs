@@ -1,4 +1,4 @@
-//! PiP visual audit (2026-12-17, docs/audits/2026-12-17-pip-visual.md). Opens the port's real
+//! PiP visual audit (2026-12-17). Opens the port's real
 //! Win32 PiP window (`nuvio_platform::pip::PipWindow`) in a per-monitor-v2 DPI-aware process, as
 //! tao makes the app (`tao-0.38.0/src/platform_impl/windows/dpi.rs:26`), and measures it. A second
 //! window rebuilds the upstream native frame (`player_bridge.cpp:2931-2969` @ 9419c682c:

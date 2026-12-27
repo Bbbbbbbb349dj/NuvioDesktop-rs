@@ -1,5 +1,5 @@
 //! Security guards for media URLs. These are deliberate deviations from upstream, which has no
-//! equivalent checks (see `PARITY_LEDGER.md`, "Security audit fixes").
+//! equivalent checks (see `docs/archive/PARITY_LEDGER.md`, "Security audit fixes").
 //!
 //! - [`url_carries_credential`] (SEC-02): query parameters that sign a request to a media
 //!   server or an OAuth API.

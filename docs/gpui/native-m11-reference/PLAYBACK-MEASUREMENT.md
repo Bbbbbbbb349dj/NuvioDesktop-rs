@@ -1,6 +1,6 @@
 # Settings → Playback, M11
 
-Compared untouched 1100×860 installed 0.1.44-beta and native captures using `compare-settings-playback.py`. The current native frame is `native/settings-playback-root-native.png`; The first native measurements are retained in the table for provenance; the final frame is the bundled Playback native image. The candidate fixture passed and preserves all nine real routes; this is Linux offscreen, not physical Windows/macOS playback testing.
+The original comparison used `compare-settings-playback.py` on 1100×860 captures from the installed 0.1.44-beta release and Linux GPUI offscreen fixtures. The table retains both sets of measurements. The final fixture used all nine routes. The [harness notes](HARNESS-NOTES.md) describe how to supply the omitted images.
 
 | Item | First native vs release | Final native vs release |
 |---|---:|---:|

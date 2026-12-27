@@ -1,5 +1,7 @@
 # Native localization and accessibility
 
+> The original screenshots were omitted from the source import. Filenames below identify the frames used for measurement.
+
 The GPUI build bundles selected string resources from the same
 `assets/i18n` dictionaries used by the desktop release. It does
 not add speculative translations. The ordinary locale loader reads the app
@@ -42,8 +44,8 @@ type `geavanceerd` and open canonical `Advanced`, then type `gamepad` and
 select the actual English `Controller Input` fallback without enabling
 hardware polling. This passed on the Linux Vulkan renderer (1/1 in 3.04s);
 the canonical Settings search unit test also passed (1/1).
-Raw captures: [Dutch Services](settings-dutch-services.png) and
-[English fallback in the Dutch UI](settings-dutch-english-fallback.png).
+Raw captures: Dutch Services (`settings-dutch-services.png`) and
+English fallback in the Dutch UI (`settings-dutch-english-fallback.png`).
 Run under `apps/desktop-gpui/tools/verify-desktop.sh`.
 
 Detailed settings not listed above, many error/status strings, additional

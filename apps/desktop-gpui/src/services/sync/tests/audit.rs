@@ -1,5 +1,5 @@
 //! What the app may never do to an account, whatever the account or the network answers
-//! (`docs/gpui/audits/2026-12-23-account-writes.md`). The ignored test fails until the finding that
+//! (`docs/archive/audits/2026-12-23-account-writes.md`). The ignored test fails until the finding that
 //! it names is fixed.
 use super::*;
 use crate::services::catalog_settings::Edit;

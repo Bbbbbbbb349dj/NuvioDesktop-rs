@@ -44,8 +44,8 @@ used. The comparisons explicitly report remaining text/color differences.
 The two Watch Party captures are native functional evidence, not paired
 original-versus-native images.
 
-- [Four pinned Collection originals and reproduction](../native-collections/README.md)
-- [Seven pinned Episode/Season originals, exact state and reproduction](../native-episode-watched-reference/README.md)
+- [Four pinned Collection originals and reproduction](../../gpui/native-collections/README.md)
+- [Seven pinned Episode/Season originals, exact state and reproduction](../../gpui/native-episode-watched-reference/README.md)
 - [Collection geometry and RGB diagnostics](release-screen-collection-editor.json)
 - Episode geometry and RGB diagnostics: [default](release-episode-watched-default.json), [previous marked](release-episode-watched-previous-marked.json), [all marked](release-episode-watched-all-marked.json), [first](release-episode-watched-first.json).
 - Also retained: the four cumulative regression reports from that run, and the SHA-256 digest of every raw native image/report in [SHA256SUMS](SHA256SUMS).

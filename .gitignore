@@ -8,11 +8,43 @@ node_modules/
 # Local agent instructions
 AGENTS.md
 
-# Local configuration and secrets (never commit)
+# Local settings and credentials
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 *.local.json
+.secrets/
+credentials.json
+secrets.json
+.netrc
+
+# Signing identities and provisioning profiles
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.crt
+*.cer
+*.der
+*.jks
+*.keystore
+*.mobileprovision
+*.provisionprofile
+*.keychain-db
+
+# Local application and diagnostic data
+*.sqlite
+*.sqlite3
+*.db
+*.sqlite-*
+*.sqlite3-*
+*.db-wal
+*.db-shm
+*.db-journal
+*.log
+*.dmp
+*.har
 
 # Editors / OS
 .idea/
@@ -26,5 +58,6 @@ Thumbs.db
 __pycache__/
 *.pyc
 
-# Local review screenshots
+# Local review screenshots and regenerated comparison fixtures
 /review-shots/
+/docs/gpui/**/*.png

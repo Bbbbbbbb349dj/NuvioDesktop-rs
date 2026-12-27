@@ -1,5 +1,7 @@
 # Native metadata navigation
 
+> The original screenshots were omitted from the source import. Filenames below identify the frames used for measurement.
+
 The Details cast section opens a person with a positive TMDB identifier. The
 person shows provider biography and movie/series credits. Credits use the ordinary
 Details route, resolving a typed TMDB ID through the shared ID service when
@@ -43,8 +45,8 @@ isolated environment, use:
 cargo test --locked --features offscreen-fixtures real_desktop_metadata_credits -- --ignored --test-threads=1
 ```
 
-Raw native renders: [Person](person-credits.png), [Company](company-page-one.png),
-[Network](network-page-one.png), [Collection](collection-shelf.png).
+Raw native renders: Person (`person-credits.png`), Company (`company-page-one.png`),
+Network (`network-page-one.png`), Collection (`collection-shelf.png`).
 
 Entry points were exercised via the same route commands as the Details buttons;
 credit, paging and result controls used physical simulated pointer events. This

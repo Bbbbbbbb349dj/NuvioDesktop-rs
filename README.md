@@ -1,55 +1,57 @@
+<p align="center">
+  <img src="apps/desktop-gpui/assets/app-icon.png" width="86" alt="">
+</p>
+
 # Nuvio GPUI
 
-Nuvio uses Rust and GPUI for its only desktop application. Launch it without arguments for the normal startup flow. The root Cargo workspace contains the shared Rust services.
+A native desktop client for [Nuvio](https://github.com/NuvioMedia/NuvioDesktop), built with Rust, [GPUI](https://www.gpui.rs/) and libmpv. Play a local file, browse catalogs from your add-ons or media server, and resume watching from your profile.
 
-## Build and run
+**In development.** You can build and try the app today. This repository has no published beta or automatic updates yet. See the [current test results and known gaps](docs/gpui/CURRENT.md) before relying on a build.
 
-The native workspace is `apps/desktop-gpui`, with its own pinned Rust toolchain and lockfile. See the [native prerequisites and player notes](apps/desktop-gpui/README.md).
+| [Player](docs/screenshots/player.png) | [Appearance settings](docs/screenshots/appearance.png) |
+| --- | --- |
+| ![A local video paused with the seek bar, volume and playback controls visible](docs/screenshots/player.png) | ![Settings showing theme colors, AMOLED black and app language](docs/screenshots/appearance.png) |
+
+*Captured on Linux with a local profile and a generated test video.*
+
+## What you can do
+
+- Open a file directly or search the catalogs you connect. A new local profile starts with no content sources.
+- Keep a library, recent searches and watch progress for each profile.
+- Switch audio tracks and subtitles, change playback speed or move the player into picture-in-picture.
+- Choose a theme, language and layout. Navigate with a keyboard or mouse.
+
+## Install from source
+
+Install [Rust through rustup](https://rustup.rs/) and follow the [platform setup instructions](apps/desktop-gpui/README.md#run). The desktop workspace selects its own Rust version when you enter its directory.
+
+| Platform | Build and playback requirements |
+| --- | --- |
+| [Linux](docs/linux.md) | X11 or Wayland, a working graphics driver, development libraries and system libmpv |
+| Windows x64 | MSVC build tools, Windows SDK with `fxc.exe` and a trusted `libmpv-2.dll` with its dependencies beside the executable |
+| macOS | Xcode command line tools and mpv from Homebrew or a compatible libmpv runtime |
+
+From the repository root, start the app with a local profile. No account keys are required.
 
 ```sh
 cd apps/desktop-gpui
-cargo build --locked
 cargo run --locked
 ```
 
-Local playback requires the supported libmpv runtime for your platform.
+To try the player directly, run this from the same directory with a video you own.
 
-## Testing and distribution
+```sh
+cargo run --locked -- "/path/to/video.mkv"
+```
 
-- [Linux setup and local tests](docs/linux.md)
-- [Native desktop test checklist](docs/testing.md)
-- [Installer builds and verification](docs/installer-review.md)
-- [Release discovery](docs/updater.md)
+Press **Space** to pause, **S** to choose subtitles and **P** for picture-in-picture. See [all player controls](apps/desktop-gpui/README.md#controls). Settings and library changes persist, so use a disposable profile for testing.
 
-### Manual GitHub Actions
+## Development
 
-Open **Actions**, choose a workflow and select **Run workflow**. Pushes and pull
-requests run nothing automatically. Downloads stay on the run for seven days.
-These workflows do not publish releases.
+- [Contribute or report a bug](CONTRIBUTING.md) · [Report a security issue privately](SECURITY.md)
+- [Test the desktop app](docs/testing.md) · [Build and verify installers](docs/installer-review.md) · [How release checks work](docs/updater.md)
+- [Migration history and archived comparisons](docs/archive/README.md)
 
-| Workflow | Choices | Default |
-| --- | --- | --- |
-| [Build Windows](.github/workflows/windows-installer.yml) | x64 installer, standalone EXE or both | Installer on `main` |
-| [Build Linux](.github/workflows/linux-native.yml) | amd64 Debian package, executable archive or both | Debian package on `main` |
-| [Build macOS](.github/workflows/build-macos.yml) | Apple Silicon app ZIP, DMG or both | App ZIP on `main` |
-| [Run Tests](.github/workflows/run-tests.yml) | [Select a Linux test suite](docs/testing.md#manual-test-suites) or run all five | Unit tests |
+## License and credits
 
-All three builds default to `profile=dist` with sign-in enabled on `main`.
-Choose `release` for a faster optimized build. Turn off `account` to use only
-a local profile. Linux also supports local builds on other branches.
-
-The build workflows check the selected files. The extra `verify` option runs
-window and playback checks on the fresh build. It defaults on for Linux and
-macOS and off for Windows. Check the run result even if a download is available.
-
-## Migration status
-
-The import starts from verified upstream milestone M17, commit `ce51e1eda94bf6b13a13f87cba831d9e9dbceb82`. It is a working native application, **not a completed or independently accepted release**. Linux fixture results do not prove a Windows or macOS app launches, decodes video, or integrates correctly with a physical display. New host results must identify exactly what ran.
-
-- [Current native status, last runnable artifacts and remaining release gates](docs/gpui/CURRENT.md)
-- [GPUI migration checklist, milestone evidence and outstanding acceptance gates](GPUI_PLAN.md)
-- [Feature-by-feature parity ledger](PARITY_LEDGER.md)
-- [Original 0.1.44-beta visual reference](https://github.com/NuvioMedia/NuvioDesktop/releases/tag/0.1.44-beta)
-- [Import scope and repository boundaries](docs/archive/MIGRATION_BASELINE.md)
-
-See the [GPL-3.0-only license](LICENSE) and [component notices](licenses/).
+This project builds on [Nuvio Desktop](https://github.com/NuvioMedia/NuvioDesktop). The project code is licensed under [GPL-3.0-only](LICENSE). See [third-party credits and notices](docs/third-party.md) for artwork, translations, runtime components and other dependencies.

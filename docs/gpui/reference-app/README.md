@@ -1,6 +1,8 @@
 # Actual 0.1.44-beta Compose reference: native application fixtures
 
-These are **unmodified 1× content-area captures** from the packaged
+> The original screenshots were omitted from the source import. Filenames below identify the frames used for measurement.
+
+These measurements used **unmodified 1× content-area captures** from the packaged
 [0.1.44-beta Linux release](https://github.com/NuvioMedia/NuvioDesktop/releases/tag/0.1.44-beta)
 (source commit `e0625970a7e5770780c90afb5daf435492607394`). They were rendered by
 the release's JDK 25.0.5.1, Compose 1.13.0 and Skiko 0.156.1, not a reconstruction in
@@ -13,18 +15,18 @@ identical fixture runs on this Linux host.
 
 | Scope | Release | GPUI smoke | Measured result |
 | --- | --- | --- | --- |
-| Collapsed Home-selected four-tab rail | [raw](release-shell.png) | [raw Home](gpui-home.png) | [Bounds](shell.json): pill, Library and Settings exact, Search off by 1 px; 5.18% of scoped pixels differ by >16 in a channel. |
-| Settled two-profile picker | [raw](release-profiles.png) | [raw](gpui-profiles-two.png) | [Bounds](profiles.json): seven anchors pass 2 px, including avatar initials; 1.14% differ by >16. |
-| Settled Home, single movie | [raw](release-home.png) | [raw](gpui-home.png) | [Bounds](home.json): 1.40% exceed channel delta 16. Hero title, type, CTA and immersive icon pass 2 px; Featured heading is still 5 px high. |
-| Narrow Settings root | [1024×576](release-settings-576.png) / [1024×860](release-settings-860.png) | [1024×576](gpui-settings-576.png) | Single column in both. The collapsed rail leaves 956 px, under the 960 dp split threshold. Account rows differ with local vs registered-capability state; not scored. |
-| Split Settings root, default Look | [1100×860](release-settings-split.png) | [1100×860](gpui-settings-split.png) | [Four measured anchors](settings-split.json) within 1 px: category pane, Look heading, search field and appearance/layout card. Remaining text and session-state differences prevent a whole-screen parity claim. |
-| Settings category navigation | [1100×860 Watch](release-settings-watch.png), [1024×576 root](release-settings-narrow-no-switch.png) | [Watch](native-settings-watch.png), [root](native-settings-narrow-collapsed.png) | [Evidence](settings-navigation.md): exact active row, icon backplate and divider; some heading ink differs by up to 5 px. |
-| Details, playable fixture movie | [1024×576](release-details.png) / [1024×860](release-details-tall.png) | [1024×576](gpui-details.png) / [1024×860](gpui-details-tall.png) | All measured closed-state anchors pass the 2 px gate ([short](details.json), [tall](details-tall.json)). The complete 452×56 tall Play pill and overflow ink are exact. 1.32% and 0.74% exceed channel delta 16. |
-| Details expanded actions | [1024×860](release-details-menu.png) | Native activation tested, not screenshot-paired | An actual pointer event expanded the packaged release row. GPUI test exercised the real More button, Escape dismissal and Add to library with isolated SQLite persistence. |
-| Streams, manual selection | [1024×576](release-streams.png) | Not paired in this report | One section and selectable fixture stream, default All filter, before playback or progress. |
-| Addons with one enabled provider | [1024×576](release-addons.png) | [raw](gpui-addons.png) | [Evidence](addons.json): overview, add and installed panel fill bounds are exact. Labels/actions differ; the full tested anchor set does not pass. |
-| Search + Discover | [1024×576](release-search.png) | [raw](gpui-search.png) | [Evidence](search.json): search field and visible poster fill bounds are exact. Filter/title details still differ. The full tested anchor set does not pass. |
-| Library | [1024×576](release-library.png) | Not paired in this report | Local Saved view, Recently Added, one saved film, no cloud metadata. |
+| Collapsed Home-selected four-tab rail | `release-shell.png` | `gpui-home.png` | [Bounds](shell.json): pill, Library and Settings exact, Search off by 1 px; 5.18% of scoped pixels differ by >16 in a channel. |
+| Settled two-profile picker | `release-profiles.png` | `gpui-profiles-two.png` | [Bounds](profiles.json): seven anchors pass 2 px, including avatar initials; 1.14% differ by >16. |
+| Settled Home, single movie | `release-home.png` | `gpui-home.png` | [Bounds](home.json): 1.40% exceed channel delta 16. Hero title, type, CTA and immersive icon pass 2 px; Featured heading is still 5 px high. |
+| Narrow Settings root | 1024×576 (`release-settings-576.png`) / 1024×860 (`release-settings-860.png`) | 1024×576 (`gpui-settings-576.png`) | Single column in both. The collapsed rail leaves 956 px, under the 960 dp split threshold. Account rows differ with local vs registered-capability state; not scored. |
+| Split Settings root, default Look | 1100×860 (`release-settings-split.png`) | 1100×860 (`gpui-settings-split.png`) | [Four measured anchors](settings-split.json) within 1 px: category pane, Look heading, search field and appearance/layout card. Remaining text and session-state differences prevent a whole-screen parity claim. |
+| Settings category navigation | 1100×860 Watch (`release-settings-watch.png`), 1024×576 root (`release-settings-narrow-no-switch.png`) | Watch (`native-settings-watch.png`), root (`native-settings-narrow-collapsed.png`) | [Evidence](settings-navigation.md): exact active row, icon backplate and divider; some heading ink differs by up to 5 px. |
+| Details, playable fixture movie | 1024×576 (`release-details.png`) / 1024×860 (`release-details-tall.png`) | 1024×576 (`gpui-details.png`) / 1024×860 (`gpui-details-tall.png`) | All measured closed-state anchors pass the 2 px gate ([short](details.json), [tall](details-tall.json)). The complete 452×56 tall Play pill and overflow ink are exact. 1.32% and 0.74% exceed channel delta 16. |
+| Details expanded actions | 1024×860 (`release-details-menu.png`) | Native activation tested, not screenshot-paired | An actual pointer event expanded the packaged release row. GPUI test exercised the real More button, Escape dismissal and Add to library with isolated SQLite persistence. |
+| Streams, manual selection | 1024×576 (`release-streams.png`) | Not paired in this report | One section and selectable fixture stream, default All filter, before playback or progress. |
+| Addons with one enabled provider | 1024×576 (`release-addons.png`) | `gpui-addons.png` | [Evidence](addons.json): overview, add and installed panel fill bounds are exact. Labels/actions differ; the full tested anchor set does not pass. |
+| Search + Discover | 1024×576 (`release-search.png`) | `gpui-search.png` | [Evidence](search.json): search field and visible poster fill bounds are exact. Filter/title details still differ. The full tested anchor set does not pass. |
+| Library | 1024×576 (`release-library.png`) | Not paired in this report | Local Saved view, Recently Added, one saved film, no cloud metadata. |
 
 The rail comparison excludes the profile trigger and Home content, which are not
 equivalent between these fixtures; the rail fixture does **not** capture Home.
@@ -39,8 +41,8 @@ Home uses `tt0000001` “Fixture movie” in the “Featured” catalog, a solid
 RGB (82,151,196) fixture poster, and no banner, logo, synopsis or extra metadata.
 A present navigation callback (as in the real app) allows Compose to draw the
 authentic “View Details” control. It does not navigate in this capture harness. The Home, profile and rail comparisons use 1024×576. The
-[rail](shell-difference-4x.png), [profile](profiles-difference-4x.png) and
-[Home](home-difference-4x.png) diff images amplify the per-channel difference for
+rail (`shell-difference-4x.png`), profile (`profiles-difference-4x.png`) and
+Home (`home-difference-4x.png`) diff images amplify the per-channel difference for
 inspection only; all results use the originals. Streams and Library still have
 reference PNGs only in this report. Details fixture matched an unsaved,
 unwatched movie and tested these visual states before changing the isolated library.
@@ -86,7 +88,7 @@ paired fixtures for those states rather than inferring them from these still ima
 
 ### Frozen native Streams and localization (2026-12-20)
 
-The 1024×576, 1× [genuine release Streams](release-streams.png) and [native Streams](gpui-streams.png) both use one provider and one identically named movie source on the same artwork. The source change is published **after** the capture; the native test clicks Refresh and selects the newly offered alternative. All six measured bounds (back, title, selected All chip, provider chip, source heading, stream title) differ by at most **2 px**. Full-window fraction differing by >16 in any channel: **2.49%**, not zero. [Exact coordinates and image hashes](streams.json) · [4× difference](streams-difference-4x.png). The Home hero/CTA/glyph still fit the 2px target; the Home shelf heading right edge differs by 12 px and is **not** accepted. The preserved real Dutch [Search screen](gpui-search-dutch.png) was captured after selecting the language through native Appearance settings and checking the persisted shared property. It is not proof every string/layout has been localized.
+The 1024×576, 1× genuine release Streams (`release-streams.png`) and native Streams (`gpui-streams.png`) both use one provider and one identically named movie source on the same artwork. The source change is published **after** the capture; the native test clicks Refresh and selects the newly offered alternative. All six measured bounds (back, title, selected All chip, provider chip, source heading, stream title) differ by at most **2 px**. Full-window fraction differing by >16 in any channel: **2.49%**, not zero. [Exact coordinates and image hashes](streams.json) · 4× difference (`streams-difference-4x.png`). The Home hero/CTA/glyph still fit the 2px target; the Home shelf heading right edge differs by 12 px and is **not** accepted. The preserved real Dutch Search screen (`gpui-search-dutch.png`) was captured after selecting the language through native Appearance settings and checking the persisted shared property. It is not proof every string/layout has been localized.
 
 See [Trakt comments](trakt-comments.md) for the source-derived native Details rail
 and spoiler-safe sheet. This does not claim paired visual or live-provider parity.

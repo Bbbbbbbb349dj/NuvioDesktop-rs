@@ -71,4 +71,4 @@ python3 -B tools/reference-app/check-hero-source-matrix.py \
 
 All ten original raw PNGs and both generated repository readback logs reproduced their committed digests when the combined harness ran again offline. For native captures, the two viewports are genuine independent GPUI windows with matched synthetic catalog keys, per-viewport databases, pointer clicks and wheel scrolling. No native capture is a resized version of another viewport. The strict target remains a maximum 2 px per edge. The full regression runner now requires every one of the 94 declared anchors to remain inside this budget. The report lists any individual miss and preserves the actual scoped RGB differences; passing does not imply pixel identity or complete application parity. The independent selected-Home images and implementation-side feed assertions establish real selected source behavior, not identical hero shuffle order or whole-Home visual parity.
 
-See [M15 integration evidence](../native-m15-integration/README.md).
+See [M15 integration evidence](../../archive/native-m15-integration/README.md).
