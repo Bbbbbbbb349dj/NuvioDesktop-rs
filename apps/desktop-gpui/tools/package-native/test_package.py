@@ -3,6 +3,7 @@ import argparse
 import importlib.util
 from pathlib import Path
 import os
+import plistlib
 import struct
 import tempfile
 import unittest
@@ -67,9 +68,9 @@ class PackagingMetadata(unittest.TestCase):
         self.script = (cwd / "installer.nsi").read_text()
         staged = {p.relative_to(cwd).as_posix() for p in cwd.rglob("*") if p.is_file()}
         self.assertEqual(staged, {
-            "installer.nsi", "side.bmp", "nuvio-gpui.exe", "icon.ico", "LICENSE.txt", "RuntimeNotices.txt",
+            "installer.nsi", "side.bmp", "Nuvio-rs.exe", "icon.ico", "LICENSE.txt", "RuntimeNotices.txt",
         } | {dll.name.lower() for dll in self.args.runtime} | self.more)
-        (cwd / "NuvioGPUI-Setup.exe").write_bytes(b"synthetic test stand-in")
+        (cwd / "Nuvio-rs-Setup.exe").write_bytes(b"synthetic test stand-in")
 
     def test_debian_glib_dependencies_and_directory_modes(self):
         self.args.maintainer = "Test <test@example.org>"
@@ -82,6 +83,11 @@ class PackagingMetadata(unittest.TestCase):
         ), patch.object(pkg, "run"):
             pkg.linux(self.args, self.stage, self.target)
         control = (self.stage / "DEBIAN/control").read_text()
+        self.assertIn("Package: nuvio-rs\n", control)
+        entry = (self.stage / "usr/share/applications/io.github.haaihond.NuvioRs.desktop").read_text()
+        self.assertIn("Name=Nuvio-rs\n", entry)
+        self.assertIn("Exec=nuvio-rs %f\n", entry)
+        self.assertTrue((self.stage / "usr/bin/nuvio-rs").is_file())
         self.assertEqual(control.count("libglib2.0-0t64 | libglib2.0-0"), 1)
         if os.name == "posix":
             for folder in (self.stage, self.stage / "DEBIAN", self.stage / "usr/bin"):
@@ -96,12 +102,15 @@ class PackagingMetadata(unittest.TestCase):
         self.assertNotIn("MUI_PAGE_COMPONENTS", self.script)
         self.assertNotIn("RMDir /r", self.script)
         self.assertIn("UninstallString", self.script)
+        self.assertIn('"DisplayName" "Nuvio-rs"', self.script)
+        self.assertIn(r'CreateShortcut "$SMPROGRAMS\Nuvio-rs.lnk"', self.script)
+        self.assertEqual(out.name, f"Nuvio-rs-{pkg.VERSION}-x64-Setup.exe")
         self.assertEqual((self.stage / "icon.ico").read_bytes(), (pkg.ICONS / "icon.ico").read_bytes())
         self.assertIn('!define MUI_ICON "icon.ico"', self.script)
         self.assertIn('!define MUI_UNICON "icon.ico"', self.script)
         self.assertIn(r'"DisplayIcon" "$INSTDIR\icon.ico"', self.script)
-        self.assertIn(r'"$INSTDIR\nuvio-gpui.exe" "" "$INSTDIR\icon.ico"', self.script)
-        self.assertIn("io.github.kernexshadow.NuvioGPUI", self.script)
+        self.assertIn(r'"$INSTDIR\Nuvio-rs.exe" "" "$INSTDIR\icon.ico"', self.script)
+        self.assertIn("io.github.haaihond.NuvioRs", self.script)
 
     def test_windows_opt_in_scheme_and_quoted_executable(self):
         self.args.enable_protocol = True
@@ -253,6 +262,24 @@ class PackagingMetadata(unittest.TestCase):
         bad = pe(self.base / "unsafe-basename.exe", normal=("child/library.dll",))
         with self.assertRaisesRegex(ValueError, "plain DLL basename"):
             pkg.pe_imports(bad)
+
+    def test_macos_bundle_identifies_the_installed_app_and_executable(self):
+        self.args.bundle_only = True
+        self.args.runtime = []
+        self.args.runtime_license = None
+        with patch.object(pkg.sys, "platform", "darwin"), patch.object(
+            pkg, "output", side_effect=lambda tool, *args: "arm64" if tool == "lipo" else ""
+        ):
+            bundle = pkg.mac(self.args, self.stage, self.target)
+        self.assertEqual(bundle.name, "Nuvio-rs.app")
+        contents = bundle / "Contents"
+        info = plistlib.loads((contents / "Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleIdentifier"], "io.github.haaihond.NuvioRs")
+        for key in ("CFBundleName", "CFBundleDisplayName", "CFBundleExecutable"):
+            self.assertEqual(info[key], "Nuvio-rs")
+        self.assertEqual((contents / "MacOS" / info["CFBundleExecutable"]).read_bytes(),
+                         self.args.binary.read_bytes())
+        self.assertTrue((contents / "Resources" / (info["CFBundleIconFile"] + ".icns")).is_file())
 
     def test_macho_linkage_rejects_an_unresolved_bundle_dependency(self):
         def otool(_, flag, path):

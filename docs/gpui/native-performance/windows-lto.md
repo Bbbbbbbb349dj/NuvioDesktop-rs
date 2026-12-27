@@ -1,6 +1,6 @@
 # Windows dist build comparison
 
-**Keep Thin LTO.** In this [Windows run](https://github.com/haaihond/nuvio-gpui/actions/runs/51964459874),
+**Keep Thin LTO.** In this Windows run (private run 51964459874),
 Fat LTO made the executable 1.65 MiB smaller but took four extra minutes to build.
 The app used more CPU during window resizing in six of eight paired trials.
 The small difference in app memory and inconsistent startup times give little

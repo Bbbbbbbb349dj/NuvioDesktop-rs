@@ -16,8 +16,8 @@ fn windows_resources() {
     // GPUI looks for number 1.
     resources
         .set_icon_with_id(icon, "1")
-        .set("ProductName", "Nuvio GPUI")
-        .set("FileDescription", "Nuvio GPUI");
+        .set("ProductName", "Nuvio-rs")
+        .set("FileDescription", "Nuvio-rs");
     resources.compile().expect("embed the Nuvio application icon");
 }
 

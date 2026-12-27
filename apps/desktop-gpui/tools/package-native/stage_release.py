@@ -20,9 +20,9 @@ def stage(sources, output, version=VERSION):
         raise ValueError("Unsupported GPUI package version.")
     v = re.escape(version)
     identities = {
-        "linux": rf"nuvio-gpui_{v}_(amd64|arm64)\.deb",
-        "windows": rf"NuvioGPUI-{v}-(x64|arm64)-Setup\.exe",
-        "macos": rf"NuvioGPUI-{v}-(x86_64|arm64|universal)\.dmg",
+        "linux": rf"nuvio-rs_{v}_(amd64|arm64)\.deb",
+        "windows": rf"Nuvio-rs-{v}-(x64|arm64)-Setup\.exe",
+        "macos": rf"Nuvio-rs-{v}-(x86_64|arm64|universal)\.dmg",
     }
     selected = {}
     for source in sources:
@@ -42,7 +42,7 @@ def stage(sources, output, version=VERSION):
 
     metadata = {
         "schema": 1,
-        "product": "nuvio-gpui",
+        "product": "nuvio-rs",
         "version": version,
         "authorization": "local-staging-only",
         "artifacts": [],

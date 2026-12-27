@@ -47,12 +47,19 @@ PY
 }
 
 await_state 'First software frame'
-main=$(xdotool search --sync --onlyvisible --name 'Nuvio.*GPUI' | head -1)
+main=$(xdotool search --sync --onlyvisible --name '^Nuvio-rs$' | head -1)
 xdotool windowactivate --sync "$main" key space
 await_state 'paused=true'
 # Release seek bar at 1024 x 576 starts at (24,478) and is 976 pixels wide.
-xdotool mousemove --window "$main" 268 483 click 1
-await_state '^position=50[0-9]{2} paused=true'
+# The decoder can report a paused frame before GPUI paints the controls.
+# Retry the same absolute seek until the player acknowledges it.
+until grep -Eq '^position=50[0-9]{2} paused=true' "$log"; do
+    kill -0 "$player"
+    xdotool mousemove --window "$main" 268 483
+    sleep .2
+    xdotool click 1
+    sleep .4
+done
 xdotool mousemove 3 3
 capture "$main" 1024
 xdotool key p

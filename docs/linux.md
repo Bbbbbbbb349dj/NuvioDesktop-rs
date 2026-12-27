@@ -3,7 +3,9 @@
 The native GPUI app supports X11 and Wayland. Install Rust through rustup and
 the system packages in the [desktop prerequisites](../apps/desktop-gpui/README.md#run).
 Check that your display session has a working graphics driver and desktop portal.
-Playback uses the system libmpv runtime.
+Playback uses the system libmpv runtime. Testing the root workspace also
+requires GTK 3 development files for `nuvio-platform`. On Debian or Ubuntu,
+install `libgtk-3-dev` before running `cargo test --workspace --locked` from the root.
 
 ## Build and run
 

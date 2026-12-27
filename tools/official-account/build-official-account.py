@@ -76,7 +76,7 @@ def main(profile="release"):
         raise Refused("unknown build profile")
     runner = (sys.platform, os.environ.get("RUNNER_OS"), os.environ.get("RUNNER_ARCH"))
     triple = TARGETS.get(runner)
-    if (os.environ.get("GITHUB_REPOSITORY") != "haaihond/nuvio-gpui"
+    if (os.environ.get("GITHUB_REPOSITORY") != "haaihond/NuvioDesktop-rs"
             or os.environ.get("GITHUB_REF") != "refs/heads/main"
             or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
             or not triple or os.environ.get("TARGET") != triple):

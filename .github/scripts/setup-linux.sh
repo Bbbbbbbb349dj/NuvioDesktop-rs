@@ -15,6 +15,8 @@ case "$1" in
       packages+=(desktop-file-utils sway swaybg grim)
     fi ;;
   visual) packages+=(tesseract-ocr tesseract-ocr-eng) ;;
+  services) packages+=(libgtk-3-dev) ;;
+  package) packages+=(desktop-file-utils dbus-x11 xvfb xauth openbox x11-utils xdotool) ;;
   unit|quality|journeys) ;;
   *) echo "Unknown Linux setup: $1" >&2; exit 2 ;;
 esac

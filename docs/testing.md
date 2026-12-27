@@ -17,6 +17,18 @@ The second command selects the account sync tests for a focused rerun.
 See [Linux verification](linux.md#verify-a-build) for generated media and
 offscreen tests. For other platforms, use the [native build guide](../apps/desktop-gpui/README.md).
 
+## Automatic GitHub checks
+
+Pushes to `main` and pull requests targeting `main` run the unit suite, including log privacy and the screenshot-independent visual verifier tests. The desktop and root workspaces use separate Ubuntu runners. In parallel, the native build jobs compile a local-profile build on each platform.
+
+| Host | Check |
+| --- | --- |
+| Ubuntu 24.04 | Verify the Debian package, launcher and CLI, then test playback and picture-in-picture on a virtual X11 display |
+| Windows Server 2022 | Compile against the installed SDK and verify the product name and file description |
+| macOS 15 | Assemble an app bundle, validate its property list and compare the executable to the build output |
+
+These checks leave installer, hardware playback and sign-in verification to the [manual build workflows](../CONTRIBUTING.md#manual-github-actions).
+
 ## Manual test suites
 
 [Run Tests](../.github/workflows/run-tests.yml) runs the selected jobs on separate
@@ -29,7 +41,7 @@ Ubuntu runners. Choose the smallest suite that covers the change.
 | `journeys` | Offscreen GPUI interactions against isolated synthetic services |
 | `login` | A disposable client and a simulated password grant with only loopback networking. The binary stays on the runner. |
 | `visual` | Search comparison against the pinned reference and native startup checks. Only numeric results are uploaded. |
-| `all` | All five jobs |
+| `all` | All five manual suites |
 
 Use `main` for `login` and `all`. To check a packaged app or native playback,
 select `verify` in the matching [platform build](../CONTRIBUTING.md#manual-github-actions).

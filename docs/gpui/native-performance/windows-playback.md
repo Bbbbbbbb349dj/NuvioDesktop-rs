@@ -37,7 +37,7 @@ cannot establish the cost of subtitles.
 
 ## How to read the measurements
 
-The [playback run](https://github.com/haaihond/nuvio-gpui/actions/runs/51994035177)
+The playback run (private run 51994035177)
 used five parallel Windows Server 2022 jobs. Each ran both saved executables
 sequentially on the same two-logical-CPU host with the same pinned libmpv.
 After one discarded warm-up pair per job, each build went first four times
@@ -69,7 +69,7 @@ equally. No real-world viewing mix was assumed.
 
 ## Saved benchmark builds
 
-The [parallel build](https://github.com/haaihond/nuvio-gpui/actions/runs/51989422349)
+The parallel build (private run 51989422349)
 used source at `a14e526` with opt-in counters,
 local profiles, pinned Rust 1.100.1, x64 MSVC and the existing `dist` profile.
 Only `CARGO_PROFILE_DIST_LTO` differed in the compiler settings. Thin built

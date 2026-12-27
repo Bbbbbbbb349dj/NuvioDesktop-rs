@@ -4,6 +4,8 @@ Use the [native packaging guide](gpui/native-packaging/README.md) for the comman
 required runtime files and platform checks. The packager takes an already built
 executable and writes to a new output directory.
 
+The platform workflows are manual. Automatic [pull request checks](testing.md#automatic-github-checks) build disposable local-profile binaries without uploading them. The public workflows never pass repository secrets into a build. Sign-in builds use the provider’s published client settings.
+
 ## Windows
 
 Run [Build Windows](../.github/workflows/windows-installer.yml) on `main`.

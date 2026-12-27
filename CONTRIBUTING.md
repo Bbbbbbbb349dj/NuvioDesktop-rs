@@ -1,4 +1,4 @@
-# Contributing to Nuvio GPUI
+# Contributing to Nuvio-rs
 
 ## Report a problem or suggest a feature
 
@@ -47,11 +47,15 @@ Use the [desktop checklist](docs/testing.md) for interactive changes and [Linux 
 - For a UI change, include a screenshot or short recording with sample data. For new assets or dependencies, include the source, license and any [required notices](docs/third-party.md).
 - Review the diff for unrelated formatting, generated output, personal data and private configuration before pushing.
 
+## Automatic checks
+
+[Run Tests](.github/workflows/run-tests.yml) runs on pushes to `main` and pull requests targeting `main`. Separate Ubuntu jobs test the desktop and shared services. Three native builds check Debian packaging, Windows executable branding and the macOS app bundle. A new commit cancels older checks for the same pull request.
+
+These checks use standard GitHub-hosted runners and a read-only repository token. Checkout discards credentials. Automatic builds use local profiles, receive no repository secrets and upload no binaries. Keep sign-in builds and distribution packages in the manual workflows.
+
 ## Manual GitHub Actions
 
-Open **Actions**, choose a workflow and select **Run workflow**. Pushes and pull
-requests run nothing automatically. Downloads stay on the run for seven days.
-These workflows do not publish releases.
+Open **Actions**, choose a workflow and select **Run workflow**. Downloads stay on the run for seven days. Publishing a release is a separate step.
 
 | Workflow | Choices | Default |
 | --- | --- | --- |

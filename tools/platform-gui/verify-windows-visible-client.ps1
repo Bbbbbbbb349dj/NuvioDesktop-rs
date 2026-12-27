@@ -32,7 +32,7 @@ if ($SelfTest) {
 
 # This deliberately refuses service/session-zero or non-disposable computers.
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_REPOSITORY -cne 'haaihond/nuvio-gpui' -or
+    $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_REPOSITORY -cne 'haaihond/NuvioDesktop-rs' -or
     [Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
   throw 'Requires dedicated disposable GitHub-hosted Windows runner.'
 }
@@ -53,7 +53,7 @@ function Assert-RealPath([string]$Path) {
   }
 }
 $bin = Get-Item -LiteralPath $Executable -Force
-if ($bin.PSIsContainer -or $bin.Name -ine 'nuvio-gpui.exe' -or $bin.FullName -notmatch '^[A-Za-z]:\\') {
+if ($bin.PSIsContainer -or $bin.Name -ine 'Nuvio-rs.exe' -or $bin.FullName -notmatch '^[A-Za-z]:\\') {
   throw 'Expected exact local native executable.'
 }
 Assert-RealPath $bin.FullName

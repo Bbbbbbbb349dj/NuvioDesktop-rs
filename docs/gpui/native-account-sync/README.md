@@ -87,7 +87,7 @@ both changes, and the open page showed them. After a restart nothing was sent.
 
 ## Separate registered add-on test (not a passing result)
 
-[Linux run 51095540799](https://github.com/haaihond/nuvio-gpui/actions/runs/51095540799) on temporary commit `684d89f` built the storage and sync test binaries. Compilation of the GPUI test binary stopped with one compiler error (exit 101), so the eight selected tests did not execute. Cargo's JSON diagnostic was redirected into the runner's temporary file and not retained. The generic log does not identify a source line or establish that login, profile selection, add-on readback or Home catalogs work. The candidate was not merged. It only proposed separate, read-only account metadata, not active providers.
+Linux run 51095540799 (private run 51095540799) on temporary commit `684d89f` built the storage and sync test binaries. Compilation of the GPUI test binary stopped with one compiler error (exit 101), so the eight selected tests did not execute. Cargo's JSON diagnostic was redirected into the runner's temporary file and not retained. The generic log does not identify a source line or establish that login, profile selection, add-on readback or Home catalogs work. The candidate was not merged. It only proposed separate, read-only account metadata, not active providers.
 
 The temporary branch replaced `functional-journeys.yml` only on its own ref. Its simulated
 login checked names and enabled states for primary, inherited and independent lists. It

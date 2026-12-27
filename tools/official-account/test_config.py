@@ -34,7 +34,7 @@ class NativeBuild(unittest.TestCase):
         self.enterContext(mock.patch.object(m, "print"))
         self.receive = self.enterContext(mock.patch.object(m, "receive", return_value=(URL, KEY)))
         self.env = {
-            "GITHUB_REPOSITORY": "haaihond/nuvio-gpui", "GITHUB_REF": "refs/heads/main",
+            "GITHUB_REPOSITORY": "haaihond/NuvioDesktop-rs", "GITHUB_REF": "refs/heads/main",
             "RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64",
             "TARGET": "x86_64-unknown-linux-gnu", "RUNNER_TEMP": str(self.root),
             "CARGO_TARGET_DIR": str(self.target),

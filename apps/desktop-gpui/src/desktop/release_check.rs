@@ -3,71 +3,65 @@ use super::*;
 
 const BUILT_RELEASE_PAGE: Option<&str> = option_env!("NUVIO_GPUI_RELEASE_PAGE");
 
+const RELEASE_PAGE: &str = "https://github.com/haaihond/NuvioDesktop-rs/releases";
+const RELEASE_API: &str = "https://api.github.com/repos/haaihond/NuvioDesktop-rs/releases?per_page=10";
+
 fn release_page(config: Option<&str>) -> Option<&str> {
-    let source = config?.strip_prefix("https://github.com/")?;
-    let (owner, rest) = source.split_once('/')?;
-    if owner.len() > 39
-        || owner.is_empty()
-        || owner.starts_with('-')
-        || owner.ends_with('-')
-        || !owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        || rest != "nuvio-gpui-releases/releases"
-    {
-        return None;
-    }
-    config
+    config.filter(|&page| page == RELEASE_PAGE)
 }
 
 const MAX_RESPONSE: usize = 512 * 1024;
 const REQUEST_TIME: std::time::Duration = std::time::Duration::from_secs(8);
-const REQUEST_FAILED: &str = "Could not read the dedicated GPUI release channel.";
+const REQUEST_FAILED: &str = "Could not read the Nuvio-rs beta releases.";
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-struct StableVersion(u32, u32, u32);
-impl StableVersion {
+struct BetaVersion(u32, u32, u32, u32);
+impl BetaVersion {
+    fn number(part: &str) -> Option<u32> {
+        if part.is_empty()
+            || part.len() > 10
+            || (part.len() > 1 && part.starts_with('0'))
+            || !part.bytes().all(|c| c.is_ascii_digit())
+        {
+            return None;
+        }
+        part.parse().ok()
+    }
+
     fn parse(value: &str) -> Option<Self> {
-        let stable = value.strip_prefix('v').unwrap_or(value);
-        let mut parts = stable.split('.');
-        let mut number = || {
-            let part = parts.next()?;
-            if part.is_empty()
-                || part.len() > 10
-                || (part.len() > 1 && part.starts_with('0'))
-                || !part.bytes().all(|c| c.is_ascii_digit())
-            {
-                return None;
-            }
-            part.parse::<u32>().ok()
-        };
-        let version = Self(number()?, number()?, number()?);
+        let (base, beta) = value.strip_prefix('v').unwrap_or(value).split_once("-beta.")?;
+        let mut parts = base.split('.');
+        let version = Self(
+            Self::number(parts.next()?)?,
+            Self::number(parts.next()?)?,
+            Self::number(parts.next()?)?,
+            Self::number(beta)?,
+        );
         parts.next().is_none().then_some(version)
     }
+
+    // The untagged development build predates the first numbered beta.
+    fn installed(value: &str) -> Option<Self> {
+        Self::parse(value).or_else(|| Self::parse(&format!("{value}-beta.0")))
+    }
 }
-impl std::fmt::Display for StableVersion {
+impl std::fmt::Display for BetaVersion {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}.{}.{}", self.0, self.1, self.2)
+        write!(f, "{}.{}.{}-beta.{}", self.0, self.1, self.2, self.3)
     }
 }
 
-fn api_endpoint(page: &str) -> Option<String> {
-    let verified = release_page(Some(page))?;
-    let owner = verified.strip_prefix("https://github.com/")?.split('/').next()?;
-    Some(format!(
-        "https://api.github.com/repos/{owner}/nuvio-gpui-releases/releases?per_page=10"
-    ))
-}
-
-fn platform_installers(os: &str, arch: &str, version: StableVersion) -> Vec<String> {
+fn platform_installers(os: &str, arch: &str, version: BetaVersion) -> Vec<String> {
     match (os, arch) {
-        ("linux", "x86_64") => vec![format!("nuvio-gpui_{version}_amd64.deb")],
-        ("linux", "aarch64") => vec![format!("nuvio-gpui_{version}_arm64.deb")],
-        ("windows", "x86_64") => vec![format!("NuvioGPUI-{version}-x64-Setup.exe")],
-        ("windows", "aarch64") => vec![format!("NuvioGPUI-{version}-arm64-Setup.exe")],
+        ("linux", "x86_64") => vec![format!("nuvio-rs_{version}_amd64.deb")],
+        ("linux", "aarch64") => vec![format!("nuvio-rs_{version}_arm64.deb")],
+        ("windows", "x86_64") => vec![format!("Nuvio-rs-{version}-x64-Setup.exe")],
+        ("windows", "aarch64") => vec![format!("Nuvio-rs-{version}-arm64-Setup.exe")],
         ("macos", "x86_64" | "aarch64") => {
             let arch = if arch == "aarch64" { "arm64" } else { arch };
             vec![
-                format!("NuvioGPUI-{version}-{arch}.dmg"),
-                format!("NuvioGPUI-{version}-universal.dmg"),
+                format!("Nuvio-rs-{version}-{arch}.dmg"),
+                format!("Nuvio-rs-{version}-universal.dmg"),
             ]
         }
         _ => Vec::new(),
@@ -95,18 +89,18 @@ impl GitHubAsset {
 
 #[derive(Debug, Eq, PartialEq)]
 enum Status {
-    Available(StableVersion),
-    Current(StableVersion),
+    Available(BetaVersion),
+    Current(BetaVersion),
     NoCandidate,
 }
 
-fn compare_releases(raw: &str, current: StableVersion, os: &str, arch: &str) -> Result<Status> {
+fn compare_releases(raw: &str, current: BetaVersion, os: &str, arch: &str) -> Result<Status> {
     let rows: Vec<GitHubRelease> = serde_json::from_str(raw).map_err(|_| REQUEST_FAILED.to_owned())?;
     let found = rows
         .into_iter()
-        .filter(|r| !r.draft && !r.prerelease)
+        .filter(|r| !r.draft && r.prerelease)
         .filter_map(|row| {
-            let version = StableVersion::parse(&row.tag_name)?;
+            let version = BetaVersion::parse(&row.tag_name)?;
             let names = platform_installers(os, arch, version);
             let ready = row.assets.iter().filter(|a| a.uploaded());
             // Require the dedicated stage's inventory marker and exact platform-specific GPUI
@@ -126,7 +120,7 @@ fn compare_releases(raw: &str, current: StableVersion, os: &str, arch: &str) -> 
 async fn read_release_status(
     http: &nuvio_net::HttpClient,
     endpoint: &str,
-    current: StableVersion,
+    current: BetaVersion,
     os: &str,
     arch: &str,
 ) -> Result<Status> {
@@ -138,7 +132,7 @@ async fn read_release_status(
                 ("Accept".into(), "application/vnd.github+json".into()),
                 (
                     "User-Agent".into(),
-                    concat!("Nuvio-GPUI/", env!("CARGO_PKG_VERSION")).into(),
+                    concat!("Nuvio-rs/", env!("CARGO_PKG_VERSION")).into(),
                 ),
                 ("X-GitHub-Api-Version".into(), "2022-11-28".into()),
             ],
@@ -155,12 +149,13 @@ async fn read_release_status(
 }
 
 async fn check(page: &str) -> Result<Status> {
-    let endpoint = api_endpoint(page).ok_or(REQUEST_FAILED)?;
+    release_page(Some(page)).ok_or(REQUEST_FAILED)?;
+    let endpoint = RELEASE_API;
     let guard = nuvio_net::target_guard::LocalTargetGuard::new();
-    let url = url::Url::parse(&endpoint).map_err(|_| REQUEST_FAILED)?;
+    let url = url::Url::parse(endpoint).map_err(|_| REQUEST_FAILED)?;
     guard.check_url(&url).map_err(|_| REQUEST_FAILED)?;
-    let current = StableVersion::parse(env!("CARGO_PKG_VERSION"))
-        .ok_or("This build does not use a stable GPUI version number.")?;
+    let current =
+        BetaVersion::installed(env!("CARGO_PKG_VERSION")).ok_or("Unrecognized Nuvio-rs build version.")?;
     let http = nuvio_net::HttpClient::guarded_no_redirect(
         nuvio_net::NetConfig {
             timeout: REQUEST_TIME,
@@ -171,7 +166,7 @@ async fn check(page: &str) -> Result<Status> {
     .map_err(|_| REQUEST_FAILED)?;
     read_release_status(
         &http,
-        &endpoint,
+        endpoint,
         current,
         std::env::consts::OS,
         std::env::consts::ARCH,
@@ -189,19 +184,21 @@ pub(super) fn rows(a: &Desktop, cx: &Context<Player>) -> Option<Div> {
         }
         v.job(check(page), cx, |v, status, _| {
             v.app().notice = Some(match status {
-                Status::Available(version) => format!("GPUI {version} is listed for this platform. Check the publisher and platform signature before installing."),
-                Status::Current(version) => format!("No newer stable GPUI version was found. Latest listed for this platform: {version}."),
-                Status::NoCandidate => "No stable GPUI package for this platform was found among the recent releases.".into(),
+                Status::Available(version) => format!("Nuvio-rs {version} is listed for this platform. Check the publisher and platform signature before installing."),
+                Status::Current(version) => format!("No newer Nuvio-rs beta was found. The latest for this platform is {version}."),
+                Status::NoCandidate => "No Nuvio-rs beta package for this platform was found among the recent releases.".into(),
             });
         });
     };
-    let about =
-        "Checks the dedicated GPUI releases channel. This app does not download, verify or install packages.";
+    let about = "Checks GitHub for Nuvio-rs betas. You choose whether to download and install them.";
     let rows = vec![
         Row::open("gpui-release-check", "Check for updates", about, check),
-        Row::open("gpui-release-notes", "Open GPUI releases", "", move |_, cx| {
-            cx.open_url(page)
-        }),
+        Row::open(
+            "gpui-release-notes",
+            "Open Nuvio-rs releases",
+            "",
+            move |_, cx| cx.open_url(page),
+        ),
     ];
     Some(card(rows, a, cx))
 }
@@ -211,65 +208,97 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_dedicated_compile_time_release_page_can_be_opened() {
-        let good = "https://github.com/native-distributor/nuvio-gpui-releases/releases";
-        assert_eq!(release_page(Some(good)), Some(good));
+    fn only_the_public_project_can_be_opened() {
+        assert_eq!(release_page(Some(RELEASE_PAGE)), Some(RELEASE_PAGE));
         for wrong in [
             "https://github.com/NuvioMedia/NuvioDesktop/releases",
-            "https://github.com/kernexshadow/NuvioDesktop-rs/releases",
-            "https://github.com/owner/nuvio-gpui-releases/releases/download/file.exe",
-            "https://github.com/owner/nuvio-gpui-releases/releases?private-token=x",
-            "https://github.com@wrong/owner/nuvio-gpui-releases/releases",
-            "https://github.com/owner/%6euvio-gpui-releases/releases",
-            "http://github.com/owner/nuvio-gpui-releases/releases",
-            "file:///tmp/nuvio-gpui-releases/releases",
-            "https://github.com/../nuvio-gpui-releases/releases",
+            "https://github.com/other/NuvioDesktop-rs/releases",
+            "https://github.com/haaihond/NuvioDesktop-rs/releases/download/file.exe",
+            "https://github.com/haaihond/NuvioDesktop-rs/releases?token=x",
+            "https://github.com@wrong/haaihond/NuvioDesktop-rs/releases",
+            "http://github.com/haaihond/NuvioDesktop-rs/releases",
+            "file:///tmp/NuvioDesktop-rs/releases",
         ] {
             assert_eq!(release_page(Some(wrong)), None, "{wrong}");
         }
         assert_eq!(release_page(None), None);
     }
+
     #[test]
-    fn native_update_only_reports_stable_staged_gpui_packages_for_this_platform() {
-        let version = StableVersion(2, 0, 1);
-        let fixture = serde_json::json!([
-            {"tag_name":"v9.0.0", "draft":false,"prerelease":false,
-             "assets":[{"name":"NuvioDesktop-rs_9.0.0_amd64.deb","size":5,"state":"uploaded"},
-                       {"name":"gpui-release.json","size":5,"state":"uploaded"}]},
-            {"tag_name":"v8.0.0", "draft":false,"prerelease":false,
-             "assets":[{"name":"nuvio-gpui_8.0.0_arm64.deb","size":5,"state":"uploaded"},
-                       {"name":"gpui-release.json","size":5,"state":"uploaded"}]},
-            {"tag_name":"v7.0.0", "draft":false,"prerelease":true,
-             "assets":[{"name":"nuvio-gpui_7.0.0_amd64.deb","size":5,"state":"uploaded"},
-                       {"name":"gpui-release.json","size":5,"state":"uploaded"}]},
-            {"tag_name":"v6.0.0", "draft":true,"prerelease":false,
-             "assets":[{"name":"nuvio-gpui_6.0.0_amd64.deb","size":5,"state":"uploaded"},
-                       {"name":"gpui-release.json","size":5,"state":"uploaded"}]},
-            {"tag_name":"v5.0.0", "draft":false,"prerelease":false,
-             "assets":[{"name":"nuvio-gpui_5.0.0_amd64.deb","size":5,"state":"uploaded"}]},
-            {"tag_name":"v2.1.0", "draft":false,"prerelease":false,
-             "assets":[{"name":"nuvio-gpui_2.1.0_amd64.deb","size":5,"state":"uploaded",
-                       "browser_download_url":"http://127.0.0.1:1/must-not-request"},
-                       {"name":"gpui-release.json","size":5,"state":"uploaded"}]}
-        ]);
+    fn only_numbered_betas_are_candidates() {
+        for invalid in [
+            "",
+            "1.0.0",
+            "1.0.0-beta",
+            "01.0.0-beta.2",
+            "1.0.0-rc.3",
+            "1.0.0-beta.01",
+            "1.0.0-beta.+1",
+            "v1.0.0-beta.2+build",
+            "1.0.0-beta.1.2",
+            "1.0.0-beta.4294967296",
+        ] {
+            assert!(BetaVersion::parse(invalid).is_none(), "{invalid}");
+        }
+        assert_eq!(BetaVersion::installed("0.1.0"), Some(BetaVersion(0, 1, 0, 0)));
         assert_eq!(
-            compare_releases(&fixture.to_string(), version, "linux", "x86_64").unwrap(),
-            Status::Available(StableVersion(2, 1, 0))
+            BetaVersion::installed("0.1.0-beta.2"),
+            Some(BetaVersion(0, 1, 0, 2))
+        );
+        assert_eq!(BetaVersion::installed("0.1.0-rc.2"), None);
+    }
+
+    #[test]
+    fn native_update_requires_a_published_beta_marker_and_exact_installer() {
+        let release = |tag: &str, installer: &str| {
+            serde_json::json!({
+                "tag_name": tag, "draft": false, "prerelease": true,
+                "assets": [
+                    {"name": installer, "size": 5, "state": "uploaded",
+                     "browser_download_url": "http://127.0.0.1:1/must-not-request"},
+                    {"name": "gpui-release.json", "size": 5, "state": "uploaded"}]
+            })
+        };
+        let mut invalid = release("v8.0.0-beta.1", "nuvio-rs_8.0.0-beta.1_amd64.deb");
+        let mut rows = vec![
+            release("v2.1.0-beta.10", "nuvio-rs_2.1.0-beta.10_amd64.deb"),
+            release("v2.1.0-beta.2", "nuvio-rs_2.1.0-beta.2_amd64.deb"),
+            release("v6.0.0-beta.1", "nuvio-rs_6.0.0-beta.1_arm64.deb"),
+            release("v5.0.0", "nuvio-rs_5.0.0_amd64.deb"),
+            release("v7.0.0-beta.1", "nuvio-gpui_7.0.0-beta.1_amd64.deb"),
+        ];
+        for (path, value) in [
+            ("/draft", serde_json::json!(true)),
+            ("/prerelease", serde_json::json!(false)),
+            ("/assets/0/state", serde_json::json!("new")),
+            ("/assets/0/size", serde_json::json!(0)),
+            ("/assets/1/name", serde_json::json!("other.json")),
+            ("/assets/1/size", serde_json::json!(0)),
+        ] {
+            let item = invalid.pointer_mut(path).unwrap();
+            let saved = std::mem::replace(item, value);
+            rows.push(invalid.clone());
+            *invalid.pointer_mut(path).unwrap() = saved;
+        }
+        let body = serde_json::to_string(&rows).unwrap();
+        let latest = BetaVersion(2, 1, 0, 10);
+        assert_eq!(
+            compare_releases(&body, BetaVersion(2, 1, 0, 2), "linux", "x86_64").unwrap(),
+            Status::Available(latest)
         );
         assert_eq!(
-            compare_releases(&fixture.to_string(), StableVersion(2, 1, 0), "linux", "x86_64").unwrap(),
-            Status::Current(StableVersion(2, 1, 0))
+            compare_releases(&body, latest, "linux", "x86_64").unwrap(),
+            Status::Current(latest)
         );
         assert_eq!(
-            compare_releases(&fixture.to_string(), version, "macos", "aarch64").unwrap(),
+            compare_releases(&body, latest, "macos", "aarch64").unwrap(),
             Status::NoCandidate
         );
-        for invalid in ["", "01.0.0", "1.0.0-beta", "1.0.0.0", " 1.0.0", "1.0.+0"] {
-            assert!(StableVersion::parse(invalid).is_none());
-        }
+        let win = release("v2.1.0-beta.10", "Nuvio-rs-2.1.0-beta.10-x64-Setup.exe");
+        let body = serde_json::to_string(&[win]).unwrap();
         assert_eq!(
-            api_endpoint("https://github.com/native-distributor/nuvio-gpui-releases/releases").as_deref(),
-            Some("https://api.github.com/repos/native-distributor/nuvio-gpui-releases/releases?per_page=10")
+            compare_releases(&body, latest, "windows", "x86_64").unwrap(),
+            Status::Current(latest)
         );
     }
 
@@ -307,7 +336,7 @@ mod tests {
                 let mut reader = BufReader::new(&socket);
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
-                assert!(line.starts_with("GET /repos/test/nuvio-gpui-releases/releases?per_page=10 "));
+                assert!(line.starts_with("GET /repos/haaihond/NuvioDesktop-rs/releases?per_page=10 "));
                 let mut intended = false;
                 loop {
                     line.clear();
@@ -316,12 +345,12 @@ mod tests {
                     }
                     let lower = line.to_ascii_lowercase();
                     assert!(!lower.starts_with("authorization:") && !lower.starts_with("cookie:"));
-                    intended |= lower.starts_with("user-agent: nuvio-gpui/");
+                    intended |= lower.starts_with("user-agent: nuvio-rs/");
                 }
                 assert!(intended);
                 match i {
                     0 => {
-                        let body = r#"[{"tag_name":"v1.4.0","draft":false,"prerelease":false,"assets":[{"name":"NuvioGPUI-1.4.0-universal.dmg","size":10,"state":"uploaded"},{"name":"gpui-release.json","size":20,"state":"uploaded"}]}]"#;
+                        let body = r#"[{"tag_name":"v1.4.0-beta.2","draft":false,"prerelease":true,"assets":[{"name":"Nuvio-rs-1.4.0-beta.2-universal.dmg","size":10,"state":"uploaded"},{"name":"gpui-release.json","size":20,"state":"uploaded"}]}]"#;
                         write!(
                             socket,
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -359,13 +388,13 @@ mod tests {
                         origins.clone()
                     }));
                 let http = nuvio_net::HttpClient::guarded_no_redirect(Default::default(), &guard).unwrap();
-                let endpoint = format!("{base}/repos/test/nuvio-gpui-releases/releases?per_page=10");
-                let current = StableVersion(1, 0, 0);
+                let endpoint = format!("{base}/repos/haaihond/NuvioDesktop-rs/releases?per_page=10");
+                let current = BetaVersion(1, 0, 0, 1);
                 assert_eq!(
                     read_release_status(&http, &endpoint, current, "macos", "aarch64")
                         .await
                         .unwrap(),
-                    Status::Available(StableVersion(1, 4, 0))
+                    Status::Available(BetaVersion(1, 4, 0, 2))
                 );
                 assert!(
                     read_release_status(&http, &endpoint, current, "macos", "aarch64")

@@ -2,11 +2,11 @@
   <img src="apps/desktop-gpui/assets/app_icons/app_icon_original_transparent.png" width="86" alt="Nuvio logo">
 </p>
 
-# Nuvio GPUI
+# Nuvio-rs
 
 A native desktop client for [Nuvio](https://github.com/NuvioMedia/NuvioDesktop), built with Rust, [GPUI](https://www.gpui.rs/) and libmpv. Play a local file, browse catalogs from your add-ons or media server, and resume watching from your profile.
 
-**In development.** You can build and try the app today. This repository has no published beta or automatic updates yet. See the [current test results and known gaps](docs/gpui/CURRENT.md) before relying on a build.
+**In development.** You can build and try the app today. The first public beta is still in preparation. Workflow builds can [check for beta updates](docs/updater.md) manually. See the [current test results and known gaps](docs/gpui/CURRENT.md) before relying on a build.
 
 | [Player](docs/screenshots/player.png) | [Appearance settings](docs/screenshots/appearance.png) |
 | --- | --- |
@@ -47,6 +47,8 @@ cargo run --locked -- "/path/to/video.mkv"
 Press **Space** to pause, **S** to choose subtitles and **P** for picture-in-picture. See [all player controls](apps/desktop-gpui/README.md#controls). Settings and library changes persist, so use a disposable profile for testing.
 
 ## Development
+
+[GitHub Actions](.github/workflows/run-tests.yml) tests the Rust workspaces and builds the app on Linux, Windows and macOS for pull requests and pushes to `main`. See [what each platform checks](docs/testing.md#automatic-github-checks).
 
 - [Contribute or report a bug](CONTRIBUTING.md) · [Report a security issue privately](SECURITY.md)
 - [Test the desktop app](docs/testing.md) · [Build and verify installers](docs/installer-review.md) · [How release checks work](docs/updater.md)

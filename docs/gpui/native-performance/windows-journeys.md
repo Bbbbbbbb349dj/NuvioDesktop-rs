@@ -6,7 +6,7 @@ was quicker. Searches and navigation were slightly slower. Peak app memory
 differed by less than 3 MiB. The [earlier resize test](windows-lto.md) found
 higher CPU use with Fat LTO, so its result does not generalize to all UI tasks.
 
-[Run 51980821029](https://github.com/haaihond/nuvio-gpui/actions/runs/51980821029)
+Run 51980821029 (private run 51980821029)
 used temporary instrumentation
 based on `d62d049`. The [paired measurements](windows-journeys.csv) exclude a
 warm-up pair. The two builds took turns going first. Each trial used fresh

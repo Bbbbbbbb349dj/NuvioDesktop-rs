@@ -1,11 +1,14 @@
-# Local native Nuvio GPUI packaging
+# Local native Nuvio-rs packaging
 
 `apps/desktop-gpui/tools/package-native/package.py` assembles an explicitly selected,
 already-built binary. It does not invoke Cargo, fetch dependencies, upload packages, touch
 running app settings, or register itself on the packaging host. Its default output contains
-no URL association. The package/app ID is `io.github.kernexshadow.NuvioGPUI` and the executable
-is `nuvio-gpui`. No distribution files, associations, or shortcuts belonging to the Tauri
-fallback are overwritten. The shared application storage format is unchanged.
+no URL association. The installed name is **Nuvio-rs**. The app ID is `io.github.haaihond.NuvioRs`.
+Cargo still builds the `nuvio-gpui` target. Packaging installs `nuvio-rs` on Linux,
+`Nuvio-rs.exe` on Windows and `Nuvio-rs.app` on macOS. Existing profile data and
+the optional `nuvio-gpui:` link scheme are unchanged. Earlier GPUI development
+packages have different install identifiers. Remove those separately to avoid
+duplicate launchers.
 
 Run with Python 3.11+ from the repository root. Supply a **new output directory** on each run.
 The package version comes from the GPUI Cargo manifest; use a corresponding known build.
@@ -27,14 +30,14 @@ loader, and font stack instead of silently bundling a host runtime.
 PY=apps/desktop-gpui/tools/package-native/package.py
 python3 "$PY" linux --binary /path/to/nuvio-gpui --output /path/to/new-deb-output
 bash apps/desktop-gpui/tools/package-native/smoke-linux.sh \
-  /path/to/new-deb-output/nuvio-gpui_0.1.0_amd64.deb /path/to/nuvio-gpui
+  /path/to/new-deb-output/nuvio-rs_0.1.0_amd64.deb /path/to/nuvio-gpui
 # Optional, operator-run installation after reviewing the package:
-# sudo apt install /path/to/new-deb-output/nuvio-gpui_0.1.0_amd64.deb
+# sudo apt install /path/to/new-deb-output/nuvio-rs_0.1.0_amd64.deb
 ```
 
 The desktop entry advertises common local media types and uses one local path (`%f`).
 `--enable-protocol` adds a separate `nuvio-gpui:` desktop handler using
-`nuvio-gpui --open-uri %u`; it does not change user's default association. Enable it only
+`nuvio-rs --open-uri %u`; it does not change user's default association. Enable it only
 after verifying the particular binary implements this entry point. The package never
 claims the original scheme from the fallback.
 
@@ -66,8 +69,9 @@ on `main` and select **Run workflow**. It collects the
 libraries, builds the program, packages both, installs, updates and removes the result on the runner, and keeps the
 installer and its hash as an artifact for a week. It publishes nothing. `profile` is `dist` for what others get, or
 `release` to try something sooner. `account` chooses whether the program can sign in, with the operator's published
-public client settings. The settings of other services (TMDB, Trakt, Simkl, MDBList, Premiumize, IntroDB, IMDb ratings)
-come from secrets of the repository when somebody sets them; whoever has the program can read them.
+public client settings. The workflow keeps repository secrets out of the executable. Optional services
+that need additional credentials stay unavailable in this build. For local configuration see
+[the client settings template](../../../.env.example). Values compiled into a binary are readable by anyone who receives it.
 
 Its first run, on 2026-12-23 at `f74dea8a` without the account, passed in 37 minutes, 34 of which built the program.
 The profile `release` took 20 to 24 minutes on the same kind of runner. Fetching the crates takes one minute, so a cache
@@ -85,7 +89,7 @@ python "$tools/package.py" windows --binary C:/build/nuvio-gpui.exe `
   --speech-runtime C:/build/runtime/audiosync-runtime/onnxruntime.dll `
   --speech-runtime C:/build/runtime/audiosync-runtime/onnxruntime_providers_shared.dll `
   --licenses C:/build/runtime/licenses --makensis C:/build/runtime/nsis/makensis.exe --output C:/build/package
-& "$tools/smoke-installer.ps1" -Installer C:/build/package/NuvioGPUI-0.1.0-x64-Setup.exe -Folder 'C:\build\try it'
+& "$tools/smoke-installer.ps1" -Installer C:/build/package/Nuvio-rs-0.1.0-x64-Setup.exe -Folder 'C:\build\try it'
 ```
 
 - `stage_windows_runtime.py` fetches libmpv, the torrent engine, the Usenet engine, the libraries for speech and NSIS,
@@ -111,7 +115,7 @@ Before it is given to others:
 
 - It is not signed, so Windows warns about it (SmartScreen).
 - It uses the data folder of the Tauri app, `%APPDATA%\Nuvio-rs`, unless `NUVIO_APP_NAME` says otherwise at build time.
-- The GPL asks for the source with the program: this repository is private.
+- Provide the corresponding source for the distributed build and check the [third-party notices](../../third-party.md).
 
 ## macOS app and disk image
 
@@ -136,7 +140,7 @@ Gatekeeper. It never requests, stores, or transmits signing secrets. For distrib
 an operator with a Developer ID may sign explicitly (dylibs and other owned nested code
 first, then the bundle) using identities already in their Keychain, verify with
 `codesign --verify --deep --strict`, and create a local DMG from the signed app with
-`hdiutil create -volname 'Nuvio GPUI' -srcfolder '/path/to/Nuvio GPUI.app' -format UDZO NuvioGPUI.dmg`.
+`hdiutil create -volname 'Nuvio-rs' -srcfolder '/path/to/Nuvio-rs.app' -format UDZO Nuvio-rs.dmg`.
 Notarization and stapling require a separate operator-approved process and are not run
 by these tools. macOS construction, signing, install, runtime linking, and URL events
 were **not** tested here.
@@ -182,11 +186,11 @@ and refuse existing Nuvio storage or redirected standard account paths.
 Restore the disposable snapshot to repeat.
 
 ```powershell
-.\apps\desktop-gpui\tools\package-native\smoke-windows.ps1 -Executable 'C:\absolute\nuvio-gpui.exe' -TestAccount nuvio-smoke-win -DisposableOffline
+.\apps\desktop-gpui\tools\package-native\smoke-windows.ps1 -Executable 'C:\absolute\Nuvio-rs.exe' -TestAccount nuvio-smoke-win -DisposableOffline
 ```
 
 ```sh
-sh apps/desktop-gpui/tools/package-native/smoke-macos.sh '/Applications/Nuvio GPUI.app' nuvio-smoke-mac --disposable-offline
+sh apps/desktop-gpui/tools/package-native/smoke-macos.sh '/Applications/Nuvio-rs.app' nuvio-smoke-mac --disposable-offline
 ```
 
 Windows uses the actual local SID and OS known folders. macOS requires

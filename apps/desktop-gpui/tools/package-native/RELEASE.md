@@ -1,4 +1,4 @@
-# Stage a GPUI release locally
+# Stage a Nuvio-rs beta locally
 
 This is not a publisher or updater. Use installers produced by the native
 package command, for the current GPUI Cargo version. Package/sign notarized
@@ -8,7 +8,7 @@ accepts local files, not signing credentials or remote URLs.
 ```sh
 python3 apps/desktop-gpui/tools/package-native/stage_release.py \
   --output /existing/local-dir/gpui-release \
-  /built/nuvio-gpui_0.1.0_amd64.deb
+  /built/nuvio-rs_0.1.0_amd64.deb
 ```
 
 You can add native Windows and macOS packages to the same command or stage only
@@ -20,36 +20,23 @@ signatures. Checksums are for copy/inventory verification, not a trust root.
 The JSON is local inventory, not an update feed. A run does not create tags, sign,
 notarize, install, upload or invoke CI.
 
-Release builds may set the compile-time value
-`NUVIO_GPUI_RELEASE_PAGE=https://github.com/<operator>/nuvio-gpui-releases/releases`
-after the operator has created and verified that separate GPUI-only channel.
-Unset or invalid URLs leave update discovery unavailable.
+## Beta discovery
 
-**Check for updates** makes one user-initiated read-only request to the corresponding
-public GitHub API repository (the ten most recent release records, no redirects,
-credentials, periodic polling, or file downloads). It compares stable numeric versions
-and reports a candidate only if the release lists an uploaded `gpui-release.json`
-marker and an uploaded package with the exact native GPUI name for the current OS
-and architecture. It excludes drafts, prereleases, and Tauri/unknown installer names.
-GitHub metadata is not artifact or publisher signature verification. Native does not
-read the staging manifest, hashes, executable payloads, or server-supplied action URLs.
+The three manual build workflows enable [beta checks](../../../../docs/updater.md)
+against the public [NuvioDesktop-rs releases](https://github.com/haaihond/NuvioDesktop-rs/releases).
+Local builds can opt in by setting
+`NUVIO_GPUI_RELEASE_PAGE=https://github.com/haaihond/NuvioDesktop-rs/releases` at build time.
 
-**Open GPUI releases** opens the same approved separate page only on explicit click.
-Operator responsibilities remain establishing the publisher repository, signing and
-notarizing the platform packages, verification and deciding when public distribution
-is appropriate. No automatic download, installation, or signature verification ships
-with the GPUI discovery action.
+For a numbered beta, use the same version throughout the desktop manifest,
+lockfile and installer names. For example, a build of `0.1.0-beta.1` uses tag
+`v0.1.0-beta.1`. Mark the GitHub release as a prerelease. Include the staged
+inventory and the corresponding installers. A plain development build is
+suitable for local packaging tests but cannot be discovered as a beta.
 
-## Release-reference audit
-
-The checksum-verified installed 0.1.44-beta desktop package contains
-AppUpdaterRepository.getLatestChannelUpdate (which uses the GitHub release
-API), ReleaseSelector, and AppUpdateAssetSelector, as well as native
-download/install paths in AppUpdaterController and AppUpdaterPlatform.
-Its channel enum exposes Stable, Beta, and All releases. The GPUI read-only
-stable comparator is a scoped first step, not a claim that those installation
-paths or prerelease-channel selection have been reproduced. The audit inspected
-the installed package offline; it did not contact any repository.
+The app reads GitHub metadata only after a click. It checks filenames and upload
+state. It never follows asset links, downloads packages or installs updates.
+Verify the final artifacts, licenses, corresponding source and platform signatures
+before distribution.
 
 ### Offline Windows SDK shader export
 

@@ -40,11 +40,12 @@ offline() {
 }
 offline || refuse 'disconnect non-loopback networking'
 case "$1" in /*.app) ;; *) refuse 'supply an absolute installed .app';; esac
-for p in "$1" "$1/Contents" "$1/Contents/MacOS" "$1/Contents/Info.plist" "$1/Contents/MacOS/nuvio-gpui"; do
+for p in "$1" "$1/Contents" "$1/Contents/MacOS" "$1/Contents/Info.plist" "$1/Contents/MacOS/Nuvio-rs"; do
     [ -e "$p" ] && [ ! -L "$p" ] || refuse 'invalid app bundle'
 done
-bin="$1/Contents/MacOS/nuvio-gpui"
-[ -x "$bin" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist")" = io.github.kernexshadow.NuvioGPUI ] || refuse 'expected native GPUI bundle'
+bin="$1/Contents/MacOS/Nuvio-rs"
+[ -x "$bin" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist")" = io.github.haaihond.NuvioRs ] || refuse 'expected native GPUI bundle'
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$1/Contents/Info.plist")" = Nuvio-rs ] || refuse 'unexpected bundle name'
 evidence="$(mktemp -d "$home/nuvio-gpui-smoke.XXXXXXXX")"
 echo "Local evidence: $evidence"
 . "$(dirname "$0")/smoke-process.sh"
@@ -53,7 +54,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 unset NUVIO_LIBMPV_PATH NUVIO_GPUI_DIAGNOSTICS NUVIO_USENET_ENGINE NUVIO_TORRENT_ENGINE
 smoke_probe 0 "$evidence/help" "$bin" --help
-grep -q '^nuvio-gpui ' "$evidence/help.stdout"
+grep -q '^nuvio-rs ' "$evidence/help.stdout"
 grep -q -- '--open-uri' "$evidence/help.stdout"
 smoke_probe 2 "$evidence/invalid-option" "$bin" --unsupported-smoke-option
 fresh

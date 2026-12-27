@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run only on a fresh isolated GitHub macOS ARM64 runner.
 set -euo pipefail
-[[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REPOSITORY:-}" == haaihond/nuvio-gpui ]]
+[[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REPOSITORY:-}" == haaihond/NuvioDesktop-rs ]]
 [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
 [[ "${RUNNER_OS:-}" == macOS && "${RUNNER_ARCH:-}" == ARM64 && "$(uname -m)" == arm64 ]]
 [[ $# == 2 && "$2" =~ ^[0-9a-f]{64}$ ]]
@@ -14,7 +14,7 @@ from pathlib import Path
 bundle = Path(sys.argv[1])
 assert bundle.is_absolute() and bundle.suffix == ".app"
 assert bundle.resolve().is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
-binary = bundle / "Contents/MacOS/nuvio-gpui"
+binary = bundle / "Contents/MacOS/Nuvio-rs"
 assert bundle.is_dir() and not bundle.is_symlink() and binary.is_file() and not binary.is_symlink()
 assert binary.resolve() == binary and os.access(binary, os.X_OK)
 print(binary)
