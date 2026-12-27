@@ -389,6 +389,7 @@ def windows(a, stage, target):
 Section /o "Handle {SCHEME} links" Protocol
   WriteRegStr HKCU "Software\\Classes\\{SCHEME}" "" "URL:Nuvio GPUI"
   WriteRegStr HKCU "Software\\Classes\\{SCHEME}" "URL Protocol" ""
+  WriteRegStr HKCU "Software\\Classes\\{SCHEME}\\DefaultIcon" "" "$INSTDIR\\icon.ico"
   WriteRegStr HKCU "Software\\Classes\\{SCHEME}\\shell\\open\\command" "" "{command}"
 SectionEnd
 """

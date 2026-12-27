@@ -18,9 +18,7 @@ fn windows_resources() {
         .set_icon_with_id(icon, "1")
         .set("ProductName", "Nuvio GPUI")
         .set("FileDescription", "Nuvio GPUI");
-    if let Err(error) = resources.compile() {
-        println!("cargo:warning=The program has no icon: {error}");
-    }
+    resources.compile().expect("embed the Nuvio application icon");
 }
 
 /// The program brings the C++ runtime along when it is built for others. Windows has the rest of what it

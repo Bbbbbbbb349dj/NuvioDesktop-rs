@@ -96,6 +96,11 @@ class PackagingMetadata(unittest.TestCase):
         self.assertNotIn("MUI_PAGE_COMPONENTS", self.script)
         self.assertNotIn("RMDir /r", self.script)
         self.assertIn("UninstallString", self.script)
+        self.assertEqual((self.stage / "icon.ico").read_bytes(), (pkg.ICONS / "icon.ico").read_bytes())
+        self.assertIn('!define MUI_ICON "icon.ico"', self.script)
+        self.assertIn('!define MUI_UNICON "icon.ico"', self.script)
+        self.assertIn(r'"DisplayIcon" "$INSTDIR\icon.ico"', self.script)
+        self.assertIn(r'"$INSTDIR\nuvio-gpui.exe" "" "$INSTDIR\icon.ico"', self.script)
         self.assertIn("io.github.kernexshadow.NuvioGPUI", self.script)
 
     def test_windows_opt_in_scheme_and_quoted_executable(self):
@@ -103,6 +108,7 @@ class PackagingMetadata(unittest.TestCase):
         with patch.object(pkg, "run", self.compiler):
             pkg.windows(self.args, self.stage, self.target)
         self.assertIn('Section /o "Handle nuvio-gpui links"', self.script)
+        self.assertIn(r'\DefaultIcon" "" "$INSTDIR\icon.ico"', self.script)
         self.assertIn("MUI_PAGE_COMPONENTS", self.script)
         self.assertIn(' --open-uri $\\"%1$\\"', self.script)
         self.assertIn("ReadRegStr $0", self.script)

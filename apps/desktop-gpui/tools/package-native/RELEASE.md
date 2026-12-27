@@ -54,3 +54,13 @@ the installed package offline; it did not contact any repository.
 ### Offline Windows SDK shader export
 
 See [the exact-source Windows shader export guide](windows-shaders/README.md) for transferring all 16 release shader objects from an already trusted Windows SDK installation. Verification does not link or launch the Windows app.
+
+### Application icons
+
+The package icons in `apps/desktop-gpui/assets/icons` come from
+[Nuvio Desktop's desktop resources](https://github.com/NuvioMedia/NuvioDesktop/tree/56d73f7dffe1306def8b8444b5c04adfa4062dbc/composeApp/src/desktopMain/resources/icons).
+Use `app-icon-original-transparent.ico` for Windows,
+`nuvio-app-icon-transparent.icns` for macOS and the original transparent PNG
+scaled to 512 × 512 for Linux. Rebuild the Windows executable after icon
+changes. GPUI loads icon resource 1 from the executable, while NSIS reads
+the ICO separately at packaging time.
