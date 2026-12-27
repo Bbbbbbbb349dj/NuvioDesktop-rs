@@ -410,6 +410,38 @@ fn reusable_adapter_crossing_shelves_offsets_and_buttons() {
     }
     assert_eq!(offsets(), (0., -52., -26.));
     assert_eq!((ordinary.get(), manual.get()), (1, 2));
+    // The second shelf is partway across. Check the painted buttons, since an invisible
+    // arrow can still receive clicks and a click alone would miss a hover regression.
+    let mut arrows_at = |position| {
+        app.update_window(win.into(), |_, w, cx| {
+            let motion = gpui::MouseMoveEvent {
+                position,
+                ..Default::default()
+            };
+            w.dispatch_event(motion.to_platform_input(), cx);
+            w.draw(cx).clear(cx);
+            // Only the arrows have rounded corners. GPUI can paint one circle in several strips.
+            let mut centers = w
+                .painted_quads()
+                .into_iter()
+                .filter(|q| q.corner_radii.top_left.as_f32() > 0.)
+                .map(|q| q.bounds.center().map(|v| px(v.as_f32())))
+                .collect::<Vec<_>>();
+            centers.dedup();
+            centers
+        })
+        .unwrap()
+    };
+    let arrows = arrows_at(b.bounds().center());
+    assert_eq!(arrows.len(), 2);
+    for center in arrows {
+        assert!(
+            arrows_at(center).contains(&center),
+            "arrow at {center:?} disappeared on hover"
+        );
+    }
+    assert!(arrows_at(point(px(200.), px(250.))).is_empty());
+
     // Move wheel state across rows, then send real mouse click to a card.
     app.update_window(win.into(), |_, w, cx| {
         let p = point(px(60.), px(16.));

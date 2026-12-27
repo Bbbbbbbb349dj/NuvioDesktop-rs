@@ -404,6 +404,8 @@ impl Mover {
                             .cursor_pointer()
                             .opacity(0.)
                             .group_hover(group.clone(), |s| s.opacity(1.))
+                            // The button occludes the row's hitbox while the pointer is over it.
+                            .hover(|s| s.opacity(1.))
                             .bg(rgba(surface << 8 | 240))
                             .on_click(move |_, window, cx| {
                                 mover.turn(&handle, forward, pad, cx);
