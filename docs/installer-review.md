@@ -20,6 +20,10 @@ the decoder with MSYS2 mpv.
 
 ## Linux and macOS
 
+Both workflows default to `dist` with sign-in enabled on `main`. Choose
+`release` for a faster build. Turn off `account` to use a local profile only.
+Selecting `both` packages the same executable in both formats.
+
 - [Build Linux](linux.md#verify-a-build) can produce a [Debian package](gpui/native-packaging/README.md#debian-linux)
   that declares system dependencies including libmpv.
 - [Build macOS](../.github/workflows/build-macos.yml) creates an Apple Silicon

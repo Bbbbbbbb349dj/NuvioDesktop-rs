@@ -12,7 +12,7 @@ case "$1" in
   profile) check=("$smoke/verify-local-profile-x11.sh" "$binary") ;;
   settings) check=("$smoke/verify-local-profile-x11.sh" "$binary" --settings-route) ;;
   player) screen=1600x980x24; check=("$smoke/verify-x11-player-flow.sh" "$binary" "$3") ;;
-  wayland) screen=; check=("$smoke/verify-local-profile-wayland.sh" "$binary") ;;
+  wayland) screen=; check=("$smoke/verify-startup-wayland.sh" "$binary" "${3:-local}") ;;
   *) echo "Unknown smoke check: $1" >&2; exit 2 ;;
 esac
 display=()

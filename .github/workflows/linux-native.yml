@@ -12,6 +12,17 @@ on:
         description: Run playback, X11 and Wayland checks
         type: boolean
         default: true
+      account:
+        description: "Sign-in with the operator's published public client settings (requires main, turn off for a local profile only)"
+        type: boolean
+        default: true
+        required: true
+      profile:
+        description: "Choose dist for distribution or release for a faster build"
+        type: choice
+        options: [dist, release]
+        default: dist
+        required: true
 permissions:
   contents: read
 jobs:
@@ -19,28 +30,39 @@ jobs:
     if: github.repository == 'haaihond/nuvio-gpui'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      TARGET: x86_64-unknown-linux-gnu
+      CARGO_INCREMENTAL: '0'
+      PROFILE_NAME: ${{ inputs.profile }}
+      ACCOUNT_MODE: ${{ inputs.account && 'account' || 'local' }}
     defaults:
       run:
         shell: bash
         working-directory: apps/desktop-gpui
     steps:
+      - name: Require main for account builds
+        if: inputs.account && github.ref != 'refs/heads/main'
+        working-directory: .
+        run: |
+          echo 'Run from main for sign-in or turn off account to build a local profile.' >&2
+          exit 1
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - name: Install native dependencies
         run: bash ../../.github/scripts/setup-linux.sh build
-      - name: Test and build the desktop
+      - name: Test the desktop
         run: |
           cargo test --locked
-          cargo build --locked --release --bin nuvio-gpui
-          target/release/nuvio-gpui --help
           python3 -B tools/test_architecture.py
           python3 -B tools/check-architecture.py
+      - name: Build the native executable
+        run: bash ../../.github/scripts/build-unix.sh
       - name: Stage and verify the selected files
         env:
           OUTPUT: ${{ inputs.output }}
         run: |
-          bin="$PWD/target/release/nuvio-gpui"
+          bin="$PROGRAM"
           out="$RUNNER_TEMP/linux"
           mkdir "$out"
           smoke_bin="$bin"
@@ -60,7 +82,7 @@ jobs:
             mv "$deb" "$out/"
           fi
           if [[ "$OUTPUT" != deb ]]; then
-            tar -C target/release -czf "$out/nuvio-gpui-linux-amd64.tar.gz" nuvio-gpui
+            tar -C "$(dirname "$bin")" -czf "$out/nuvio-gpui-linux-amd64.tar.gz" nuvio-gpui
           fi
           (cd "$out" && sha256sum ./* > SHA256SUMS)
           echo "SMOKE_BIN=$smoke_bin" >> "$GITHUB_ENV"
@@ -68,7 +90,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         id: artifact
         with:
-          name: linux-amd64-${{ inputs.output }}-${{ github.sha }}
+          name: linux-amd64-${{ inputs.output }}-${{ env.ACCOUNT_MODE }}-${{ inputs.profile }}-${{ github.sha }}
           path: ${{ runner.temp }}/linux/
           retention-days: 7
           if-no-files-found: error
@@ -78,6 +100,7 @@ jobs:
           for test in test-readiness.py test_text_target.py test_verify_wayland.py; do
             /usr/bin/python3 -B "../../tools/desktop-smoke/$test"
           done
+          /usr/bin/python3 -B ../../tools/synthetic-login/test_login_ocr.py
           /usr/bin/python3 -B ../../tools/desktop-smoke/video-phase.py --selftest
           scratch="$(mktemp -d "$RUNNER_TEMP/decoder.XXXXXXXX")"
           mkdir -p "$scratch"/{home,config,cache,data,state,runtime}
@@ -92,11 +115,11 @@ jobs:
           bash ../../.github/scripts/linux-smoke.sh startup "$SMOKE_BIN"
           bash ../../.github/scripts/linux-smoke.sh player "$SMOKE_BIN" "$BINARY_SHA"
       - name: Exercise Settings and profile editing on X11
-        if: "!cancelled() && inputs.verify && steps.artifact.outcome == 'success'"
+        if: "!cancelled() && inputs.verify && !inputs.account && steps.artifact.outcome == 'success'"
         run: bash ../../.github/scripts/linux-smoke.sh settings "$SMOKE_BIN"
       - name: Exercise Home and the local profile on X11
-        if: "!cancelled() && inputs.verify && steps.artifact.outcome == 'success'"
+        if: "!cancelled() && inputs.verify && !inputs.account && steps.artifact.outcome == 'success'"
         run: bash ../../.github/scripts/linux-smoke.sh profile "$SMOKE_BIN"
-      - name: Check Wayland startup and shutdown
+      - name: Check the expected start screen and shutdown on Wayland
         if: "!cancelled() && inputs.verify && steps.artifact.outcome == 'success'"
-        run: bash ../../.github/scripts/linux-smoke.sh wayland "$SMOKE_BIN"
+        run: bash ../../.github/scripts/linux-smoke.sh wayland "$SMOKE_BIN" "$ACCOUNT_MODE"

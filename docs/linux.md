@@ -32,8 +32,12 @@ settings or profiles.
   whether the session uses X11 or Wayland.
 
 For Debian packages, follow [Linux packaging](gpui/native-packaging/README.md#debian-linux).
-[Build Linux](../.github/workflows/linux-native.yml) builds a release binary.
+[Build Linux](../.github/workflows/linux-native.yml) defaults to `dist` with
+sign-in enabled on `main`. Choose `release` for a faster build or turn off
+`account` for a local profile. Other branches support local builds only.
 Choose `deb`, `executable` or `both`. For a Debian build, the workflow checks the
 package metadata, compares the extracted executable with the build and uses
 that copy for window tests. With `verify` enabled, it checks playback, X11
-startup, fullscreen, picture-in-picture, Settings, profiles and Wayland startup.
+startup, fullscreen, picture-in-picture and Wayland startup. The offline Wayland
+check looks for the sign-in form or local Home screen according to `account`.
+Local builds also exercise Settings and profile editing on X11.

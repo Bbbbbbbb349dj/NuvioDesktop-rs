@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Production Wayland local-profile startup on an isolated headless compositor.
+# Production Wayland startup on an isolated headless compositor.
 # Invoke inside a disposable loopback-only kernel netns as an unprivileged user.
 set -euo pipefail
 umask 077
-(( $# == 1 ))
+(( $# == 2 ))
+mode=$2
+[[ "$mode" == local || "$mode" == account ]]
 [[ $(id -u) != 0 && ! -v DISPLAY && ! -v WAYLAND_DISPLAY && ! -v SWAYSOCK ]]
 test "$(ip -o link show | wc -l)" -eq 1
 ip -o link show | grep -q ': lo:'
@@ -14,6 +16,7 @@ test -z "$(ip -6 route show default)"
 bin="$(realpath -e -- "$1")"
 [[ -f "$bin" && -x "$bin" ]]
 helper="$(realpath -e -- "$(dirname "$0")/verify-wayland.py")"
+login_labels="$(realpath -e -- "$(dirname "$0")/../synthetic-login/check-login-ocr.py")"
 base="$(mktemp -d "$RUNNER_TEMP/wayland-profile.XXXXXXXX")"
 mkdir -p "$base"/{home,config,cache,data,state,runtime}
 chmod 700 "$base/runtime"
@@ -83,17 +86,35 @@ for ((i=0;i<300;i++)); do
 done
 [[ "$cid" =~ ^[1-9][0-9]*$ ]]
 echo 'Expected child PID owns a single foreground visible xdg-shell view on the isolated headless output.'
+check_screen() {
+  # Recognize the initial screen offline. Never enter or submit credentials.
+  if [[ "$mode" == local ]]; then
+    timeout 10s tesseract "$base/frame.png" "$base/ocr" -l eng --psm 11 >/dev/null 2>&1 || return 1
+    python3 "$helper" labels "$base/ocr.txt"
+    return
+  fi
+  # The private output above is fixed at 1600x1000, scale 1. The form is on the right.
+  convert "$base/frame.png" -crop 800x1000+800+0 +repage "$base/right.png" || return 1
+  local psm
+  for psm in 11 6; do
+    if timeout 10s tesseract "$base/right.png" "$base/ocr" -l eng --psm "$psm" tsv >/dev/null 2>&1 &&
+       python3 "$login_labels" "$base/ocr.tsv" 800 1600 1000 initial "$base/labels.json"; then
+      echo 'Verified the sign-in form on Wayland.'
+      return 0
+    fi
+  done
+  return 1
+}
 observed=
 for ((i=0;i<40;i++)); do
   kill -0 "$app" && kill -0 "$wm"
   [[ "$(owned)" == "$cid" ]]
   timeout 5s grim -o "$out" "$base/frame.png"
   # OCR remains local; never print non-fixed recognized strings.
-  timeout 10s tesseract "$base/frame.png" "$base/ocr" -l eng --psm 11 >/dev/null 2>&1
-  if observed="$(python3 "$helper" labels "$base/ocr.txt")"; then break; fi
+  if observed="$(check_screen)"; then break; fi
   sleep .25
 done
-if [[ -n "$observed" ]]; then printf '%s\n' "$observed"; else echo 'Missing fixed offline Home body; still testing native close independently.' >&2; fi
+if [[ -n "$observed" ]]; then printf '%s\n' "$observed"; else echo "Missing expected $mode screen. Checking native close independently." >&2; fi
 # Recheck identity/focus just before closing. Sway's kill command requests normal
 # xdg_toplevel.close for an xdg-shell client. It is not a Unix signal to the process.
 [[ "$(owned)" == "$cid" ]]
@@ -104,8 +125,7 @@ for ((i=0;i<150;i++)); do
     wait "$app"
     app=
     echo 'Owned production Wayland client exited zero after normal xdg-shell close.'
-    [[ -n "$observed" ]] || { echo 'Home body rendering not verified.' >&2; exit 1; }
-    echo 'Production no-arg Wayland local-profile app painted both fixed Home body labels.'
+    [[ -n "$observed" ]] || { echo "Could not verify the $mode start screen." >&2; exit 1; }
     exit 0
   fi
   sleep .1

@@ -12,6 +12,17 @@ on:
         description: Check window launch and decode generated media using Homebrew mpv
         type: boolean
         default: true
+      account:
+        description: "Sign-in with the operator's published public client settings (without it, a local profile only)"
+        type: boolean
+        default: true
+        required: true
+      profile:
+        description: "Choose dist for distribution or release for a faster build"
+        type: choice
+        options: [dist, release]
+        default: dist
+        required: true
 permissions:
   contents: read
 jobs:
@@ -22,6 +33,8 @@ jobs:
     env:
       TARGET: aarch64-apple-darwin
       CARGO_INCREMENTAL: '0'
+      PROFILE_NAME: ${{ inputs.profile }}
+      ACCOUNT_MODE: ${{ inputs.account && 'account' || 'local' }}
     defaults:
       run:
         shell: bash
@@ -36,14 +49,12 @@ jobs:
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-path
           xcrun --sdk macosx --find clang
-      - name: Build and verify the native app bundle
+      - name: Build the native executable
+        run: bash ../../.github/scripts/build-unix.sh
+      - name: Assemble and verify the native app bundle
         run: |
-          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
-          cargo fetch --locked --target "$TARGET"
-          cargo build --frozen --release --target "$TARGET" --bin nuvio-gpui
-          bin="target/$TARGET/release/nuvio-gpui"
+          bin="$PROGRAM"
           test "$(lipo -archs "$bin")" = arm64
-          "$bin" --help
           python3 tools/package-native/package.py macos --binary "$bin" --bundle-only --output "$RUNNER_TEMP/bundle"
           app="$RUNNER_TEMP/bundle/Nuvio GPUI.app"
           plutil -lint "$app/Contents/Info.plist"
@@ -61,7 +72,7 @@ jobs:
             ditto -c -k --keepParent "$APP_PATH" "$out/NuvioGPUI-arm64.zip"
           fi
           if [[ "$OUTPUT" != app ]]; then
-            python3 tools/package-native/package.py macos --binary "target/$TARGET/release/nuvio-gpui" --output "$RUNNER_TEMP/dmg"
+            python3 tools/package-native/package.py macos --binary "$PROGRAM" --output "$RUNNER_TEMP/dmg"
             hdiutil verify "$RUNNER_TEMP"/dmg/*.dmg
             cp "$RUNNER_TEMP"/dmg/*.dmg "$out/"
           fi
@@ -69,7 +80,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         id: artifact
         with:
-          name: macos-arm64-${{ inputs.output }}-${{ github.sha }}
+          name: macos-arm64-${{ inputs.output }}-${{ env.ACCOUNT_MODE }}-${{ inputs.profile }}-${{ github.sha }}
           path: ${{ runner.temp }}/macos/
           retention-days: 7
           if-no-files-found: error
