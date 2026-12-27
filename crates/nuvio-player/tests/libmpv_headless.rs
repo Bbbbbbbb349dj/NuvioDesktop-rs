@@ -117,6 +117,9 @@ fn headless_profile() -> MpvOptionsProfile {
             ("vo".into(), "null".into()),
             ("ao".into(), "null".into()),
             ("hwdec".into(), "no".into()),
+            // A 403 from the loopback fixture is final. Retrying the expired range
+            // can outlast the poll deadline on Ubuntu's libmpv and FFmpeg.
+            ("stream-lavf-o".into(), "reconnect=0,reconnect_on_network_error=0".into()),
         ],
         ..MpvOptionsProfile::default()
     }
