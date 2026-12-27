@@ -267,7 +267,7 @@ class PackagingMetadata(unittest.TestCase):
         self.args.bundle_only = True
         self.args.runtime = []
         self.args.runtime_license = None
-        with patch.object(pkg.sys, "platform", "darwin"), patch.object(
+        with patch.object(pkg, "VERSION", "0.1.0-beta.1"), patch.object(pkg.sys, "platform", "darwin"), patch.object(
             pkg, "output", side_effect=lambda tool, *args: "arm64" if tool == "lipo" else ""
         ):
             bundle = pkg.mac(self.args, self.stage, self.target)
@@ -275,6 +275,8 @@ class PackagingMetadata(unittest.TestCase):
         contents = bundle / "Contents"
         info = plistlib.loads((contents / "Info.plist").read_bytes())
         self.assertEqual(info["CFBundleIdentifier"], "io.github.haaihond.NuvioRs")
+        self.assertEqual(info["CFBundleShortVersionString"], "0.1.0")
+        self.assertEqual(info["CFBundleVersion"], "0.1.0b1")
         for key in ("CFBundleName", "CFBundleDisplayName", "CFBundleExecutable"):
             self.assertEqual(info[key], "Nuvio-rs")
         self.assertEqual((contents / "MacOS" / info["CFBundleExecutable"]).read_bytes(),

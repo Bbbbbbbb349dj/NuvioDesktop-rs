@@ -6,7 +6,7 @@
 
 A native desktop client for [Nuvio](https://github.com/NuvioMedia/NuvioDesktop), built with Rust, [GPUI](https://www.gpui.rs/) and libmpv. Play a local file, browse catalogs from your add-ons or media server, and resume watching from your profile.
 
-**In development.** You can build and try the app today. The first public beta is still in preparation. Workflow builds can [check for beta updates](docs/updater.md) manually. See the [current test results and known gaps](docs/gpui/CURRENT.md) before relying on a build.
+**Beta.** Find published builds on [GitHub Releases](https://github.com/haaihond/NuvioDesktop-rs/releases). Choose **Settings → About → Check for updates** to [check for newer betas](docs/updater.md). See the [current test results and known gaps](docs/gpui/CURRENT.md) before relying on a build.
 
 | [Player](docs/screenshots/player.png) | [Appearance settings](docs/screenshots/appearance.png) |
 | --- | --- |
@@ -20,6 +20,16 @@ A native desktop client for [Nuvio](https://github.com/NuvioMedia/NuvioDesktop),
 - Keep a library, recent searches and watch progress for each profile.
 - Switch audio tracks and subtitles, change playback speed or move the player into picture-in-picture.
 - Choose a theme, language and layout. Navigate with a keyboard or mouse.
+
+## Install a beta
+
+Open [Releases](https://github.com/haaihond/NuvioDesktop-rs/releases) and choose an installer under **Assets**. The first beta is unsigned. Verify the source and compare the file hash with `SHA256SUMS` before installing. Use a disposable profile for testing.
+
+| Platform | Download | Installation |
+| --- | --- | --- |
+| Windows x64 | `Nuvio-rs-…-x64-Setup.exe` | Run the installer. It includes the playback runtime. |
+| Debian or Ubuntu x64 | `nuvio-rs_…_amd64.deb` | Install the local file with APT to include system dependencies. |
+| macOS Apple Silicon | `Nuvio-rs-…-arm64.dmg` | Install mpv with Homebrew, open the disk image and drag Nuvio-rs into Applications. The app is unnotarized. |
 
 ## Install from source
 

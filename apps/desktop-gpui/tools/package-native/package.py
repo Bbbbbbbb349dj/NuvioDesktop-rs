@@ -530,11 +530,14 @@ def mac(a, stage, target):
         raise ValueError("Supply the notices for the bundled runtime.")
     if a.runtime_license:
         put(artifact(a.runtime_license), contents / "Resources/RuntimeNotices.txt")
+    # macOS uses a numeric marketing version and the bN suffix for beta builds.
+    base, _, beta = VERSION.partition("-beta.")
+    build = base + ("b" + beta if beta else "")
     info = {
         "CFBundleIdentifier": APP, "CFBundleName": NAME, "CFBundleDisplayName": NAME,
         "CFBundleExecutable": "Nuvio-rs", "CFBundleIconFile": "Nuvio-rs",
-        "CFBundlePackageType": "APPL", "CFBundleShortVersionString": VERSION,
-        "CFBundleVersion": VERSION, "NSHighResolutionCapable": True,
+        "CFBundlePackageType": "APPL", "CFBundleShortVersionString": base,
+        "CFBundleVersion": build, "NSHighResolutionCapable": True,
     }
     if a.enable_protocol:
         info["CFBundleURLTypes"] = [{

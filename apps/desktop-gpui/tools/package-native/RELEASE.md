@@ -8,7 +8,7 @@ accepts local files, not signing credentials or remote URLs.
 ```sh
 python3 apps/desktop-gpui/tools/package-native/stage_release.py \
   --output /existing/local-dir/gpui-release \
-  /built/nuvio-rs_0.1.0_amd64.deb
+  /built/nuvio-rs_0.1.0-beta.1_amd64.deb
 ```
 
 You can add native Windows and macOS packages to the same command or stage only

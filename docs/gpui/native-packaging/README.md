@@ -30,9 +30,9 @@ loader, and font stack instead of silently bundling a host runtime.
 PY=apps/desktop-gpui/tools/package-native/package.py
 python3 "$PY" linux --binary /path/to/nuvio-gpui --output /path/to/new-deb-output
 bash apps/desktop-gpui/tools/package-native/smoke-linux.sh \
-  /path/to/new-deb-output/nuvio-rs_0.1.0_amd64.deb /path/to/nuvio-gpui
+  /path/to/new-deb-output/nuvio-rs_0.1.0-beta.1_amd64.deb /path/to/nuvio-gpui
 # Optional, operator-run installation after reviewing the package:
-# sudo apt install /path/to/new-deb-output/nuvio-rs_0.1.0_amd64.deb
+# sudo apt install /path/to/new-deb-output/nuvio-rs_0.1.0-beta.1_amd64.deb
 ```
 
 The desktop entry advertises common local media types and uses one local path (`%f`).
@@ -89,7 +89,7 @@ python "$tools/package.py" windows --binary C:/build/nuvio-gpui.exe `
   --speech-runtime C:/build/runtime/audiosync-runtime/onnxruntime.dll `
   --speech-runtime C:/build/runtime/audiosync-runtime/onnxruntime_providers_shared.dll `
   --licenses C:/build/runtime/licenses --makensis C:/build/runtime/nsis/makensis.exe --output C:/build/package
-& "$tools/smoke-installer.ps1" -Installer C:/build/package/Nuvio-rs-0.1.0-x64-Setup.exe -Folder 'C:\build\try it'
+& "$tools/smoke-installer.ps1" -Installer C:/build/package/Nuvio-rs-0.1.0-beta.1-x64-Setup.exe -Folder 'C:\build\try it'
 ```
 
 - `stage_windows_runtime.py` fetches libmpv, the torrent engine, the Usenet engine, the libraries for speech and NSIS,
