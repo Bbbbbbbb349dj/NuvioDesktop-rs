@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a distinct Windows executable with operator-published PUBLIC config."""
+"""Build a native desktop executable with operator-published PUBLIC config."""
 import hashlib
 import os
 from pathlib import Path
@@ -16,6 +16,11 @@ KEY_NAME = "NUVIO_CLOUD_PUBLISHABLE_KEY"
 URL_NAME = "NUVIO_CLOUD_URL"
 MAX_BYTES = 65536
 KEY = re.compile(r"sb_publishable_[A-Za-z0-9_-]+\Z", re.ASCII)
+TARGETS = {
+    ("win32", "Windows", "X64"): "x86_64-pc-windows-msvc",
+    ("linux", "Linux", "X64"): "x86_64-unknown-linux-gnu",
+    ("darwin", "macOS", "ARM64"): "aarch64-apple-darwin",
+}
 
 
 class Refused(ValueError):
@@ -69,8 +74,13 @@ def receive():
 def main(profile="release"):
     if profile not in ("release","dist"):
         raise Refused("unknown build profile")
-    if os.name!="nt" or os.environ.get("GITHUB_REPOSITORY")!="haaihond/nuvio-gpui" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted" or os.environ.get("RUNNER_OS")!="Windows":
-        raise Refused("requires designated disposable Windows runner")
+    runner = (sys.platform, os.environ.get("RUNNER_OS"), os.environ.get("RUNNER_ARCH"))
+    triple = TARGETS.get(runner)
+    if (os.environ.get("GITHUB_REPOSITORY") != "haaihond/nuvio-gpui"
+            or os.environ.get("GITHUB_REF") != "refs/heads/main"
+            or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+            or not triple or os.environ.get("TARGET") != triple):
+        raise Refused("requires a designated native GitHub-hosted runner on main")
     if any(os.environ.get(name) for name in ("SUPABASE_URL","SUPABASE_ANON_KEY","SUPABASE_FALLBACK_URL")):
         raise Refused("unexpected preexisting account configuration")
     target=Path(os.environ["CARGO_TARGET_DIR"])
@@ -83,17 +93,20 @@ def main(profile="release"):
     env.update(SUPABASE_URL=url,SUPABASE_ANON_KEY=key,SUPABASE_FALLBACK_URL="")
     # Do not place public config in runner files, GitHub env, workflow outputs,
     # command line or logs. It enters the reviewed compiler process only.
-    subprocess.run(["cargo","build","--frozen","--timings","--profile",profile,"--target","x86_64-pc-windows-msvc","--bin","nuvio-gpui"],env=env,check=True)
-    src=target/"x86_64-pc-windows-msvc"/profile/"nuvio-gpui.exe"
-    # Prove this compiled release contains the two explicitly approved public values.
+    subprocess.run(["cargo", "build", "--frozen", "--timings", "--profile", profile,
+                    "--target", triple, "--bin", "nuvio-gpui"], env=env, check=True)
+    program = "nuvio-gpui.exe" if sys.platform == "win32" else "nuvio-gpui"
+    src = target / triple / profile / program
+    # Prove this compiled binary contains the two explicitly approved public values.
     binary_bytes=src.read_bytes()
     if url.encode("ascii") not in binary_bytes or key.encode("ascii") not in binary_bytes:
         raise Refused("compiled public client configuration not present")
     del binary_bytes
-    stage=root/"official-account-artifact"
-    stage.mkdir(exist_ok=False)
-    shutil.copyfile(src,stage/"nuvio-gpui-account-enabled.exe")
-    print("Distinct account-enabled executable staged.",flush=True)
+    if sys.platform == "win32":
+        stage = root / "official-account-artifact"
+        stage.mkdir(exist_ok=False)
+        shutil.copyfile(src, stage / "nuvio-gpui-account-enabled.exe")
+    print("Account-enabled executable verified.", flush=True)
 
 
 if __name__=="__main__":
