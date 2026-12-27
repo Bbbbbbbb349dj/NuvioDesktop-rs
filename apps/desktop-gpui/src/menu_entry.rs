@@ -3,7 +3,7 @@
 //! cogwheel. Nothing installs this build, so it writes the entry itself, for its user only.
 use std::path::{Path, PathBuf};
 
-const ICON: &[u8] = include_bytes!("../assets/app-icon.png");
+const ICON: &[u8] = include_bytes!("../assets/app_icons/app_icon_original_transparent.png");
 
 /// The entry follows the folder of the app, and is not offered after that is deleted.
 pub(crate) fn install(id: &str) {

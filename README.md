@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="apps/desktop-gpui/assets/app-icon.png" width="86" alt="">
+  <img src="apps/desktop-gpui/assets/app_icons/app_icon_original_transparent.png" width="86" alt="Nuvio logo">
 </p>
 
 # Nuvio GPUI
