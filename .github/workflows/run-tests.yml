@@ -138,7 +138,11 @@ jobs:
           app="$out/Nuvio-rs.app/Contents"
           plutil -lint "$app/Info.plist"
           test "$(plutil -extract CFBundleDisplayName raw "$app/Info.plist")" = Nuvio-rs
-          cmp target/debug/nuvio-gpui "$app/MacOS/Nuvio-rs"
+          codesign --verify --strict "$out/Nuvio-rs.app"
+          # The seal of the bundle is in the program, so its bytes differ from the build.
+          uuid() { dwarfdump --uuid "$1" | awk '{print $2}'; }
+          test -n "$(uuid target/debug/nuvio-gpui)"
+          test "$(uuid target/debug/nuvio-gpui)" = "$(uuid "$app/MacOS/Nuvio-rs")"
   quality:
     if: github.repository == 'haaihond/NuvioDesktop-rs' && (inputs.suite == 'quality' || inputs.suite == 'all')
     runs-on: ubuntu-24.04

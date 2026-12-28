@@ -147,7 +147,10 @@ fn main() -> std::process::ExitCode {
         cx.activate(true);
     });
     #[cfg(target_os = "linux")]
-    player::settle();
+    {
+        player::settle();
+        gpui_renderer_wgpu::settle::settle(std::time::Duration::from_secs(1));
+    }
     desktop::settle_accounts();
     failed.exit_code()
 }
@@ -437,6 +440,10 @@ impl Player {
             } else {
                 v.focus.focus(window, cx)
             }
+            // GPUI draws nothing for a focus restored here. Until something else does, the drawn
+            // frame still has the focus of the control that is gone, and a click that leaves the
+            // page before that is not told as a loss: the keyboard would then reach nothing.
+            window.on_next_frame(|window, _| window.refresh());
         })
         .detach();
         cx.on_app_quit(|view, _| {

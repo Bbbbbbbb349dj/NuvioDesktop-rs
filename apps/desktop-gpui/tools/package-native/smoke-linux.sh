@@ -28,8 +28,15 @@ test -s "$root/usr/share/doc/nuvio-rs/copyright"
 desktop-file-validate "$root"/usr/share/applications/*.desktop
 grep -Fxq 'Name=Nuvio-rs' "$entry"
 grep -Fxq 'Exec=nuvio-rs %f' "$entry"
-test -z "$(find "$root" -type l -print -quit)"
-test -z "$(find "$root" -type f ! -path "$root/usr/bin/nuvio-rs" ! -path "$root/usr/share/applications/io.github.haaihond.NuvioRs.desktop" ! -path "$root/usr/share/applications/io.github.haaihond.NuvioRs.url.desktop" ! -path "$root/usr/share/doc/nuvio-rs/copyright" ! -path "$root/usr/share/icons/hicolor/512x512/apps/io.github.haaihond.NuvioRs.png" -print -quit)"
+test "$(cat "$root/usr/lib/nuvio-rs/package")" = deb
+# One link, which leads to the program, and nothing outside of the app's own places.
+test "$(find "$root" -type l)" = "$app"
+test "$(readlink "$app")" = ../lib/nuvio-rs/nuvio-rs
+name=io.github.haaihond.NuvioRs
+test -z "$(find "$root" -type f ! -path "$root/usr/lib/nuvio-rs/*" ! -path "$root/usr/share/doc/nuvio-rs/*" \
+  ! -path "$root/usr/share/applications/$name.desktop" ! -path "$root/usr/share/applications/$name.url.desktop" \
+  ! -path "$root/usr/share/icons/hicolor/512x512/apps/$name.png" \
+  ! -path "$root/usr/share/metainfo/$name.metainfo.xml" -print -quit)"
 if [[ "$(dpkg-deb --field "$package" Architecture)" != "$(dpkg --print-architecture)" ]]; then
   echo "Package contents and input hash passed; execution not tested on this architecture."
   exit 0
