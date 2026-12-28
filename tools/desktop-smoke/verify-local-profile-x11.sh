@@ -216,16 +216,16 @@ expect 'Account and sync status'
 expect 'Account'
 click 'Account'
 expect 'Account'
-expect 'This installation uses local storage.' phrase
+expect 'Not signed in'
 expect 'Edit profile'
 click 'Edit profile'
 expect 'Edit Profile'
-expect 'This device only'
-expect 'Choose your profile color.'
-expect 'Save'
-click 'Cancel'
+expect 'Choose an avatar'
+expect 'Save Changes'
+# The page has no button to cancel. Escape leaves it as its arrow does, without saving.
+xdotool key Escape
 expect 'Account'
-expect 'This installation uses local storage.' phrase
+expect 'Not signed in'
 expect 'Edit profile'
 # The Settings Account page is dismissed by Escape; verify real root body returns.
 xdotool key Escape
@@ -241,7 +241,7 @@ else
 fi
 wmctrl -ic "$win"
 for ((i=0;i<150;i++)); do
- if ! kill -0 "$app" 2>/dev/null; then wait "$app"; app=; if [[ "$route" == --settings-route ]]; then echo 'Focused production route: Settings → Account → Edit profile → Cancel → Settings → clean WM close.'; else echo 'Production local-profile route: Home → Settings → Account → Edit profile → Cancel → Settings → Home → clean WM close.'; fi; exit 0; fi
+ if ! kill -0 "$app" 2>/dev/null; then wait "$app"; app=; if [[ "$route" == --settings-route ]]; then echo 'Focused production route: Settings → Account → Edit profile → Escape → Settings → clean WM close.'; else echo 'Production local-profile route: Home → Settings → Account → Edit profile → Escape → Settings → Home → clean WM close.'; fi; exit 0; fi
  sleep .1
 done
 echo 'App failed clean WM close' >&2; exit 1
