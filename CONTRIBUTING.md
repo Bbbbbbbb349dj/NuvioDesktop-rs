@@ -49,9 +49,9 @@ Use the [desktop checklist](docs/testing.md) for interactive changes and [Linux 
 
 ## Automatic checks
 
-[Run Tests](.github/workflows/run-tests.yml) runs on pushes to `main` and pull requests targeting `main`. Separate Ubuntu jobs test the desktop and shared services. Three native builds check Debian packaging, Windows executable branding and the macOS app bundle. A new commit cancels older checks for the same pull request.
+[Run Tests](.github/workflows/run-tests.yml) runs on pushes to `main` and pull requests targeting `main`. Separate Ubuntu jobs test the desktop and shared services, including playback and downloads with generated media. Three native builds check Debian packaging, Windows executable branding and the macOS app bundle. A new commit cancels older checks for the same pull request.
 
-These checks use standard GitHub-hosted runners and a read-only repository token. Checkout discards credentials. Automatic builds use local profiles, receive no repository secrets and upload no binaries. Keep sign-in builds and distribution packages in the manual workflows.
+The [weekly checks](docs/testing.md#automatic-github-checks) run offscreen journeys, simulated login and visual comparisons. All automatic jobs use GitHub-hosted runners and a read-only repository token. Checkout discards credentials. The login job uses a disposable loopback client. Automatic builds receive no repository secrets and upload no binaries. Keep real sign-in builds and distribution packages in the manual workflows.
 
 ## Manual GitHub Actions
 
