@@ -60,13 +60,13 @@ Open **Actions**, choose a workflow and select **Run workflow**. Downloads stay 
 | Workflow | Choices | Default |
 | --- | --- | --- |
 | [Build Windows](.github/workflows/windows-installer.yml) | x64 installer, standalone EXE or both | Installer on `main` |
-| [Build Linux](.github/workflows/linux-native.yml) | amd64 Debian package, executable archive or both | Debian package on `main` |
-| [Build macOS](.github/workflows/build-macos.yml) | Apple Silicon app ZIP, DMG or both | App ZIP on `main` |
+| [Build Linux](.github/workflows/linux-native.yml) | amd64 Debian package, RPM, AppImage, Flatpak, all four, or an executable archive | All four packages on `main` |
+| [Build macOS](.github/workflows/build-macos.yml) | App ZIP, DMG or both, for Apple Silicon, Intel or both | App ZIP for both on `main` |
 | [Run Tests](.github/workflows/run-tests.yml) | [Select a Linux test suite](docs/testing.md#manual-test-suites) or run all five | Unit tests |
 
 All three builds default to `profile=dist` with sign-in enabled on `main`.
 Choose `release` for a faster optimized build. Turn off `account` to use only
-a local profile. Linux also supports local builds on other branches.
+a local profile. Linux and macOS also support local builds on other branches.
 
 The build workflows check the selected files. The extra `verify` option runs
 window and playback checks on the fresh build. It defaults on for Linux and

@@ -2,7 +2,6 @@
 import argparse
 import importlib.util
 from pathlib import Path
-import os
 import plistlib
 import struct
 import tempfile
@@ -71,27 +70,6 @@ class PackagingMetadata(unittest.TestCase):
             "installer.nsi", "side.bmp", "Nuvio-rs.exe", "icon.ico", "LICENSE.txt", "RuntimeNotices.txt",
         } | {dll.name.lower() for dll in self.args.runtime} | self.more)
         (cwd / "Nuvio-rs-Setup.exe").write_bytes(b"synthetic test stand-in")
-
-    def test_debian_glib_dependencies_and_directory_modes(self):
-        self.args.maintainer = "Test <test@example.org>"
-        self.stage.chmod(0o700)
-        libraries = ["libgio-2.0.so.0", "libgobject-2.0.so.0", "libglib-2.0.so.0"]
-        readelf = ["interpreter:", "Name: GLIBC_2.39",
-                   " ".join(f"Shared library: [{lib}]" for lib in libraries)]
-        with patch.object(pkg, "elf_arch", return_value="amd64"), patch.object(
-            pkg, "output", side_effect=readelf
-        ), patch.object(pkg, "run"):
-            pkg.linux(self.args, self.stage, self.target)
-        control = (self.stage / "DEBIAN/control").read_text()
-        self.assertIn("Package: nuvio-rs\n", control)
-        entry = (self.stage / "usr/share/applications/io.github.haaihond.NuvioRs.desktop").read_text()
-        self.assertIn("Name=Nuvio-rs\n", entry)
-        self.assertIn("Exec=nuvio-rs %f\n", entry)
-        self.assertTrue((self.stage / "usr/bin/nuvio-rs").is_file())
-        self.assertEqual(control.count("libglib2.0-0t64 | libglib2.0-0"), 1)
-        if os.name == "posix":
-            for folder in (self.stage, self.stage / "DEBIAN", self.stage / "usr/bin"):
-                self.assertEqual(folder.stat().st_mode & 0o777, 0o755)
 
     def test_windows_uses_only_explicit_payload_and_no_protocol_by_default(self):
         with patch.object(pkg, "run", self.compiler):

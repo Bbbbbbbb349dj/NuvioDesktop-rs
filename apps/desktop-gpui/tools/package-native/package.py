@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Build a local installer from explicit Nuvio-rs artifacts; never build or publish."""
 import argparse
+import datetime
 import hashlib
+import os
 from pathlib import Path
 import plistlib
 import re
@@ -11,6 +13,8 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+
+import linux_packages
 
 ROOT = Path(__file__).resolve().parents[4]
 ICONS = ROOT / "apps/desktop-gpui/assets/icons"
@@ -46,78 +50,8 @@ def write(dst, content):
     dst.chmod(0o644)
 
 
-def elf_arch(binary):
-    with binary.open("rb") as stream:
-        header = stream.read(20)
-    if header[:6] != b"\x7fELF\x02\x01" or len(header) != 20:
-        raise ValueError("Linux expects a little-endian 64-bit ELF executable.")
-    arch = {62: "amd64", 183: "arm64"}.get(struct.unpack_from("<H", header, 18)[0])
-    if not arch:
-        raise ValueError("Linux artifacts must target amd64 or arm64.")
-    return arch
-
-
 def linux(a, stage, target):
-    binary = artifact(a.binary)
-    arch = elf_arch(binary)
-    if "interpreter:" not in output("readelf", "-lW", binary):
-        raise ValueError("Provide a dynamically linked GNU/Linux executable.")
-    versions = re.findall(r"Name: GLIBC_(\d+)\.(\d+)(?:\.(\d+))?\b",
-                          output("readelf", "--version-info", "-W", binary))
-    if not versions:
-        raise ValueError("Cannot determine the linked glibc ABI.")
-    glibc = max(tuple(int(n or 0) for n in version) for version in versions)
-    version = ".".join(map(str, glibc[:2] if glibc[2] == 0 else glibc))
-    glib = "libglib2.0-0t64 | libglib2.0-0"
-    shared = {
-        "libgio-2.0.so.0": glib, "libgobject-2.0.so.0": glib, "libglib-2.0.so.0": glib,
-        "libc.so.6": None, "libm.so.6": None, "libdl.so.2": None, "libpthread.so.0": None,
-        "librt.so.1": None, "ld-linux-x86-64.so.2": None, "ld-linux-aarch64.so.1": None,
-        "libxcb.so.1": "libxcb1", "libxkbcommon.so.0": "libxkbcommon0",
-        "libxkbcommon-x11.so.0": "libxkbcommon-x11-0", "libdbus-1.so.3": "libdbus-1-3",
-        "libgcc_s.so.1": "libgcc-s1", "libwayland-client.so.0": "libwayland-client0",
-        "libfontconfig.so.1": "libfontconfig1", "libX11.so.6": "libx11-6",
-        "libasound.so.2": "libasound2t64 | libasound2", "libvulkan.so.1": "libvulkan1",
-        "libudev.so.1": "libudev1",
-    }
-    sonames = set(re.findall(r"Shared library: \[([^\]]+)\]", output("readelf", "-dW", binary)))
-    if unknown := sonames - shared.keys():
-        raise ValueError(f"Unmapped linked libraries: {', '.join(sorted(unknown))}")
-    deps = {f"libc6 (>= {version})", "libmpv2", "libvulkan1", "libfontconfig1"}
-    deps.update(shared[n] for n in sonames if shared[n])
-    put(binary, stage / "usr/bin/nuvio-rs", 0o755)
-    put(ICONS / "icon.png", stage / f"usr/share/icons/hicolor/512x512/apps/{APP}.png")
-    put(ROOT / "LICENSE", stage / "usr/share/doc/nuvio-rs/copyright")
-    desktop = (
-        f"[Desktop Entry]\nType=Application\nName={NAME}\nComment=Browse and play media\n"
-        f"Exec=nuvio-rs %f\nIcon={APP}\nTerminal=false\n"
-        "Categories=AudioVideo;Video;Player;\nMimeType=video/mp4;video/x-matroska;video/webm;\n"
-    )
-    write(stage / f"usr/share/applications/{APP}.desktop", desktop)
-    if a.enable_protocol:
-        write(stage / f"usr/share/applications/{APP}.url.desktop", (
-            f"[Desktop Entry]\nType=Application\nName={NAME} (link handler)\n"
-            f"Exec=nuvio-rs --open-uri %u\nIcon={APP}\nNoDisplay=true\nTerminal=false\n"
-            f"MimeType=x-scheme-handler/{SCHEME};\n"
-        ))
-    size = sum(path.stat().st_size for path in stage.rglob("*") if path.is_file())
-    write(stage / "DEBIAN/control", (
-        f"Package: nuvio-rs\nVersion: {VERSION}\nSection: video\nPriority: optional\n"
-        f"Architecture: {arch}\nMaintainer: {a.maintainer}\nInstalled-Size: {(size + 1023) // 1024}\n"
-        f"Depends: {', '.join(sorted(deps))}\nRecommends: mesa-vulkan-drivers\n"
-        "Description: Nuvio-rs native desktop frontend\n"
-        " Browse your library and play media with the native Rust desktop client.\n"
-    ))
-    dest = target / f"nuvio-rs_{VERSION}_{arch}.deb"
-    for entry in sorted((stage / "usr/share/applications").glob("*.desktop")):
-        run("desktop-file-validate", entry)
-    # The private build directory may inherit umask 077. Package directories must
-    # remain traversable after installation, including dpkg's control directory.
-    for directory in (stage, *stage.rglob("*")):
-        if directory.is_dir():
-            directory.chmod(0o755)
-    run("dpkg-deb", "--root-owner-group", "--build", stage, dest)
-    return dest
+    return linux_packages.FORMATS[a.format](sys.modules[__name__], a, stage, target)
 
 
 def pe_machine(path, dll):
@@ -568,24 +502,35 @@ def main():
     parser.add_argument("--runtime", action="append", type=Path, default=[])
     parser.add_argument("--runtime-license", type=Path)
     parser.add_argument("--engine", action="append", type=Path, default=[],
-                        help="Windows: nuvio_engine.dll or nuvio-usenet.exe, for the folder binaries.")
+                        help="The torrent or the Usenet engine, for the folder binaries.")
     parser.add_argument("--speech-runtime", action="append", type=Path, default=[],
-                        help="Windows: a DLL of sherpa-onnx, for the folder audiosync-runtime.")
+                        help="A library of sherpa-onnx, for the folder audiosync-runtime.")
     parser.add_argument("--licenses", type=Path,
-                        help="Windows: a folder with the licenses of what is included.")
+                        help="A folder with the licenses of what is included.")
     parser.add_argument("--enable-protocol", action="store_true")
     parser.add_argument("--makensis", default="makensis")
     parser.add_argument("--bundle-only", action="store_true")
+    parser.add_argument("--format", choices=tuple(linux_packages.FORMATS), default="deb",
+                        help="Linux: what to make. A tree has the files alone, for flatpak/build.sh.")
+    parser.add_argument("--libmpv", type=Path, help="AppImage: libmpv.so.2 of this computer.")
+    parser.add_argument("--appimagetool", type=Path)
+    parser.add_argument("--appimage-runtime", type=Path)
+    parser.add_argument("--update-information", help="AppImage: where its partial updates are.")
+    parser.add_argument("--date", default=built_on(), help="Linux: the day of this version, as YYYY-MM-DD.")
     a = parser.parse_args()
     try:
         if not re.fullmatch(r"[A-Za-z0-9 ._+@<>-]{1,125}", a.maintainer):
             raise ValueError("Invalid maintainer field.")
         if a.platform != "macos" and a.bundle_only:
             raise ValueError("--bundle-only is macOS-only.")
-        if a.platform != "windows" and (a.engine or a.speech_runtime or a.licenses):
-            raise ValueError("--engine, --speech-runtime and --licenses are for Windows.")
+        if a.platform == "macos" and (a.engine or a.speech_runtime or a.licenses):
+            raise ValueError("--engine, --speech-runtime and --licenses are for Windows and Linux.")
         if a.platform == "linux" and (a.runtime or a.runtime_license):
-            raise ValueError("Linux supplies the runtime exclusively through package dependencies.")
+            raise ValueError("On Linux libmpv comes from the system, or with --libmpv into an AppImage.")
+        if a.format != "appimage" and (a.libmpv or a.appimagetool or a.appimage_runtime or a.update_information):
+            raise ValueError("--libmpv, --appimagetool, --appimage-runtime and --update-information are for an AppImage.")
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", a.date):
+            raise ValueError("Expected a date as YYYY-MM-DD.")
         binary = artifact(a.binary)
         if a.output.exists() or a.output.is_symlink():
             raise ValueError("Output directory already exists.")
@@ -598,7 +543,8 @@ def main():
             target.mkdir(mode=0o755)
             dest = {"linux": linux, "windows": windows, "macos": mac}[a.platform](a, stage, target)
             if dest.is_file():
-                write(target / "SHA256SUMS", f"{sha256(dest)}  {dest.name}\n")
+                made = sorted(path for path in target.iterdir() if path.is_file())
+                write(target / "SHA256SUMS", "".join(f"{sha256(path)}  {path.name}\n" for path in made))
             write(target / "input.sha256", f"{sha256(binary)}  nuvio-gpui (selected input)\n")
             if a.output.exists() or a.output.is_symlink():
                 raise ValueError("Output directory appeared during packaging.")
@@ -606,6 +552,13 @@ def main():
         print(a.output / dest.name)
     except (OSError, ValueError, subprocess.CalledProcessError) as err:
         parser.exit(1, f"Packaging failed: {err}\n")
+
+
+def built_on():
+    """Today, or the day that a reproducible build names."""
+    given = os.environ.get("SOURCE_DATE_EPOCH")
+    moment = datetime.datetime.fromtimestamp(int(given), datetime.UTC) if given else datetime.datetime.now(datetime.UTC)
+    return moment.date().isoformat()
 
 
 def sha256(path):

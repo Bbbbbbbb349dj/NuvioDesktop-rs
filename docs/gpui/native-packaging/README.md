@@ -18,22 +18,53 @@ are not collected from the host. Branded icons and the project's GPL license are
 the source checkout. When including an external runtime, supply its own applicable notices
 and comply with its redistribution terms before distributing the resulting package.
 
-## Debian Linux
+## Linux packages
 
-Requires `dpkg-deb`, GNU `readelf`, and `desktop-file-validate`.
-Supported assembly architectures: native GNU/Linux amd64 and arm64 binaries. The tool reads
-the linked sonames and glibc ABI from the selected ELF instead of assuming they match the
-host. Unmapped sonames are rejected. The package depends on the system libmpv 2 ABI, Vulkan
-loader, and font stack instead of silently bundling a host runtime.
+The same formats as Nuvio Desktop, from the same files:
+
+| `--format` | For | Libraries it relies on | Player |
+| --- | --- | --- | --- |
+| `deb` | Debian 13, Ubuntu 24.04 and newer | Declared by package name | The system's libmpv |
+| `rpm` | Fedora, openSUSE and others | Declared by library and symbol version | The system's libmpv |
+| `appimage` | Any distribution with glibc 2.39 or newer | Expects a desktop with its graphics driver | Included, as the building Ubuntu has it |
+| `tree`, then `flatpak/build.sh` | Any distribution with Flatpak | The GNOME 50 runtime | Included, built as in the official Flatpak |
 
 ```bash
-PY=apps/desktop-gpui/tools/package-native/package.py
-python3 "$PY" linux --binary /path/to/nuvio-gpui --output /path/to/new-deb-output
-bash apps/desktop-gpui/tools/package-native/smoke-linux.sh \
-  /path/to/new-deb-output/nuvio-rs_0.1.0-beta.1_amd64.deb /path/to/nuvio-gpui
-# Optional, operator-run installation after reviewing the package:
-# sudo apt install /path/to/new-deb-output/nuvio-rs_0.1.0-beta.1_amd64.deb
+TOOLS=apps/desktop-gpui/tools/package-native
+python3 "$TOOLS/stage_linux_runtime.py" --output /build/runtime
+FILES=(--binary /path/to/nuvio-gpui --licenses /build/runtime/licenses
+  --engine /build/runtime/binaries/libnuvio_engine.so --engine /build/runtime/binaries/nuvio-usenet
+  --speech-runtime /build/runtime/audiosync-runtime/libonnxruntime.so
+  --speech-runtime /build/runtime/audiosync-runtime/libsherpa-onnx-c-api.so)
+python3 "$TOOLS/package.py" linux "${FILES[@]}" --output /build/deb
+bash "$TOOLS/smoke-linux.sh" /build/deb/nuvio-rs_0.1.0-beta.1_amd64.deb /path/to/nuvio-gpui
+python3 "$TOOLS/package.py" linux --format rpm "${FILES[@]}" --output /build/rpm
+python3 "$TOOLS/package.py" linux --format appimage "${FILES[@]}" --output /build/appimage \
+  --libmpv /usr/lib/x86_64-linux-gnu/libmpv.so.2 \
+  --appimagetool /build/runtime/tools/appimagetool --appimage-runtime /build/runtime/tools/appimage-runtime
+python3 "$TOOLS/package.py" linux --format tree "${FILES[@]}" --output /build/tree
+bash "$TOOLS/flatpak/build.sh" /build/tree/nuvio-rs /build/Nuvio-rs-0.1.0-beta.1-x86_64.flatpak
+# In disposable containers, with Docker and Flatpak:
+bash "$TOOLS/smoke-linux-formats.sh" /build/rpm/*.rpm /build/appimage/*.AppImage /build/*.flatpak
 ```
+
+`desktop-file-validate` is needed for all of them, `dpkg-deb` for the first, `rpmbuild` for the second, `patchelf`
+and Ubuntu's or Debian's own packages for the third, and `flatpak-builder` for the last. The Debian package, the RPM
+and the tree can be made for amd64 and arm64 programs, the AppImage for amd64 only. The pinned engines are for amd64.
+
+- `stage_linux_runtime.py` fetches the torrent engine, the Usenet engine, the libraries for speech and the AppImage
+  tools, each by a pin (`tools/*-pin.json`, `linux-runtime.json`), and refuses any other file. The engines and the
+  libraries for speech can be left out. The app says so in its settings.
+- The app is in `/usr/lib/nuvio-rs` with its engines, and `/usr/bin/nuvio-rs` is a link to it. The file `package` in
+  that folder says how it was installed, for [the check for updates](../../updater.md).
+- The packager reads which libraries and which symbol versions the program and the engines are linked with. It refuses
+  a library that it does not know, and never takes one from the computer that builds, except for the AppImage.
+- The AppImage includes libmpv with everything it needs that a desktop does not have. The C library, the display and
+  the graphics driver are always those of the system. Libraries that talk to the system's drivers and services, such
+  as VA-API and PipeWire, come along as a spare only: `AppRun` uses one where the system has none.
+  `usr/share/doc/nuvio-rs/libraries` has the package, version and license of each.
+- The Flatpak is built from the tree, so it has the same program as the others. The recipe builds the player and its
+  libraries from their sources, each by its hash. It can read Downloads. Other files are opened through the portal.
 
 The desktop entry advertises common local media types and uses one local path (`%f`).
 `--enable-protocol` adds a separate `nuvio-gpui:` desktop handler using
@@ -41,7 +72,10 @@ The desktop entry advertises common local media types and uses one local path (`
 after verifying the particular binary implements this entry point. The package never
 claims the original scheme from the fallback.
 
-### Verified locally
+The new layout, the RPM, the AppImage and the Flatpak were written on Windows on 2026-12-28. Their unit tests passed
+there, but no package had been built at that point. **Build Linux** builds and tries them.
+
+### Verified locally, with the first Debian package
 
 - Debian 13 build host; package assembled from existing **debug** Linux amd64 executable
   (no release build attempted). Binary SHA-256:
@@ -120,14 +154,15 @@ Before it is given to others:
 ## macOS app and disk image
 
 Run on macOS with Apple toolchain utilities (`otool`, `lipo`, and `hdiutil`).
-Select an x86_64, arm64, or universal Mach-O artifact. To bundle libmpv, select each
+Select an x86_64, arm64, or universal Mach-O artifact. **Build macOS** makes
+one for Apple Silicon and one for Intel, each on a Mac of that kind. To bundle libmpv, select each
 required relocatable dylib and its notices explicitly. Dylib architecture slices
 must cover the app. A bundle with no selected runtime relies on operator-supplied
 libmpv; it is **not** a standalone playback package. A Homebrew build with
 hard-coded non-system paths is not suitable for bundling unchanged.
 
 ```bash
-python3 "$PY" macos --binary /path/to/nuvio-gpui \
+python3 "$TOOLS/package.py" macos --binary /path/to/nuvio-gpui \
   --runtime /trusted/relocatable/libmpv.2.dylib \
   --runtime-license /trusted/RuntimeNotices.txt --output /path/to/new-dmg-output
 # Use --bundle-only to stage an .app for an operator's local signing process.
@@ -153,7 +188,7 @@ publishing, signing, notarization, or external service calls are part of this mi
 
 ### Optional engine binaries
 
-The Windows package has the torrent and Usenet engines, the Linux and macOS ones do not. The app probes for the
+The Windows and Linux packages have the torrent and Usenet engines, the macOS ones do not. The app probes for the
 vetted sidecar `nuvio-usenet` (`nuvio-usenet.exe` on Windows) and optional torrent runtime
 `libnuvio_engine.so`, `libnuvio_engine.dylib`, or `nuvio_engine.dll` next to the executable
 or in a sibling `binaries/` directory. macOS additionally checks the bundle's
@@ -163,7 +198,7 @@ explicit absolute fixture path; it is not a shipping install or a runtime depend
 
 Aligning subtitles by speech needs the libraries of sherpa-onnx 1.13.8 in a folder `audiosync-runtime` next to the
 executable: `sherpa-onnx-c-api.dll`, `onnxruntime.dll` and `onnxruntime_providers_shared.dll` on Windows, the same
-libraries as `.so` files on Linux. Without them the settings say so, and the other ways to align still work.
+libraries as `.so` files on Linux, where the packages have them too. Without them the settings say so, and the other ways to align still work.
 
 
 ### Frozen Linux M4 audit

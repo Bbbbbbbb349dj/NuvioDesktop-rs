@@ -48,13 +48,15 @@ for_window [app_id="^io[.]github[.]haaihond[.]NuvioRs[.]PiP$"] floating enable, 
 - For a real display check, run the [native checklist](testing.md) and record
   whether the session uses X11 or Wayland.
 
-For Debian packages, follow [Linux packaging](gpui/native-packaging/README.md#debian-linux).
+For the packages, follow [Linux packaging](gpui/native-packaging/README.md#linux-packages).
 [Build Linux](../.github/workflows/linux-native.yml) defaults to `dist` with
 sign-in enabled on `main`. Choose `release` for a faster build or turn off
 `account` for a local profile. Other branches support local builds only.
-Choose `deb`, `executable` or `both`. For a Debian build, the workflow checks the
-package metadata, compares the extracted executable with the build and uses
-that copy for window tests. With `verify` enabled, it checks playback, X11
+Choose one of `deb`, `rpm`, `appimage`, `flatpak` and `executable`, or `all` for the
+four packages. All of them have the same executable and engines. For a Debian build,
+the workflow checks the package metadata, compares the extracted executable with the
+build and uses that copy for window tests. It installs the RPM on Fedora and openSUSE,
+starts the AppImage on Fedora, Arch and Debian, and installs the Flatpak. With `verify` enabled, it checks playback, X11
 startup, fullscreen, picture-in-picture and Wayland startup. The offline Wayland
 check looks for the sign-in form or local Home screen according to `account`.
 Local builds also exercise Settings and profile editing on X11.
