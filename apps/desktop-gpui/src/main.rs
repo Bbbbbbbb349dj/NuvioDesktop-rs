@@ -440,6 +440,10 @@ impl Player {
             } else {
                 v.focus.focus(window, cx)
             }
+            // GPUI draws nothing for a focus restored here. Until something else does, the drawn
+            // frame still has the focus of the control that is gone, and a click that leaves the
+            // page before that is not told as a loss: the keyboard would then reach nothing.
+            window.on_next_frame(|window, _| window.refresh());
         })
         .detach();
         cx.on_app_quit(|view, _| {
