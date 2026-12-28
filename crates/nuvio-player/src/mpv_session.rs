@@ -1232,6 +1232,11 @@ impl MpvSession {
     // ---- tracks ------------------------------------------------------------------------
 
     pub fn select_audio_track(&self, track_id: i32) {
+        // libmpv 0.37 never reads again when the audio changes after it has read a file to its end and
+        // before the first picture, as a small one can. A seek to where it is makes it read. Windows has a
+        // newer one of its own.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let stops = self.is_loading() && self.flag_or("demuxer-cache-idle", false);
         self.with(|handle| {
             if track_id < 0 {
                 handle.set_property_string("aid", "no")
@@ -1239,6 +1244,10 @@ impl MpvSession {
                 handle.set_property_i64("aid", i64::from(track_id))
             }
         });
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if stops {
+            self.command_async(&["seek", "0", "relative+exact"]);
+        }
     }
 
     pub fn set_audio_languages(&self, languages_csv: &str) {
