@@ -3,17 +3,23 @@ on:
   workflow_dispatch:
     inputs:
       output:
-        description: Apple Silicon development build to keep for seven days
+        description: Development build to keep for seven days
         type: choice
         options: [app, dmg, both]
         default: app
+        required: true
+      arch:
+        description: Apple Silicon, Intel or both, each on a Mac of its own
+        type: choice
+        options: [both, arm64, x86_64]
+        default: both
         required: true
       verify:
         description: Check window launch and decode generated media using Homebrew mpv
         type: boolean
         default: true
       account:
-        description: "Sign-in with the operator's published public client settings (without it, a local profile only)"
+        description: "Sign-in with the operator's published public client settings (requires main, turn off for a local profile only)"
         type: boolean
         default: true
         required: true
@@ -27,12 +33,19 @@ permissions:
   contents: read
 jobs:
   build:
-    if: github.repository == 'haaihond/NuvioDesktop-rs' && github.ref == 'refs/heads/main'
-    runs-on: macos-15
-    timeout-minutes: 100
+    # Sign-in only from main. Other branches can build a local profile.
+    if: github.repository == 'haaihond/NuvioDesktop-rs' && (github.ref == 'refs/heads/main' || !inputs.account)
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.arch == 'both' && '["arm64", "x86_64"]' || format('["{0}"]', inputs.arch)) }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
+    # An Intel runner takes about twice as long.
+    timeout-minutes: 200
     env:
       NUVIO_GPUI_RELEASE_PAGE: https://github.com/haaihond/NuvioDesktop-rs/releases
-      TARGET: aarch64-apple-darwin
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.arch == 'arm64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
       CARGO_INCREMENTAL: '0'
       PROFILE_NAME: ${{ inputs.profile }}
       ACCOUNT_MODE: ${{ inputs.account && 'account' || 'local' }}
@@ -55,7 +68,7 @@ jobs:
       - name: Assemble and verify the native app bundle
         run: |
           bin="$PROGRAM"
-          test "$(lipo -archs "$bin")" = arm64
+          test "$(lipo -archs "$bin")" = "$ARCH"
           python3 tools/package-native/package.py macos --binary "$bin" --bundle-only --output "$RUNNER_TEMP/bundle"
           app="$RUNNER_TEMP/bundle/Nuvio-rs.app"
           plutil -lint "$app/Contents/Info.plist"
@@ -70,7 +83,7 @@ jobs:
           out="$RUNNER_TEMP/macos"
           mkdir "$out"
           if [[ "$OUTPUT" != dmg ]]; then
-            ditto -c -k --keepParent "$APP_PATH" "$out/Nuvio-rs-arm64.zip"
+            ditto -c -k --keepParent "$APP_PATH" "$out/Nuvio-rs-$ARCH.zip"
           fi
           if [[ "$OUTPUT" != app ]]; then
             python3 tools/package-native/package.py macos --binary "$PROGRAM" --output "$RUNNER_TEMP/dmg"
@@ -81,7 +94,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         id: artifact
         with:
-          name: macos-arm64-${{ inputs.output }}-${{ env.ACCOUNT_MODE }}-${{ inputs.profile }}-${{ github.sha }}
+          name: macos-${{ matrix.arch }}-${{ inputs.output }}-${{ env.ACCOUNT_MODE }}-${{ inputs.profile }}-${{ github.sha }}
           path: ${{ runner.temp }}/macos/
           retention-days: 7
           if-no-files-found: error
