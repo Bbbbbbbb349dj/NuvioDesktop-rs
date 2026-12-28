@@ -29,7 +29,7 @@ In parallel, the native build jobs compile a local-profile build on each platfor
 | Windows Server 2022 | Compile against the installed SDK and verify the product name and file description |
 | macOS 15 | Assemble an app bundle, validate its property list and compare the executable to the build output |
 
-Every Monday at 04:17 UTC, GitHub schedules `journeys`, `login` and `visual` on the default branch. These runs are separate from the push checks used for beta publishing. The login suite uses a simulated service on the runner. Only the visual suite uploads results, limited to numeric reports.
+Pull requests targeting `main` and pushes to `main` also run `journeys` and `login`. These jobs exercise offscreen app interactions and the native login form against isolated local services. Both jobs count toward the successful push run required for beta publishing.
 
 Run `quality` manually for formatting and Clippy. Use the [manual build workflows](../CONTRIBUTING.md#manual-github-actions) to verify distribution packages and sign-in builds.
 
@@ -47,7 +47,8 @@ Ubuntu runners. Choose the smallest suite that covers the change.
 | `visual` | Search comparison against the pinned reference and native startup checks. Only numeric results are uploaded. |
 | `all` | All five manual suites |
 
-Use `main` for `login` and `all`. To check a packaged app or native playback,
+Visual regression comparisons run only when you manually select `visual` or `all`.
+Use `main` for manual runs of `login` and `all`. To check a packaged app or native playback,
 select `verify` in the matching [platform build](../CONTRIBUTING.md#manual-github-actions).
 
 ## Historical visual comparisons
