@@ -224,11 +224,15 @@ expect 'Edit Profile' phrase
 expect 'Choose an avatar'
 # The page has no button to cancel. Escape leaves it as its arrow does, without saving.
 xdotool key Escape
+# After a key the row that opened it has the focus ring, inside which OCR reads nothing. A pointer that
+# moves takes the ring away.
+xdotool mousemove --window "$win" 800 700
 expect 'Account'
 expect 'Not signed in'
 expect 'Edit profile'
 # The Settings Account page is dismissed by Escape; verify real root body returns.
 xdotool key Escape
+xdotool mousemove --window "$win" 800 600
 expect 'Search settings...' phrase
 if [[ "$route" == --settings-route ]]; then
   # The focused route ends at the actual Settings root, not an assumed Home.
