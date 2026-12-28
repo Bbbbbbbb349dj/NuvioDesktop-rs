@@ -72,10 +72,17 @@ The desktop entry advertises common local media types and uses one local path (`
 after verifying the particular binary implements this entry point. The package never
 claims the original scheme from the fallback.
 
-Tried on 2026-12-28 by **Build Linux** at `1e1889a`, without the account: the RPM installed on Fedora and openSUSE, the
-AppImage found all its libraries on Fedora, Arch and Debian 13, and the app started and played a video on a virtual X11
-display from the Debian package and with the libraries of the AppImage. The AppImage has 157 MB, the Debian package 51 MB
-and the RPM 46 MB. Not tried: a real desktop, a graphics card, sound.
+Tried on 2026-12-28 without the account:
+
+- **Build Linux** installed the RPM on Fedora and openSUSE, found all libraries of the AppImage on Fedora, Arch and
+  Debian 13, and started the app and played a video on a virtual X11 display from the Debian package and with the
+  libraries of the AppImage.
+- On Ubuntu 24.04 with an integrated Intel card, in sessions without a screen on that card, the Debian package, the
+  AppImage and the Flatpak opened, decoded a video with VA-API on X11 and Wayland, and ended with code 0. The engines
+  answered in each of them.
+- The AppImage has 157 MB, the Debian package 51 MB, the Flatpak 47 MB and the RPM 46 MB.
+
+Not tried: a real screen, sound, AMD and NVIDIA cards, opening a file in the Flatpak through the portal.
 
 ### Verified locally, with the first Debian package
 
