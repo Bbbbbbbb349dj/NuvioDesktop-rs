@@ -40,6 +40,9 @@ finish-args:
   - --talk-name=org.gnome.SessionManager
   # The keyring keeps the session of the account. Without it nobody can sign in.
   - --talk-name=org.freedesktop.secrets
+build-options:
+  # Older versions of flatpak-builder leave it to each build system, and some choose lib64.
+  libdir: /app/lib
 modules:
   - name: libXpresent
     buildsystem: autotools
