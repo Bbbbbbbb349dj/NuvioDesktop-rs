@@ -147,7 +147,10 @@ fn main() -> std::process::ExitCode {
         cx.activate(true);
     });
     #[cfg(target_os = "linux")]
-    player::settle();
+    {
+        player::settle();
+        gpui_renderer_wgpu::settle::settle(std::time::Duration::from_secs(1));
+    }
     desktop::settle_accounts();
     failed.exit_code()
 }
