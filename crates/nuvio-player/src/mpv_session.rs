@@ -566,6 +566,55 @@ impl OpenGlRenderer {
     }
 }
 
+/// libmpv's OpenGL renderer for a layer of the host's on macOS.
+#[cfg(target_os = "macos")]
+pub struct LayerRenderer {
+    // Goes before the client that it belongs to.
+    context: crate::mpv_ffi::MpvRenderContext,
+    _handle: Arc<MpvHandle>,
+}
+
+#[cfg(target_os = "macos")]
+impl LayerRenderer {
+    /// # Safety
+    ///
+    /// The layer's OpenGL context is current here, in `draw`, `skip` and when this is dropped, and
+    /// those never overlap. `wake` may be called on any thread until `silence`, with `host`.
+    pub unsafe fn attach(
+        session: &MpvSession,
+        resolve: unsafe extern "C" fn(
+            *mut std::ffi::c_void,
+            *const std::ffi::c_char,
+        ) -> *mut std::ffi::c_void,
+        wake: unsafe extern "C" fn(*mut std::ffi::c_void),
+        host: *mut std::ffi::c_void,
+    ) -> Result<Self, PlayerError> {
+        let handle = session.render_handle()?;
+        let context =
+            crate::mpv_ffi::MpvRenderContext::create_opengl(&handle, resolve, std::ptr::null_mut())?;
+        context.set_update_callback(Some(wake), host);
+        Ok(Self {
+            context,
+            _handle: handle,
+        })
+    }
+
+    pub fn draw(&self, framebuffer: i32, [width, height]: [i32; 2], depth: i32) {
+        let _ = self.context.render(framebuffer, width, height, depth);
+        self.context.report_swap();
+    }
+
+    /// Acknowledge a picture without drawing it.
+    pub fn skip(&self) {
+        let _ = self.context.skip();
+    }
+
+    /// No more calls to `wake`.
+    pub fn silence(&self) {
+        self.context.set_update_callback(None, std::ptr::null_mut());
+    }
+}
+
 /// One libmpv playback session.
 pub struct MpvSession {
     // The Linux render context must keep its mpv_handle alive even if the host times out

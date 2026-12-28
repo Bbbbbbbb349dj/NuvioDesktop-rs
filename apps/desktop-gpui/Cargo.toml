@@ -111,6 +111,8 @@ gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 serde_json = "1"
 # Puts the C++ runtime into the program: a new Windows does not have it. The Tauri build does the same.
 static_vcruntime = "3"
+# The view that libmpv draws into on macOS (`native/macos/video_layer.m`).
+cc = "1"
 winresource = "0.1"
 
 [dev-dependencies]
