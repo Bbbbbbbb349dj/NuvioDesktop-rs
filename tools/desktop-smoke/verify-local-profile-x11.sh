@@ -219,7 +219,8 @@ expect 'Account'
 expect 'Not signed in'
 expect 'Edit profile'
 click 'Edit profile'
-expect 'Edit Profile'
+# Its back arrow can be read as part of the line.
+expect 'Edit Profile' phrase
 expect 'Choose an avatar'
 expect 'Save Changes'
 # The page has no button to cancel. Escape leaves it as its arrow does, without saving.
