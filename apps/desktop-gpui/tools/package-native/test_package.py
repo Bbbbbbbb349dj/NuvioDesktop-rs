@@ -245,10 +245,8 @@ class PackagingMetadata(unittest.TestCase):
         self.args.bundle_only = True
         self.args.runtime = []
         self.args.runtime_license = None
-        with patch.object(pkg, "VERSION", "0.1.0-beta.1"), patch.object(pkg.sys, "platform", "darwin"), patch.object(
-            pkg, "output", side_effect=lambda tool, *args: "arm64" if tool == "lipo" else ""
-        ):
-            bundle = pkg.mac(self.args, self.stage, self.target)
+        with patch.object(pkg, "VERSION", "0.1.0-beta.1"):
+            bundle = self.mac()
         self.assertEqual(bundle.name, "Nuvio-rs.app")
         contents = bundle / "Contents"
         info = plistlib.loads((contents / "Info.plist").read_bytes())
@@ -260,6 +258,81 @@ class PackagingMetadata(unittest.TestCase):
         self.assertEqual((contents / "MacOS" / info["CFBundleExecutable"]).read_bytes(),
                          self.args.binary.read_bytes())
         self.assertTrue((contents / "Resources" / (info["CFBundleIconFile"] + ".icns")).is_file())
+
+    def mac(self, links=None):
+        """Make the bundle or the image with stand-ins for Apple's tools. `links` has what a file needs."""
+        self.ran = []
+
+        def output(tool, *args):
+            if tool == "lipo":
+                return "arm64"
+            needs, folders = (links or {}).get(args[1].name, ((), ()))
+            if args[0] == "-l":
+                return "".join(f"cmd LC_RPATH\n cmdsize 40\n path {folder} (offset 12)\n" for folder in folders)
+            if args[0] == "-D":
+                return ""
+            return "file:\n" + "".join(f"\t{need} (compatibility version 1.0.0)\n" for need in needs)
+
+        def run(*args, **_):
+            self.ran.append([str(arg) for arg in args])
+            if args[0] == "hdiutil":
+                args[-1].write_bytes(b"koly")
+
+        with patch.object(pkg.sys, "platform", "darwin"), patch.object(pkg, "output", output), \
+                patch.object(pkg, "run", run):
+            return pkg.mac(self.args, self.stage, self.target)
+
+    def mac_runtime(self):
+        def files(*names):
+            for name in names:
+                (self.base / name).write_bytes(name.encode())
+            return [self.base / name for name in names]
+
+        self.args.bundle_only = False
+        self.args.runtime = files("libass.9.dylib", "libmpv.2.dylib")
+        self.args.engine = files("libnuvio_engine.dylib", "nuvio-usenet")
+        self.args.speech_runtime = files("libonnxruntime.dylib", "libsherpa-onnx-c-api.dylib")
+        self.args.licenses = self.base / "licenses"
+        self.args.licenses.mkdir()
+        files("licenses/audio.md")
+        # Only libmpv says where to look, which counts for what it asks for as well.
+        return {
+            "libmpv.2.dylib": (["@rpath/libass.9.dylib", "/usr/lib/libSystem.B.dylib"], ["@loader_path"]),
+            "libass.9.dylib": (["@rpath/libmpv.2.dylib"], []),
+            "libsherpa-onnx-c-api.dylib": (["@rpath/libonnxruntime.dylib"], ["@loader_path"]),
+        }
+
+    def test_macos_has_the_player_and_the_engines_where_the_app_looks(self):
+        links = self.mac_runtime()
+        image = self.mac(links)
+        self.assertRegex(image.name, r"^Nuvio-rs-.*-arm64\.dmg$")
+        contents = self.stage / "Nuvio-rs.app/Contents"
+        for place in ("MacOS/libmpv.2.dylib", "MacOS/libass.9.dylib", "Resources/binaries/libnuvio_engine.dylib",
+                      "Resources/binaries/nuvio-usenet", "MacOS/audiosync-runtime/libonnxruntime.dylib",
+                      "MacOS/audiosync-runtime/libsherpa-onnx-c-api.dylib"):
+            self.assertEqual((contents / place).read_bytes(), Path(place).name.encode())
+        self.assertTrue((contents / "Resources/licenses/audio.md").is_file())
+        self.assertTrue((contents / "Resources/RuntimeNotices.txt").is_file())
+        signed, checked, made = self.ran
+        self.assertEqual(signed[:4], ["codesign", "--force", "--sign", "-"])
+        self.assertEqual(checked[:2], ["codesign", "--verify"])
+        self.assertRegex(made[made.index("-size") + 1], r"^\d+m$")
+
+    def test_macos_refuses_an_incomplete_runtime(self):
+        links = self.mac_runtime()
+        whole = self.args.speech_runtime
+        self.args.speech_runtime = whole[:1]
+        with self.assertRaisesRegex(ValueError, "Speech needs exactly"):
+            self.mac(links)
+        self.args.speech_runtime, self.args.runtime = whole, self.args.runtime[1:]
+        with self.assertRaisesRegex(ValueError, "unstaged"):
+            self.mac(links)
+        self.args.runtime, self.args.runtime_license = [], None
+        with self.assertRaisesRegex(ValueError, "Supply the notices"):
+            self.mac(links)
+        self.args.engine = [self.base / "libass.9.dylib"]
+        with self.assertRaisesRegex(ValueError, "Not an engine"):
+            self.mac(links)
 
     def test_macho_linkage_rejects_an_unresolved_bundle_dependency(self):
         def otool(_, flag, path):

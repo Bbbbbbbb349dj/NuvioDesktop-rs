@@ -72,8 +72,10 @@ The desktop entry advertises common local media types and uses one local path (`
 after verifying the particular binary implements this entry point. The package never
 claims the original scheme from the fallback.
 
-The new layout, the RPM, the AppImage and the Flatpak were written on Windows on 2026-12-28. Their unit tests passed
-there, but no package had been built at that point. **Build Linux** builds and tries them.
+Tried on 2026-12-28 by **Build Linux** at `1e1889a`, without the account: the RPM installed on Fedora and openSUSE, the
+AppImage found all its libraries on Fedora, Arch and Debian 13, and the app started and played a video on a virtual X11
+display from the Debian package and with the libraries of the AppImage. The AppImage has 157 MB, the Debian package 51 MB
+and the RPM 46 MB. Not tried: a real desktop, a graphics card, sound.
 
 ### Verified locally, with the first Debian package
 
@@ -153,32 +155,38 @@ Before it is given to others:
 
 ## macOS app and disk image
 
-Run on macOS with Apple toolchain utilities (`otool`, `lipo`, and `hdiutil`).
+Run on macOS with Apple toolchain utilities (`otool`, `lipo`, `codesign` and `hdiutil`).
 Select an x86_64, arm64, or universal Mach-O artifact. **Build macOS** makes
-one for Apple Silicon and one for Intel, each on a Mac of that kind. To bundle libmpv, select each
-required relocatable dylib and its notices explicitly. Dylib architecture slices
-must cover the app. A bundle with no selected runtime relies on operator-supplied
-libmpv; it is **not** a standalone playback package. A Homebrew build with
-hard-coded non-system paths is not suitable for bundling unchanged.
+one for Apple Silicon and one for Intel, each on a Mac of that kind.
 
 ```bash
-python3 "$TOOLS/package.py" macos --binary /path/to/nuvio-gpui \
-  --runtime /trusted/relocatable/libmpv.2.dylib \
-  --runtime-license /trusted/RuntimeNotices.txt --output /path/to/new-dmg-output
+python3 "$TOOLS/stage_macos_runtime.py" --arch arm64 --output /build/runtime
+bash "$TOOLS/package-macos.sh" /path/to/nuvio-gpui /build/runtime /build/dmg
 # Use --bundle-only to stage an .app for an operator's local signing process.
+bash "$TOOLS/package-macos.sh" /path/to/nuvio-gpui /build/runtime /build/app --bundle-only
+python3 "$TOOLS/check_macos_bundle.py" /build/app/Nuvio-rs.app
 ```
+
+- `stage_macos_runtime.py` fetches libmpv with its libraries, the torrent engine, the Usenet engine and the libraries
+  for speech, each by a pin (`tools/*-pin.json`, `macos-runtime.json`), and refuses any other file. libmpv and the
+  torrent engine are the ones Nuvio Desktop ships. They need macOS 12.
+- libmpv is beside the program in `Contents/MacOS`, the libraries for speech are in `audiosync-runtime` there, and the
+  engines are in `Contents/Resources/binaries`. That is where the app looks for them.
+- `package.py` takes only files that are named, checks that they cover the architecture of the app, and that each
+  library they are linked with is part of macOS or in the bundle. A Homebrew build with fixed paths is refused.
+- `check_macos_bundle.py` loads each of them from the bundle and asks for its version. It opens no window.
+- The bundle gets a signature without an identity (`codesign --sign -`), which seals the app and its libraries as one.
+  It says nothing about the publisher, and Gatekeeper still warns.
 
 An optional `--enable-protocol` declares only `nuvio-gpui:` for this bundle.
 Use only when the selected app handles both launch and subsequent Open URL events.
-The script produces local unsigned output. Downloaded unsigned builds are subject to
-Gatekeeper. It never requests, stores, or transmits signing secrets. For distribution,
+Downloaded builds without a Developer ID are subject to Gatekeeper. The script never requests, stores, or transmits signing secrets. For distribution,
 an operator with a Developer ID may sign explicitly (dylibs and other owned nested code
 first, then the bundle) using identities already in their Keychain, verify with
 `codesign --verify --deep --strict`, and create a local DMG from the signed app with
 `hdiutil create -volname 'Nuvio-rs' -srcfolder '/path/to/Nuvio-rs.app' -format UDZO Nuvio-rs.dmg`.
 Notarization and stapling require a separate operator-approved process and are not run
-by these tools. macOS construction, signing, install, runtime linking, and URL events
-were **not** tested here.
+by these tools. Signing with an identity, an install by hand and URL events were **not** tested here.
 
 ## Portable packaging tests
 
@@ -188,7 +196,7 @@ publishing, signing, notarization, or external service calls are part of this mi
 
 ### Optional engine binaries
 
-The Windows and Linux packages have the torrent and Usenet engines, the macOS ones do not. The app probes for the
+All packages have the torrent and Usenet engines. The app probes for the
 vetted sidecar `nuvio-usenet` (`nuvio-usenet.exe` on Windows) and optional torrent runtime
 `libnuvio_engine.so`, `libnuvio_engine.dylib`, or `nuvio_engine.dll` next to the executable
 or in a sibling `binaries/` directory. macOS additionally checks the bundle's
@@ -198,7 +206,7 @@ explicit absolute fixture path; it is not a shipping install or a runtime depend
 
 Aligning subtitles by speech needs the libraries of sherpa-onnx 1.13.8 in a folder `audiosync-runtime` next to the
 executable: `sherpa-onnx-c-api.dll`, `onnxruntime.dll` and `onnxruntime_providers_shared.dll` on Windows, the same
-libraries as `.so` files on Linux, where the packages have them too. Without them the settings say so, and the other ways to align still work.
+libraries as `.so` files on Linux and `.dylib` files on macOS. The packages have them. Without them the settings say so, and the other ways to align still work.
 
 
 ### Frozen Linux M4 audit

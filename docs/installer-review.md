@@ -30,7 +30,7 @@ Selecting `all` or `both` packages the same executable in every format.
   The first two declare system dependencies including libmpv. The other two include it.
 - [Build macOS](../.github/workflows/build-macos.yml) creates an Apple Silicon or Intel
   [app ZIP or disk image](gpui/native-packaging/README.md#macos-app-and-disk-image)
-  or one of each. Other branches support local builds only. These development builds need a separate libmpv runtime for playback.
+  or one of each. Both include libmpv and the engines. Other branches support local builds only.
   The workflow skips distribution signing and notarization.
 
 ## Before distribution

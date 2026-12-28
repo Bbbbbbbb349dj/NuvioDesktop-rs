@@ -7,14 +7,13 @@ the sizes and hashes; anything else is refused. libmpv is the system's, or comes
 that makes the AppImage. It signs in nowhere and publishes nothing.
 """
 import argparse
-import io
 import json
 from pathlib import Path
 import shutil
 import sys
 import tarfile
 
-from stage_windows_runtime import HERE, ROOT, obtain
+from stage_windows_runtime import HERE, ROOT, obtain, speech_libraries
 
 SPEECH = ("libonnxruntime.so", "libsherpa-onnx-c-api.so")
 PROGRAMS = ("binaries/nuvio-usenet", "tools/appimagetool")
@@ -40,24 +39,11 @@ def pins(root=ROOT):
     }
 
 
-def speech_libraries(data):
-    """The libraries for speech that the app loads, out of their archive."""
-    found = {}
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:bz2") as bundle:
-        for entry in bundle:
-            name = Path(entry.name).name
-            if entry.isfile() and name in SPEECH and Path(entry.name).parent.name == "lib":
-                found[name] = bundle.extractfile(entry).read()
-    if missing := set(SPEECH) - found.keys():
-        raise ValueError(f"The archive for speech lacks {', '.join(sorted(missing))}.")
-    return {f"audiosync-runtime/{name}": found[name] for name in SPEECH}
-
-
 def stage(output, copies=(), root=ROOT):
     if output.exists():
         raise ValueError("Output directory already exists.")
     files = {name: obtain(name, pin, copies) for name, pin in pins(root).items()}
-    files.update(speech_libraries(files.pop("speech.tar.bz2")))
+    files.update(speech_libraries(files.pop("speech.tar.bz2"), SPEECH))
     output.mkdir(parents=True)
     for name, data in files.items():
         path = output / name

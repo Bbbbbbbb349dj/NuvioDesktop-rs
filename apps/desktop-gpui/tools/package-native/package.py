@@ -436,6 +436,10 @@ def validate_macho_links(path, names, exe_rpaths=(), dylib=False):
     return rpaths
 
 
+MAC_ENGINES = {"libnuvio_engine.dylib": 0o644, "nuvio-usenet": 0o755}
+MAC_SPEECH = {"libonnxruntime.dylib", "libsherpa-onnx-c-api.dylib"}
+
+
 def mac(a, stage, target):
     if sys.platform != "darwin":
         raise ValueError("Build the app bundle and disk image on macOS with Apple tools.")
@@ -448,22 +452,40 @@ def mac(a, stage, target):
     put(binary, contents / "MacOS/Nuvio-rs", 0o755)
     put(ICONS / "icon.icns", contents / "Resources/Nuvio-rs.icns")
     put(ROOT / "LICENSE", contents / "Resources/LICENSE.txt")
-    # Runtime filenames are explicitly enumerated and adjacent to the program for its loader.
-    names = set()
-    for given in a.runtime:
+
+    def add(given, folder, names, mode=0o644):
         src = artifact(given)
-        if not re.fullmatch(r"[a-zA-Z0-9._+-]+\.dylib", src.name) or src.name in names:
+        if not re.fullmatch(r"[a-zA-Z0-9._+-]+", src.name) or src.name in names:
             raise ValueError(f"Invalid or duplicate Mach-O runtime name: {src.name}")
         if not set(arches) <= set(output("lipo", "-archs", src).split()):
             raise ValueError(f"Runtime does not cover every app architecture: {src.name}")
-        put(src, contents / "MacOS" / src.name)
+        put(src, folder / src.name, mode)
         names.add(src.name)
-    if a.runtime and not ({"libmpv.2.dylib", "libmpv.dylib"} & names):
+
+    # Runtime filenames are explicitly enumerated and adjacent to the program for its loader.
+    names, engines, speech = set(), set(), set()
+    for given in a.runtime:
+        if given.suffix != ".dylib":
+            raise ValueError(f"Invalid or duplicate Mach-O runtime name: {given.name}")
+        add(given, contents / "MacOS", names)
+    player = {"libmpv.2.dylib", "libmpv.dylib"} & names
+    if names and not player:
         raise ValueError("Select a libmpv dylib as well as companion dylibs.")
-    if names and not a.runtime_license:
+    for given in a.engine:
+        if given.name not in MAC_ENGINES:
+            raise ValueError(f"Not an engine of the app: {given.name}")
+        add(given, contents / "Resources/binaries", engines, MAC_ENGINES[given.name])
+    for given in a.speech_runtime:
+        add(given, contents / "MacOS/audiosync-runtime", speech)
+    if speech and speech != MAC_SPEECH:
+        raise ValueError(f"Speech needs exactly {', '.join(sorted(MAC_SPEECH))}.")
+    if (names or engines or speech) and not a.runtime_license:
         raise ValueError("Supply the notices for the bundled runtime.")
     if a.runtime_license:
         put(artifact(a.runtime_license), contents / "Resources/RuntimeNotices.txt")
+    if a.licenses:
+        for name, src in licenses_tree(a.licenses).items():
+            put(src, contents / "Resources/licenses" / name)
     # macOS uses a numeric marketing version and the bN suffix for beta builds.
     base, _, beta = VERSION.partition("-beta.")
     build = base + ("b" + beta if beta else "")
@@ -472,6 +494,8 @@ def mac(a, stage, target):
         "CFBundleExecutable": "Nuvio-rs", "CFBundleIconFile": "Nuvio-rs",
         "CFBundlePackageType": "APPL", "CFBundleShortVersionString": base,
         "CFBundleVersion": build, "NSHighResolutionCapable": True,
+        # As the libraries of the player are built.
+        "LSMinimumSystemVersion": "12.0",
     }
     if a.enable_protocol:
         info["CFBundleURLTypes"] = [{
@@ -480,15 +504,29 @@ def mac(a, stage, target):
             "CFBundleURLSchemes": [SCHEME],
         }]
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
-    exe_rpaths = validate_macho_links(contents / "MacOS/Nuvio-rs", names)
-    for lib in sorted(names):
-        validate_macho_links(contents / "MacOS" / lib, names, exe_rpaths, dylib=True)
+    rpaths = set(validate_macho_links(contents / "MacOS/Nuvio-rs", names))
+    # The loader also looks where the library that asked for another one looks.
+    for lib in sorted(player) + sorted(names - player):
+        found = validate_macho_links(contents / "MacOS" / lib, names, rpaths, dylib=True)
+        if lib in player:
+            rpaths |= set(found)
+    for lib in sorted(engines):
+        validate_macho_links(contents / "Resources/binaries" / lib, set(), dylib=lib.endswith(".dylib"))
+    for lib in sorted(speech):
+        validate_macho_links(contents / "MacOS/audiosync-runtime" / lib, speech, dylib=True)
+    # A seal without an identity, so that macOS takes the app and its libraries as one. It reports a
+    # downloaded bundle without any seal as damaged.
+    run("codesign", "--force", "--sign", "-", "--timestamp=none", bundle)
+    run("codesign", "--verify", "--deep", "--strict", bundle)
     if a.bundle_only:
         dest = target / bundle.name
         shutil.copytree(bundle, dest)
         return dest
     dest = target / f"Nuvio-rs-{VERSION}-{'universal' if len(arches)>1 else arches[0]}.dmg"
-    run("hdiutil", "create", "-volname", NAME, "-srcfolder", stage, "-format", "UDZO", dest)
+    # hdiutil can guess too small a size by itself. What is not used takes no room in the compressed image.
+    size = sum(path.stat().st_size for path in stage.rglob("*") if path.is_file())
+    run("hdiutil", "create", "-volname", NAME, "-srcfolder", stage, "-fs", "HFS+",
+        "-size", f"{size * 5 // 4 // 2**20 + 32}m", "-format", "UDZO", dest)
     return dest
 
 
@@ -523,8 +561,6 @@ def main():
             raise ValueError("Invalid maintainer field.")
         if a.platform != "macos" and a.bundle_only:
             raise ValueError("--bundle-only is macOS-only.")
-        if a.platform == "macos" and (a.engine or a.speech_runtime or a.licenses):
-            raise ValueError("--engine, --speech-runtime and --licenses are for Windows and Linux.")
         if a.platform == "linux" and (a.runtime or a.runtime_license):
             raise ValueError("On Linux libmpv comes from the system, or with --libmpv into an AppImage.")
         if a.format != "appimage" and (a.libmpv or a.appimagetool or a.appimage_runtime or a.update_information):
