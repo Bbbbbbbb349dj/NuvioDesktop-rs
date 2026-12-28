@@ -957,7 +957,15 @@ impl Player {
                     px(floating::PIP_MIN_WIDTH as f32),
                     px(floating::PIP_MIN_HEIGHT as f32),
                 )),
-                kind: WindowKind::Floating,
+                // Linux parents floating windows to the active window and can minimize both.
+                // Keep the floating hint on tiling compositors that don't support minimizing.
+                kind: if cfg!(target_os = "linux") && parent.window_controls().minimize {
+                    WindowKind::Normal
+                } else {
+                    WindowKind::Floating
+                },
+                #[cfg(target_os = "linux")]
+                app_id: Some(floating::APP_ID.into()),
                 display_id,
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some(title.into()),

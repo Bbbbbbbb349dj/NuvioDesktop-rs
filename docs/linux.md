@@ -22,6 +22,21 @@ To start the standalone player, run `cargo run --locked -- /path/to/video.mkv`
 from the same directory. Use a disposable user account when testing persistent
 settings or profiles.
 
+## Picture-in-picture
+
+Press `P` during playback to open the video in a separate window. You can
+minimize the main window and press `P` in the video window to return.
+
+On X11 and XWayland, Nuvio asks the window manager to keep the video above
+normal windows. On native Wayland, the compositor controls stacking. Use
+your desktop's **Always on Top** action or a window rule matching the app ID
+`io.github.haaihond.NuvioRs.PiP`. For example, on Sway you can add this rule
+to float the video and keep it visible across workspaces.
+
+```text
+for_window [app_id="^io[.]github[.]haaihond[.]NuvioRs[.]PiP$"] floating enable, sticky enable
+```
+
 ## Verify a build
 
 - Run `cargo test --locked --bin nuvio-gpui` for the desktop unit tests. The
