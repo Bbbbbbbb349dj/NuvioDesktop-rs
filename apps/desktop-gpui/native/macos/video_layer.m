@@ -30,6 +30,7 @@ typedef void (*NuvioDraw)(void *context, int fbo, int width, int height, int dep
     atomic_bool _wanted;
     atomic_bool _forced;
     atomic_bool _queued;
+    atomic_bool _painted;
     atomic_ullong _drawn;
     atomic_ullong _skipped;
 }
@@ -91,6 +92,7 @@ typedef void (*NuvioDraw)(void *context, int fbo, int width, int height, int dep
     [_drawLock lock];
     atomic_store(&_wanted, false);
     atomic_store(&_forced, false);
+    atomic_store(&_painted, true);
     // The system says how large the layer's buffer is, which is behind `bounds` during a resize.
     GLint fbo = 0, view[4] = {0};
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fbo);
@@ -125,9 +127,11 @@ typedef void (*NuvioDraw)(void *context, int fbo, int width, int height, int dep
     if (atomic_exchange(&_queued, true)) return;
     dispatch_async(_queue, ^{
         atomic_store(&self->_queued, false);
+        atomic_store(&self->_painted, false);
         [self display];
         // A hidden or covered window is not drawn. libmpv would wait for each picture otherwise.
-        if (atomic_exchange(&self->_wanted, false)) {
+        // What came in while this one was drawn has its own turn next.
+        if (!atomic_load(&self->_painted) && atomic_exchange(&self->_wanted, false)) {
             [self->_drawLock lock];
             if (self->_draw) {
                 CGLLockContext(self->_gl);
@@ -199,6 +203,17 @@ static double registry_peak(void) {
     _display = display;
     double peak = display_peak(display);
     atomic_store(&_panelPeak, peak > 0 ? peak : registry_peak());
+}
+// While the window was hidden, pictures were passed over. The last of them is drawn when it is back.
+- (void)viewWillMoveToWindow:(NSWindow *)window {
+    [super viewWillMoveToWindow:window];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    NSNotificationName name = NSWindowDidChangeOcclusionStateNotification;
+    if (self.window) [center removeObserver:self name:name object:self.window];
+    if (window) [center addObserver:self selector:@selector(occlusionChanged:) name:name object:window];
+}
+- (void)occlusionChanged:(NSNotification *)change {
+    if (self.window.occlusionState & NSWindowOcclusionStateVisible) [self.video request:YES];
 }
 - (NSView *)hitTest:(NSPoint)point { return nil; }
 - (BOOL)acceptsFirstResponder { return NO; }
