@@ -17,7 +17,8 @@ offscreen-fixtures = ["gpui_platform/test-support", "nuvio-sync/offscreen-fixtur
 
 [dependencies]
 gpui = "=0.3.0"
-gpui_platform = { version = "=0.3.0", features = ["wayland", "x11", "runtime_shaders"] }
+# Without `font-kit`, GPUI draws no text at all on macOS.
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
 image = { version = "0.25", default-features = false, features = ["gif", "webp"] }
 nuvio-core = { path = "../../crates/nuvio-core" }
 nuvio-controller = { path = "../../crates/nuvio-controller" }
