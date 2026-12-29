@@ -2,7 +2,7 @@ name: CloudStream embedded JVM
 on:
   push:
     branches: [cloudstream-windows]
-    paths: ['native-cs/probe.cpp']
+    paths: ['.github/workflows/cloudstream-windows.yml', 'native-cs/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,6 +16,14 @@ jobs:
           repository: IstarVin/cloudstream-desktop
           ref: server-v1.1.0
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: nuvio-src
+          persist-credentials: false
+      - run: |
+          mkdir -p server/src/main/kotlin/nuvio
+          cp nuvio-src/native-cs/Engine.kt server/src/main/kotlin/nuvio/
+          cp server/src/test/resources/KissKH.cs3 server/src/main/resources/
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -55,6 +63,9 @@ jobs:
           $lib=(Get-ChildItem libs -Recurse -Filter '*.jar' | Select-Object -First 1).DirectoryName
           mkdir bundle, fixture | Out-Null
           Copy-Item $lib bundle/lib -Recurse
+          $jar=Get-ChildItem bundle/lib -Filter 'server*.jar' | Select-Object -First 1
+          jar xf $jar.FullName KissKH.cs3
+          Move-Item KissKH.cs3 bundle/
           javac -proc:none -cp "bundle/lib/*" -d fixture native-cs/ProbePlugin.java
           if ($LASTEXITCODE) {exit 1}
           javac -proc:none -cp "bundle/lib/*" -d bundle native-cs/Embedded.java
