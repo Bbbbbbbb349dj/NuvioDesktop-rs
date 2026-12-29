@@ -1,0 +1,71 @@
+name: StreamPlay Windows compatibility test
+on:
+  push:
+    branches: [cloudstream-windows]
+    paths: ['compat-check/**', '.github/workflows/streamplay-check.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: cs-server
+          run-id: 52520883552
+          github-token: ${{ github.token }}
+          path: libs
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Build portable diagnostic
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          mkdir app | Out-Null
+          $lib=(Get-ChildItem libs -Recurse -Filter '*.jar' | Select-Object -First 1).DirectoryName
+          Copy-Item $lib app/lib -Recurse
+          javac -proc:none -cp "app/lib/*" -d app compat-check/Check.java
+          if ($LASTEXITCODE) {exit 1}
+          jlink --add-modules java.se,jdk.unsupported,jdk.crypto.ec,jdk.zipfs,jdk.charsets --output app/runtime --no-header-files --no-man-pages
+          if ($LASTEXITCODE) {exit 1}
+          python -m pip install imageio-ffmpeg==0.6.0
+          $ff=python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())'
+          Copy-Item $ff app/decode.exe
+          $nsis="C:\Program Files (x86)\NSIS\makensis.exe"
+          if (!(Test-Path $nsis)) { choco install nsis -y --no-progress }
+          @'
+          Unicode true
+          RequestExecutionLevel user
+          SilentInstall silent
+          OutFile "StreamPlayCheck.exe"
+          SetCompressor zlib
+          Section
+          InitPluginsDir
+          SetOutPath "$PLUGINSDIR"
+          File /r "app\*.*"
+          ExecWait '"$PLUGINSDIR\runtime\bin\javaw.exe" -cp ".;lib\*" Check'
+          SetOutPath "$TEMP"
+          SectionEnd
+          '@ | Set-Content pack.nsi -Encoding ascii
+          & $nsis pack.nsi
+          if ($LASTEXITCODE) {exit 1}
+          Get-FileHash StreamPlayCheck.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StreamPlayCheck-Windows-x64
+          path: StreamPlayCheck.exe
+          retention-days: 7
+      - name: Live provider test
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          cd app
+          ./runtime/bin/java.exe -cp ".;lib/*" Check ci 2>&1 | Where-Object { "$_" -like 'CHECK *' } | ForEach-Object { Write-Host "$_" }
+          if ($LASTEXITCODE) {exit 1}
