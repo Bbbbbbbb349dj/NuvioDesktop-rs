@@ -17,7 +17,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: cs-server
-          run-id: 52520883552
+          run-id: 52522652025
           github-token: ${{ github.token }}
           path: libs
       - uses: actions/setup-java@v4
@@ -50,7 +50,7 @@ jobs:
           InitPluginsDir
           SetOutPath "$PLUGINSDIR"
           File /r "app\*.*"
-          ExecWait '"$PLUGINSDIR\runtime\bin\javaw.exe" -cp ".;lib\*" Check'
+          ExecWait '"$PLUGINSDIR\runtime\bin\javaw.exe" -Dnuvio.diagnostic=true -cp ".;lib\*" Check'
           SetOutPath "$TEMP"
           SectionEnd
           '@ | Set-Content pack.nsi -Encoding ascii
@@ -63,9 +63,9 @@ jobs:
           path: StreamPlayCheck.exe
           retention-days: 7
       - name: Live provider test
-        timeout-minutes: 5
+        timeout-minutes: 7
         shell: pwsh
         run: |
           cd app
-          ./runtime/bin/java.exe -cp ".;lib/*" Check ci 2>&1 | Where-Object { "$_" -like 'CHECK *' } | ForEach-Object { Write-Host "$_" }
+          ./runtime/bin/java.exe "-Dnuvio.diagnostic=true" -cp ".;lib/*" Check ci 2>&1 | Where-Object { "$_" -like 'CHECK *' } | ForEach-Object { Write-Host "$_" }
           if ($LASTEXITCODE) {exit 1}
