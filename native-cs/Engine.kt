@@ -110,7 +110,7 @@ object Engine {
     @JvmStatic fun search(id:String,query:String):String=request {
         val api=provider(id)
         val items=api.search(query,1)?.items ?: api.search(query).orEmpty()
-        items.map { mapOf("name" to it.name,"url" to it.url,"type" to it.type.name,"poster" to it.posterUrl) }
+        items.map { mapOf("name" to it.name,"url" to it.url,"type" to it.type?.name,"poster" to it.posterUrl) }
     }
     @JvmStatic fun details(id:String,url:String):String=request {
         val d=requireNotNull(provider(id).load(url))
