@@ -2,6 +2,7 @@ import desktop.plugins.JarPluginLoader;
 import java.io.File;
 public final class Embedded {
     public static void verify() throws Throwable {
+        nuvio.Engine.verifyFixture("KissKH.cs3");
         var loader = new JarPluginLoader(null,new File("."));
         var plugin = loader.open(new File("probe.jar"),"probe","Contract test");
         try {
