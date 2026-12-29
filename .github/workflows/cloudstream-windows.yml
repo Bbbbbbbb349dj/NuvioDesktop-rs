@@ -1,0 +1,65 @@
+name: CloudStream Windows runtime check
+on:
+  push:
+    branches: [cloudstream-windows]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: IstarVin/cloudstream-desktop
+          ref: server-v1.1.0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - run: |
+          npm install -g pnpm@12.16.1
+          (cd web && pnpm install --frozen-lockfile)
+          export PATH="$PWD/web/node_modules/.bin:$PATH"
+          bash gradlew :server:installDist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cs-server
+          path: server/build/install/*/lib/*.jar
+          if-no-files-found: error
+  windows:
+    needs: compile
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cs-server
+          path: server
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          java-package: jre
+      - shell: pwsh
+        run: |
+          $lib=(Get-ChildItem server -Recurse -Filter '*.jar' | Select-Object -First 1).DirectoryName
+          $p=Start-Process "$env:JAVA_HOME/bin/java.exe" -ArgumentList '-cp',("`"$lib/*`"'),'desktop.MainKt' -PassThru -RedirectStandardOutput server.log -RedirectStandardError error.log
+          try {
+            foreach ($i in 1..90) {
+              if ($p.HasExited) { throw "Runtime exited with $($p.ExitCode)" }
+              try {
+                $status=Invoke-RestMethod http://127.0.0.1:6969/api/auth/status -TimeoutSec 2
+                if ($null -ne $status.authed) { Write-Host 'Server responded on Windows'; exit 0 }
+              } catch {}
+              Start-Sleep 1
+            }
+            throw 'Windows startup timed out'
+          } finally {
+            if (!$p.HasExited) { Stop-Process -Id $p.Id }
+          }
