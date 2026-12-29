@@ -1,11 +1,11 @@
 {
-  "version": "0.1.0-beta.1",
-  "source": "438e60b66c8ceef3d62891bc35c59c9a80643346",
-  "draft_id": 499927229,
+  "version": "0.1.0-beta.2",
+  "source": "e44229ad26364795c2ff344e8e66d6c4578a903d",
+  "draft_id": 501649753,
   "runs": {
-    "tests": 52162532016,
-    "windows": 52160151916,
-    "linux": 52160159552,
-    "macos": 52160156240
+    "tests": 52410030122,
+    "windows": 52410043280,
+    "linux": 52410038304,
+    "macos": 52410033057
   }
 }
