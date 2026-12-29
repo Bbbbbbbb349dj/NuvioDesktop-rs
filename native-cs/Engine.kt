@@ -89,15 +89,54 @@ object Engine {
             require(errors.isEmpty()) { errors.take(5).joinToString() }
             plugin.instance.filename=jar.absolutePath
             plugin.load()
-            val providers=APIHolder.allProviders.filter { it.sourcePlugin==jar.absolutePath }.map { it.name }
+            val apis=APIHolder.allProviders.filter { it.sourcePlugin==jar.absolutePath }
+            apis.forEachIndexed { index, api -> providers["$id-$index"]=api }
+            val registered=apis.map { it.name }
             active[id]=plugin
-            names[id]=providers
-            return gson.toJson(providers)
+            names[id]=registered
+            return gson.toJson(registered)
         } catch (e:Throwable) {
             APIHolder.allProviders.filter { it.sourcePlugin==jar.absolutePath }.forEach(APIHolder.allProviders::remove)
             plugin.close()
             throw e
         }
+    }
+    private val providers = java.util.concurrent.ConcurrentHashMap<String,com.lagradost.cloudstream3.MainAPI>()
+    private fun provider(id:String)=requireNotNull(providers[id]) { "Unknown provider" }
+    @JvmStatic fun listProviders():String=gson.toJson(providers.mapValues { it.value.name })
+    private fun request(call:suspend ()->Any):String=kotlinx.coroutines.runBlocking {
+        kotlinx.coroutines.withTimeout(45000L) { gson.toJson(call()) }
+    }
+    @JvmStatic fun search(id:String,query:String):String=request {
+        val api=provider(id)
+        val items=api.search(query,1)?.items ?: api.search(query).orEmpty()
+        items.map { mapOf("name" to it.name,"url" to it.url,"type" to it.type.name,"poster" to it.posterUrl) }
+    }
+    @JvmStatic fun details(id:String,url:String):String=request {
+        val d=requireNotNull(provider(id).load(url))
+        val videos=when(d) {
+            is com.lagradost.cloudstream3.MovieLoadResponse -> listOf(mapOf("data" to d.dataUrl))
+            is com.lagradost.cloudstream3.LiveStreamLoadResponse -> listOf(mapOf("data" to d.dataUrl))
+            is com.lagradost.cloudstream3.TvSeriesLoadResponse -> d.episodes.map {
+                mapOf("name" to it.name,"season" to it.season,"episode" to it.episode,"data" to it.data)
+            }
+            is com.lagradost.cloudstream3.AnimeLoadResponse -> d.episodes.flatMap { (dub,episodes) ->
+                episodes.map { mapOf("dub" to dub.name,"name" to it.name,"season" to it.season,"episode" to it.episode,"data" to it.data) }
+            }
+            else -> emptyList()
+        }
+        mapOf("name" to d.name,"year" to d.year,"poster" to d.posterUrl,"plot" to d.plot,"videos" to videos)
+    }
+    @JvmStatic fun sources(id:String,data:String):String=request {
+        val subs=java.util.concurrent.CopyOnWriteArrayList<Map<String,String>>()
+        val links=java.util.concurrent.CopyOnWriteArrayList<Map<String,Any?>>()
+        val ok=provider(id).loadLinks(data,false,{ sub ->
+            subs.add(mapOf("language" to sub.lang,"url" to sub.url))
+        }) { link ->
+            links.add(mapOf("url" to link.url,"source" to link.source,"name" to link.name,
+                "quality" to link.quality,"type" to link.type.toString(),"headers" to link.headers,"referer" to link.referer))
+        }
+        mapOf("ok" to ok,"links" to links,"subtitles" to subs)
     }
     @JvmStatic fun verifyFixture(path:String) {
         val digest=hash(File(path).readBytes())
@@ -105,6 +144,7 @@ object Engine {
         val result=activate(path,digest)
         check(result.contains("KissKH",ignoreCase=true)) { result }
         check(activate(path,digest)==result)
+        check(listProviders().contains("KissKH",ignoreCase=true))
         println("Converted CS3 and registered provider: "+result)
     }
 }
