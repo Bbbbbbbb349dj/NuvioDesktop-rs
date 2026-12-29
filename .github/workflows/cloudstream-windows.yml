@@ -1,7 +1,8 @@
-name: CloudStream Windows runtime check
+name: CloudStream embedded JVM
 on:
   push:
     branches: [cloudstream-windows]
+    paths: ['native-cs/probe.cpp']
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,31 +36,36 @@ jobs:
   windows:
     needs: compile
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: cs-server
-          path: server
+          path: libs
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-          java-package: jre
       - shell: pwsh
         run: |
-          $lib=(Get-ChildItem server -Recurse -Filter '*.jar' | Select-Object -First 1).DirectoryName
-          $p=Start-Process "$env:JAVA_HOME/bin/java.exe" -ArgumentList '-cp',("`"$lib/*`"'),'desktop.MainKt' -PassThru -RedirectStandardOutput server.log -RedirectStandardError error.log
-          try {
-            foreach ($i in 1..90) {
-              if ($p.HasExited) { throw "Runtime exited with $($p.ExitCode)" }
-              try {
-                $status=Invoke-RestMethod http://127.0.0.1:6969/api/auth/status -TimeoutSec 2
-                if ($null -ne $status.authed) { Write-Host 'Server responded on Windows'; exit 0 }
-              } catch {}
-              Start-Sleep 1
-            }
-            throw 'Windows startup timed out'
-          } finally {
-            if (!$p.HasExited) { Stop-Process -Id $p.Id }
-          }
+          $ErrorActionPreference='Stop'
+          $lib=(Get-ChildItem libs -Recurse -Filter '*.jar' | Select-Object -First 1).DirectoryName
+          mkdir bundle, fixture | Out-Null
+          Copy-Item $lib bundle/lib -Recurse
+          javac -proc:none -cp "bundle/lib/*" -d fixture native-cs/ProbePlugin.java
+          if ($LASTEXITCODE) {exit 1}
+          javac -proc:none -cp "bundle/lib/*" -d bundle native-cs/Embedded.java
+          if ($LASTEXITCODE) {exit 1}
+          Copy-Item native-cs/manifest.json fixture
+          jar cf bundle/probe.jar -C fixture .
+          jlink --add-modules java.se,jdk.unsupported,jdk.crypto.ec,jdk.zipfs,jdk.charsets --output bundle/runtime --no-header-files --no-man-pages
+          if ($LASTEXITCODE) {exit 1}
+          g++ -std=c++17 -static -I"$env:JAVA_HOME/include" -I"$env:JAVA_HOME/include/win32" native-cs/probe.cpp -o bundle/probe.exe
+          if ($LASTEXITCODE) {exit 1}
+          cd bundle
+          Remove-Item Env:JAVA_HOME
+          ./probe.exe
+          if ($LASTEXITCODE) {exit 1}
